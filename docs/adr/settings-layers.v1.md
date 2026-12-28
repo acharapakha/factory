@@ -2,11 +2,11 @@
 id: ADR-0025
 feature: settings-layers
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: settings-layers.v2.md
 related: [ADR-0009, ADR-0026, ADR-0030, ADR-0012, ADR-0016, ADR-0019]
 knowledge_links: []
 ---

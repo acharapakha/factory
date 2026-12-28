@@ -6,6 +6,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
 import {
+  draftProjectFile,
   parseProjectFile,
   parseProjectFileWithLaunch,
   SERVED_TOOLS,
@@ -65,6 +66,33 @@ test("resolve a project and report gated changes", () => {
   assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
   assert.equal(parsed.value.values["project.configuration"], "config");
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
+});
+
+test("only a file that names the question deny passes it to a draft", () => {
+  for (const named of [false, true]) {
+    const parsed = parseProjectFileWithLaunch(
+      file + (named ? "\n  policy.hard_deny:\n    - tool:pipeline_ask" : ""),
+      defaults,
+    );
+    assert.ok(parsed.ok);
+    const { project } = parsed.value;
+    assert.equal(project.questionLine, named ? 20 : undefined);
+    const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
+    const source = digest(
+      JSON.parse(JSON.stringify({ setup: { provider, profileId, workType, allowedTeamIds, configuration }, settings })),
+    );
+    const values = { ...project.values, "policy.hard_deny": ["tool:pipeline_ask", "effect:git_push"] };
+    const draft = draftProjectFile(
+      parsed.value,
+      defaults,
+      { digest: source, values },
+      { projectId: project.projectId, allowedTeamIds, configuration },
+    );
+    assert.ok(draft);
+    assert.equal(draft.text.includes("tool:pipeline_ask"), named);
+    assert.ok(draft.text.includes("effect:git_push"));
+    assert.equal(Boolean(draft.questionNotice), !named);
+  }
 });
 
 test("projects pin checkpoint alongside the served tools", () => {
@@ -181,14 +209,17 @@ test("reject host lists that the runner could not use", () => {
   }
 });
 
-// Why: with this line a review can approve in the owner's place, so it is off unless the file says otherwise.
-test("read reviewApproval as a launch switch, off by default", () => {
+// Why: a code must never be bypassed, and a project without one can opt out.
+test("review approval defaults on only with the code explicitly off", () => {
   const read = (lines: string) => {
     const parsed = parseProjectFileWithLaunch(`${file}${lines}`, defaults);
     return parsed.ok ? parsed.value.launch.reviewApproval : parsed.error.code;
   };
   assert.equal(read(""), false);
   assert.equal(read("\nreviewApproval: false"), false);
+  assert.equal(read("\napprovalCode: false"), true);
+  assert.equal(read("\napprovalCode: false\nreviewApproval: false"), false);
+  assert.equal(read("\napprovalCode: true"), false);
   assert.equal(read("\napprovalCode: false\nreviewApproval: true"), true);
   for (const lines of [
     "\nreviewApproval: true",

@@ -265,3 +265,38 @@ test("late answers and unlisted events are refused, and final states accept noth
 test("openApproval starts pending with the scope it was given", () => {
   assert.deepEqual(openApproval(scope), STATES.pending);
 });
+
+// Why: repeated findings need one acknowledgement per rule, and a new rule invalidates the answer.
+test("program review covers precisely this gate's current check rules", () => {
+  const rules = [
+    "stored_data",
+    "published_contract",
+    "published_package",
+    "package_commands",
+    "outside_effect",
+    "project_path",
+    "unreadable",
+    "mode_guard",
+    "changed_after_red_check",
+    "ticket_command",
+    "missing_review",
+    "review_objection",
+    "owner_answer",
+    "open_finding",
+  ];
+  const reviewed = (checked: string[], current = [...rules, "open_finding"]) => ({
+    ...EVENTS.approve_without_owner,
+    nothingCritical: false,
+    review: { rules: current, checked },
+  });
+  const answer = reviewed(rules.toReversed());
+  assert.equal(next(STATES.pending, answer).state.tag, "approved");
+  for (const checked of [[], rules.slice(1), [...rules, "another"], [...rules, rules[0] ?? ""]])
+    assert.equal(refusal(STATES.pending, reviewed(checked)), "ineligible_approver");
+  for (const owner of ["private_text", "taken_back", "sent_back", "open_question", "unknown_rule"]) {
+    const mixed = [...rules, owner];
+    assert.equal(refusal(STATES.pending, reviewed(mixed, mixed)), "ineligible_approver");
+  }
+  assert.equal(refusal(STATES.pending, { ...answer, expectedDigest: OTHER_DIGEST }), "digest_mismatch");
+  assert.equal(refusal({ tag: "pending", scope: approvalScope({ kind: "action" }) }, answer), "ineligible_approver");
+});

@@ -1,0 +1,12 @@
+# The proofs' stack takes one network. Docker has room for about thirty on a machine, and the stack that people run takes
+# nine to keep its services apart. The job local-stack tests that one as it is.
+services:
+  postgres: &one
+    networks: !override [default]
+  postgres-bootstrap: *one
+  temporal-schema: *one
+  temporal: *one
+  temporal-namespace: *one
+  temporal-ui: *one
+  nats: *one
+  jaeger: *one

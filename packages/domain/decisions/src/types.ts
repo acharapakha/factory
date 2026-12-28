@@ -121,6 +121,8 @@ export interface GateFacts {
   readonly validation: GateValidationFacts;
   /** A reviewer can require the owner. Its answer never grants approval. */
   readonly review?: "approve" | "ask_owner" | "unanswered" | "joined" | "not_started" | "spend_limit" | "spend_unknown";
+  /** The codes of an objection, so that whoever approves sees what it is about. */
+  readonly reviewReasons?: readonly string[];
   readonly scope: GateScopeFacts;
   readonly steers: GateSteerFacts;
   readonly amendments: readonly GateContractAmendment[];
@@ -158,6 +160,7 @@ export interface BoundGateFacts {
       };
   readonly ci: { readonly status: GateAssessment["ci"]; readonly evidenceRefs: readonly Id[] };
   readonly review: NonNullable<GateFacts["review"]> | null;
+  readonly reviewReasons: readonly string[];
   readonly validation:
     | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
     | {

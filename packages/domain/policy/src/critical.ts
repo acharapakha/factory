@@ -1,4 +1,4 @@
-// Which changes must wait for their owner, by fixed rules: above all what can't be taken back. Nothing here judges by
+// Which changes need a closer look, by fixed rules: above all what can't be taken back. Nothing here judges by
 // meaning, and what can't be read counts as critical.
 import type { ChangeSummary, CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
@@ -13,7 +13,7 @@ export interface ChangedFile {
   readonly before?: string;
   readonly after?: string;
 }
-export type CriticalHit = CriticalMark["hits"][number];
+export type CriticalHit = CriticalMark["hits"][number] & { readonly kind: "owner" | "check" };
 
 /** Stored data: a revert does not bring it back. */
 export const STORED_DATA = ["**/migrations/**", "**/*.sql"];
@@ -181,10 +181,48 @@ const RULES: readonly Rule[] = [
   },
 ];
 
+// Derive the kind on both sides of storage. The published mark is closed. An unfamiliar rule cannot grant authority.
+const CHECKS = new Set([
+  ...RULES.map(({ rule }) => rule),
+  "changed_after_red_check",
+  "ticket_command",
+  "missing_review",
+  "review_objection",
+  "owner_answer",
+  "open_finding",
+]);
+
+/** The words of older marks for an earlier answer that nobody knows. Stored marks keep them, so they never change. */
+const UNKNOWN_ANSWER = "Nobody can tell whether you already said no to this change.";
+/** The rule behind a stored reason. Older marks gave an unknown earlier answer the rule of a known one. */
+export const ruleOf = ({ rule, reason }: CriticalMark["hits"][number]): string =>
+  rule === "taken_back" && reason === UNKNOWN_ANSWER ? "earlier_answer_unknown" : rule;
+
+export const criticalKind = (rule: string): CriticalHit["kind"] => (CHECKS.has(rule) ? "check" : "owner");
+
+/** One acknowledgement per distinct rule, even when two findings have the same rule. */
+export function checkedRules(rules: readonly string[], checked: readonly string[]): boolean {
+  if (!Array.isArray(rules) || !Array.isArray(checked) || !rules.length) return false;
+  const left = new Set(rules);
+  return (
+    checked.length === left.size &&
+    checked.every((rule) => criticalKind(rule) === "check" && left.delete(rule)) &&
+    !left.size
+  );
+}
+
 const hit = (rule: string, reason: string, subjects: readonly string[]): CriticalHit[] =>
   subjects.length === 0
     ? []
-    : [{ rule, reason, subjects: subjects.slice(0, SUBJECT_LIMIT), subjectCount: subjects.length }];
+    : [
+        {
+          kind: criticalKind(rule),
+          rule,
+          reason,
+          subjects: subjects.slice(0, SUBJECT_LIMIT),
+          subjectCount: subjects.length,
+        },
+      ];
 
 /** What the files of a change say. `criticalPaths` can only add. */
 export function criticalChange(
@@ -193,12 +231,13 @@ export function criticalChange(
   afterRed?: { readonly headRevision: string; readonly paths: readonly string[] },
 ): CriticalHit[] {
   const hits = RULES.flatMap(({ rule, reason, find }) => hit(rule, reason, find(files, criticalPaths)));
-  // Even an empty commit or a return to the original tree needs the owner's decision.
+  // Even an empty commit or a return to the original tree needs review.
   if (afterRed) {
     const { headRevision, paths } = afterRed;
     hits.unshift({
+      kind: "check",
       rule: "changed_after_red_check",
-      reason: `Only you can approve this change. Checks first failed on ${headRevision}. Changed paths: ${paths.length}.`,
+      reason: `Checks first failed on ${headRevision}, and the change was corrected since. Changed paths: ${paths.length}.`,
       subjects: paths.toSorted().slice(0, SUBJECT_LIMIT),
       subjectCount: paths.length,
     });
@@ -236,10 +275,14 @@ export interface CriticalGateFacts {
   readonly commands: readonly TicketCommand[] | "unreadable";
   /** Questions the owner answered on this ticket, in conversation order. */
   readonly answered: readonly string[];
+  /** Posted questions that are still open, without their text. */
+  readonly unanswered?: readonly string[];
 }
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
 const USUAL = new Set(["O1", "O2", "O4", "O5"]);
+/** Every rule of the gate that asks. Whom a later one asks is not known here, so it stays with the owner. */
+const GATE_RULES = new Set([...USUAL, "O3", "O6", "O7", "O8", "O9"]);
 /** No work type has these yet. */
 const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
@@ -248,11 +291,18 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
   const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, commands, answered } = facts;
   const reviews: CriticalHit[] = [];
   const steers: string[] = [];
+  const unknown: string[] = [];
+  let privateFound = false;
   const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
   const open = findings.flatMap(({ rule, code, subjects, subjectCount }) => {
     if (USUAL.has(rule)) return [];
+    if (!GATE_RULES.has(rule)) {
+      unknown.push(code);
+      return [];
+    }
     if (rule === "O9" && (code === "abstention" || code === "unfavourable")) {
       const cause = subjects[0];
+      if (code === "unfavourable" && subjects.includes("private_text")) privateFound = true;
       const reason =
         code === "unfavourable"
           ? "The reviewer asks you to look at this change."
@@ -266,6 +316,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
                   ? "The change was joined with the target branch after its review."
                   : "The reviewer gave no valid answer for this change.";
       reviews.push({
+        kind: "check",
         rule: code === "abstention" ? "missing_review" : "review_objection",
         reason,
         subjects,
@@ -287,13 +338,17 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ...hit("private_text", "Private text would be published, and nobody can take that back.", [
       ...ticketNamed,
       ...(labels.sensitive ? ["The change is marked as private."] : []),
+      ...(privateFound ? ["The reviewer found private text in the change."] : []),
     ]),
     ...hit(
       "taken_back",
-      takenBack === "unknown"
-        ? "Nobody can tell whether you already said no to this change."
-        : "You already said no to this change, or its approval was taken back.",
-      takenBack ? ["An earlier answer"] : [],
+      "You already said no to this change, or its approval was taken back.",
+      takenBack === true ? ["An earlier answer"] : [],
+    ),
+    ...hit(
+      "earlier_answer_unknown",
+      "Nobody can tell whether you already said no to this change.",
+      takenBack === "unknown" ? ["An earlier answer"] : [],
     ),
     ...hit(
       "sent_back",
@@ -301,15 +356,25 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       sentBack ? ["Your words to the agent"] : [],
     ),
     ...hit(
+      "open_question",
+      "The agent is waiting for your answer. Read the question in factory talk.",
+      facts.unanswered ?? [],
+    ),
+    ...hit(
       "ticket_command",
       commands === "unreadable"
-        ? "The ticket could not be read, so nobody knows which commands it names. Only you can approve this change."
-        : "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
+        ? "The ticket could not be read, so nobody knows which commands it names."
+        : "A command that the ticket names did not pass on the agent's finished commit.",
       commands === "unreadable" ? ["The ticket's description"] : commands.flatMap(notPassed),
     ),
     ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),
     ...hit("open_finding", checkTalk, steers),
-    ...hit("open_finding", "The gate found something that only you can answer.", open),
+    ...hit("open_finding", "The gate found something that is still open.", open),
+    ...hit(
+      "unknown_finding",
+      "The gate found something that has no rule here yet, so only you can answer it.",
+      unknown,
+    ),
   ];
 }

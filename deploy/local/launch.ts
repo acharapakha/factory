@@ -16,6 +16,8 @@ const lifecycles = ["active", "archived", "provisioning", "provisioning_failed",
 type Stored = {
   readonly lifecycle: (typeof lifecycles)[number];
   readonly places?: number;
+  /** It has open tickets, so setup leaves its places as they are. */
+  readonly openWork?: boolean;
   readonly step?: string;
   readonly claims?: Partial<Claims>;
   /** Grows with every move of the project, so also with a setup that took a changed file. */
@@ -47,11 +49,12 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step, claims, version, ticket, unused, places } of projects) {
+        for (const { projectId, lifecycle, step, claims, version, ticket, unused, places, openWork } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
           states.set(projectId, {
             lifecycle,
             ...(typeof places === "number" && { places }),
+            openWork: openWork === true,
             ...(typeof step === "string" && { step }),
             ...(claims && { claims }),
             ...(typeof version === "number" && { version }),
@@ -148,6 +151,7 @@ export function launch(
   let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
   let planned = new Map<string, number>();
+  let wanted = new Map<string, number>();
   let reopened = false;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
@@ -169,8 +173,9 @@ export function launch(
     });
     const participants = projects.filter((p) => !archived.includes(p.projectId));
     if (participants.length) {
-      const plan = planCapacity(room, participants);
-      planned = plan.places;
+      const kept = new Map([...states].flatMap(([id, s]) => (s.openWork ? [[id, s.places ?? 2] as const] : [])));
+      const plan = planCapacity(room, participants, kept);
+      ({ places: planned, wanted } = plan);
       say(plan.message);
     }
     expected = selected.length;
@@ -234,7 +239,8 @@ export function launch(
       states = await inventory(rehearse(jobs.inventory));
       for (const { projectId, label } of selected) {
         const installed = states.get(projectId)?.places ?? 2;
-        if (installed !== planned.get(projectId))
+        const open = states.get(projectId)?.openWork;
+        if (installed !== (open ? wanted : planned).get(projectId))
           say(
             `${label} keeps ${installed} ${installed === 1 ? "agent" : "agents"} until a start without open tickets.`,
           );
@@ -306,11 +312,18 @@ export function launch(
     reportsChanged?.();
   };
   const runnerFirst = restored && !several;
+  function reviewNotice(p: LocalProject) {
+    if (p.reviewApproval)
+      say(
+        `Project ${p.projectId}: A passed review by another provider approves changes without you unless only you can decide. To turn this off, set reviewApproval: false.`,
+      );
+  }
   const start =
     (role: "worker" | "runner"): ProgramStage =>
     (progress) => {
       if (progress.satOut.includes("recovery check")) return [];
       const hosts = role === "runner" && !runnerFirst ? withWorker(progress) : selected;
+      if (role === "worker") hosts.forEach(reviewNotice);
       return hosts.map(
         (p): Program =>
           rehearse({
@@ -438,6 +451,7 @@ export function launch(
       publish(ready);
     },
     pair(p: LocalProject, places: number | undefined): Program[] {
+      reviewNotice(p);
       confirmed.delete(p.projectId);
       return (["worker", "runner"] as const).map((role) => ({
         ...rehearse(role === "runner" ? withPlaces(jobs.runner(p), places) : jobs.worker(p)),

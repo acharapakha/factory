@@ -262,7 +262,19 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [PRIVACY, RETRY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [
+    PRIVACY,
+    REPAIR,
+    RETRY,
+    ORDER,
+    DESCRIPTION,
+    CORRECTION,
+    COMPARISON,
+    LABELS,
+    JOIN_PUSHED,
+    PATHS_ADDED,
+    REVIEW_ACCESS,
+  ]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -315,6 +327,42 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// The commit names the original ticket. The check is the only source outside that ticket and its comments.
+const REPAIR = `
+  import { REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
+  import { criticalFindings } from "@acharapakha/factory-testkit";
+  const check = digest(["check", proof]);
+  const own = ["issue", "comment"];
+  const labels = { untrusted: true, sensitive: false, uSources: [...own, check], sSources: [] };
+  const original = {
+    record: { sourceObject: { connectorInstanceId: "tracker", sourceObjectId: "issue" } },
+    ticket: { identifier: "Corrected", objective: { labels: { ...labels, uSources: own } } },
+  };
+  const repair = {
+    repository: "repo", baseRevision: base,
+    record: { sourceObject: { connectorInstanceId: REPAIR_SOURCE, sourceObjectId: "original" } },
+    ticket: { identifier: "repair:unit", objective: { text: 'Fix.\\n{"description":{"text":""}}', labels } },
+  };
+  read.intake = async id => id === itemId ? repair : id === "original" ? original : null;
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, labels });
+  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
+  read.settingsLayer = async () => null;
+  const source = await ships();
+  const { critical, changeSet } = await resolver.facts({ scope }, source, read);
+  const { published } = await resolves();
+  const hits = criticalFindings({
+    ...critical, labels: changeSet.labels, takenBack: false, sentBack: false, answered: [],
+    ticketNamed: published.ticketNamed.map(({ place, name }) => place + ": " + name),
+    findings: [{ rule: "O3", code: "tainted_change" }],
+  });
+  assert.ok(hits.find(hit => hit.rule === "private_text").subjects.includes("commit message: " + revised));
+  assert.deepEqual(hits.find(hit => hit.rule === "open_finding").subjects, ["tainted_change: " + check]);
+  read.intake = async id => id === itemId ? repair : null;
+  assert.equal(await ships(), null);
+  assert.equal((await resolver.facts({ scope }, source, read)).critical, null);
+  await assert.rejects(resolves(), /no finished change/);
 `;
 
 // A command can come from the private ticket alone. Scan its original text and the complete proposal.
@@ -409,7 +457,16 @@ const DESCRIPTION = `
 
 // The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
 const PATHS_ADDED = `
-  read.approval = async () => ({ approver });
+  let hits = [];
+  let projectPaths = [];
+  const earlier = read.shipRecords;
+  read.shipRecords = async (kind, id) => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : earlier?.(kind, id) ?? [];
+  read.returns = async () => [];
+  read.openQuestions = async () => [];
+  const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+  read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
+    bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
   read.item = async () => ({ status: "running", route: [writer, scope] });
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
   let approver;
@@ -424,11 +481,78 @@ const PATHS_ADDED = `
   assert.equal(await eligible(["docs/**"]), true);
   assert.equal(await eligible(["infra/**"]), false);
   assert.equal(await eligible(["infra/**"], null), true);
+  // A file that the program had among its reasons stays approved, also when the owner drops other paths. A new one doesn't.
+  // The mark shows only the first files, so the assessment keeps them all.
+  const many = Array.from({ length: 50 }, (_, index) => "a/" + index);
+  const before = summary;
+  summary = { ...summary, files: [...many, "b/old", "c/new"].map((path) => ({ path })) };
+  projectPaths = [...many, "b/old"];
+  hits = [{ rule: "project_path", reason: "Critical.", subjects: many, subjectCount: 51 }];
+  assert.equal(await eligible(["a/**", "b/**"]), true);
+  assert.equal(await eligible(["b/**"]), true);
+  assert.equal(await eligible(["a/**", "c/**"]), false);
+  // Without that list the mark is older than the rules for programs.
+  projectPaths = undefined;
+  assert.equal(await eligible([]), false);
+  summary = before;
+  projectPaths = [];
+  hits = [];
   summary = { ...summary, truncated: true };
   assert.equal(await eligible(["docs/**"]), false);
   summary = undefined;
   assert.equal(await eligible(["docs/**"]), false);
   assert.equal(await eligible(["docs/**"], null), true);
+`;
+
+// The two grants remain independent even if a client takes the same name as the review service.
+const REVIEW_ACCESS = `
+  let projectPaths = [];
+  const stage = { stageId: "review", traversalId: "visit" };
+  const answer = { headRevision: head, diffDigest: digest("change"), answer: "approve" };
+  const ref = { kind: "agent_review", id: "reader", provenanceRef: stage.traversalId };
+  let approver;
+  let hits = [];
+  read.shipRecords = async kind => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : [];
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  read.openQuestions = async () => [];
+  read.returns = async () => [];
+  read.approval = async () => ({
+    approver, waiter: { kind: "item", itemId },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
+    bundle: { labels: { sensitive: false }, items: [
+      { ref: { kind: "critical_mark" }, digest: digest({ hits }) },
+      { ref, digest: digest(answer) },
+      { variant: "diff", digest: answer.diffDigest, ref: { kind: "diff" } },
+    ] },
+  });
+  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
+  read.itemAttemptUsage = async () => [
+    { runId: ref.id, review: true, provider: "second" },
+    { runId: "writer", review: false, provider: "first" },
+  ];
+  read.item = async () => ({ status: "running", route: [writer, stage, scope] });
+  options.writes = (_, stage) => stage !== "review";
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, files: [{ path: "infra/main.tf" }], truncated: false });
+  const counts = async (kind, reviewApproval, passthrough, criticalPaths = []) => {
+    approver = { kind, via: "agent-review" };
+    const { access } = shipping({ ...options, criticalPaths, reviewApproval, passthrough });
+    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+  };
+  for (const review of [true, false]) for (const programs of [true, false]) {
+    assert.equal(await counts("service", review, programs), review);
+    assert.equal(await counts("client", review, programs), programs);
+  }
+  assert.equal(await counts("service", true, true, ["docs/**"]), true);
+  assert.equal(await counts("service", true, true, ["infra/**"]), false);
+  hits = [{ rule: "project_path", reason: "Critical.", subjects: ["infra/main.tf"], subjectCount: 1 }];
+  projectPaths = ["infra/main.tf"];
+  assert.equal(await counts("service", true, false, ["infra/**"]), true);
+  read.ownerInput = async () => [{ kind: "remark" }];
+  assert.equal(await counts("service", true, true), false);
+  read.ownerInput = async () => [];
+  read.itemAttemptUsage = async () => [];
+  assert.equal(await counts("service", true, true), false);
+  assert.equal(await counts("client", false, true), true);
 `;
 
 // Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
@@ -584,38 +708,57 @@ const LABELS = `
   assert.deepEqual(afterJoin.labels, expected);
 `;
 
-// Why: the program could have approved under older rules before the merge waited for checks.
-test("the worker rechecks owner input when a program's approval is used", () => {
+// Why: what a program answered for ships, and a word of the owner that came later stops it until the merge.
+test("a program's approval covers the owner's words on its card and none after it", () => {
   const { stdout, stderr } = spawnSync(
     process.execPath,
     [
       "--input-type=module",
       "--eval",
       `
+    import { digest } from "@acharapakha/factory-contracts/digest";
     import { shipping } from "./src/bindings/shipping.ts";
     const { access } = shipping({ repository: { place: {} }, criticalPaths: [], passthrough: true });
-    const eligible = async (approver, itemId, entries) => {
+    const eligible = async (approver, itemId, now, { bound = [], rules = [], questions = [], returns = [] } = {}) => {
+      const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 }));
       const read = {
-        approval: async () => ({ approver }),
-        item: async () => ({ status: "running" }),
+        approval: async () => ({ approver, waiter: { kind: "item", itemId: "work" },
+          state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge" }] } },
+          bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
+        item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
         settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
-        ownerInput: async id => id === "work" ? entries : [],
+        shipRecords: async () => [{ mark: { hits }, facts: { ownerInput: bound, projectPaths: [] } }],
+        ownerInput: async () => now, openQuestions: async () => questions, returns: async () => returns,
       };
       return (await access({ scope: { itemId }, approval: { approvalId: "old" } }, {}, read)).approverEligible;
     };
     const program = { via: "helper" };
-    const remark = [{ kind: "remark", state: "received" }];
+    const remark = { kind: "remark", id: "r", digest: digest("r") };
+    const answer = { kind: "answer", id: "a", digest: digest("a"), askId: "q", optionId: "o" };
+    const stored = (entry, state) => ({ ...entry, runId: "run", sequence: 1, state });
+    const answered = { bound: [answer], rules: ["owner_answer"] };
     console.log(JSON.stringify([
       await eligible(program, "work", []),
-      await eligible(program, "work", remark),
-      await eligible(program, "work", [{ kind: "answer", state: "pending" }]),
+      await eligible(program, "work", [stored(answer, "pending")], answered),
+      await eligible(program, "work", [stored(answer, "received")], answered),
+      await eligible(program, "work", [stored(remark, "received")], { bound: [remark], rules: ["open_finding"] }),
+      await eligible({ kind: "human" }, "work", [stored(remark, "received")]),
+    ]));
+    console.log(JSON.stringify([
+      await eligible(program, "work", [stored(remark, "received")]),
+      await eligible(program, "work", [stored(answer, "received"), stored(remark, "pending")], answered),
+      await eligible(program, "work", [stored(answer, "received")], { bound: [answer] }),
+      await eligible(program, "work", [], { questions: ["q"] }),
+      await eligible(program, "work", [], { returns: [{ kind: "sent_back" }] }),
+      await eligible(program, "work", [], { rules: ["taken_back"] }),
       await eligible(program, undefined, []),
-      await eligible({ kind: "human" }, "work", remark),
     ]));
   `,
     ],
     { cwd: new URL("../", import.meta.url), encoding: "utf8" },
   );
   assert.ok(stdout, stderr);
-  assert.deepEqual(JSON.parse(stdout), [true, false, false, false, true]);
+  const [ships, stops] = stdout.trim().split("\n");
+  assert.deepEqual(JSON.parse(ships ?? ""), [true, true, true, true, true]);
+  assert.deepEqual(JSON.parse(stops ?? ""), [false, false, false, false, false, false, false]);
 });

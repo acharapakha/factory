@@ -49,7 +49,15 @@ import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
 import { mayReturn, returnsOf } from "./returns.ts";
-import { programMay, programMayWithdraw, type Role, readsFor, roleOf } from "./who-approves.ts";
+import {
+  programDecision,
+  programMay,
+  programMayWithdraw,
+  programOffer,
+  type Role,
+  readsFor,
+  roleOf,
+} from "./who-approves.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -66,8 +74,10 @@ export interface ApprovalApiDeps {
   resolve(principal: ActorRef | ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
   /** The one person who may approve everything. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
-  /** Whether a program with a login of its own may approve in this project what no rule calls critical. */
+  /** Whether a program with a login of its own may approve gates in this project. */
   passthrough(projectId: ProjectId): boolean;
+  /** The paths that the project calls critical now. A program's answer must cover them, like the worker's check later. */
+  criticalPaths(projectId: ProjectId): readonly string[];
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
   approvalCode(projectId: ProjectId): boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
@@ -196,6 +206,8 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     state.tag === "voided" && state.cause === "revoked" ? "Approval withdrawn" : UNSHOWN_TITLES[state.tag];
   const title = shown.shown ? shown.title : fallback;
   const alone = approver?.via !== undefined && state.tag !== "pending";
+  // A program can choose any name for its login, also one that sounds like the review.
+  const by = approver?.kind === "service" && approver.via === "agent-review" ? "an independent review" : approver?.via;
   const actionTaken = state.tag === "denied" ? "Sent back" : "Approved";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {
@@ -205,7 +217,7 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     scope,
     state: state.tag,
     bundle,
-    title: alone ? `[${actionTaken} without you by ${approver.via}] ${title}` : title,
+    title: alone ? `[${actionTaken} without you by ${by}] ${title}` : title,
     consequences: {
       approve: shown.text,
       deny: "Nothing is pushed or merged for this request.",
@@ -255,6 +267,12 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
+  const cardOf = async (ctx: ProjectContext, stored: StoredApproval) => {
+    // The same conditions as for the approval itself.
+    const programs =
+      deps.passthrough(ctx.projectId) && !deps.approvalCode(ctx.projectId) && (await isProjectActive(ctx));
+    return card(ctx, stored, programs, deps.criticalPaths(ctx.projectId));
+  };
   const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
   /** The owner's own scope, or null for everyone else. */
@@ -270,7 +288,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const pending = stored.state.tag === "pending";
     return (
       pending
-        ? await readTogether(ctx, (read) => programMay(read, stored))
+        ? await readTogether(ctx, (read) => programOffer(read, stored, deps.criticalPaths(ctx.projectId)))
         : programMayWithdraw(principal, stored.approver)
     )
       ? role
@@ -317,16 +335,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /** Programs can ask about returns only on a gate they could decide. */
-  async function openForReturn(caller: Caller, approvalId: string) {
-    const found = await open(caller, approvalId);
-    if (!found || found.owner) return found;
-    if (
-      deps.approvalCode(caller.projectId) ||
-      !(await readTogether(found.ctx, (read) => programMay(read, found.stored)))
-    )
-      return null;
-    return found;
-  }
+  const mayAskReturns = async ({ ctx, owner, stored }: NonNullable<Awaited<ReturnType<typeof open>>>) =>
+    owner !== null ||
+    (!deps.approvalCode(ctx.projectId) &&
+      (await readTogether(ctx, (read) => programMay(deps.criticalPaths(ctx.projectId))(read, stored))));
 
   /** `open` for a read. A chat of the owner gets no further than this, and only while the owner owns the installation. */
   async function openToRead(caller: Caller, approvalId: string) {
@@ -341,6 +353,20 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const found = await open(caller, approvalId);
     return found?.owner ? { ...found, owner: found.owner } : null;
   }
+
+  /**
+   * Whether this caller gave exactly this answer before. Its right to it can have ended since, and a repeat still gets the
+   * first receipt. Asked before the command is scanned, so that a caller without the right learns nothing from the scan.
+   */
+  const answeredBefore = async (...command: Parameters<typeof replayCommand>) => {
+    try {
+      return (await replayCommand(...command)) !== undefined;
+    } catch (error) {
+      // The ID belongs to another answer of the caller, which gives no right to this one.
+      if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT") return false;
+      throw error;
+    }
+  };
 
   function commandOf(
     { principal, projectId }: Caller,
@@ -441,7 +467,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
         const may = await mayOf(caller.principal, roleOfCaller(caller), ctx, stored);
-        return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
+        return ok(viewOf(caller.projectId, stored, await cardOf(ctx, stored), may));
       }),
 
     readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
@@ -475,7 +501,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const entries: DeskEntry[] = [];
         for (const stored of page) {
           const may = await mayOf(principal, asked, ctx, stored);
-          entries.push(entryOf(stored, viewOf(projectId, stored, await card(ctx, stored), may)));
+          entries.push(entryOf(stored, viewOf(projectId, stored, await cardOf(ctx, stored), may)));
         }
         const last = page.at(-1);
         return ok({
@@ -512,7 +538,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
-        if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
+        if (stale(stored, command) || !(await cardOf(ctx, stored)).shown) return err("stale_revision");
         const stepUp = await deps.stepUp(owner, await methodOf(ctx, stored));
         if (!stepUp) return err("approval_code_required");
         const { expectedDigest } = command.payload;
@@ -570,10 +596,13 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { expectedDigest, decision, note } = payload;
         // On this command a program can only approve, without a note or an answer to the owner's question.
         if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
-        // A program may read a critical card but has no right to decide it. Storage checks again at the write.
-        if (!owner && !(await readTogether(ctx, (read) => programMay(read, stored)))) return err("access_denied");
-        await command.check?.();
+        if (owner && payload.checked !== undefined) return err("invalid_request");
+        const checked = payload.checked?.slice();
+        const mayApprove = programDecision(checked, deps.criticalPaths(ctx.projectId));
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
+        const may = owner || (await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored))));
+        if (!may && !(await answeredBefore(ctx, request))) return err("access_denied");
+        await command.check?.();
         // A repeated command gets its first answer and spends no second code.
         const itemId = itemOf(stored);
         // First of all, so words that can't be kept don't cost a code.
@@ -591,10 +620,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
         if (!owner) {
-          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+          if (!(await cardOf(ctx, stored)).shown) return err("stale_revision");
         } else if (decision === "approve") {
           if (!code) return err("invalid_request");
-          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+          if (!(await cardOf(ctx, stored)).shown) return err("stale_revision");
           // Checked before the code, so a code typed for another session's challenge isn't spent.
           const issued = await readApprovalChallenge(ctx, approvalId, principal);
           if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
@@ -629,7 +658,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             };
             const state = owner
               ? await area.decide(response, true, proof)
-              : await area.approveWithoutOwner(response, programMay);
+              : await area.approveWithoutOwner(response, mayApprove);
             // The project may have stopped serving while this answer waited for the approval lock.
             if ((!owner || proof?.method === "yes") && deps.approvalCode(ctx.projectId))
               throw new StorageRefusal("step_up_required");
@@ -640,6 +669,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               scopeDigest: expectedDigest,
               state: state === "approved" ? "approved" : "denied",
               method: proof?.method,
+              checked,
               labels: PLAIN,
               actor: principal.actor,
               servingBuild: deps.servingBuild,
@@ -656,8 +686,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
     readReturns: (caller: Caller, approvalId: string): Answer<ApprovalReturns> =>
       answered(async () => {
-        const found = await openForReturn(caller, approvalId);
-        if (!found) return err("access_denied");
+        const found = await open(caller, approvalId);
+        if (!found || !(await mayAskReturns(found))) return err("access_denied");
         const { ctx, stored } = found;
         const returns = await readTogether(ctx, (read) => returnsOf(read, stored));
         return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...returns });
@@ -666,21 +696,22 @@ export function approvalApi(deps: ApprovalApiDeps) {
     /** A program's note is quoted evidence, never an instruction from the owner. */
     sendBack: (caller: Caller, approvalId: string, command: Command<SendBackApproval>): Answer<CommandReceipt> =>
       answered(async () => {
-        const found = await openForReturn(caller, approvalId);
+        const found = await open(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, note } = payload;
-        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
+        if (!(await mayAskReturns(found)) && !(await answeredBefore(ctx, request))) return err("access_denied");
+        await command.check?.();
         const itemId = itemOf(stored);
         const said = reason(ctx, principal, itemId, note);
         if (!said) return err("invalid_request");
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
-        if (!found.owner && !(await card(ctx, stored)).shown) return err("stale_revision");
+        if (!found.owner && !(await cardOf(ctx, stored)).shown) return err("stale_revision");
         const citationRef = said.citation.citationId;
         await recordApproval(
           ctx,
@@ -690,7 +721,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             await area.sendBack(
               { commandId, approvalId, expectedDigest, decision: "deny", citationRef },
               mayReturn,
-              programMay,
+              programMay(deps.criticalPaths(ctx.projectId)),
             );
             if (!found.owner && deps.approvalCode(ctx.projectId)) throw new StorageRefusal("step_up_required");
             await area.apply(request, resultingRef);

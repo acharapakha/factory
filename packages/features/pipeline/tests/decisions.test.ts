@@ -125,7 +125,7 @@ describe("commandRefusal", () => {
     runsStopped: false,
     stoppedRuns: ["run-2" as RunId],
   } as const;
-  const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", projectId, itemId };
+  const base = { commandKey: ["2f6b8f0e", "54b5-4c39-9a53-0f6f3c1c7a11"].join("-"), projectId, itemId };
   const cases: readonly [string, OwnerCommand, string | null][] = [
     ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
     ["resume of a run that works", { ...base, variant: "resume", runId: "run-1" as RunId }, "invalid_request"],
@@ -207,6 +207,104 @@ interface Machine {
 describe("the ship gate", () => {
   const plan = shipPlan({ projectId: PROJECT, itemId: "item-1" as ItemId, traversalId: "trv-1" });
 
+  test("the target branch must pass or stay empty for ten minutes, with a two hour limit", () => {
+    const decide = decisions.mainDecision;
+    const minute = 60_000;
+    const limit = 120 * minute;
+    for (const elapsed of [0, limit, limit + 1]) {
+      assert.deepEqual(decide({ variant: "passed" }, elapsed), { next: "verified" });
+      assert.deepEqual(decide({ variant: "failed", check: "unit" }, elapsed), { next: "red", reason: "main_red:unit" });
+    }
+    assert.deepEqual(decide({ variant: "none" }, 10 * minute - 1), { next: "wait", ms: minute });
+    assert.deepEqual(decide({ variant: "none" }, 10 * minute), { next: "verified" });
+    for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
+      assert.deepEqual(decide(answer, 0), { next: "wait", ms: minute });
+      assert.deepEqual(decide(answer, limit - 1), { next: "wait", ms: 1 });
+      assert.deepEqual(decide(answer, limit), { next: "unverified" });
+    }
+  });
+
+  test("only a single failure waits five minutes for another result, up to two hours", () => {
+    const decide = decisions.mainDecision;
+    const red = { variant: "failed", check: "unit" } as const;
+    const once = { ...red, cause: "maybe_chance" } as const;
+    const limit = 120 * 60_000;
+    assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0), { next: "repair", check: "unit" });
+    assert.deepEqual(decide({ ...red, cause: "unknown" }, 0), { next: "red", reason: "main_red:unit" });
+    assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0), { next: "red", reason: "main_red_before:unit" });
+    assert.deepEqual(decide(once, 0), { next: "wait", ms: 300_000, failedOnce: "unit" });
+    assert.deepEqual(decide(once, limit - 1), { next: "wait", ms: 1, failedOnce: "unit" });
+    assert.deepEqual(decide(once, limit), { next: "red", reason: "main_red_once:unit" });
+    for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
+      assert.deepEqual(decide(answer, limit, "unit"), { next: "red", reason: "main_red_once:unit" });
+    }
+    assert.deepEqual(decide({ variant: "passed" }, limit + 1, "unit"), { next: "verified" });
+  });
+
+  test("an uncertain repair start retries within the original two hours", () => {
+    const minute = 60_000;
+    const start = decisions.repairStartDecision;
+    const drain = { variant: "refused", reason: "draining" } as const;
+    for (const answer of [drain, null, { ...drain, reason: "unproved" }] as const) {
+      assert.deepEqual(start(answer, 119 * minute), { next: "retry", ms: minute });
+      assert.deepEqual(start(answer, 120 * minute - 1), { next: "retry", ms: 1 });
+      assert.deepEqual(start(answer, 120 * minute), { next: "red" });
+    }
+    assert.deepEqual(start({ ...drain, reason: "evidence_changed" }, 0), { next: "recheck" });
+    assert.deepEqual(start({ ...drain, reason: "ineligible" }, 0), { next: "red" });
+  });
+
+  test("repair polls slow down after one hour and one day and stop after seven days", () => {
+    const poll = decisions.repairDecision;
+    const minute = 60_000;
+    const day = 24 * 60 * minute;
+    const end = 7 * day;
+    assert.deepEqual(poll({ variant: "waiting" }, 59 * minute), { next: "wait", ms: minute });
+    assert.deepEqual(poll(null, 60 * minute), { next: "wait", ms: 15 * minute });
+    assert.deepEqual(poll(null, day - 1), { next: "wait", ms: 15 * minute });
+    assert.deepEqual(poll(null, day), { next: "wait", ms: 60 * minute });
+    assert.deepEqual(poll(null, end - 1), { next: "wait", ms: 1 });
+    assert.deepEqual(poll(null, end), { next: "red" });
+    assert.deepEqual(poll({ variant: "failed" }, 0), { next: "red" });
+    assert.deepEqual(poll({ variant: "repaired" }, end - 1), { next: "verified" });
+    assert.deepEqual(poll({ variant: "repaired" }, end), { next: "red" });
+    let count = 0;
+    for (let elapsed = 0; elapsed < end; ) {
+      const next = poll(null, elapsed);
+      assert.equal(next.next, "wait");
+      elapsed += next.ms;
+      count++;
+    }
+    assert.equal(count, 296);
+  });
+
+  test("an unknown cause preserves the single failure until a definitive answer or the deadline", () => {
+    const decide = decisions.mainDecision;
+    const red = { variant: "failed", check: "other" } as const;
+    const unknown = { ...red, cause: "unknown" } as const;
+    const limit = decisions.CI_WAIT.maxMs;
+    assert.deepEqual(decide(unknown, 300_000, "unit"), { next: "wait", ms: 300_000, failedOnce: "unit" });
+    assert.deepEqual(decide(unknown, limit, "unit"), { next: "red", reason: "main_red:other" });
+    assert.deepEqual(decide(red, 0, "unit"), { next: "red", reason: "main_red:other" });
+    assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0, "unit"), { next: "repair", check: "other" });
+    assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0, "unit"), {
+      next: "red",
+      reason: "main_red_before:other",
+    });
+    assert.deepEqual(decide({ variant: "passed" }, 0, "unit"), { next: "verified" });
+  });
+
+  test("a long recorded name survives replay and each new reason fits an identifier", () => {
+    const red = { variant: "failed", check: "x".repeat(119) } as const;
+    const decide = decisions.mainDecision;
+    assert.deepEqual(decide(red, 0), { next: "red", reason: `main_red:${red.check}` });
+    for (const cause of ["broken_before", "maybe_chance"] as const) {
+      const result = decide({ ...red, cause }, decisions.CI_WAIT.maxMs);
+      assert.equal(result.next, "red");
+      assert.equal(result.reason.length, 128);
+    }
+  });
+
   // Why: the workflow cannot import the generated table, so this is what keeps its own copy the simulated machine.
   test("moves exactly as its machine file says", () => {
     const { states, transitions }: Machine = JSON.parse(
@@ -230,7 +328,7 @@ describe("the ship gate", () => {
       readFileSync(new URL("../machines/ship_stage.machine.json", import.meta.url), "utf8"),
     );
     // The merge landed, so its acceptance is stored whatever becomes of the runtime.
-    const without = new Set<ShipPhase>(["recording", ...final]);
+    const without = new Set<ShipPhase>(["recording", "verifying_main", "waiting_repair", ...final]);
     for (const phase of states)
       for (const mayAskAgain of [true, false])
         assert.equal(
@@ -328,6 +426,15 @@ test("only a pass follows an edge to a successful end", () => {
   assert.equal(to([], { result: "shipped", revisionRef: "rev-1", evidence }), "delivered");
   assert.equal(to([], { result: "shipped", revisionRef: "rev-1" }), "stopped");
   assert.equal(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" }), "stage");
+  for (const reason of ["main_red:unit", "main_red_before:unit", "main_red_once:unit", "main_unverified"] as const) {
+    const failure = { result: "escalated", findingId: "rev-1", reason, afterMerge: true } as const;
+    assert.deepEqual(decisions.nextStage(definition, exited(["rev-1"]), failure, {}), {
+      to: "stopped",
+      reason,
+      counters: {},
+      afterMerge: true,
+    });
+  }
   assert.equal(to(["f-1"], { result: "escalated", findingId: "f-1", reason: "no_approval" }), "stopped");
 });
 

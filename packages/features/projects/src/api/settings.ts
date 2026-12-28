@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ClientPrincipal,
   type CommandId,
+  QUESTION_DENY,
+  QUESTION_TOOL,
   type SettingsKey,
   type SettingsSnapshotResult,
   settingsKeyMeta,
@@ -23,17 +25,20 @@ import {
   type LayerContribution,
   type PackDefaultsInput,
   resolve,
+  resolveQuestionChange,
   settingsApplyTransition,
   settingsRevisionTransition,
 } from "@acharapakha/factory-domain/settings";
 import {
   hasOpenItems,
   isOwner,
+  isProjectActive,
   type OwnerLayer,
   type openRepositories,
   type ProjectContext,
   ProvisionError,
   readProjectSetup,
+  readRuntimeRelease,
   readSettingsHistory,
   readSettingsLayer,
   readTogether,
@@ -46,7 +51,7 @@ import type {
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
 import { machineDefaults, usedProviders } from "../release.ts";
-import { resolveSetup, snapshotWorkflow } from "../store.ts";
+import { fileIdentity, resolveSetup, type SetupInput, setupLayers, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
 type Defaults = { image: string; dataRoot: string; pack: PackDefaultsInput };
@@ -83,8 +88,11 @@ export async function readProjectSetting(
   if (!stored?.snapshot) return { key, status: "cannot_reconstruct" };
   const { snapshot, ownerLayer } = stored;
   const current =
-    query.defaults && ownerLayer && (await reconstruct(project, instance, snapshot, ownerLayer, query.defaults));
-  if (!current)
+    query.defaults &&
+    ownerLayer &&
+    (await readInputs(project, instance, snapshot, ownerLayer, query.defaults, "explain"));
+  const resolved = current && resolveSetup(snapshot, current.defaults, current.layers);
+  if (!resolved)
     return {
       key,
       status: "cannot_reconstruct",
@@ -92,7 +100,6 @@ export async function readProjectSetting(
       provenance: snapshot.provenance[key],
     };
 
-  const { resolved } = current;
   // Built-in defaults come from this installation. Terminal changes have no setup activity at all.
   const label = (entry: LayerContribution) =>
     entry.layer === "defaults" ? { ...entry, layer: "installed_defaults" } : entry;
@@ -113,14 +120,15 @@ function template(key: SettingsKey): key is TemplateSettingsKey {
   return key.includes("{");
 }
 
-async function reconstruct(
+async function readInputs(
   ctx: ProjectContext,
   instance: ProjectContext,
   snapshot: SettingsSnapshotResult,
   owner: OwnerLayer,
   { image, dataRoot, pack }: Defaults,
-  latest = false,
+  operation: "explain" | "add_protected_path" | "allow_questions",
 ) {
+  const latest = operation !== "explain";
   const { projectId } = ctx;
   const { machineId } = snapshot.effectiveScope;
   const refs = snapshot.layerRevisionRefs;
@@ -136,6 +144,22 @@ async function reconstruct(
   if (!project) return;
   const machine =
     latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
+  const layers = setupLayers(snapshot, project, owner, machine);
+  if (!layers) return;
+  if (operation === "allow_questions") {
+    // The setup copy must match the immutable snapshot, even when today's defaults can't reproduce it.
+    const saved = await readTogether(ctx, (read) => read.settingsSnapshotByRef(snapshot.snapshotRef.id));
+    if (
+      !saved ||
+      saved.machineId !== machineId ||
+      String(saved.revision) !== snapshot.snapshotRef.revision ||
+      saved.snapshotHash !== snapshot.snapshotHash ||
+      saved.policyVersion !== snapshot.policyVersion ||
+      !isDeepStrictEqual(saved.values, snapshot.values) ||
+      !isDeepStrictEqual(saved.provenance, snapshot.provenance)
+    )
+      return;
+  }
   const used = usedProviders(project.values["project.bindings.{role}"], owner.values["user.model_profiles.{id}"]);
   const defaults = machineDefaults({ image, dataRoot, used }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
@@ -143,40 +167,98 @@ async function reconstruct(
     const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));
     if (id !== snapshot.snapshotRef.id) return;
   }
-  return resolveSetup(snapshot, defaults, project, owner, machine);
+  return { layers, defaults, project, machine };
 }
 
 async function history(ctx: ProjectContext, key: SettingsKey) {
   const rows = await readSettingsHistory(ctx, key);
-  const changes = rows.flatMap(({ revision, writer, time, snapshots, value }, i) => {
+  const changes = rows.flatMap(({ revision, writer, time, snapshots, reason, value }, i) => {
     const previous = rows[i + 1]?.value ?? null;
     if (isDeepStrictEqual(previous, value)) return [];
     const source = snapshots ? { source: "terminal", snapshots } : { source: "layer" };
     const change =
-      settingsKeyMeta[key].merge === "union_deny" && Array.isArray(value)
-        ? { additions: value.filter((entry) => !Array.isArray(previous) || !previous.includes(entry)) }
-        : { layerValue: value };
+      reason && key === deny && Array.isArray(previous) && Array.isArray(value)
+        ? { reason, removals: previous.filter((entry) => !value.includes(entry)) }
+        : settingsKeyMeta[key].merge === "union_deny" && Array.isArray(value)
+          ? { additions: value.filter((entry) => !Array.isArray(previous) || !previous.includes(entry)) }
+          : { layerValue: value };
     return [{ revision, writer, time, ...source, ...change }];
   });
   return { key, changes };
 }
 
-const key = "policy.protected_paths";
+const paths = "policy.protected_paths";
+const deny = "policy.hard_deny";
+type FileReader = () => Promise<{ project: SetupInput["project"]; name: string } | undefined>;
+
+export class QuestionRefusal extends StorageRefusal {
+  readonly sentence: string;
+  constructor(sentence: string) {
+    super("invalid_input");
+    this.sentence = sentence;
+  }
+}
+
+async function checkFile(read: FileReader, projectId: string, digest: string) {
+  const file = await read();
+  if (!file) throw new QuestionRefusal("The project file cannot be read or parsed.");
+  const { project, name } = file;
+  const { fileDigest, earlier } = fileIdentity(project);
+  if (project.projectId !== projectId || (digest !== fileDigest(project.settings) && digest !== earlier))
+    throw new QuestionRefusal("The project file differs from the last setup.");
+  if (project.settings[deny]?.includes(QUESTION_DENY))
+    throw new QuestionRefusal(`${name} forbids questions on line ${project.questionLine}.`);
+}
+
+async function checkOwner(instance: ProjectContext, owner: ClientPrincipal, copy: OwnerLayer) {
+  const live = await readSettingsLayer(instance, { layer: "user", subjectId: owner.actor.actorId });
+  if (live?.values[deny]?.includes(QUESTION_DENY)) throw new ProvisionError("user_denied");
+  if (!isDeepStrictEqual(live, copy)) throw new ProvisionError("user_changed");
+}
+
+/** Read-only eligibility for the settings screen. No challenge or receipt is issued. */
+export async function questionOffer(
+  repositories: Repositories,
+  owner: ClientPrincipal,
+  projectId: string,
+  defaults: Defaults,
+  read: FileReader,
+) {
+  const { instance, project } = await ownerScopes(repositories, owner, projectId);
+  const setup = await readProjectSetup(project);
+  if (!setup?.snapshot || !setup.ownerLayer || !setup.snapshot.values[deny].includes(QUESTION_DENY)) return;
+  const current = await readInputs(project, instance, setup.snapshot, setup.ownerLayer, defaults, "allow_questions");
+  const prior = current?.project.values[deny];
+  if (!current || !prior?.includes(QUESTION_DENY) || !(await isProjectActive(project))) return;
+  const release = await readRuntimeRelease(project);
+  if (!release || release.revoked || !release.manifest.tools.some((tool) => tool.family === QUESTION_TOOL)) return;
+  await checkFile(read, projectId, setup.digest);
+  await checkOwner(instance, owner, setup.ownerLayer);
+  if (resolveQuestionChange(setup.snapshot, current.layers, defaults.pack).ok) return current.project.revision;
+}
+
+type Directory = Pick<ReturnType<typeof openDirectory>, "inventory" | "commitChange">;
+type Input = { projectId: string; commandId: CommandId };
+
 type Current = Parameters<CheckProjectChange>[0];
 type Proof = Extract<StepUpState, { tag: "verified" }>;
 
-function addition({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
-  if (request.operationName !== "add_protected_path") throw new StorageRefusal("invalid_input");
+function settingsChange({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
+  if (request.operationName === "archive") throw new StorageRefusal("invalid_input");
   const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
   return {
     principal,
     projectId,
     projectVersion,
     commandId: request.commandId,
-    operation: request.operationName,
-    path: request.payload.path,
-    prior: layer.values[key] ?? [],
-    effective: values[key],
+    ...(request.operationName === "allow_questions"
+      ? { operation: request.operationName, prior: layer.values[deny] ?? [] }
+      : {
+          operation: request.operationName,
+          path: request.payload.path,
+          prior: layer.values[paths] ?? [],
+          effective: values[paths],
+        }),
     expectedRevision: layer.revision,
     setupDigest: stored.digest,
     snapshotRef,
@@ -187,19 +269,58 @@ function addition({ principal, projectId, projectVersion, request, stored, layer
 /** Recover a lost answer before checking the revision or asking for another code. */
 export async function addProtectedPath(
   repositories: Repositories,
-  directory: Pick<ReturnType<typeof openDirectory>, "inventory" | "commitChange">,
+  directory: Directory,
   owner: ClientPrincipal,
   input: { projectId: string; path: string; commandId: CommandId },
   defaults: Defaults | undefined,
   prove: (change: ProjectChange) => Promise<Proof>,
 ) {
-  const { projectId, commandId, path } = input;
+  return writeSetting(
+    repositories,
+    directory,
+    owner,
+    { projectId: input.projectId, commandId: input.commandId, path: input.path },
+    defaults,
+    prove,
+  );
+}
+
+export async function allowQuestions(
+  repositories: Repositories,
+  directory: Directory,
+  owner: ClientPrincipal,
+  input: Input & { expectedRevision: number },
+  defaults: Defaults | undefined,
+  prove: (change: ProjectChange) => Promise<Proof>,
+  read: FileReader,
+) {
+  return writeSetting(
+    repositories,
+    directory,
+    owner,
+    { projectId: input.projectId, commandId: input.commandId, expectedRevision: input.expectedRevision, read },
+    defaults,
+    prove,
+  );
+}
+
+async function writeSetting(
+  repositories: Repositories,
+  directory: Directory,
+  owner: ClientPrincipal,
+  input: Input & ({ path: string } | { expectedRevision: number; read: FileReader }),
+  defaults: Defaults | undefined,
+  prove: (change: ProjectChange) => Promise<Proof>,
+) {
+  const { projectId, commandId } = input;
+  const questions = "expectedRevision" in input;
   const { project, instance } = await ownerScopes(repositories, owner, projectId);
   const request: ProjectChangeRequest = {
     commandId,
-    operationName: "add_protected_path",
     target: projectId,
-    payload: { path },
+    ...(questions
+      ? { operationName: "allow_questions", payload: { expectedRevision: input.expectedRevision } }
+      : { operationName: "add_protected_path", payload: { path: input.path } }),
     preconditions: {},
     originalSchemaId: "urn:factory:settings:SettingsWriteCommand:1",
     causation: { variant: "root", correlationId: commandId },
@@ -211,14 +332,31 @@ export async function addProtectedPath(
   const inventory = await directory.inventory(owner);
   const row = inventory.projects.find((entry) => entry.projectId === projectId);
   if (row?.lifecycle !== "active") throw new ProvisionError("not_available");
-  if (await hasOpenItems(project)) throw new ProvisionError("ticket_open");
+  if (!questions && (await hasOpenItems(project))) throw new ProvisionError("ticket_open");
   const setup = await readProjectSetup(project);
   if (!defaults || !setup?.snapshot || !setup.ownerLayer) throw new StorageRefusal("stale_revision");
   const stored = { ...setup, snapshot: setup.snapshot, ownerLayer: setup.ownerLayer };
-  const current = await reconstruct(project, instance, stored.snapshot, stored.ownerLayer, defaults, true);
+  const current = await readInputs(
+    project,
+    instance,
+    stored.snapshot,
+    stored.ownerLayer,
+    defaults,
+    request.operationName,
+  );
   if (!current) throw new StorageRefusal("stale_revision");
-  const { layers, resolved, machine, project: layer } = current;
-  const change = addition({
+  const { layers, machine, project: layer } = current;
+  const resolved = questions ? stored.snapshot : resolveSetup(stored.snapshot, current.defaults, layers);
+  if (!resolved) throw new StorageRefusal("stale_revision");
+  const guard = questions ? { instance, checkFile: () => checkFile(input.read, projectId, stored.digest) } : undefined;
+  if (questions && guard) {
+    if (layer.revision !== input.expectedRevision) throw new StorageRefusal("stale_revision");
+    await guard.checkFile();
+    await checkOwner(instance, owner, stored.ownerLayer);
+    if (!layer.values[deny]?.includes(QUESTION_DENY))
+      throw new QuestionRefusal("The project's own list does not forbid questions.");
+  }
+  const change = settingsChange({
     principal: owner,
     projectId: project.projectId,
     projectVersion: row.version,
@@ -227,31 +365,53 @@ export async function addProtectedPath(
     layer,
   });
   const subject = projectChangeSubject(change);
-  if (subject?.operation !== "add_protected_path") throw new StorageRefusal("invalid_input");
+  if (!subject || subject.operation === "archive") throw new StorageRefusal("invalid_input");
 
-  const patch = applyLayerPatch("project", layer.values, subject.patch);
+  const patch =
+    subject.operation === "allow_questions"
+      ? { ok: true, value: { ...layer.values, ...subject.patch } }
+      : applyLayerPatch("project", layer.values, subject.patch);
   if (!patch.ok || !validateSettingsPatchForProject(patch.value)) throw new StorageRefusal("invalid_input");
   const next = { revision: layer.revision + 1, values: patch.value };
-  const proposed = resolve({ ...current.defaults, layers: { ...layers, project: next } });
-  if (!proposed.ok) throw new StorageRefusal("invalid_input");
+  const proposed = questions
+    ? resolveQuestionChange(stored.snapshot, layers, defaults.pack)
+    : resolve({ ...current.defaults, layers: { ...layers, project: next } });
+  if (!proposed.ok) {
+    if (proposed.error === "pack_denied") throw new QuestionRefusal("The released pack forbids questions.");
+    if (proposed.error === "user_denied") throw new ProvisionError("user_denied");
+    throw new StorageRefusal("invalid_input");
+  }
   const changes = diff(resolved, proposed.value);
-  const point = changes[0]?.applyPoints[0];
+  const key = questions ? deny : paths;
+  const point = changes.find((c) => c.path.key === key)?.applyPoints[0];
   const draft = settingsRevisionTransition(
     { tag: "draft_patch" },
     {
       type: "draft_checked",
       actorKind: "owner",
-      valid: isProtectedPathAddition(path, changes),
+      valid:
+        subject.operation === "allow_questions"
+          ? isDeepStrictEqual(proposed.value.values, {
+              ...resolved.values,
+              [deny]: resolved.values[deny].filter((entry) => entry !== QUESTION_DENY),
+              "session.tools": proposed.value.values["session.tools"],
+            }) &&
+            isDeepStrictEqual(
+              proposed.value.values["session.tools"].filter((tool) => tool !== QUESTION_TOOL),
+              resolved.values["session.tools"],
+            )
+          : isProtectedPathAddition(subject.path, changes),
       floorValid: proposed.ok,
       widenGate: settingsKeyMeta[key].widenGate,
     },
   );
   if (!point || !draft.ok || draft.value.state.tag !== "awaiting_step_up") throw new StorageRefusal("invalid_input");
   const proof = await prove(change);
-  return directory.commitChange(project, request, proof, (locked) => {
-    const checked = checkedProjectChange(addition(locked), proof, locked.now);
+  const check: CheckProjectChange = (locked) => {
+    const checked = checkedProjectChange(settingsChange(locked), proof, locked.now);
     if (
-      checked?.subject.operation !== "add_protected_path" ||
+      !checked ||
+      checked.subject.operation !== subject.operation ||
       !isDeepStrictEqual(locked.stored, stored) ||
       !isDeepStrictEqual(locked.layer, layer)
     )
@@ -267,7 +427,6 @@ export async function addProtectedPath(
       },
       {
         prior: locked.layer.values,
-        // A union addition cannot unset a value or widen a baseline.
         below: {},
         baseline: {},
         writeDigest: checked.subjectDigest,
@@ -277,26 +436,29 @@ export async function addProtectedPath(
     );
     const verified = settingsRevisionTransition(draft.value.state, {
       type: "step_up_result",
-      stepUpVerified: violations.length === 0,
+      // This command must hit exactly the ordinary write refusal for this one entry.
+      stepUpVerified: questions
+        ? isDeepStrictEqual(violations, [{ rule: "deny_entry_dropped", key: deny, entries: [QUESTION_DENY] }])
+        : violations.length === 0,
       grantVerified: false,
     });
     if (!verified.ok || verified.value.state.tag !== "validating_concurrency") return;
     const committed = settingsRevisionTransition(verified.value.state, {
       type: "concurrency_checked",
       revisionMatches: locked.layer.revision === change.expectedRevision,
-      // Resolution checked the existing bindings. The only difference is the protected path.
+      // Setup checked the existing bindings. Neither command changes them.
       activeBindingsNonEmpty: true,
       nextRevision: next.revision,
     });
     const applied = settingsApplyTransition(
       { tag: "pending", key, point },
-      { type: "apply_classified", direction: "tighten" },
+      { type: "apply_classified", direction: questions ? "loosen" : "tighten" },
     );
     if (
       !committed.ok ||
       committed.value.state.tag !== "committed" ||
       !applied.ok ||
-      applied.value.state.tag !== "applied_live"
+      applied.value.state.tag !== (questions ? "queued" : "applied_live")
     )
       return;
     return {
@@ -308,5 +470,6 @@ export async function addProtectedPath(
         return proposed.value;
       },
     };
-  });
+  };
+  return directory.commitChange(project, request, proof, check, guard);
 }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
@@ -106,7 +107,13 @@ export async function machinePointer(tx: Tx, machineId: string) {
 }
 
 /** Write a validated layer change in the caller's transaction. */
-export async function recordSettingsLayerWithin(tx: Tx, project: string, change: LayerChange, writer: C.ActorRef) {
+export async function recordSettingsLayerWithin(
+  tx: Tx,
+  project: string,
+  change: LayerChange,
+  writer: C.ActorRef,
+  operation?: "allow_questions" | "add_protected_path",
+) {
   checkLayer(change.layer, change.values);
   await lockSettings(tx, project, change.layer === "machine" ? change.subjectId : undefined);
   const previous = await latest(tx, project, change);
@@ -114,6 +121,16 @@ export async function recordSettingsLayerWithin(tx: Tx, project: string, change:
   if (revision !== change.expectedRevision) throw new Error("STALE_SETTINGS_LAYER");
 
   const { layer, subjectId, values, effectiveFrom } = change;
+  for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
+    const held = previous?.values[key] ?? [];
+    if (operation === "allow_questions" && key === "policy.hard_deny" && layer === "project" && subjectId === project) {
+      if (
+        !held.includes(C.QUESTION_DENY) ||
+        !isDeepStrictEqual(values, { ...previous?.values, [key]: held.filter((entry) => entry !== C.QUESTION_DENY) })
+      )
+        invalid("Invalid question change");
+    } else if (held.some((entry) => !values[key]?.includes(entry))) invalid("deny_entry_dropped");
+  }
   const args = [
     revision + 1,
     bytes(digest(values as JsonValue)),
@@ -127,6 +144,19 @@ export async function recordSettingsLayerWithin(tx: Tx, project: string, change:
 }
 
 type ResolvedSettings = Pick<C.SettingsSnapshot, "values" | "provenance">;
+
+function approvalRules(rules: unknown) {
+  if (!rules || typeof rules !== "object" || !("policy.hard_deny" in rules) || !("session.tools" in rules))
+    return rules;
+  const deny = rules["policy.hard_deny"],
+    tools = rules["session.tools"];
+  if (!Array.isArray(deny) || !Array.isArray(tools)) return rules;
+  return {
+    ...rules,
+    "policy.hard_deny": deny.filter((entry) => entry !== C.QUESTION_DENY),
+    "session.tools": tools.filter((tool) => tool !== C.QUESTION_TOOL),
+  };
+}
 
 async function saveSnapshot(
   tx: Tx,
@@ -144,8 +174,16 @@ async function saveSnapshot(
       .filter(([, meta]) => !meta.machineSettable)
       .map(([k]) => [k, values[k as C.SettingsKey]]),
   );
-  const policyHash = digest(policy as JsonValue);
   const [last] = await tx.query(sql.lastPolicy);
+  let policyHash = digest(policy as JsonValue);
+  // Keep the original hash, including revisions written before questions were served.
+  if (
+    last &&
+    C.validateDigest(last.hash) &&
+    last.hash !== policyHash &&
+    digest(approvalRules(last.rules) as JsonValue) === digest(approvalRules(policy) as JsonValue)
+  )
+    policyHash = last.hash;
   let policyVersion = last?.version ?? 0;
   if (last?.hash !== policyHash)
     await tx.query(
@@ -188,22 +226,58 @@ async function saveSnapshot(
 }
 
 const activity = recordActivityWith((tx, project) => ({
-  recordLayer: recordSettingsLayerWithin.bind(undefined, tx, project),
+  async recordLayer(change: LayerChange, writer: C.ActorRef, source?: DenySource) {
+    const revision = await recordSettingsLayerWithin(tx, project, change, writer);
+    if (source)
+      await tx.query(
+        sql.recordDenySource,
+        project,
+        revision,
+        JSON.stringify(source.file),
+        JSON.stringify(source.added),
+        true,
+      );
+    return revision;
+  },
   recordSnapshot: recordSnapshotWithin.bind(undefined, tx),
 }));
 
-export async function recordSettingsLayer(ctx: ProjectContext, identity: Identity, request: LayerChange) {
+type DenySource = { file: string[]; added: string[] };
+export async function recordSettingsLayer(
+  ctx: ProjectContext,
+  identity: Identity,
+  request: LayerChange,
+  setup?: DenySource,
+) {
+  const source = structuredClone(setup);
+  if (source && (!repository(ctx).owner || request.layer !== "project" || request.subjectId !== ctx.projectId))
+    invalid("Invalid setup source");
   const change = structuredClone(request);
   const { actor } = repository(ctx);
   checkLayer(change.layer, change.values);
   if (!C.validateInstant(change.effectiveFrom)) throw new Error("Invalid layer time");
   const result = await activity(
     ctx,
-    { ...identity, operation: "settings.layer", input: { change, actor } as unknown as JsonValue },
-    async ({ area }) => ({ result: await area.recordLayer(change, actor) }),
+    {
+      ...identity,
+      operation: "settings.layer",
+      input: { change, actor, ...(source && { source }) } as unknown as JsonValue,
+    },
+    async ({ area }) => ({ result: await area.recordLayer(change, actor, source) }),
   );
   if (typeof result !== "number" || !Number.isSafeInteger(result)) throw new Error("Invalid layer revision");
   return result;
+}
+
+export async function noteSetupFile(ctx: ProjectContext, revision: number, file: readonly string[]) {
+  const { projectId } = ctx;
+  if (!repository(ctx).owner) invalid("Invalid setup source");
+  return repository(ctx).run(async (tx) => {
+    await lockSettings(tx, projectId);
+    if ((await latest(tx, projectId, { layer: "project", subjectId: projectId }))?.revision !== revision)
+      throw new Error("STALE_SETTINGS_LAYER");
+    await tx.query(sql.recordDenySource, projectId, revision, JSON.stringify(file), "[]", false);
+  });
 }
 
 type NarrowLayer = Exclude<Layer, "machine" | "user" | "project">;

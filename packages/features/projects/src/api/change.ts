@@ -171,7 +171,7 @@ function ownProfile(projectId: string, taken: readonly string[]) {
 
 /** Without line numbers, which printing can move. */
 function chosen({ project, launch }: Read) {
-  const { profileLines: _lines, ownerProof: _proof, ...rest } = project;
+  const { profileLines: _lines, ownerProof: _proof, questionLine: _question, ...rest } = project;
   return { rest, launch };
 }
 

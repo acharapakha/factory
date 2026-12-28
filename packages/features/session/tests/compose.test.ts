@@ -23,9 +23,11 @@ import * as session from "../src/activities/host/index.ts";
 
 type Part = session.CompositionRequest["contributions"][number];
 
-function fixture(t: TestContext, format = "sha1") {
-  const root = mkdtempSync(join(tmpdir(), "compose-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+function fixture(t: TestContext, format = "sha1", folder = "") {
+  const temporary = mkdtempSync(join(tmpdir(), "compose-"));
+  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  const root = join(temporary, folder);
+  mkdirSync(root, { recursive: true });
   const source = join(root, "source");
   mkdirSync(source);
   const command = (cwd: string, args: string[], input?: Buffer) =>
@@ -185,6 +187,33 @@ test("no change returns the writer, including an intake base, and an exact head 
   for (const parts of [[a], [same, a]])
     assert.deepEqual(await run(parts), ok({ kind: "journal", journalId: a.journalId, headRevision: a.headRevision }));
 });
+
+// Why: Git keeps its temporary pack where it reads. In a shared copy that vanishes under another reader.
+test("a sealed copy is only read", async (t) => {
+  const { root, w, writer, seal, composed } = fixture(t);
+  const parts = [seal(0, w, { a: "a" }), seal(1, w, { b: "b" })];
+  const folders = [writer, ...parts].flatMap(({ journalId }) =>
+    ["objects", "objects/pack"].map((name) => join(root, `${journalId}.git`, name)),
+  );
+  for (const folder of folders) chmodSync(folder, 0o500);
+  try {
+    const { path } = await composed(parts);
+    assert.ok(existsSync(path));
+  } finally {
+    for (const folder of folders) chmodSync(folder, 0o700);
+  }
+});
+
+// Why: Git splits a list of folders at colons, and one part could then name the folder of everything imported before.
+for (const folder of ["plain", 'a\u0001:objects:"b\\ü'])
+  test(`an object that only another sealed copy has is missing below ${JSON.stringify(folder)}`, async (t) => {
+    const { w, writer, seal, composed, run } = fixture(t, "sha1", folder);
+    const a = seal(0, w, { a: "a" });
+    const b = seal(1, w, { b: "b" });
+    await composed([a, b]);
+    const elsewhere = { ...a, index: 2, journalId: writer.journalId };
+    assert.deepEqual(await run([a, b, elsewhere]), err({ kind: "missing_object" }));
+  });
 
 // Why: a good sibling or a cached result cannot stand in for a missing sealed input.
 test("requires every mirror, object and ancestry proof within budget", async (t) => {

@@ -2,23 +2,14 @@ import { changedFiles } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
 import { namedCommands } from "@acharapakha/factory-features/session/activities";
-import { contentMatters, matchProtected } from "@acharapakha/factory-features/ship/activities";
+import { contentMatters } from "@acharapakha/factory-features/ship/activities";
 
 /**
- * A program's approval counts only while the owner lets programs approve. Any other one is checked when it is given.
+ * An approval without the owner counts only while its own grant and the evidence still hold.
  * One that names nobody never counts.
  */
-export const approverStillCounts = (approver: ActorRef | null | undefined, passthrough: boolean): boolean =>
-  approver != null && (passthrough || approver.via === undefined);
-
-/** Whether the project's own paths name a file of this change. One whose files aren't all known counts as named. */
-export const touchesCritical = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]): boolean =>
-  !summary ||
-  summary.truncated ||
-  matchProtected(
-    summary.files.map(({ path }) => path),
-    criticalPaths,
-  ).length > 0;
+export const approverStillCounts = (approver: ActorRef | null | undefined, allowed: boolean): boolean =>
+  approver != null && (allowed || approver.via === undefined);
 
 /** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
 export function programsMayApprove(
@@ -31,6 +22,20 @@ export function programsMayApprove(
     throw new Error(
       "FACTORY_PASSTHROUGH needs FACTORY_APPROVAL_CODE=false: programs can't approve where a code is needed",
     );
+  return named === own;
+}
+
+/** A review needs its own grant, even where programs may approve. */
+export function reviewMayApprove(
+  {
+    FACTORY_REVIEW_APPROVAL: named = "false",
+    FACTORY_APPROVAL_CODE: code,
+  }: Readonly<Record<string, string | undefined>>,
+  own: string,
+) {
+  if (named !== "false" && named !== own)
+    throw new Error("FACTORY_REVIEW_APPROVAL must be false or the project of FACTORY_PROJECTS");
+  if (named === own && code !== "false") throw new Error("FACTORY_REVIEW_APPROVAL needs FACTORY_APPROVAL_CODE=false");
   return named === own;
 }
 

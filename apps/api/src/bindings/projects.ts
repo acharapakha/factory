@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
@@ -32,7 +32,7 @@ import { openSetupRepositories } from "@acharapakha/factory-platform-db/provisio
 import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
-import { addPath } from "./project-add.ts";
+import { changeSetting } from "./project-add.ts";
 import { controlProject } from "./project-control.ts";
 import { editProject, editUsage } from "./project-edit.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
@@ -43,6 +43,7 @@ import {
   ownerLogin,
   projectOperator,
   projectSettings,
+  readProjectFile,
   SetupProblem,
   setting,
   settingsUsage,
@@ -51,36 +52,6 @@ import { linearTracker, namesLinear, type OpenTracker } from "./project-source.t
 import { accountEmails } from "./scan.ts";
 
 export { WorkOpen } from "./project-operator.ts";
-
-const MAX_FILE = 64 * 1024;
-
-/** One byte more than a project file may have shows that it is too large, so the rest is never read. */
-async function readStart(path: string): Promise<Uint8Array> {
-  const file = await open(path);
-  try {
-    const buffer = new Uint8Array(MAX_FILE + 1);
-    let length = 0;
-    // One read may give less than asked for. Only an empty one is the end.
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    return buffer.subarray(0, length);
-  } finally {
-    await file.close();
-  }
-}
-
-async function readProjectFile(path: string): Promise<string> {
-  try {
-    const bytes = await readStart(path);
-    if (bytes.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw new SetupProblem("Can't read the project file as UTF-8 text.");
-  }
-  throw new SetupProblem("The project file is larger than 64 KiB.");
-}
 
 /** Runs keep their files and clones here, so nobody else may enter it. */
 async function dataRoot(env: Env): Promise<string> {
@@ -391,6 +362,8 @@ const provisions: Record<
   Exclude<ProvisionError["code"], "archive_blocked" | "ticket_open" | "fixed_part" | "loosened">,
   string
 > = {
+  user_denied: "The owner’s user layer forbids questions.",
+  user_changed: "The project has an older copy of the user layer, so run setup first.",
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
@@ -530,7 +503,8 @@ export async function projectCommand(
   if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
-  if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
+  if (verb === "settings")
+    return (file === "add" || file === "allow-questions" ? changeSetting : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))
     return projectOperator(verb, env, file);
   if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
