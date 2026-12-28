@@ -22,27 +22,36 @@ function compareVersions(a: string, b: string): number {
     .reduce((first, next) => first || next);
 }
 
-/** Reads `url`. A lost connection or an error of the server is tried again, four times in all. */
-async function download(url: string, headers: Record<string, string>, pause: number): Promise<Buffer> {
+/** What went wrong in one word. The whole text could hold the token. */
+function reason(error: unknown): string {
+  const { name, cause } = error instanceof Error ? error : new Error();
+  return cause instanceof Error && "code" in cause ? String(cause.code) : name;
+}
+
+/** Reads `url`. A lost connection or an error of the server is tried again, four times in all and until `end`. */
+async function download(url: string, headers: Record<string, string>, pause: number, end: AbortSignal) {
   for (let attempt = 1; ; attempt++) {
     let problem: string;
     let final = false;
     try {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(60_000) });
+      const response = await fetch(url, { headers, signal: AbortSignal.any([end, AbortSignal.timeout(30_000)]) });
       if (response.ok) return Buffer.from(await response.arrayBuffer());
       problem = `HTTP ${response.status}`;
       final = response.status < 500;
     } catch (error) {
-      problem = String(error instanceof Error ? (error.cause ?? error) : error);
+      problem = reason(error);
     }
-    if (final || attempt === 4) throw new Error(`Cannot read the last client release: ${problem} from ${url}`);
+    if (final || end.aborted || attempt === 4)
+      throw new Error(`Cannot read the last client release: ${problem} from ${url}`);
     await sleep(pause * attempt);
   }
 }
 
 /** The package released last, unpacked into the empty `folder`. Undefined before the first release. */
-export async function lastReleased(folder: string, pause = 3000): Promise<string | undefined> {
-  const get = (url: string, headers: Record<string, string> = {}) => download(url, headers, pause);
+export async function lastReleased(folder: string, pause = 3000, limit = 120_000): Promise<string | undefined> {
+  // For all requests together. The job in CI has five minutes.
+  const end = AbortSignal.timeout(limit);
+  const get = (url: string, headers: Record<string, string> = {}) => download(url, headers, pause, end);
   const token = process.env.GH_TOKEN;
   const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
   const releases: { tag_name: string; draft: boolean }[] = [];

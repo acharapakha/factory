@@ -213,7 +213,7 @@ test("a lost connection is tried again, a refusal is not", async (t) => {
     t.mock.method(globalThis, "fetch", async () => (answer[asked++] ?? answer.at(-1))?.());
   };
   const lost = (): Response => {
-    throw new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("secret"), { code: "ECONNRESET" }) });
   };
   answers(
     lost,
@@ -227,5 +227,20 @@ test("a lost connection is tried again, a refusal is not", async (t) => {
   assert.equal(asked, 4);
   answers(() => new Response("", { status: 403 }));
   await assert.rejects(lastReleased("unused", 0), /HTTP 403/);
+  assert.equal(asked, 1);
+  // A broken token makes fetch quote it.
+  answers(() => {
+    throw new TypeError("secret is an invalid header value");
+  });
+  await assert.rejects(lastReleased("unused", 0), { message: /: TypeError from https/ });
+  // A server that never answers is given up when the time for all requests is over.
+  asked = 0;
+  t.mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) => {
+    asked++;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const alive = setTimeout(() => {}, 5000);
+  await assert.rejects(lastReleased("unused", 0, 50), /TimeoutError from https/);
+  clearTimeout(alive);
   assert.equal(asked, 1);
 });
