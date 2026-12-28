@@ -1,5 +1,5 @@
-import { execFile } from "node:child_process";
-import { lstat, opendir } from "node:fs/promises";
+import childProcess from "node:child_process";
+import { lstat, open, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { debuglog } from "node:util";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -35,12 +35,28 @@ export function objectId(value: unknown, length: number): value is string {
   return typeof value === "string" && value.length === length && GIT_OBJECT_ID.test(value) && !/^0+$/.test(value);
 }
 
+export class Unsupported extends Error {}
+export class MissingObject extends Error {
+  constructor() {
+    super("A Git object is missing");
+  }
+}
+class NotAncestor extends Error {
+  constructor() {
+    super("The base commit is not an ancestor of the head");
+  }
+}
+
 function requireValid(condition: unknown): asserts condition {
-  if (!condition) throw new Error("Untrusted Git data");
+  if (!condition) throw new Unsupported("Untrusted Git data");
 }
 
 function text(bytes: Buffer) {
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Unsupported("Invalid UTF-8");
+  }
 }
 
 export class ScanOverflow extends Error {
@@ -86,7 +102,7 @@ export function mirror(cwd: string, length: number) {
     return new Promise((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       let writeFailed = false;
-      const child = execFile(
+      const child = childProcess.execFile(
         "git",
         [...flags, ...args],
         {
@@ -97,11 +113,25 @@ export function mirror(cwd: string, length: number) {
           killSignal: "SIGKILL",
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
             reject(new ScanOverflow(stdout));
           else if (error?.code === 1 && args[0] === "merge-tree" && stdout.length) reject(new Clash(stdout));
-          else if (error || writeFailed) reject(new Error("Git failed"));
+          else if (error?.killed || error?.signal || writeFailed) reject(new Error("Git interrupted"));
+          else if (error?.code === 1 && args[0] === "merge-base") reject(new NotAncestor());
+          else if (error && (args[0] === "pack-objects" || args[0] === "fsck")) {
+            // Diagnostics are in the C locale. Confirm absence in the same store before blaming the input.
+            const id =
+              /^(?:fatal: (?:bad object|unable to read|bad tree object)|error: Could not read) ([0-9a-f]+)$/m.exec(
+                stderr.toString(),
+              )?.[1] ??
+              /^error: ([0-9a-f]+): invalid sha(?:1|256) pointer /m.exec(stderr.toString())?.[1] ??
+              /^missing (?:commit|tree|blob|tag) ([0-9a-f]+)$/m.exec(stdout.toString())?.[1];
+            if (!objectId(id, length)) return reject(new Error("Git failed"));
+            resolve(confirmMissing(id, env));
+          } else if (args[0] === "cat-file" && args[1] === "--batch-check" && stderr.length)
+            reject(new Error("Git failed"));
+          else if (error) reject(new Error("Git failed"));
           else resolve(stdout);
         },
       );
@@ -114,13 +144,24 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
+  async function confirmMissing(id: string, env: NodeJS.ProcessEnv): Promise<never> {
+    // Both Git commands can silently skip a pack if either the pack or its index cannot be opened.
+    const objects = env.GIT_OBJECT_DIRECTORY ?? join(cwd, "objects");
+    for await (const entry of await opendir(objects, { recursive: true })) {
+      if (entry.isFile()) await (await open(join(entry.parentPath, entry.name), "r")).close();
+    }
+    const answer = await git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env);
+    if (answer.toString() === `${id} missing\n`) throw new MissingObject();
+    throw new Error("Git failed");
+  }
+
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
-  /** Takes a commit and all it needs from another repository, and gives the size of all objects there. */
-  async function take(repository: string, head: string, maxBytes?: number) {
+  /** Omit history already imported at base, but always charge the entire source object store. */
+  async function take(repository: string, head: string, maxBytes?: number, base?: string) {
     const { objects, size } = await ownObjects(repository, maxBytes);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
-      Buffer.from(`${head}\n`),
+      Buffer.from(base ? `${head}\n^${base}\n` : `${head}\n`),
       { ...environment, GIT_OBJECT_DIRECTORY: objects },
     );
     return size;
@@ -136,29 +177,44 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
+  /** For verified commits, only exit status 1 disproves ancestry. */
+  async function verifiedAncestor(ancestor: string, descendant: string) {
+    try {
+      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch (error) {
+      if (error instanceof NotAncestor) return false;
+      throw error;
+    }
+  }
+
   async function isAncestor(ancestor: string, descendant: string) {
     try {
       if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
-      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
-      return true;
+      return await verifiedAncestor(ancestor, descendant);
     } catch {
       return false;
     }
+  }
+
+  async function verify(heads: string[], commits = heads) {
+    await git(["fsck", "--strict", "--full", "--no-dangling", ...heads]);
+    for (const revision of commits)
+      if (text(await git(["cat-file", "-t", revision])) !== "commit\n") throw new MissingObject();
   }
 
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
     await take(join(runPath, ".git"), head);
-    await git(["fsck", "--strict", "--full", "--no-dangling", head]);
-    for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
+    await verify([head], [base, head]);
     await git(["merge-base", "--is-ancestor", base, head]);
     return commitsBetween(base, head);
   }
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
   let emptyTree: string | undefined;
-  async function tree(id: string) {
+  async function tree(id: string, leaves?: Map<string, string>) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
@@ -176,6 +232,7 @@ export function mirror(cwd: string, length: number) {
       names.push(path);
       const mode = entries.toString("ascii", start, start + 12);
       if (mode === "040000 tree ") directories.push(path);
+      else leaves?.set(path, `${mode.slice(0, 6)} ${oid}`);
       if (mode === "120000 blob ") {
         requireValid(objectId(oid, length));
         symlinks.set(path, oid);
@@ -186,6 +243,41 @@ export function mirror(cwd: string, length: number) {
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
+  // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
+  const rawEntry = /^:(100644|100755|120000|000000) (100644|100755|120000|000000) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
+
+  /** Exact leaf replacements. Never interpret a patch, check out a file or run a merge driver. */
+  async function delta(base: string, head: string) {
+    const fields = text(await git([...diff, "--no-abbrev", "--raw", "-z", base, head, "--"])).split("\0");
+    requireValid(fields.pop() === "" && fields.length % 2 === 0);
+    const edits = [];
+    for (let i = 0; i < fields.length; i += 2) {
+      const path = fields[i + 1];
+      const match = rawEntry.exec(fields[i] ?? "");
+      requireValid(path && match);
+      const [, oldMode, mode, oldId, id] = match;
+      requireValid((oldMode === "000000" || objectId(oldId, length)) && (mode === "000000" || objectId(id, length)));
+      edits.push({
+        path,
+        before: oldMode === "000000" ? undefined : `${oldMode} ${oldId}`,
+        after: mode === "000000" ? undefined : `${mode} ${id}`,
+      });
+    }
+    return edits;
+  }
+
+  async function apply(base: string, edits: ReadonlyMap<string, string | undefined>) {
+    await git(["read-tree", base]);
+    const remove = `0 ${"0".repeat(length)}`;
+    const lines = Array.from(edits, ([path, entry]) => `${entry ?? remove}\t${path}\0`);
+    const input = Buffer.from(lines.join(""));
+    if (input.length > EXACT_LIMITS.maxInputBytes) throw new TooLarge();
+    await git(["update-index", "-z", "--index-info"], input);
+    const result = text(await git(["write-tree"])).trim();
+    requireValid(objectId(result, length));
+    return result;
+  }
+
   async function changes(base: string, head: string) {
     // With -z the raw entries precede the numstat entries. Names can include tabs and newlines.
     const fields = text(await git([...diff, "--no-abbrev", "--raw", "--numstat", "-z", base, head, "--"])).split("\0");
@@ -199,12 +291,10 @@ export function mirror(cwd: string, length: number) {
       const path = fields[2 * i + 1];
       const stat = fields[2 * count + i];
       requireValid(header && path && stat && path.toLowerCase() !== ".gitmodules");
-      // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
-      const match =
-        /^:(100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
+      const match = rawEntry.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, oldMode, mode, blob, kind] = match;
+      const [, oldMode, mode, , blob, kind] = match;
       if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
@@ -302,6 +392,9 @@ export function mirror(cwd: string, length: number) {
   return {
     init,
     take,
+    delta,
+    apply,
+    verify,
     descends,
     merge,
     messages,
@@ -310,6 +403,7 @@ export function mirror(cwd: string, length: number) {
     fetch,
     commitsBetween,
     isAncestor,
+    verifiedAncestor,
     tree,
     changes,
     readBlobs,

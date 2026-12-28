@@ -315,3 +315,10 @@ test("a join after a push keeps that commit first and checks the change against 
   assert.ok(seen.some((text) => text.includes("+work")));
   assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
 });
+
+test("a missing change object gives a fixed explanation", async (t) => {
+  const { change, baseRevision, run } = fixture(t, {}, { a: "one" }, {});
+  await assert.rejects(run({ change: { path: change, baseRevision, headRevision: "1".repeat(baseRevision.length) } }), {
+    message: "A Git object is missing",
+  });
+});
