@@ -2051,6 +2051,26 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   assert.match(JSON.stringify(heard), /"digest_changed"/);
 });
 
+// Why: the gate asks for the approval when the answer about a stored review return is lost. That return has the same
+// approval ID, and the request must still be one that the owner can send back.
+test("a review return whose answer was lost doesn't close the request that followed it", async (t) => {
+  const { admin, as, ask, sendBack, state } = await open(t, { approvalCode: false });
+  const asked = await ask("lost-review", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  await admin.query(
+    `insert into public.ship_records select project_id,'review_return',approval_id,item_id,
+     jsonb_build_object('approvalId',approval_id,'number',1) from public.approvals where approval_id=$1`,
+    [asked.approvalId],
+  );
+  const returns = async () => {
+    const { state, used } = await as("owner").getApprovalReturns(asked.approvalId);
+    return [state, used];
+  };
+  assert.deepEqual(await returns(), ["possible", 1]);
+  await sendBack(asked);
+  assert.equal(await state(asked), "denied");
+  assert.deepEqual(await returns(), ["sent_back", 2]);
+});
+
 // Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
 // item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
 test("the owner sends a change back with their words, twice a ticket and never the same one again", async (t) => {

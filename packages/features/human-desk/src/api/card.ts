@@ -304,7 +304,7 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   )
     return unshown("the review does not match this approval.");
   const history = await read.returns(waiter.itemId);
-  const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
+  const own = history.findIndex(({ kind, approvalId }) => kind !== "review_return" && approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   const reviewText =
     review === "ask_owner" && returns.length >= MAX_RETURNS

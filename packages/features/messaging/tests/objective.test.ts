@@ -159,3 +159,12 @@ test("a review cannot stand in for an ordinary finding on a later pass", () => {
     null,
   );
 });
+
+// Why: a stored review return whose answer got lost was followed by an approval, not by a pass of the writer.
+test("a failed check after a review return that no pass followed still reaches the writer", () => {
+  const result = objective([reviewed(1), failed(2)], { earlierPasses: 1 });
+  assert.equal(result.finding, check);
+  assert.equal(result.failedCheck, true);
+  for (const returns of [[reviewed(1)], [failed(1), failed(2)], [reviewed(1), failed(2)]])
+    assert.equal(returnReason({ evidence, returns, earlierPasses: 0, reviewing: false }, []), null);
+});

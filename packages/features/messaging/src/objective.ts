@@ -41,7 +41,8 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
   if (finding?.mediaKind !== "stage_finding" || finding.sourceObjectId !== assignmentId) return null;
   if (assignmentId !== run.assignmentId)
     return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: false, failedCheck: false };
-  if (extra < 0) return null;
+  // The ship stage asks for an approval when it never learned of a review return. No pass followed that one.
+  if (extra < -returns.slice(0, -1).filter(({ kind }) => kind === "review_return").length) return null;
   const { labels, provenanceRef } = finding;
   if (
     !labels.untrusted ||
