@@ -1711,7 +1711,8 @@ test("only an additional helper yields to another ticket, never its resident or 
       return [{ request_id: "first", run_id: "sibling", ended: false, competing: true }];
     if (sql.startsWith("select p.* from public.capacity_pools")) return [pool];
     if (sql.includes("r.release_reason in")) return resident ? [{ run_id: runId }] : [];
-    if (sql.includes("as shared_item")) return [{ shared_item: "item" }];
+    if (sql.includes("unnest($1::varchar[]) u(run_id)"))
+      return [runId, "sibling"].map((id) => ({ run_id: id, item_id: "item" }));
     if (sql.includes("as account_busy")) return waiting ? [{ ...pool, account_busy: false }] : [];
     if (sql.includes("set reservation_id=")) return [{}];
     return [];

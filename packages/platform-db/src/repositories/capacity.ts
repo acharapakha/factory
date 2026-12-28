@@ -72,8 +72,14 @@ export async function readCapacityPools(ctx: ProjectContext, profileId: string, 
   return repository(ctx).run((tx) => tx.query(sql.pools, profileId, hostId ?? null));
 }
 
-async function firstPlaceWaiting(tx: Tx, item: string, allowance: AdmitCapacityOptions["allowance"], now: string) {
-  for (const { provider, providerAccountRef, busy } of await tx.query(sql.waitingAccounts, item)) {
+/** Whether an item other than those that have a place could use one now. */
+async function firstPlaceWaiting(
+  tx: Tx,
+  placed: readonly string[],
+  allowance: AdmitCapacityOptions["allowance"],
+  now: string,
+) {
+  for (const { provider, providerAccountRef, busy } of await tx.query(sql.waitingAccounts, placed)) {
     if (!allowance) return true;
     const [account] = await tx.query(quota.read, provider, providerAccountRef);
     const { block, trial } = allowance(account, now);
@@ -183,8 +189,11 @@ export async function admitCapacitySlot(
       // Before assembly the workflow's helper assignment is already known. A second place must be spare,
       // even when a continuation could otherwise start alongside a resident after the limit was lowered.
       if (occupied.length && /^helper-.+-[0-9]+$/.test(request.assignmentId)) {
-        const [item] = await tx.query(sql.sharedItem, [runId, ...occupied]);
-        if (item && (!room || (await firstPlaceWaiting(tx, item, allowance, grantedAt)))) return wait(occupied);
+        const items = await tx.query(sql.itemsOfRuns, [runId, ...occupied]);
+        const own = items.find((i) => i.runId === runId)?.itemId;
+        const placed = items.filter((i) => i.runId !== runId).map((i) => i.itemId);
+        if (own && placed.includes(own) && (!room || (await firstPlaceWaiting(tx, placed, allowance, grantedAt))))
+          return wait(occupied);
       }
     }
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();

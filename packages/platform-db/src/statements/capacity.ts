@@ -234,10 +234,10 @@ export const waitPool = declare<[string, string, string | null], void>(
   () => {},
 );
 
-// A second place is possible only with one occupant. Either run can still be awaiting assembly.
-export const sharedItem = declare<[readonly string[]], string>(
+/** The items of these runs. Before assembly only the resolution names one. */
+export const itemsOfRuns = declare<[readonly string[]], { runId: string; itemId: string }>(
   "callback",
-  `select coalesce(r.item_id,s.item_id) as shared_item from unnest($1::varchar[]) u(run_id)
+  `select u.run_id,coalesce(r.item_id,s.item_id) as item_id from unnest($1::varchar[]) u(run_id)
    left join public.runs r using(run_id)
    left join lateral (
      select p.item_id from public.activity_results a
@@ -245,10 +245,10 @@ export const sharedItem = declare<[readonly string[]], string>(
      where a.workflow_id='run/'||u.run_id and a.operation='releases.resolveRuntime.v1'
      order by a.effect_seq desc limit 1
    ) s on r.item_id is null
-   group by 1 having count(*)=2 and coalesce(r.item_id,s.item_id) is not null`,
-  ({ shared_item }) => {
-    if (!validateId(shared_item)) throw new Error("Invalid shared item");
-    return shared_item;
+   where coalesce(r.item_id,s.item_id) is not null`,
+  ({ run_id: runId, item_id: itemId }) => {
+    if (!validateId(runId) || !validateId(itemId)) throw new Error("Invalid item of a run");
+    return { runId, itemId };
   },
 );
 
@@ -275,9 +275,12 @@ export const waitingForSlot = declare<[readonly string[]], string>(
   },
 );
 
-// The sole occupant belongs to $1, so a different item is waiting for its first place.
+// The items in $1 already have a place, so any other one is waiting for its first.
 // A trial uses the whole account, even across profiles.
-export const waitingAccounts = declare<[string], { provider: string; providerAccountRef: string; busy: boolean }>(
+export const waitingAccounts = declare<
+  [readonly string[]],
+  { provider: string; providerAccountRef: string; busy: boolean }
+>(
   "callback",
   `select distinct p.provider,p.provider_account_ref,exists(
      select from public.capacity_reservations r join public.capacity_pools h using(project_id,pool_id)
@@ -286,7 +289,7 @@ export const waitingAccounts = declare<[string], { provider: string; providerAcc
    from public.capacity_pools p
    where ${poolRoom} and p.pool_id in (select c.pool_id ${waiting}
        and not f.terminal and f.run_state->>'tag' not in ('stopping','stopped')
-       and s.item_id<>$1 and a.result->>'selectionRevision'=s.runtime->>'selectionRevision'
+       and s.item_id<>all($1::varchar[]) and a.result->>'selectionRevision'=s.runtime->>'selectionRevision'
        and a.result->>'runtimeManifestRef'=s.runtime->>'runtimeManifestRef'
        and exists(select from public.items_projection i where i.item_id=s.item_id
          and i.status in ('running','paused') and i.route->-1->>'traversalId'=s.traversal_id

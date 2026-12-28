@@ -228,8 +228,8 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}',$3,$4,1,'origin')`,
       [projectId, itemId, manifestId, JSON.stringify([{ stageId: "implement", traversalId }])],
     );
-    return (generation = 1) =>
-      attempt("waiting", generation, { projectId, itemId, traversalId, itemManifestRef: manifestId });
+    return (generation = 1, runId = "waiting", task?: string) =>
+      attempt(runId, generation, { projectId, itemId, traversalId, itemManifestRef: manifestId }, task);
   };
   /** Stores that the run was cancelled, as a run does just before it ends. */
   const cancel = async (runId: string) => {
@@ -295,12 +295,12 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       testRunRules,
     );
   /** The run had a session for the item. */
-  const worked = (runId: string) =>
+  const worked = (runId: string, of: { itemId: string; traversalId: string } = stage) =>
     asOwner("insert into public.runs values ($1,$2,$3,$4,'assignment','claude',null)", [
       projectId,
       runId,
-      itemId,
-      stage.traversalId,
+      of.itemId,
+      of.traversalId,
     ]);
   return {
     context,
@@ -887,7 +887,7 @@ test("an elapsed unknown reset permits a trial and a new refusal restores the wa
   });
 });
 
-async function split(t: TestContext, profileId = "main") {
+async function split(t: TestContext, profileId = "main", firstProfile = "main") {
   const fixture = await setup(t, ["main", "other"]);
   const { call, attempt, pool, otherTicket } = fixture;
   await pool("main", 2);
@@ -897,7 +897,7 @@ async function split(t: TestContext, profileId = "main") {
     profileId: "main",
     requestId: `part-${index}`,
   });
-  const first = await helper(0);
+  const first = { ...(await helper(0)), profileId: firstProfile };
   const second = await helper(1);
   const another = await otherTicket();
   const waiting = { ...(await another()), profileId, requestId: "waiting" };
@@ -936,8 +936,10 @@ for (const reason of unusable)
   test(`a second helper can use the spare place when the waiter is ${reason}`, async (t) => {
     const { context, second, another, waiting, admit, limit, full, cancel, revoke, pool, asOwner } = await split(
       t,
-      reason === "account exhausted" ? "other" : "main",
+      reason === "account exhausted" || reason === "pool full" ? "other" : "main",
+      reason === "pool full" ? "other" : "main",
     );
+    if (reason === "pool full") await pool("other", 2);
     await limit(2);
     assert.deepEqual(await admit(second), full);
     if (reason === "cancelled") await cancel(waiting.runId);
@@ -964,13 +966,52 @@ for (const reason of unusable)
           return { result: true };
         },
       );
-    if (reason === "pool full") await pool("main", 1);
+    if (reason === "pool full") await pool("other", 1);
     assert.equal(
-      (await admit(reason === "pool full" || trial ? { ...second, requestId: "other", profileId: "other" } : second))
-        .variant,
+      (await admit(trial ? { ...second, requestId: "other", profileId: "other" } : second)).variant,
       "granted",
     );
   });
+
+async function three(t: TestContext) {
+  const fixture = await setup(t, ["main"]);
+  await fixture.pool("main", 3);
+  const another = await fixture.otherTicket();
+  const ask = (run: Awaited<ReturnType<typeof another>>) => ({ ...run, profileId: "main", requestId: run.runId });
+  const own = async (part: number) => ask(await fixture.attempt(`own-${part}`, 1, undefined, `helper-writer-${part}`));
+  const other = async (part: number) => ask(await another(1, `other-${part}`, `helper-writer-${part}`));
+  return { ...fixture, another, own, other, admit: fixture.call["scheduling.admit.v1"] };
+}
+
+// Both tickets have a place, so neither waits for its first one. Yielding to each other would leave the third unused.
+test("with three places the second helpers of two tickets don't wait for each other", async (t) => {
+  const { own, other, admit, limit } = await three(t);
+  await limit(2);
+  assert.equal((await admit(await own(0))).variant, "granted");
+  assert.equal((await admit(await other(0))).variant, "granted");
+  const seconds = [await own(1), await other(1)] as const;
+  for (const second of seconds) assert.equal((await admit(second)).variant, "unavailable");
+  await limit(3);
+  assert.deepEqual((await Promise.all(seconds.map((second) => admit(second)))).map((r) => r.variant).sort(), [
+    "granted",
+    "unavailable",
+  ]);
+});
+
+// The two residents share a ticket, but not the one of the helper that asks.
+test("after a lowered limit a ticket at work gets its first helper beside another ticket's two", async (t) => {
+  const { own, other, another, admit, limit, worked, call } = await three(t);
+  await limit(3);
+  for (const helper of [await own(0), await own(1)]) {
+    assert.equal((await admit(helper)).variant, "granted");
+    const { projectId, runId, requestId, fence } = helper;
+    await call["scheduling.release.v1"]({ projectId, runId, requestId, fence, reason: "wait" });
+  }
+  const { runId } = await another(1, "earlier");
+  await worked(runId, { itemId: "item-two", traversalId: "another-stage" });
+  await limit(1);
+  assert.equal((await admit(await other(0))).variant, "granted");
+});
 
 // The same ticket must not queue behind its own pending helpers, or take the last place twice.
 test("a single place passes to the next helper and only one concurrent poll can take the spare", async (t) => {
@@ -1014,7 +1055,8 @@ test("a resident helper can resume and a reviewer can start while another ticket
 // An unreported turn might already have spent the budget. A new cap can also arrive after the stage was pinned.
 test("helper width needs known spend, two places, two parts and no cap", async (t) => {
   const project = await setup(t, ["main"]);
-  const { context, limit, projectId } = project;
+  const { context, limit, pool, projectId } = project;
+  await pool("main", 2);
   const { runId, logicalTurn, fence } = await startRun(project, "writer", { item: "one", traversal: "stage" });
   const width = (parts = 3) => readTogether(context, (read) => read.helperWidth(runId, parts));
   await limit(2);
@@ -1029,6 +1071,9 @@ test("helper width needs known spend, two places, two parts and no cap", async (
   });
   assert.equal(await width(), 2);
   assert.equal(await width(1), 1);
+  await pool("main", 1);
+  assert.equal(await width(), 1);
+  await pool("main", 2);
   await limit(1);
   assert.equal(await width(), 1);
   await limit(2);
