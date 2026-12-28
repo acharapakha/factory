@@ -388,7 +388,7 @@ node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though it
 
 ## See the board
 
-The board is optional. Startup works offline and uses the installed board. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
+The board is optional. Startup works offline and uses the installed board, unless you ask for the newest one. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
 
 After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
 
@@ -398,6 +398,14 @@ pnpm factory:board install 1.0.0
 ```
 
 The installer checks the download against the SHA-256 published by GitHub for `acharapakha/factory-web`. It keeps each release under `~/.factory/clients/web/<version>` and switches the `current` link only after all checks pass. Installing the same version again repairs a damaged board. The new board starts the next time you start the factory. Sign-ins stay in `~/.factory/board`.
+
+To get the newest release as part of a start, add the option. It also works together with `--after-update`.
+
+```sh
+pnpm factory:up --newest-board
+```
+
+The start installs the newest release before it picks the board, if that release is newer than the installed one and fits this factory. It never goes back to an older version. If GitHub doesn't answer within 30 seconds, or the release doesn't fit or is damaged, the start says so in one line and goes on with the installed board. With `FACTORY_BOARD_APP` set, nothing is downloaded.
 
 Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs you for something else, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change, and the agent time and tokens so far. It only shows: you approve in the terminal, with the command that stands below the change.
 
