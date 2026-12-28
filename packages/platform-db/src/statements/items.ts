@@ -1,6 +1,7 @@
 import {
   type AssignmentId,
   type Cohort,
+  type ItemId,
   type ItemLink,
   type ItemState,
   type RunId,
@@ -8,6 +9,7 @@ import {
   validateAssignmentId,
   validateCohort,
   validateId,
+  validateItemId,
   validateItemLink,
   validateItemState,
   validateRunId,
@@ -352,15 +354,15 @@ export const takeJoinedTurn = declare<[string, string, string], boolean>(
 );
 
 // Check the shipment and the loss of approval on the same snapshot. The broker can change both.
+const lapsedDelivery = `i.status='running' and i.route -> -1 ->> 'traversalId'=t.traversal_id
+     and t.active and not ${waiting} and t.claim_id is not null and ${afterApproval}
+     and not ${heldForGate} and not (${kept})
+     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`;
 export const clearLapsedDelivery = declare<[], void>(
   "callback",
   `update public.stage_turns t set claim_id=null,claimed_at=null
    from public.items_projection i
-   where (i.project_id,i.item_id)=(t.project_id,t.item_id) and i.status='running'
-     and i.route -> -1 ->> 'traversalId'=t.traversal_id
-     and t.active and not ${waiting} and t.claim_id is not null and ${afterApproval}
-     and not ${heldForGate} and not (${kept})
-     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`,
+   where (i.project_id,i.item_id)=(t.project_id,t.item_id) and ${lapsedDelivery}`,
   () => {},
 );
 export const blockedTurn = declare<[TurnKind], boolean>(
@@ -429,6 +431,29 @@ export const claimStageTurn = declare<[string, string, string], boolean>(
    returning true`,
   () => true,
 );
+// A lapsed claim is only marked here: the next grant clears it. Others can outlive a running item.
+export const deliveryClaims = declare<
+  [],
+  { lapsed: boolean; claim: { itemId: ItemId; stageId: string; claimedAt: string } }
+>(
+  "callback",
+  `select item_id, claimed_at, t.traversal_id, i.route -> -1 as visit, ${lapsedDelivery} as lapsed
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.active and not ${waiting} and t.kind='delivery' and t.claim_id is not null`,
+  ({ item_id: itemId, claimed_at: at, traversal_id, visit, lapsed }) => {
+    if (
+      !validateItemId(itemId) ||
+      !(at instanceof Date) ||
+      !traversal(visit) ||
+      visit.traversalId !== traversal_id ||
+      typeof lapsed !== "boolean"
+    )
+      throw new Error("Invalid delivery claim");
+    return { lapsed, claim: { itemId, stageId: visit.stageId, claimedAt: at.toISOString() } };
+  },
+);
+export const anyShipment = declare<[], boolean>("callback", `select from (${shipments}) s limit 1`, () => true);
+
 export const stageTurns = declare<
   [kind: TurnKind, contendersOnly: boolean],
   { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }

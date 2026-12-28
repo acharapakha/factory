@@ -200,6 +200,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "gate.planPublication.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "gate.planShip.v1",
     kind: "activity",
     execution: "control",
@@ -455,6 +462,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.endWait.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.humanStepClosed.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
@@ -538,6 +552,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.spawnRequested.v1",
     kind: "signal",
     callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "pipeline.startWait.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "requestIdentity",
   },
   {
@@ -1055,10 +1076,18 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     ref: "urn:factory:common:RunId:1",
     reason: "A writer publishes once. Its run identifies the request, with the part index for each subsequent end",
   },
+  "pipeline.endWait.v1": {
+    field: "traversalId",
+    reason: "Repeating the request for this traversal keeps its place in line or recovers its grant",
+  },
   "pipeline.spawnRequested.v1": {
     field: "requestIdentity",
     ref: "urn:factory:common:RequestIdentity:1",
     reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
+  },
+  "pipeline.startWait.v1": {
+    field: "traversalId",
+    reason: "A repeat for this traversal keeps the original wait time",
   },
   "pipeline.takeTurn.v1": {
     field: "claimId",

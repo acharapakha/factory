@@ -14,19 +14,21 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import {
+  endDeliveryWait,
   type ProjectContext,
   readReceipt,
   readTogether,
   recordItemTransition,
   recordReproduction,
   StorageError,
+  startDeliveryWait,
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
-export { readHelperResult } from "./delegation.ts";
+export { pinIndexedDelegation, readHelperResult, recoverIndexedDelegation } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
 export { stageChange };
@@ -285,6 +287,14 @@ export function pipelineActivities({
     implementActivity("pipeline.takeTurn.v1", (request) => {
       own(request);
       return settle(takeStageTurn(context, request));
+    }),
+    implementActivity("pipeline.startWait.v1", (request) => {
+      own(request);
+      return settle(startDeliveryWait(context, request));
+    }),
+    implementActivity("pipeline.endWait.v1", async (request) => {
+      own(request);
+      return { status: await settle(endDeliveryWait(context, request)) };
     }),
     implementActivity("pipeline.advanceDelegation.v1", (request) => {
       own(request);

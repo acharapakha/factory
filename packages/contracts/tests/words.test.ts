@@ -3,7 +3,15 @@ import { test } from "node:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { validateWorkProgress, validateWorkStatus } from "../generated/index.ts";
-import { approvalWait, changeText, failureText, projectLook, projectText, statusSentence } from "../src/words/index.ts";
+import {
+  approvalWait,
+  changeText,
+  deliveryLine,
+  failureText,
+  projectLook,
+  projectText,
+  statusSentence,
+} from "../src/words/index.ts";
 
 // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
 test("an unknown reason is shown as it is, also one that every object knows", () => {
@@ -64,4 +72,17 @@ test("a joined change shows its delivery deadline only while it keeps the turn",
   const at = Date.parse(until);
   assert.match(statusSentence(facts, at - 1).now, /keeps its turn until 2026-01-02 03:19 UTC/);
   assert.deepEqual(statusSentence(facts, at), statusSentence({ ...facts, progress: {} }, at));
+});
+
+// No eligible change yet is different from knowing that nothing is ready.
+test("delivery words distinguish an undecided order from one with nothing ready", () => {
+  const holder = { variant: "none" } as const;
+  assert.equal(
+    deliveryLine({ holder, next: { variant: "undecided" } }),
+    "No change holds the delivery turn. The order is undecided.",
+  );
+  assert.equal(
+    deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } }),
+    "No change holds the delivery turn. No change is waiting that could take it now.",
+  );
 });

@@ -3,7 +3,8 @@ import type { EffectProposal, ProposalReceipt } from "@acharapakha/factory-contr
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { planOperation } from "@acharapakha/factory-domain/effects";
 import { host_unreadable } from "@acharapakha/factory-ports/code-host";
-import { fingerprint, inspect, sourceProblem } from "./facts.ts";
+import { operationKind } from "../stored-operation.ts";
+import { bindingOf, inspect, sourceProblem } from "./facts.ts";
 import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies } from "./types.ts";
 
@@ -30,12 +31,16 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
     };
     if (prior && !isDeepStrictEqual({ ...prior.proposal, commandId }, proposal))
       throw new Refusal("idempotency_conflict");
+    const kind = operationKind(proposal);
+    if (!kind) throw new Refusal("invalid_step_contract");
     await tx.claim(proposal);
     if (planned.value.tag !== "planned") throw new Refusal("operation_already_started");
     const resolved = await tx.resolve(proposal);
     const problem = sourceProblem(deps, resolved);
     if (problem) throw new Refusal(problem);
     const { mirror, ...source } = resolved;
+    if (kind === "merge" && (source.openPr === null || source.expectedOldRevision !== source.headRevision))
+      throw new Refusal("invalid_target");
     const steps = await Promise.all(
       proposal.steps.map((s) => inspect(deps, proposal, s, resolved, source.openPr, notNow)),
     );
@@ -48,8 +53,8 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
         if (
           pr.prNumber !== source.openPr ||
           pr.state !== "open" ||
-          pr.merged ||
-          pr.draft ||
+          pr.merged !== false ||
+          pr.draft !== false ||
           pr.headRef !== source.branch ||
           pr.headSha !== source.expectedOldRevision ||
           pr.baseRef !== source.baseBranch ||
@@ -58,26 +63,15 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
           throw new Refusal("pr_representation_changed");
       }
     }
-    const bindingDigest = fingerprint([
-      source,
-      steps.map((s) => [
-        s.action,
-        s.destination.reach,
-        s.facts.targetRef,
-        s.facts.audience,
-        s.facts.finalRepresentationDigest,
-        s.live?.triggers_executor ?? null,
-        s.action === "update_pr" && s.live?.pr_state.status === "known"
-          ? s.live.pr_state.pr.representationDigest
-          : null,
-      ]),
-    ]);
     tx.operation = {
       operationId,
       proposal,
       plan: planned.value,
       source,
-      bindingDigest,
+      bindingDigest: bindingOf(source, steps),
+      ...(kind === "merge" && source.openPr !== null && { verifiedPrNumber: source.openPr }),
+      ...(prior?.redSince && { redSince: prior.redSince }),
+      ...(prior?.failedChecks && { failedChecks: prior.failedChecks }),
       steps,
       attempts: prior?.attempts ?? [],
       observations: prior?.observations ?? [],

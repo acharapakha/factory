@@ -1,5 +1,13 @@
 {
   "program": "node apps/cli/src/main.ts",
+  "delivery": {
+    "held": "Delivery turn held by {item} in {stage} since {time}.",
+    "none": "No change holds the delivery turn.",
+    "undecided": "The order is undecided.",
+    "empty": "No change is waiting that could take it now.",
+    "one": "{item} is next.",
+    "many": "Next in order are {items}."
+  },
   "looks": {
     "stuck": { "word": "Stuck", "mark": "▲" },
     "needs_you": { "word": "Needs you", "mark": "◆" },
@@ -21,6 +29,12 @@
   },
   "reasons": {
     "writer_finished": "The writer has finished. Use send-back at approval.",
+    "question_answered": "This question already has an answer.",
+    "question_changed": "Read the question again. Its revision has changed.",
+    "question_expired": "Time ran out for this question.",
+    "question_replaced": "This question no longer belongs to the current writer.",
+    "unknown_question": "No such question belongs to this item.",
+    "unknown_option": "Choose one of the options shown for this question.",
     "conversation_full": "The conversation is full.",
     "ci_wait_exhausted": "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again.",
     "ci_returns_exhausted": "Checks failed after the ticket used both returns. Review the open pull request and fix the remaining failure there.",
@@ -70,6 +84,9 @@
     "non_fast_forward": "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit.",
     "pr_representation_changed": "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again.",
     "unknown_pr": "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again.",
+    "pr_closed": "The pull request was closed without a merge. If the change is still wanted, start the ticket again.",
+    "pr_merged_other_commit": "The pull request was merged with another commit than the one the factory published. Check what was merged on the target branch.",
+    "pr_pushed_by_other": "Somebody else pushed to the branch of the pull request, so the factory leaves it to them. Review the pull request and finish it there.",
     "proposal_not_allowed": "The project's rules do not allow this change to ship.",
     "gate_not_assessed": "The factory's own check of the change gave no answer.",
     "inputs_unbound": "The facts for the approval were incomplete or did not fit together.",
@@ -152,7 +169,7 @@
     "source_update_failed": "The repository could not be updated, so the work had no current state to start from.",
     "ticket_not_stored": "The text of the ticket could not be stored. Check the factory's file folder.",
     "start_not_delivered": "The start could not be delivered. Start the ticket again.",
-    "open_item": "Another ticket of this project is still at work. Wait for its end or cancel it.",
+    "open_item": "Another ticket of this project is still open. Wait for it to finish or cancel it.",
     "project_changed": "The project got another file while the ticket was read. Start the ticket again.",
     "project_not_ready": "Nothing started. Check the project file and wait for its worker and runner to be ready.",
     "profile_missing": "The release lacks the chosen profile. Check the program and run project setup again.",
@@ -165,7 +182,7 @@
     "ticket_too_large": "The ticket and its comments are too long.",
     "work_type_release_mismatch": "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
     "review_weakened": "This work type weakens the review that the project requires for a change.",
-    "work_type_mismatch": "This ticket is already at work under another work type. Wait for its end or cancel it.",
+    "work_type_mismatch": "This ticket is already open under another work type. Wait for it to finish or cancel it.",
     "unsupported_work_type": "Choose a ticket type with or without a validator."
   },
   "prefixes": [

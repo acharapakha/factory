@@ -69,6 +69,8 @@ import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckI
 import type { DelegationNext } from "../generated/types/pipeline/DelegationNext.ts";
 import type { DelegationProgress } from "../generated/types/pipeline/DelegationProgress.ts";
 import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
+import type { EndWaitRequest } from "../generated/types/pipeline/EndWaitRequest.ts";
+import type { EndWaitResult } from "../generated/types/pipeline/EndWaitResult.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
 import type { OperationDecision } from "../generated/types/pipeline/OperationDecision.ts";
@@ -82,6 +84,8 @@ import type { StageAssessment } from "../generated/types/pipeline/StageAssessmen
 import type { StageRequest } from "../generated/types/pipeline/StageRequest.ts";
 import type { StageTurnRequest } from "../generated/types/pipeline/StageTurnRequest.ts";
 import type { StageTurnResult } from "../generated/types/pipeline/StageTurnResult.ts";
+import type { StartWaitRequest } from "../generated/types/pipeline/StartWaitRequest.ts";
+import type { StartWaitResult } from "../generated/types/pipeline/StartWaitResult.ts";
 import type { SuccessorRequestedSignal } from "../generated/types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
@@ -202,6 +206,7 @@ import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import type { PublicationAnswer } from "../generated/types/ship/PublicationAnswer.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
 import type { ReviewReturn } from "../generated/types/ship/ReviewReturn.ts";
 import type { ReviewReturnRequest } from "../generated/types/ship/ReviewReturnRequest.ts";
@@ -232,6 +237,7 @@ export const activityNames = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
@@ -259,8 +265,10 @@ export const activityNames = [
   "messaging.scanMailbox.v1",
   "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
+  "pipeline.endWait.v1",
   "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.startWait.v1",
   "pipeline.takeTurn.v1",
   "projects.create.v1",
   "publication.plan.v1",
@@ -340,6 +348,7 @@ export const activities = {
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
+  "gate.planPublication.v1": { kind: "activity", name: "gate.planPublication.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "gate.returnCi.v1": { kind: "activity", name: "gate.returnCi.v1", execution: "control" } as const,
@@ -379,6 +388,7 @@ export const activities = {
     execution: "control",
   } as const,
   "pipeline.assessStage.v1": { kind: "activity", name: "pipeline.assessStage.v1", execution: "control" } as const,
+  "pipeline.endWait.v1": { kind: "activity", name: "pipeline.endWait.v1", execution: "control" } as const,
   "pipeline.readOperationDecision.v1": {
     kind: "activity",
     name: "pipeline.readOperationDecision.v1",
@@ -389,6 +399,7 @@ export const activities = {
     name: "pipeline.recordTransition.v1",
     execution: "control",
   } as const,
+  "pipeline.startWait.v1": { kind: "activity", name: "pipeline.startWait.v1", execution: "control" } as const,
   "pipeline.takeTurn.v1": { kind: "activity", name: "pipeline.takeTurn.v1", execution: "control" } as const,
   "projects.create.v1": { kind: "activity", name: "projects.create.v1", execution: "control" } as const,
   "publication.plan.v1": { kind: "activity", name: "publication.plan.v1", execution: "control" } as const,
@@ -517,6 +528,7 @@ export interface AllActivities {
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
+  readonly "gate.planPublication.v1": (input: StageRequest) => Promise<PublicationAnswer>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "gate.returnCi.v1": (input: AutomaticReturnRequest) => Promise<AutomaticReturn>;
@@ -544,8 +556,10 @@ export interface AllActivities {
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
   readonly "pipeline.advanceDelegation.v1": (input: DelegationProgress) => Promise<DelegationNext>;
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
+  readonly "pipeline.endWait.v1": (input: EndWaitRequest) => Promise<EndWaitResult>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
+  readonly "pipeline.startWait.v1": (input: StartWaitRequest) => Promise<StartWaitResult>;
   readonly "pipeline.takeTurn.v1": (input: StageTurnRequest) => Promise<StageTurnResult>;
   readonly "projects.create.v1": (input: CreateProjectRequest) => Promise<ProjectCreated>;
   readonly "publication.plan.v1": (input: ReviewedPlanRef) => Promise<PublicationStepPlan>;

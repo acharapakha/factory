@@ -11,7 +11,7 @@ export interface Admission {
   revision: number;
   draining: boolean;
   /**
-   * Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service can shut down.
+   * Every open item, including starts awaiting delivery and tickets waiting without a place. An empty list alone cannot establish that the service can shut down.
    */
   activeItemIds: ItemId[];
 }

@@ -6049,13 +6049,13 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
         { ...prepared, completion: { ...prepared.completion, turnOutcome } },
         channelRules,
       ),
-      /unsupported/,
+      /Invalid wait, spawn or approval request/,
     );
-  for (const unsupported of [{ wait: {} }, { spawn: {} }, { ask: {} }]) {
-    const proposals = publication.proposals.map((p) => ({ ...p, ...unsupported }));
+  for (const smuggled of [{ wait: {} }, { spawn: {} }, { ask: {} }]) {
+    const proposals = publication.proposals.map((p) => ({ ...p, ...smuggled }));
     await assert.rejects(
       session.commitTurn(ctx, command, { ...prepared, publication: { ...publication, proposals } }, channelRules),
-      /unsupported/,
+      /Invalid wait, spawn or approval request/,
     );
   }
   await assert.rejects(commit({ ...command, evidenceIds: ["absent"] }), /Missing evidence/);
@@ -7282,6 +7282,25 @@ test("concurrent delivery claims grant only the joined commit its turn", async (
   );
 });
 
+// An earlier unanswered gate cannot outrank an approved change. A read cannot grant or clear a claim.
+test("delivery order follows approvals on its snapshot without taking a turn", async (t) => {
+  const { a, b, ctx, withdraw } = await deliveryPair(t, "order");
+  const order = () => session.readTogether(ctx, (read) => read.deliveryOrder());
+  const first = await a.ask("first");
+  const second = await b.ask("second");
+  assert.deepEqual((await order()).next, { variant: "undecided" });
+  await second();
+  assert.deepEqual((await order()).next, { variant: "ordered", itemIds: ["b"] });
+  await first();
+  assert.deepEqual((await order()).next, { variant: "ordered", itemIds: ["a", "b"] });
+  assert.equal(await a.claim("first"), "granted");
+  await withdraw("first");
+  // The next grant clears the lapsed claim, so nobody holds the turn.
+  assert.deepEqual(await order(), { holder: { variant: "none" }, next: { variant: "ordered", itemIds: ["b"] } });
+  assert.equal(await b.claim("second"), "granted");
+  assert.deepEqual((await order()).next, { variant: "undecided" });
+});
+
 // The earlier waiter needs its own assessment. Once both qualify, queue order wins even across workers.
 test("delivery claims require approval for this traversal and serialize competing grants", async (t) => {
   const { a, b, owner } = await deliveryPair(t, "approved-turns");
@@ -7366,14 +7385,18 @@ test("a delivery waiting for a second approval yields its claim only while runni
   await close("overlap");
   const joined = await a.ask("joined", "original");
   await a.move(2, "running", "paused");
+  const holder = async () => (await session.readTogether(ctx, (read) => read.deliveryOrder())).holder.variant;
+  assert.equal(await holder(), "held");
   assert.equal(await b.claim("second"), "waiting");
   await a.move(3, "paused", "running");
+  assert.equal(await holder(), "none");
   await owner.query(`set app.project_id='${ctx.projectId}'`);
   await owner.query(
     `insert into public.operations values
     ($1,'ship','ship','digest','{"scope":{"itemId":"a"}}','needs_owner','digest','{}')`,
     [ctx.projectId],
   );
+  assert.equal(await holder(), "held");
   assert.equal(await b.claim("second"), "waiting");
   assert.equal(await a.claim("original"), "waiting");
   assert.equal(await a.claim("joined"), "waiting");
@@ -7416,8 +7439,12 @@ test("a join before the first claim gives no priority over an earlier waiter", a
   await first();
   assert.equal(await b.claim("first"), "granted");
   const next = await b.ask("next", "first");
+  const order = () => session.readTogether(ctx, (read) => read.deliveryOrder());
+  const holder = { variant: "none" };
+  assert.deepEqual(await order(), { holder, next: { variant: "undecided" } });
   await earlier();
   await next();
+  assert.deepEqual(await order(), { holder, next: { variant: "ordered", itemIds: ["a", "b"] } });
   assert.equal(await b.claim("first"), "waiting");
   assert.equal(await b.claim("next"), "waiting");
   assert.equal(await a.claim("earlier"), "granted");
@@ -7562,6 +7589,11 @@ test("a pending shipment without a delivery turn still holds the build and the n
   const next = stageItem(project, "next");
   await next.enter(1, "send", "delivery");
   assert.equal(await next.take("send", "one"), "waiting");
+  // No recorded holder does not mean the queue is free to proceed.
+  assert.deepEqual(await session.readTogether(ctx, (read) => read.deliveryOrder()), {
+    holder: { variant: "none" },
+    next: { variant: "undecided" },
+  });
 });
 
 async function pinRun(owner: Client, id: string, item: string, run: string) {

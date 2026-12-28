@@ -25,7 +25,9 @@ test("checkout Git settings apply only to checkout steps", () => {
 test("the package job gives the feature test timeout time to report", () => {
   const features = readFileSync(join(root, "packages/features/package.json"), "utf8");
   const testMs = Number(features.match(/--test-timeout=(\d+)/)?.[1]);
-  const jobMinutes = Number(workflow("package").match(/^ {2}test:\n(?:.+\n)*? {4}timeout-minutes: (\d+)$/m)?.[1]);
+  const jobMinutes = Number(
+    workflow("package").match(/^ {2}test:\n(?:.+\n)*? {4}timeout-minutes: (?:\$.* \|\| )?(\d+)(?: \}\})?$/m)?.[1],
+  );
   assert.ok(jobMinutes * 60_000 > testMs);
 });
 

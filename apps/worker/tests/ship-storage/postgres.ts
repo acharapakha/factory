@@ -347,6 +347,7 @@ before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
       "item-program",
+      "item-publication",
       "item-review-return",
       "item-not-started",
       "item-no-turn",
@@ -479,14 +480,23 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on. `access` is what the rules say.
-  const after: { commit?: () => Promise<unknown>; body?: object; access?: "acl_deny"; waited: number } = { waited: 0 };
+  const after: {
+    commit?: () => Promise<unknown>;
+    body?: object;
+    access?: "acl_deny";
+    published?: boolean;
+    waited: number;
+  } = { waited: 0 };
   const comparison = { available: true };
   const gateStore = shipStore(service, {
     closeForJoin: (input) => {
       joins.closed += 1;
       return closeForJoin(probes, input);
     },
-    source: async () => lookup?.look().source ?? shipSource(branch, tip),
+    source: async () => ({
+      ...(lookup?.look().source ?? shipSource(branch, tip)),
+      ...(after.published && { openPr: 7, expectedOldRevision: tip.head }),
+    }),
     join: async () => {
       if (joins.refusal) return { variant: "refused", reason: joins.refusal };
       return async () => {
@@ -529,6 +539,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
+    ticketNamed: async () => [],
     shipment: (body) => readShipment(after.body ?? body),
   });
   const gate = shipActivities(gateStore, host);
@@ -823,6 +834,44 @@ test("a failed delivery with an unused approval gives the turn back when the app
   );
 });
 
+test("publication pins a separate source and assessment for the same stage request", async (t) => {
+  const f = await factory(t, "item-publication");
+  const plan = f.gate["gate.planPublication.v1"];
+  const answer = await plan(f.request);
+  assert.equal(answer.variant, "planned");
+  const { proposal } = answer.plan;
+  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  assert.deepEqual((await f.gate["gate.planShip.v1"](f.request)).proposal, f.proposal);
+  assert.ok((await f.broker["effect.propose.v1"](proposal)).operationId);
+  const again = await plan({ ...f.request, requestId: "publication-again" });
+  assert.equal(again.variant, "planned");
+  assert.deepEqual(again.plan.proposal.steps, proposal.steps);
+  const result = await f.gate["gate.assess.v1"]({
+    gateKind: "ship",
+    scope: proposal.scope,
+    operationKey: proposal.operationKey,
+  });
+  assert.equal(result.variant, "owner_required");
+  assert.notEqual(result.approvalScope.approvalId, f.approvalId);
+  assert.deepEqual(
+    result.approvalScope.steps.map((step) => step.action),
+    ["git_push", "open_pr"],
+  );
+  assert.deepEqual(await f.assess(), f.verdict);
+  // The full operation of this stage sent nothing, so after the publication only the merge is left to plan.
+  f.after.published = true;
+  const finish = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "finish" });
+  assert.deepEqual(
+    finish.proposal.steps.map((step) => step.actionContract),
+    ["merge"],
+  );
+  f.after.published = false;
+  f.tip.head = merged;
+  assert.deepEqual(await plan(f.request), answer);
+  assert.deepEqual(await plan({ ...f.request, requestId: "no-summary" }), { variant: "not_now" });
+  await assert.rejects(plan({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+});
+
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
 test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
   const f = await factory(t, "shipped");
@@ -857,6 +906,13 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.deepEqual(await f.assess(), f.verdict);
   await f.approve();
 
+  // The reservation already owns the push, even while the host still shows no branch.
+  const publish = (requestId: string) => gate["gate.planPublication.v1"]({ ...f.request, requestId });
+  assert.equal((await publish("before-reservation")).variant, "planned");
+  f.after.commit = async () => {
+    assert.equal((await f.operation()).state, "in_progress");
+    assert.deepEqual(await publish("during-reservation"), { variant: "not_now" });
+  };
   assert.equal((await f.dispatch("push")).receiptState, "observed");
   await f.probe("push", "observed");
   await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
@@ -871,6 +927,18 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   );
   const settled = await broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef });
   assert.equal(settled.receiptState, "verified");
+
+  // The PR is now known, but this operation already owns the merge.
+  f.after.published = true;
+  const again = await gate["gate.planShip.v1"]({ ...f.request, requestId: "after-pr" });
+  assert.deepEqual(again.proposal, { ...proposal, commandId: again.proposal.commandId });
+  const pinned = await f.gateStore.readGate({
+    gateKind: "ship",
+    scope: proposal.scope,
+    operationKey: proposal.operationKey,
+  });
+  assert.equal(pinned?.source.openPr, null);
+  assert.deepEqual(pinned?.operation?.proposal, proposal);
 
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
   const { scope, operationKey } = proposal;
@@ -1540,6 +1608,7 @@ test("a change whose approval was taken back before its first step is asked abou
   assert.deepEqual([receiptState, recoveryRef], ["denied", "approval_withdrawn"]);
   assert.deepEqual(f.sent, []);
 
+  assert.deepEqual(await f.gate["gate.planPublication.v1"](f.request), { variant: "not_now" });
   const planned = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-asked-again-2" });
   assert.equal(planned.proposal.operationKey, f.proposal.operationKey);
   assert.equal((await f.broker["effect.propose.v1"](planned.proposal)).operationId, f.operationId);
