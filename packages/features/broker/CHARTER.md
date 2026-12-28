@@ -79,11 +79,12 @@ again, and a new attempt goes through the whole check.
 What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
 awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryRef` says what it waits for, unless a
 check simply still runs, so the end of the wait can be explained.
-A failed check is awaited, too, for 30 minutes from the first time that one was read as failed. A person can run it again
+The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
+has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
 fails starts it again. Each check that failed is stored, too, also while others still run, and has to be seen as passed itself: the same name, kind
 and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
-from the checks when a new run began, so one that is first seen after the 30 minutes still counts, unless the failure
+from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
 was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
