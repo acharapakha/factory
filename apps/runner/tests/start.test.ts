@@ -359,6 +359,26 @@ function connected(env: Record<string, string>, scenario: string) {
   );
 }
 
+test("each session host gets the installed places and a bad count stops the runner before readiness", async (t) => {
+  const { env } = machine(t);
+  for (const places of ["0", "1.5", ""])
+    assert.match(start({ ...env, FACTORY_AGENT_PLACES: places }), /FACTORY_AGENT_PLACES must be a whole number/);
+  const shared = await connected({ ...env, FACTORY_AGENT_PLACES: "4" }, "places");
+  assert.match(shared.stdout, new RegExp(`Places ${PROJECT} 4\nRunner ready`));
+  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
+  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
+  const separate = await connected(
+    {
+      ...common,
+      FACTORY_PROJECTS: `${PROJECT},${second}`,
+      FACTORY_PROJECT_HOSTS: JSON.stringify({ [PROJECT]: host, [second]: host }),
+      FACTORY_AGENT_PLACES: "3",
+    },
+    "places",
+  );
+  assert.match(separate.stdout, new RegExp(`Places ${PROJECT} 3\nPlaces ${second} 3\nRunner ready`));
+});
+
 test("the first withdrawal can time out before probing and workers still connect", async (t) => {
   const { env, home } = machine(t);
   const wrapper = join(home, "claude");

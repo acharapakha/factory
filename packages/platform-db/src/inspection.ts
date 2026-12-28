@@ -3,6 +3,7 @@ import type { Client } from "pg";
 import { lifecycle } from "./directory.ts";
 import { verify } from "./runner.ts";
 import type { Steps } from "./schema.ts";
+import { installedPool } from "./statements/capacity.ts";
 import { counter } from "./statements/core.ts";
 import * as sql from "./statements/projects.ts";
 import { problems } from "./statements/relay.ts";
@@ -13,6 +14,12 @@ function id(value: unknown) {
 }
 
 const optionalId = (value: unknown) => (value === null ? null : id(value));
+
+async function scopeProject(client: Client, projectId: string) {
+  await client.query(`set local app.project_id=${client.escapeLiteral(projectId)}`);
+  const scope = await client.query("select current_setting('app.project_id') as id");
+  if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
+}
 
 async function readProject(client: Client, projectId: string, archived: boolean) {
   // Permanent history needs no relay or workflow inspection, even on a later build with different decoders.
@@ -29,9 +36,7 @@ async function readProject(client: Client, projectId: string, archived: boolean)
       effects: empty,
     };
   }
-  await client.query(`set local app.project_id=${client.escapeLiteral(projectId)}`);
-  const scope = await client.query("select current_setting('app.project_id') as id");
-  if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
+  await scopeProject(client, projectId);
 
   const work = await client.query(`${sql.OPEN_WORK} order by item_id`);
   // Temporal can still be finishing a workflow after its last database write.
@@ -108,13 +113,18 @@ function project(projectId: string, entry: Record<string, unknown>, data: Awaite
 
 /** Project identities are in the original directory, even before a candidate build expands the schema. */
 export async function directory(steps: Steps, config: Parameters<typeof verify>[1]) {
-  const projects: { projectId: string; lifecycle: string }[] = [];
+  const projects: { projectId: string; lifecycle: string; places?: number }[] = [];
   const outcome = await verify(steps, config, {
     candidate: true,
     async inspect(client) {
+      const pools = (await client.query("select to_regclass('public.capacity_pools') as pools")).rows[0]?.pools;
       for (const row of (await client.query(sql.projectEntries.text)).rows) {
         const { standard, tag } = sql.projectRow.decode(row);
-        if (standard) projects.push({ projectId: sql.projectEntries.decode(row), lifecycle: tag });
+        if (!standard) continue;
+        const projectId = sql.projectEntries.decode(row);
+        if (pools) await scopeProject(client, projectId);
+        const pool = pools ? (await client.query(installedPool.text)).rows.map(installedPool.decode)[0] : undefined;
+        projects.push({ projectId, lifecycle: tag, ...(pool?.poolId === "main" && { places: pool.totalSlots }) });
       }
     },
   });
