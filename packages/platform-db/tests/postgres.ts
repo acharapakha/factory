@@ -7282,7 +7282,7 @@ test("a delivery waiting for a second approval yields its claim only while runni
 // Why: the holder has pushed and may be waiting for the target branch, which only this repair makes green again.
 test("a repair takes its delivery turn beside the holder once it is approved", async (t) => {
   const { a, b, ctx, owner, start } = await deliveryPair(t, "repair-turn", undefined, "item-red-1");
-  await start("red", "red");
+  assert.equal((await start("red", "red")).disposition, "applied");
   await (await b.ask("holder"))();
   assert.equal(await b.claim("holder"), "granted");
   await owner.query(`set app.project_id='${ctx.projectId}'`);
@@ -7293,7 +7293,7 @@ test("a repair takes its delivery turn beside the holder once it is approved", a
   );
   const approve = await a.ask("repair");
   await owner.query(
-    `update public.intakes set record=jsonb_set(record,'{sourceObject,connectorInstanceId}',to_jsonb($1::text))
+    `update public.intakes set record=replace(record::text,'"tracker"',to_jsonb($1::text)::text)::jsonb
      where item_id='item-red-1'`,
     [session.REPAIR_SOURCE],
   );
