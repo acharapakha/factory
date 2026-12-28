@@ -51,16 +51,23 @@ export async function jobs(get: Get, id: number): Promise<Job[]> {
   return jobs;
 }
 
-export async function runs(get: Get, sha: string) {
+export async function workflowRuns(get: Get, query: string) {
   const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(
-    `${workflow}?head_sha=${sha}&per_page=100`,
+    `${workflow}?${query}&per_page=100`,
   );
   if (
     workflow_runs.length !== total_count ||
-    workflow_runs.some((run) => run.head_sha !== sha || run.path !== ".github/workflows/ci.yml" || !run.event)
+    new Set(workflow_runs.map((run) => run.id)).size !== total_count ||
+    workflow_runs.some((run) => !Number.isSafeInteger(run.id) || run.path !== ".github/workflows/ci.yml" || !run.event)
   )
     throw new Error("Incomplete CI history");
   return workflow_runs;
+}
+
+export async function runs(get: Get, sha: string) {
+  const history = await workflowRuns(get, `head_sha=${sha}`);
+  if (history.some((run) => run.head_sha !== sha)) throw new Error("Unexpected commit");
+  return history;
 }
 
 export async function lastNight(get: Get, green = false) {
@@ -81,5 +88,5 @@ export async function lastNight(get: Get, green = false) {
       found.push(run);
     }
   }
-  return found.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  return found.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
 }

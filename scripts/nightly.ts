@@ -5,7 +5,8 @@ import { ensureLabel, github, type Job, jobs, lastNight, request, runs } from ".
 
 type Merge = { number?: number; sha?: string; files: string[]; ran: string[] };
 type Result = Job & { tests: string[] };
-const red = (job: Job) => ["failure", "timed_out", "action_required", "startup_failure"].includes(job.conclusion ?? "");
+const red = (job: Job) =>
+  ["failure", "cancelled", "timed_out", "action_required", "startup_failure"].includes(job.conclusion ?? "");
 
 export function failedTests(log: string) {
   const found = new Set<string>();
@@ -20,6 +21,7 @@ export function failedTests(log: string) {
 const text = (value: string) =>
   value
     .replaceAll("@", "＠")
+    .replaceAll("#", "＃")
     .replace(/[\p{C}\p{Z}]/gu, " ")
     .replace(/[^\p{L}\p{N} ]/gu, (c) => `&#${c.codePointAt(0)};`);
 export function report(url: string, results: Result[], merges: Merge[] | undefined, open: boolean, complete = true) {
@@ -36,6 +38,7 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
   const changes = (merges ?? []).map((merge) => ({ ...merge, reaches: affected(merge.files) }));
   const lines = [`${link} failed.`];
   for (const job of failed) {
+    if (job.name === "ci-ok" && failed.length > 1) continue;
     const suspects = changes
       .filter((m) => m.reaches(job.name))
       .sort((a, b) => Number(a.ran.includes(job.name)) - Number(b.ran.includes(job.name)));
@@ -44,7 +47,7 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
     if (!job.tests.length) lines.push("No failed test names found.");
     if (!merges) lines.push("No merge history available since a green run. Chance or the outside world is possible.");
     else if (!refs.length) lines.push("No matching merges. Chance or the outside world could explain this.");
-    else if (refs.length === 1) lines.push(`Most likely: ${refs[0]}`);
+    else if (refs.length === 1 && !suspects[0]?.ran.includes(job.name)) lines.push(`Most likely: ${refs[0]}`);
     else
       lines.push(
         "Possible merges, untested first",
@@ -125,6 +128,7 @@ async function main() {
   }
   const { action, body } = summary;
   if (action === "none") return;
+  if (action === "close" && (await lastNight(github))?.id !== Number(GITHUB_RUN_ID)) return;
   // A long list of failures can exceed GitHub's limit on one comment.
   const parts = body.match(/[\s\S]{1,60000}(?:\n|$)|[\s\S]{1,60000}/g) ?? [];
   if (action === "open") {

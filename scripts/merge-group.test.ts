@@ -59,6 +59,8 @@ test("only main reports full runs, in a separate queue, after all checks", () =>
   const ci = workflow("ci");
   assert.match(ci, /schedule:\n +- cron: "[0-5]?[13579] \d+ \* \* \*"/);
   assert.match(ci, /^ {2}workflow_dispatch:/m);
+  assert.match(ci, /^ {2}ci-ok:\n {4}if: always\(\)$/m);
+  assert.match(ci, /github.event.pull_request.draft && 'ci-ok \(draft\)'/);
   assert.match(ci, /group: ci-.*'schedule'.*'workflow_dispatch'.*'nightly'/);
   const report = ci.split("\n  nightly:\n")[1] ?? "";
   assert.match(report, /if: always\(\).*github.ref == 'refs\/heads\/main'.*'schedule'.*'workflow_dispatch'/);

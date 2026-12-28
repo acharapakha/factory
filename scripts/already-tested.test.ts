@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { decision, releaseAllowed } from "./already-tested.ts";
 
@@ -36,6 +37,7 @@ const pull = {
   head: { sha: head, ref: "topic", repo },
 };
 const tested = [job("prepare (main #12)"), job("ci-ok")];
+const since = `${workflow}?branch=main&status=completed&created=%3E%3D${night.created_at}&per_page=100`;
 const answers: Record<string, unknown> = {
   [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: tree } } },
   [`commits/${head}`]: { commit: { tree: { sha: tree } } },
@@ -45,8 +47,11 @@ const answers: Record<string, unknown> = {
   [`${workflow}?head_sha=${sha}&per_page=100`]: runs(push),
   [`${workflow}?branch=main&event=schedule&per_page=1`]: runs(night),
   [`${workflow}?branch=main&event=workflow_dispatch&per_page=1`]: runs(),
+  [`${workflow}?branch=main&event=schedule&status=success&per_page=1`]: runs(night),
+  [`${workflow}?branch=main&event=workflow_dispatch&status=success&per_page=1`]: runs(),
+  [since]: runs(push, night),
   "actions/runs/5/jobs?per_page=100": jobs(...tested),
-  "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("nightly")),
+  "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok"), job("nightly")),
   "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images", "skipped")),
 };
 const get =
@@ -96,6 +101,7 @@ test("only a green run of the same files can shorten main", async () => {
     error: { "actions/runs/5/jobs?per_page=100": undefined },
     partial: { "actions/runs/5/jobs?per_page=100": { ...jobs(...tested), total_count: 3 } },
     gate: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare (main #12)"), job("ci-ok", "cancelled")) },
+    ambiguous: { "actions/runs/5/jobs?per_page=100": jobs(...tested, job("ci-ok (draft)")) },
     target: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
     otherQueue: { ...missing, ...queued, "actions/runs/8/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
     none: { [`${workflow}?branch=main&event=schedule&per_page=1`]: runs() },
@@ -109,6 +115,10 @@ test("only a green run of the same files can shorten main", async () => {
         created_at: "2026-01-02T00:00:00Z",
         status: "queued",
       }),
+    },
+    unprepared: {
+      ...latest({ conclusion: "failure" }),
+      "actions/runs/6/jobs?per_page=100": jobs(job("prepare", "failure"), job("ci-ok", "failure"), job("nightly")),
     },
     incomplete: { "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok")) },
   }))
@@ -125,5 +135,79 @@ test("the client needs main's green push and its proof", async () => {
       get({ ...pr({ conclusion: "failure" }), "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images")) }),
       sha,
     ),
+  );
+});
+
+// Why: a timeout is a test result, but cancelling the whole night proves nothing.
+test("a failed night with a cancelled job counts", async () => {
+  const checked = jobs(job("prepare"), job("images", "cancelled"), job("ci-ok", "failure"), job("nightly"));
+  const decide = (conclusion: string) =>
+    decision(get({ ...latest({ conclusion }), "actions/runs/6/jobs?per_page=100": checked }), sha, before, now);
+  assert.equal(await decide("failure"), 5);
+  assert.equal(await decide("cancelled"), undefined);
+});
+
+// Why: the same commit often runs as a draft before it is ready.
+test("ignore drafts but require at least one ready run and every ready run green", async () => {
+  const draft = { ...run, id: 8 };
+  const decide = (...checks: (typeof run)[]) =>
+    decision(
+      get({
+        [`${workflow}?head_sha=${head}&per_page=100`]: runs(draft, ...checks),
+        "actions/runs/8/jobs?per_page=100": jobs(job("prepare"), job("ci-ok (draft)", draft.conclusion)),
+        "actions/runs/9/jobs?per_page=100": jobs(...tested),
+      }),
+      sha,
+      before,
+      now,
+    );
+  for (const conclusion of ["success", "failure", "cancelled"]) {
+    draft.conclusion = conclusion;
+    assert.equal(await decide(run), 5);
+    assert.equal(await decide(), undefined);
+  }
+  const other = { ...run, id: 9 };
+  assert.equal(await decide(run, other), 5);
+  for (const conclusion of ["failure", "cancelled"])
+    assert.equal(await decide(run, { ...other, conclusion }), undefined);
+  assert.equal(await decide(run, { ...other, status: "in_progress" }), undefined);
+});
+
+// Why: the night can expire or a new one start while the push runs.
+test("verify needs only the same proof, even without nightly history", () => {
+  const preload = `globalThis.fetch = async path => {
+    if (path.includes("branch=main")) throw Error("night checked twice");
+    return Response.json((${JSON.stringify(answers)})[path.split("/repos/test/")[1]]);
+  }`;
+  const verify = (proof: string) =>
+    spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/already-tested.ts", "verify"],
+      { env: { GITHUB_REPOSITORY: "test", GITHUB_SHA: sha, BEFORE: before, PROOF: proof } },
+    );
+  assert.equal(verify("5").status, 0);
+  assert.equal(verify("6").status, 1);
+});
+
+// Why: a short push can miss a regression already found on main.
+test("a short push needs a complete green night and no later red run on main", async () => {
+  const red = { ...push, id: 9, head_sha: before, conclusion: "failure" };
+  const allow = (history: unknown) => releaseAllowed(get({ [since]: history }), sha);
+  assert.equal(await allow(runs(push, red, night)), false);
+  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch" }, night)), false);
+  assert.equal(await allow(runs(push, { ...red, event: "schedule", conclusion: "cancelled" }, night)), true);
+  assert.equal(await allow(runs(push)), false);
+  assert.equal(await allow(runs(night)), false);
+  assert.equal(await allow(runs(push, push, night)), false);
+  assert.equal(await allow(runs(push, { ...red, conclusion: "cancelled" }, night)), false);
+  assert.equal(await allow({ ...runs(push, night), total_count: 101 }), false);
+  assert.equal(await allow(undefined), false);
+  assert.equal(
+    await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("nightly")) }), sha),
+    false,
+  );
+  assert.equal(
+    await releaseAllowed(get({ [`${workflow}?branch=main&event=schedule&status=success&per_page=1`]: runs() }), sha),
+    false,
   );
 });

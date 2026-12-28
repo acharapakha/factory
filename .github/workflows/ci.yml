@@ -541,7 +541,7 @@ jobs:
   ci-ok:
     # The single status to require on main. A job passes when it succeeded, or when prepare left it out for this change
     # and it was skipped. Any failure or cancellation fails, and so does a job that should have run and didn't.
-    if: always() && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: always()
     permissions:
       contents: read
       actions: read
@@ -608,6 +608,7 @@ jobs:
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the
     # "npm" environment (main only) and the repo. Provenance is added automatically.
+    # Before making a package public, prevent older pushes from moving npm's latest tag backwards.
     # A version already on npm is skipped, so bumping "version" is what releases.
     needs: [prepare, ci-ok]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-ok.result == 'success' && needs.prepare.outputs.releases != '[]'

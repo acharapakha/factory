@@ -575,6 +575,18 @@ export function affected(files: string[]) {
   const full = packagesOf("pull_request", files);
   const typed = dependentsOf(full);
   return (name: string) => {
+    if (name === "audit")
+      return files.some((path) =>
+        [
+          "pnpm-lock.yaml",
+          "pnpm-workspace.yaml",
+          "package.json",
+          ".npmrc",
+          ".nvmrc",
+          ".github/actions/setup/action.yml",
+          ".github/workflows/ci.yml",
+        ].includes(path),
+      );
     const match = /^package \(([^)]+)\) \/ (.+)$/.exec(name);
     if (match) {
       const folders = match[2] === "typecheck" ? [...full, ...typed] : full;

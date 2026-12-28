@@ -4,7 +4,7 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
+import { affected, type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
 const names = (jobs: Jobs) =>
   Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
@@ -386,4 +386,11 @@ test("a proven push still needs every release package", (t) => {
   assert.equal(check(packages, "success").stdout.trim(), "PASSED");
   assert.equal(check(packages, "skipped").status, 1);
   assert.equal(check("[]", "skipped").status, 1);
+});
+
+// Why: an advisory can appear on a night when only documentation changed.
+test("audit follows the lockfile and its setup", () => {
+  assert.equal(affected(["README.md"])("audit"), false);
+  for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".github/actions/setup/action.yml"])
+    assert.ok(affected([file])("audit"), file);
 });
