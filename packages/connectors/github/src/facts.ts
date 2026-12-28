@@ -55,7 +55,8 @@ export interface ReadSession {
   now(): number;
   canQuery(name: string): boolean;
   get(url: string): Promise<CodeHostResult<Reply>>;
-  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+  /** `onPage` hears of each page that came, also when a later one fails and the answer is an error. */
+  getPages(url: string, onPage?: () => void): Promise<CodeHostResult<readonly unknown[]>>;
 }
 
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
@@ -751,6 +752,12 @@ function requiredBy(source: unknown): RequiredCheck[] | null {
 /** How a classic protection says that every app will do. */
 const ANY_APP = -1;
 
+/** One read of a commit that is on its branch already. It outlives a renewed login, which starts the read again. */
+export interface OnBranch {
+  /** The host showed at least one page of rules. */
+  rulesSeen: boolean;
+}
+
 /**
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
@@ -760,20 +767,29 @@ const ANY_APP = -1;
 async function fetchRequiredChecks(
   session: ReadSession,
   branch: string,
-  onBranch = false,
+  onBranch?: OnBranch,
 ): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
   const path = encodeRefPath(branch);
   const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
+      if (onBranch) onBranch.rulesSeen = true;
+    }),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
   for (const read of [rules, classic]) {
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
   }
-  // Then only a branch that the host calls unprotected asks for nothing.
-  if (onBranch && !(classic.ok && (rules.ok || (record(classic.value.body) && classic.value.body.protected === false))))
-    return unknownFact("missing_permission");
+  // Then only a branch that the host calls unprotected asks for nothing, and only if it shows no rule at all.
+  if (onBranch) {
+    if (!classic.ok) return unknownFact("missing_permission");
+    if (!rules.ok) {
+      const unprotected = record(classic.value.body) && classic.value.body.protected === false;
+      // A page that came can have named a check, so only a refusal of the first one counts.
+      if (!unprotected || onBranch.rulesSeen) return unknownFact("missing_permission");
+    } else if (!rules.value.flat().every((rule) => record(rule) && isNonEmptyString(rule.type)))
+      return unknownFact("upstream_error");
+  }
   const required: RequiredCheck[] = [];
   for (const page of rules.ok ? rules.value : []) {
     if (!Array.isArray(page) || !page.every(record)) return unknownFact("upstream_error");
@@ -1020,7 +1036,7 @@ async function fetchChecksOnHead(
   session: ReadSession,
   target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks"> & {
     /** The commit is on `baseBranch` already. */
-    readonly onBranch?: boolean;
+    readonly onBranch?: OnBranch;
   },
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
