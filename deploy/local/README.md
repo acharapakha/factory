@@ -152,7 +152,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 
 | It says                                                                                   | Do this                                                                              |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `there is no folder …`                                                                    | Check the disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
+| `there is no folder …`                                                                    | Check its disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
 | `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
