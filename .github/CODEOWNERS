@@ -1,6 +1,6 @@
-# Protected paths (C10): a change here loosens or redefines a boundary, so it
-# needs the owner's review. Each protected glob keeps a line of its own: `pnpm run
-# boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
+# Protected paths (C10): a change here can loosen or redefine a boundary, so
+# its reviewer looks closely. The owner is asked only about an open choice. Each
+# protected glob keeps a line of its own: `pnpm run boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
 /scripts/ci-jobs.ts @acharapakha
 /scripts/isolation-reporter.ts @acharapakha
 /packages/testkit/src/isolation-manifest.ts @acharapakha
