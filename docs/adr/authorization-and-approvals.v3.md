@@ -2,11 +2,11 @@
 id: ADR-0029
 feature: authorization-and-approvals
 version: 3
-status: proposed
+status: superseded
 date: 2026-12-28
 repos: [factory]
 supersedes: authorization-and-approvals.v2.md
-superseded_by: null
+superseded_by: authorization-and-approvals.v4.md
 related: [ADR-0036, ADR-0037]
 knowledge_links: []
 ---
