@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { once } from "node:events";
 import { chmod, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
@@ -48,6 +48,9 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
   let versions = VERSION;
   let mode = "applied";
   let token = TOKEN;
+  let program: ChildProcess | undefined;
+  /** The running program knows that its command isn't done yet. */
+  let toldPending = false;
   const server = createServer(async (req, res) => {
     const path = req.url ?? "";
     paths.push(path);
@@ -81,13 +84,17 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
       const old = commands.get(commandId);
       if (old !== undefined && old !== body) return problem(res, "IDEMPOTENCY_CONFLICT", 409);
       // A hung request need not have reached intake. A dropped response can follow a commit.
-      if (mode === "timeout") return;
+      // Only now the time of the program's request is over.
+      if (mode === "timeout") return void program?.stdin?.write("request");
       if (old === undefined) commands.set(commandId, body);
     } else if (mode === "revoked" || !commands.has(commandId)) {
       return problem(res, "access_denied", 404);
+    } else if (mode === "pending" && toldPending) {
+      return void program?.stdin?.write("disposition");
     }
     if (mode === "lost") return res.destroy();
     const disposition = mode === "pending" || mode === "revoked" ? "accepted" : mode === "declined" ? mode : "applied";
+    toldPending = disposition === "accepted";
     return json(
       res,
       {
@@ -130,7 +137,8 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
   assert.ok(address && typeof address !== "string");
   const run = (args: string[], executable: string, bearer = token, apiUrl?: string) =>
     new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      execFile(
+      toldPending = false;
+      program = execFile(
         process.execPath,
         [executable, ...args],
         {
@@ -289,7 +297,7 @@ test("submission and disposition timeouts preserve the ID and use the same conte
   );
   assert.deepEqual(f.posted[0], f.posted[1]);
   assert.ok(f.paths.includes(`${PROJECT}/commands/cmd-timeout`));
-  const found = await f.lookup("cmd-timeout");
+  const found = await f.run(["command", "cmd-timeout", "--json"], "tests/receipt-harness.ts");
   assert.equal(found.status, 3, found.stderr);
   assert.deepEqual(JSON.parse(found.stdout), { status: "pending", commandId: "cmd-timeout" });
   f.setMode("applied");
