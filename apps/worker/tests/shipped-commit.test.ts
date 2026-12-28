@@ -402,10 +402,10 @@ const COMPARISON = `
     settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
     settingsLayer: async () => null,
   }, failure);
-  assert.deepEqual((await facts(pushed)).critical.afterRed, {
+  assert.deepEqual((await facts({ headRevision: pushed, baseRevision: base })).critical.afterRed, {
     headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
   });
-  await assert.rejects(facts("f".repeat(40)), /can't be read/);
+  await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
 `;
 
 // The corrected pass did not read the first writer's source again. Both the gate and the broker still ship its work.

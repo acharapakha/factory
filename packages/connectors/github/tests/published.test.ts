@@ -157,7 +157,7 @@ test("a joined push shows what its earlier commits published and excludes main's
   const baseSha = commit("others", { theirs: "main only\n" });
   const tree = git("merge-tree", "--write-tree", pushed, baseSha);
   const headSha = git("commit-tree", tree, "-p", pushed, "-p", baseSha, "-m", "Join");
-  const read = await publishedTexts({ mirrorPath: root, headSha, baseSha, joinedPush: true });
+  const read = await publishedTexts({ mirrorPath: root, headSha, baseSha, joins: [headSha] });
   assert.ok(read.ok);
   assert.deepEqual(
     read.value.commits.map(({ id }) => id),
@@ -168,4 +168,13 @@ test("a joined push shows what its earlier commits published and excludes main's
     { path: "ours", text: "change\nchange" },
     { path: "removed", text: "secret" },
   ]);
+
+  // A later push goes on top of that join, after main moved again.
+  git("checkout", "-q", baseSha);
+  const later = commit("more", { newer: "main only\n" });
+  const next = git("merge-tree", "--write-tree", headSha, later);
+  const again = git("commit-tree", next, "-p", headSha, "-p", later, "-m", "Join");
+  const both = await publishedTexts({ mirrorPath: root, headSha: again, baseSha: later, joins: [headSha, again] });
+  assert.ok(both.ok);
+  assert.deepEqual(both.value.names, ["ours", "removed"]);
 });

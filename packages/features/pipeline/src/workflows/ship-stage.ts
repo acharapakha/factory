@@ -75,8 +75,11 @@ type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; reado
 export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope): Promise<GateExit> {
   const { state } = run;
   // Inside the stage only a revoked runtime leads back here.
-  if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) state.shipPhase = "planning";
-  else move(run, "runtime_revoked");
+  if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
+    state.shipPhase = "planning";
+    // The agent went on from its own commit, which can lack what a join added to the pushed one.
+    if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
+  } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
@@ -84,6 +87,12 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     await run.running();
     const missed = await recordedNo(run, scope);
     if (missed) return leave(run, ...saidNo(missed));
+    if (state.joinFirst) {
+      const joined = await join(run, scope, baseMoved(uuid4(), true));
+      if (joined !== "joined") return joined;
+      state.joinFirst = false;
+      continue;
+    }
 
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
@@ -306,7 +315,8 @@ const baseMoved = (findingId: Id, afterPush = false): Extract<GateExit, { result
 
 /**
  * Joins the change with the target branch that moved before the push or merge. The joined commit is a new change, so
- * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join.
+ * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join, except for a
+ * join before the first plan.
  */
 async function join(
   run: ItemRun,
@@ -334,7 +344,10 @@ async function join(
     move(run, "join_failed");
     return run.stop("join_failed");
   }
-  if (pushed && asked.answer.variant === "joined") await run.operationClosed();
+  if (pushed && asked.answer.variant === "joined") {
+    await run.operationClosed();
+    if (patched("join-after-return")) run.state.pushProved = true;
+  }
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
   const { answer } = asked;
@@ -343,6 +356,10 @@ async function join(
       move(run, "base_joined");
       return "joined";
     case "unmoved":
+      if (run.state.joinFirst) {
+        move(run, "base_joined");
+        return "joined";
+      }
       return leaveUnsent(run, scope, "join_refused", moved);
     case "refused":
       return leaveUnsent(run, scope, "join_refused", {
@@ -487,7 +504,7 @@ async function dispatchAll(
       answer?.receiptState !== "denied" &&
       answer?.receiptState !== "proposed"
     )
-      state.pushTried = true;
+      Object.assign(state, { pushTried: true, pushProved: false });
     if (answer?.operationId !== operationId || answer.stepId !== stepId) {
       // Whether it was sent is not known, and the broker only probes what it knows to be sent.
       for (const event of unanswered(now())) apply(stepId, event);
@@ -603,6 +620,7 @@ async function failedCheck(
   if (answer.variant === "exhausted") return stop("ci_returns_exhausted");
   if (answer.variant === "ineligible") return stop(answer.reason);
   state.pushTried = true;
+  if (patched("join-after-return")) state.pushProved = true;
   return leave(run, "sent_back", { result: "finding", findingId: answer.ref, kind: "sent_back" });
 }
 

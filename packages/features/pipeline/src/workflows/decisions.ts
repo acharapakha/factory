@@ -329,6 +329,7 @@ const SHIP_STEPS = {
     rejected: "finding",
     sent_back: "finding",
     runtime_revoked: "planning",
+    target_moved: { allowed: "joining", otherwise: "finding" },
   },
   assessing: {
     owner_required: "awaiting_approval",

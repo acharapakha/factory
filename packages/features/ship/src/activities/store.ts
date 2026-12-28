@@ -25,7 +25,7 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
-import { type JoinOutcome, joinedAfterPush, joinId, joinRecord, type PushedChange } from "./join.ts";
+import { type JoinOutcome, joinId, joinRecord, joinSpent, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
@@ -48,7 +48,7 @@ export interface ShipResolver {
     input: GateAssessmentInput,
     source: ShipSource,
     read: Reads,
-    firstFailedHead: string | undefined,
+    firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
   ): Promise<
     Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput" | "reviewer"> & {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
@@ -127,22 +127,23 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     }
   };
   /** The lease moves with each push. The comparison for the owner always starts at the first failure. */
-  async function returnHistory(read: Reads, itemId: string, baseRevision: string) {
+  async function returnHistory(read: Reads, itemId: string) {
     const history = await read.returns(itemId);
     const sentBack = history.some(({ kind }) => kind === "sent_back");
     const first = history.find(({ kind }) => kind === "automatic_return");
-    if (!first) return { sentBack, firstFailedHead: undefined };
+    if (!first) return { sentBack, firstFailed: undefined };
     const body = (await read.shipRecord(first.kind, first.recordId))?.body;
     if (
       !record(body) ||
       body.projectId !== context.projectId ||
       body.itemId !== itemId ||
-      body.baseRevision !== baseRevision ||
+      typeof body.baseRevision !== "string" ||
+      !GIT_OBJECT_ID.test(body.baseRevision) ||
       typeof body.headRevision !== "string" ||
       !GIT_OBJECT_ID.test(body.headRevision)
     )
       refuse("gate.assess.v1", "automatic_return");
-    return { sentBack, firstFailedHead: body.headRevision };
+    return { sentBack, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
   }
   /** The item is at work on the stage that the request names. */
   async function atStage(
@@ -175,7 +176,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
           await atStage(activity, input, read, true);
-          if (await joinedAfterPush(read, input.itemId)) return { work: spent };
+          if (await joinSpent(read, input)) return { work: spent };
           return { work: await resolver.join(input, read) };
         }),
       );
@@ -190,8 +191,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
           await atStage(activity, input, read, true);
-          if (await joinedAfterPush(read, input.itemId))
-            return { body: joinRecord(input, spent), subjectId: input.itemId };
+          if (await joinSpent(read, input)) return { body: joinRecord(input, spent), subjectId: input.itemId };
           return {
             body: joinRecord(input, outcome, pushed),
             subjectId: input.itemId,
@@ -241,9 +241,9 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const { firstFailedHead, sentBack } = await returnHistory(read, itemId, source.baseRevision);
-          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailedHead);
-          const critical = observed?.afterRed?.headRevision === firstFailedHead ? observed : null;
+          const { firstFailed, sentBack } = await returnHistory(read, itemId);
+          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
+          const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
           return {
             ...facts,
             critical: critical && {

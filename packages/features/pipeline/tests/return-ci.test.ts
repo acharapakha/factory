@@ -89,41 +89,77 @@ describe("a merge denied for a failed check", () => {
     });
   });
 
-  for (const found of ["gate", "broker", "merge"] as const) {
-    test(`a move found by the ${found} after a return starts no join`, async () => {
-      const back = restless(0, found === "merge" ? "broker" : found);
+  // Why: main moves several times an hour, and the agent went on from its own commit. An ended ticket costs the whole work.
+  // The one join after a push stays one for the item, and storage keeps that count.
+  for (const [found, spent] of [
+    ["start", false],
+    ["gate", false],
+    ["merge", false],
+    ["merge", true],
+  ] as const) {
+    test(`a move found at the ${found} after a return ${spent ? "ends the item when its join after a push is spent" : "is joined and merged under a new approval"}`, async () => {
+      const back = restless(0, "gate");
       back.host.checks = ["red"];
-      const dispatch = back.fakes["effect.dispatch.v1"];
-      assert.ok(dispatch);
+      const { "effect.dispatch.v1": dispatch, "gate.joinBase.v1": join } = back.fakes;
+      assert.ok(dispatch && join);
+      let moved = false;
       const fakes: Fakes = {
         ...back.fakes,
         "effect.dispatch.v1": async (request) => {
           const { stepId, operationId } = request;
-          if (found === "merge" && back.host.head === 2 && stepId === "merge")
-            return { stepId, operationId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
-          return dispatch(request);
+          if (found !== "merge" || moved || back.host.head !== 2 || stepId !== "merge") return dispatch(request);
+          moved = true;
+          return { stepId, operationId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+        },
+        "gate.joinBase.v1": async (request) => {
+          if (request.number === 1 && found !== "start") return { variant: "unmoved" };
+          return spent ? { variant: "refused", reason: "base_moved_after_push" } : join(request);
         },
         "gate.returnCi.v1": async () => {
           back.host.head++;
-          if (found !== "merge") back.main.moves = 1;
+          back.host.checks = ["green"];
+          if (found === "gate") back.main.moves = 1;
           return returned;
         },
       };
       await lab.item({ ...ticket, historySoftLimit: 1 }, fakes, async (item) => {
-        await item.called("approval.request.v1");
         await approve(item, "appr-1");
-        if (found !== "gate") {
-          await item.called("approval.request.v1", 2);
-          await approve(item, "appr-1-next");
-        }
-        assert.partialDeepStrictEqual((await item.result()).item, {
-          tag: "failed",
-          reasonRef: "base_moved_after_push",
-        });
-        assert.deepEqual(item.inputs("gate.joinBase.v1"), []);
+        await approve(item, "appr-1-next");
+        if (found === "merge" && !spent) await approve(item, "appr-1-next-next");
+        const { item: end } = await item.result();
+        if (spent) assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: "base_moved_after_push" });
+        else assert.equal(end.tag, "closed");
+        const joins = item.inputs("gate.joinBase.v1") as { number: number; pushed?: object }[];
+        assert.deepEqual(
+          joins.map(({ number, pushed }) => [number, pushed !== undefined]),
+          found === "start"
+            ? [[1, false]]
+            : [
+                [1, false],
+                [2, found === "merge"],
+              ],
+        );
+        const merged = back.host.sent.filter((sent) => sent.endsWith("merge"));
+        assert.deepEqual(merged, spent ? [] : ["op-key-2.2 merge"]);
       });
     });
   }
+
+  // Why: the correction and main can change the same lines. The owner needs the files, and nothing more may be sent.
+  test("a correction that clashes with the target branch ends the item with the files", async () => {
+    const { host, fakes } = codeHost(["red"]);
+    const clash: Fakes = {
+      ...fakes,
+      "gate.returnCi.v1": async () => returned,
+      "gate.joinBase.v1": async () => ({ variant: "refused", reason: "base_clash:src_a.ts" }),
+    };
+    await lab.item(ticket, clash, async (item) => {
+      await approve(item, "appr-1");
+      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "base_clash:src_a.ts" });
+      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr"]);
+      assert.equal(item.inputs("gate.planShip.v1").length, 1);
+    });
+  });
 
   for (const command of ["pause", "cancel"] as const) {
     test(`a ${command} during the return holds back the next writer`, async () => {

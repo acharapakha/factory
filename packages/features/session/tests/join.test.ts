@@ -269,6 +269,39 @@ test("the joined commit is scanned and checked like a push", async (t) => {
   );
 });
 
+// Why: the pushed commit is a join, which the agent's next commit doesn't hold. The correction changes the same line
+// again, so a merge of the two would clash. Only the correction's own message is new.
+test("a correction goes on top of the pushed join, and one that adds nothing or fits no push is refused", async (t) => {
+  const line = (word: string) => ({ f: NINE.replace("1", word) });
+  const f = fixture(t, { f: NINE }, line("wrong"), { f: NINE.replace("9", "nine") });
+  const first = await f.joined();
+  f.git(f.source, "checkout", "-q", "work");
+  const headRevision = f.commit(line("right"), "correction");
+  f.git(f.change, "fetch", "-q", f.source, "+work:work");
+  f.git(f.source, "checkout", "-q", "main");
+  const revision = f.commit({ ".github/main": "main only\n" }, "more");
+  f.git(f.main, "fetch", "-q", f.source, "+main:main");
+  const { baseRevision, mirrorPath: path } = first;
+  const onto = { path, baseRevision, headRevision: first.headRevision, from: f.headRevision };
+  const change = { path: f.change, baseRevision: f.baseRevision, headRevision };
+  const main = { path: f.main, revision };
+  const next = await f.joined({ change, main, onto });
+  const show = (...args: string[]) => f.git(next.mirrorPath, ...args);
+  assert.equal(show("log", "-1", "--format=%P %B", next.headRevision), `${first.headRevision} ${revision} correction`);
+  assert.equal(show("show", `${next.headRevision}:f`), "right\n2\n3\n4\n5\n6\n7\n8\nnine");
+  assert.deepEqual(
+    next.files.map(({ path }) => path),
+    ["f"],
+  );
+  const same = { ...change, headRevision: f.headRevision };
+  assert.deepEqual((await f.run({ change: same, main, onto })).made, { variant: "contained" });
+  const { path: _, ...unknown } = onto;
+  assert.deepEqual((await f.run({ change, main, onto: unknown })).made, {
+    variant: "refused",
+    kind: "non_fast_forward",
+  });
+});
+
 test("a join after a push keeps that commit first and checks the change against main", async (t) => {
   const f = fixture(t, {}, { ours: "work\n" }, { ".github/main": "main only\n" });
   const { made, request, seen } = await f.run({ pushed: true }, ["main only"]);

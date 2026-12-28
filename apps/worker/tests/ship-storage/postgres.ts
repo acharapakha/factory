@@ -362,12 +362,15 @@ before(async () => {
       "joined-again-pr",
       "joined-again-merge",
       "joined-back",
+      "joined-next",
       "crossed",
       "sent-back",
       "rejected",
       "ci-duplicate",
       "ci-wrong",
       "ci-joined",
+      "ci-own-join",
+      "ci-clash",
       "ci-other-head",
       "ci-changed",
       "ci-withheld",
@@ -486,7 +489,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         return joins.outcome();
       };
     },
-    async facts(_input, source, read, firstFailedHead) {
+    async facts(_input, source, read, firstFailed) {
       const settings = await read.settingsSnapshot(machineId);
       assert.ok(settings);
       const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
@@ -514,7 +517,8 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
           files: [{ path: "src/a.ts", change: "changed" }],
           paths: [],
           ownSources: ["text"],
-          ...(firstFailedHead && comparison.available && { afterRed: { headRevision: firstFailedHead, paths: [] } }),
+          ...(firstFailed &&
+            comparison.available && { afterRed: { headRevision: firstFailed.headRevision, paths: [] } }),
         },
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
@@ -2053,6 +2057,12 @@ test("after a join only the joined commit ships, and an approval of the commit b
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
 });
 
+const nextPass = (itemId: string) =>
+  asOperator("update public.items_projection set route=$2 where item_id=$1", [
+    itemId,
+    JSON.stringify([{ stageId: "ship", traversalId: "next" }]),
+  ]);
+
 /** Joins a pushed change with a branch that moved before the merge, up to the approval of the joined commit. */
 async function joinPushed(t: TestContext, itemId: string) {
   const { root, mirror, finished, joined } = repositories(t);
@@ -2128,6 +2138,20 @@ test("a pushed change joins once, waits for the new pull request base and merges
   await settle(f, "merge", operationId);
   await accept();
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
+});
+
+// Why: the item has one join after a push. The correction of a change that used it still has to be joined.
+test("a later pass is joined although the join after a push is spent", async (t) => {
+  const { f } = await joinPushed(t, "joined-next");
+  const joinBase = f.gate["gate.joinBase.v1"];
+  const request = { ...f.request, requestId: "later", number: 2 };
+  const refusal = { variant: "refused", reason: "base_moved_after_push" };
+  assert.deepEqual(await joinBase(request), refusal);
+  await nextPass("joined-next");
+  const next = { ...request, traversalId: "next" };
+  assert.deepEqual(await joinBase({ ...next, pushed: { operationId: "op", approvalId: "yes" } }), refusal);
+  f.joins.outcome = () => ({ variant: "unmoved" });
+  assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
 // The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
@@ -2608,7 +2632,7 @@ const RETURN_CI = `
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories, keepShipRecord } from "@acharapakha/factory-platform-db";
   import { controlActivities } from "./src/bindings/activities.ts";
-  const { port, request, service, root, failed, passed, extract, mode, head, base } = JSON.parse(process.env.GIVEN);
+  const { port, request, service, root, failed, passed, extract, mode, head, base, from } = JSON.parse(process.env.GIVEN);
   const { projectId, itemId } = request;
   const db = openRepositories({
     host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
@@ -2621,7 +2645,7 @@ const RETURN_CI = `
     subjectId: itemId,
     body: {
       request: { traversalId: request.traversalId, number: 1 }, result: { variant: "joined" },
-      joined: { from: "before", previousBase: "previous", baseRevision: base, headRevision: head, mirror: "joined" },
+      joined: { from, previousBase: "previous", baseRevision: base, headRevision: head, mirror: "joined" },
     },
   }));
   let reads = 0;
@@ -2645,7 +2669,7 @@ const RETURN_CI = `
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
   });
   const { run } = activities.find(({ name }) => name === "gate.returnCi.v1");
-  if (mode === "joined") await join();
+  if (mode === "joined" || mode === "own-join") await join();
   const answer = await run(request);
   if (second) assert.deepEqual(answer, second);
   assert.deepEqual(await run(request), answer);
@@ -2697,7 +2721,7 @@ async function returnCheck(t: TestContext, mode: string) {
     projectId,
     itemId,
   ]);
-  const written = mode === "other-head" ? "f".repeat(40) : head;
+  const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
   if (written !== head) await summaryOn(itemId, { head: written, base });
   await asOperator("insert into public.runs values ($1,$2,$2,'work',$3,'agent',$4)", [
     projectId,
@@ -2731,6 +2755,7 @@ async function returnCheck(t: TestContext, mode: string) {
         mode,
         head,
         base,
+        from: mode === "own-join" ? written : "before",
       }),
     },
     encoding: "utf8",
@@ -2787,6 +2812,14 @@ test("duplicate CI deliveries return one labelled finding to the completed write
   });
 });
 
+// Why: most commits were joined with a target branch that moved. The stored join proves whose work the failed one holds.
+test("a failed check sends a joined commit back to the writer of the change in it", async (t) => {
+  const { request, history, answer } = await returnCheck(t, "own-join");
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
+  assert.deepEqual(answer, { variant: "returned", ref, number: 1 });
+  assert.equal((await history()).length, 1);
+});
+
 for (const [mode, reason, calls] of [
   ["wrong", "ci_evidence_changed", 0],
   ["joined", "ci_joined_head_unsupported", 0],
@@ -2815,6 +2848,20 @@ test("an invalid proof still rules out a return when the allowance is spent", as
   const changed = { variant: "ineligible", reason: "ci_evidence_changed" };
   assert.deepEqual(await recordAutomaticReturn(f.service, request, finding, async () => null), changed);
   assert.deepEqual(await readAutomaticReturn(f.service, request), changed);
+});
+
+// Why: the ticket ends there, and one that kept its place would hold up every other ticket.
+test("a correction that clashes with the target branch keeps no place", async (t) => {
+  const { f, request, write } = await failedMerge(t, "ci-clash");
+  assert.equal((await write()).variant, "returned");
+  await nextPass("ci-clash");
+  const reason = "base_clash:src_a.ts";
+  f.joins.outcome = () => ({ variant: "refused", reason, files: ["src/a.ts"] });
+  const again = { ...f.request, traversalId: "next", requestId: "again", number: 1 };
+  assert.deepEqual(await f.gate["gate.joinBase.v1"](again), { variant: "refused", reason });
+  await failDelivery(f.service, request.itemId);
+  const find = "select state from public.operations where proposal->'scope'->>'itemId'=$1";
+  assert.deepEqual(await asOperator(find, [request.itemId]), [{ state: "superseded_by_route" }]);
 });
 
 test("an automatic return stores the finding even when the caller keeps only the result", async (t) => {

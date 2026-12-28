@@ -46,8 +46,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
 - `gate.joinBase.v1` joins the finished change with a target branch that moved before the push or merge.
-  After a push the store checks the whole item for a previous such join before closing the operation and again when storing the proof with the join. After an automatic
-  return the app refuses before a join starts, so the store writes no join record. Otherwise the app
+  After a push the store checks the whole item for a previous such join before closing the operation and again when storing the proof with the join. Such a join
+  also rules out any other in the same pass, but not in a later one, which ships a correction. The app
   makes the commit after the reads; the store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
@@ -65,7 +65,7 @@ a given item and traversal. It answers false on a miss and throws when storage f
   A missing answer or objection requires the owner. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
   later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
-  the new head with the first failed head. A missing comparison prevents approval. The first hit
+  the new head with the first failed head, without what only the target branch changed. A missing comparison prevents approval. The first hit
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts.
   The record also says whether the work type can take the change back (`mayReturn`, from the

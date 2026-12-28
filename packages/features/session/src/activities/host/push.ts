@@ -52,6 +52,8 @@ export interface PushInput {
     readonly startHead: string;
     readonly allowedPaths: readonly string[];
   };
+  /** Earlier joins of this change. One with two parents has the target branch as the second. */
+  readonly joins?: readonly string[];
 }
 
 type Verdict = { readonly headRevision: string; readonly digest: Digest };
@@ -248,9 +250,10 @@ async function collect(input: PushInput, joined: boolean, add: (bytes: Buffer) =
     return change;
   }
   add(combined.patch);
-  for (const { id, parent } of commits) {
+  for (const { id, parent, parents } of commits) {
     // A join can have the pushed change as first parent. Its diff against that parent belongs to main.
-    const change = joined && id === headRevision ? combined : await changes(parent, id);
+    const target = input.joins?.includes(id) ? parents[1] : undefined;
+    const change = joined && id === headRevision ? combined : await changes(target ?? parent, id);
     pushChanges.add(change);
     patches.push(change.patch);
     if (change !== combined) add(change.patch);

@@ -10,7 +10,7 @@ import type { ShipStore } from "./types.ts";
 /** The policy rules the app uses to gather the gate's facts. */
 export { contentMatters, joinLabels } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
-export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
+export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export type { CiReturns } from "./return-ci.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";

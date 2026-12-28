@@ -7,7 +7,7 @@ import type { Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { IntakeOptions } from "@acharapakha/factory-features/intake/activities";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
-import { joinBase } from "@acharapakha/factory-features/session/activities/host";
+import { type JoinRequest, joinBase } from "@acharapakha/factory-features/session/activities/host";
 import { clashReason, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
@@ -36,6 +36,10 @@ export interface FinishedChange {
   readonly latestBase: string;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
+  /** The last push of an earlier pass, which the joined commit goes on top of. */
+  readonly onto?: JoinRequest["onto"];
+  /** What earlier joins of the item made. */
+  readonly joins?: JoinRequest["joins"];
 }
 
 const COPY = /^(.+)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.work)?$/;
@@ -79,7 +83,7 @@ export async function joinChange(
 
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const mirror = `${change.itemId}.${randomUUID()}`;
-  const { itemId, branch, baseRevision, headRevision, labels, protectedPaths } = change;
+  const { itemId, branch, baseRevision, headRevision, labels, protectedPaths, onto, joins } = change;
   // A verified push must stay in the history, even when it was itself a join.
   const made = await joinBase(
     {
@@ -99,6 +103,8 @@ export async function joinChange(
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
       protectedPaths,
+      ...(onto && { onto }),
+      ...(joins && { joins }),
     },
   );
   switch (made.variant) {
