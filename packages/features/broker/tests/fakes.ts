@@ -281,7 +281,7 @@ export function fixture(existing = false, branch = defaultBranch) {
           repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
           audience: { status: "known", members: [], teams: [], appInstallations: [] },
           integrations: { status: "known", webhooks: [], appInstallations: [] },
-          triggers_executor: { status: "known", triggeredJobs: [] },
+          triggers_executor: { status: "known", triggeredJobs: [], workflowDigest: digest("workflows") },
           ref_state: remote.ref
             ? { status: "known", state: "present", sha: remote.ref }
             : { status: "known", state: "absent" },

@@ -194,6 +194,51 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     );
   });
 
+const reusable = {
+  [CI]: `on: pull_request
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+`,
+  ".github/workflows/test.yml": workflow("ubuntu-latest", "workflow_call"),
+};
+
+// Why: an unknown list of jobs still belongs to the workflow files the owner approved.
+test("after a verified push a new target job stops a pull request with unknown jobs", async (t) => {
+  const f = change(t, reusable);
+  await f.ready();
+  assert.ok(f.shown().includes("  The pull request: unknown, because a job uses a workflow from another file."));
+  assert.deepEqual(await f.send("push"), ["present_matching"]);
+  f.commitToBase(".github/workflows/deploy.yml", workflow("[self-hosted, prod]", "pull_request_target", "deploy"));
+  assert.deepEqual(await f.send("pr"), ["denied", "base_moved", "voided"]);
+  assert.deepEqual(f.writes, ["push"]);
+});
+
+// Why: an unrelated change leaves the evidence for opening intact even if the jobs cannot be listed.
+test("a pull request with unknown jobs opens after an unrelated target change", async (t) => {
+  const f = change(t, reusable);
+  await f.ready();
+  assert.deepEqual(await f.send("push"), ["present_matching"]);
+  f.commitToBase(".github/other.txt", "Another file");
+  assert.deepEqual(await f.send("pr"), ["present_matching"]);
+  assert.deepEqual(f.writes, ["push", "open"]);
+  const jobs = f.store.op.steps[1]?.live?.triggers_executor;
+  assert.equal(jobs?.status, "unknown");
+  assert.ok(jobs?.workflowDigest);
+});
+
+// Why: the same job on the same runner can run different commands.
+test("changing only the steps of an approved target job stops the pull request", async (t) => {
+  const approved = workflow("ubuntu-latest", "pull_request_target");
+  const f = change(t, { [CI]: approved });
+  await f.ready();
+  assert.ok(f.shown().includes(job("pull_request_target; from the workflow files the repository has now")));
+  assert.deepEqual(await f.send("push"), ["present_matching"]);
+  f.commitToBase(CI, approved.replace('"true"', '"false"'));
+  assert.deepEqual(await f.send("pr"), ["denied", "base_moved", "voided"]);
+  assert.deepEqual(f.writes, ["push"]);
+});
+
 // Why: a push and a merge need the approved base. Opening the pull request still needs the approved jobs.
 for (const [what, path, content] of [
   ["a file", "other.txt", "Another file"],

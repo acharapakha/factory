@@ -98,8 +98,12 @@ The approval also falls when a step could start a direct job missing from a know
 for those runs changes. The broker compares the full lists even if the card only had room for part of them.
 A missing target branch voids the approval with `base_moved`. A different target commit does the same at push or merge.
 Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new
-target commit. An update may also show the target commit read in the same look. The broker still checks the jobs
-and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
+target commit. An update may also show the target commit read in the same look. After a move the planned and
+fresh workflow digests must both be present and equal, even when the jobs are unknown or the list is empty.
+The digest covers the workflow and local action directories on both the target and default branches.
+A script elsewhere on the target branch that a job calls can still change. A temporary read failure waits.
+Refreshing an older plan keeps its missing digest. That plan still works on the original base.
+The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
 with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller

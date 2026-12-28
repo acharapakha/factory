@@ -142,6 +142,48 @@ test("a publication accepts the live pull request base and refuses an unrelated 
   await finishPublication(f);
 });
 
+const noJobs = { status: "known", triggeredJobs: [] } as const;
+const workflows = { ...noJobs, workflowDigest: digest("workflows") };
+
+// Why: a fresh reading cannot supply evidence that was missing when the owner approved the stored plan.
+test("a stored approval without a workflow digest still publishes only on the original base", async () => {
+  for (const refresh of [true, false]) {
+    for (const moved of [false, true]) {
+      const f = publication();
+      f.remote.facts.triggers_executor = noJobs;
+      await f.ready();
+      f.remote.facts.triggers_executor = workflows;
+      if (refresh) await f.propose();
+      await f.send("push");
+      if (!moved) {
+        await finishPublication(f);
+        continue;
+      }
+      moveBase(f);
+      assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+        receiptState: "denied",
+        recoveryRef: "base_moved",
+      });
+      assert.equal(f.store.grant?.state.tag, "voided");
+      assert.equal(f.sends.length, 1);
+    }
+  }
+});
+
+// Why: a temporary failure can clear, but an update on a moved base still needs both readings even with no jobs.
+test("a moved update waits for the workflow digest and refuses missing or changed definitions", async () => {
+  for (const fresh of [noJobs, { ...noJobs, workflowDigest: digest("changed") }]) {
+    const f = publication(true);
+    f.remote.facts.triggers_executor = workflows;
+    await moveAfterPush(f);
+    f.remote.facts.triggers_executor = { status: "unknown", reason: "timeout" };
+    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
+    f.remote.facts.triggers_executor = fresh;
+    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "base_moved");
+    assert.equal(f.sends.length, 1);
+  }
+});
+
 // Why: a new workflow on the target can add a job without changing the audience or the runner.
 test("a publication after a move can start the approved jobs only", async () => {
   const job = {
@@ -153,10 +195,10 @@ test("a publication after a move can start the approved jobs only", async () => 
   } as const;
   for (const added of [true, false]) {
     const f = publication();
-    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
+    f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job] };
     await moveAfterPush(f);
     if (added) {
-      f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job, { ...job, jobId: "deploy" }] };
+      f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job, { ...job, jobId: "deploy" }] };
       assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
       assert.equal(f.store.grant?.state.tag, "voided");
       assert.equal(f.sends.length, 1);

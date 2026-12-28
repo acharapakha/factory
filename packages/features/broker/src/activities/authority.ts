@@ -100,10 +100,11 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
  * Compare the complete facts even when the card shortened a list. A repeated push may start fewer jobs because
  * its branch exists. A changed listener matters even when the direct runner was unknown.
  */
-function sameJobs(planned: Snapshot, live: CodeHostLiveFacts): boolean | null {
+function sameJobs(planned: Snapshot, live: CodeHostLiveFacts, moved: boolean): boolean | null {
   const shown = planned.live?.triggers_executor;
   const now = live.triggers_executor;
   if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return null;
+  if (moved && (!shown?.workflowDigest || shown.workflowDigest !== now.workflowDigest)) return false;
   if (now.status === "known" && !now.triggeredJobs.length && !now.listeners) return true;
   if (!isDeepStrictEqual(now.listeners, shown?.listeners)) return false;
   if (shown?.status !== "known") return true;
@@ -192,7 +193,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
           headIncludesBase.headSha === head)
       : null,
     pull(),
-    sameJobs(planned, live),
+    sameJobs(planned, live, movedBase !== undefined),
   ];
 }
 
