@@ -19,7 +19,7 @@ import { isMap, isNode, isScalar, stringify } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
-import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf } from "../switches.ts";
+import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
 import { changeFile, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
@@ -70,6 +70,7 @@ const fields = [
   "criticalPaths",
   "allowedHosts",
   "passthrough",
+  "reviewApproval",
   "helpers",
   "linearProjectId",
 ];
@@ -142,6 +143,9 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
+  const reviewApproval = reviewApprovalOf(input);
+  if (reviewApproval === undefined || (reviewApproval && approvalCode))
+    return fail("invalid_review_approval", "reviewApproval");
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const criticalPaths = criticalPathsOf(input);
@@ -275,6 +279,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     launch: {
       approvalCode,
       passthrough,
+      reviewApproval,
       helpers,
       criticalPaths,
       allowedHosts,
@@ -335,6 +340,7 @@ export function draftProjectFile(
     criticalPaths: launch.criticalPaths.filter(general),
     allowedHosts: [],
     passthrough: false,
+    reviewApproval: false,
     settings,
   });
   const parsed = parseProjectFile(text, defaults);
