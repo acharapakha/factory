@@ -72,8 +72,8 @@ async function proof(get: Get, sha: string, history: Run[], previous?: string) {
 
 export async function decision(get: Get, sha: string, previous: string, now: number) {
   try {
-    const full = await lastFullRun(get, "completed");
-    if (full?.conclusion !== "success") return;
+    const full = await lastFullRun(get, "telling");
+    if (full?.status !== "completed" || full.conclusion !== "success") return;
     const age = now - Date.parse(full.created_at);
     if (age < 0 || age > 48 * 60 * 60 * 1000 || !(await complete(get, full))) return;
     return await proof(get, sha, await runs(get, sha), previous);
@@ -85,9 +85,12 @@ export async function decision(get: Get, sha: string, previous: string, now: num
 
 // Include the green full run in the answer so a missing history cannot look clean.
 async function greenMain(get: Get, pushes: Run[]) {
-  const full = await lastFullRun(get, "success");
+  const full = await lastFullRun(get, "green");
   if (full?.conclusion !== "success" || !(await complete(get, full))) return false;
-  const recent = await workflowRuns(get, `branch=main&status=completed&created=%3E%3D${full.created_at}`);
+  // A pull request can come from a branch called main, too.
+  const recent = (await workflowRuns(get, `branch=main&created=%3E%3D${full.created_at}`)).filter((run) =>
+    ["push", "workflow_dispatch"].includes(run.event),
+  );
   return (
     recent.some((run) => run.id === full.id && run.event === full.event && run.conclusion === "success") &&
     pushes.every(
@@ -96,8 +99,9 @@ async function greenMain(get: Get, pushes: Run[]) {
     recent.every(
       (run) =>
         run.head_branch === "main" &&
-        run.status === "completed" &&
-        (run.conclusion === "success" || (run.conclusion === "cancelled" && run.event === "workflow_dispatch")),
+        (run.status === "completed"
+          ? run.conclusion === "success" || (run.conclusion === "cancelled" && run.event === "workflow_dispatch")
+          : run.run_attempt === 1),
     )
   );
 }

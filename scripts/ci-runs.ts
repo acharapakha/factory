@@ -10,6 +10,8 @@ export type Run = {
   repository: { id: number };
   status: string;
   conclusion: string | null;
+  /** Above 1 while and after a run is repeated. Until it ends again, GitHub no longer says how it ended before. */
+  run_attempt: number;
   created_at: string;
 };
 export type Job = { id: number; name: string; conclusion: string | null };
@@ -52,9 +54,14 @@ export async function jobs(get: Get, id: number): Promise<Job[]> {
 }
 
 export async function workflowRuns(get: Get, query: string) {
-  const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(
-    `${workflow}?${query}&per_page=100`,
-  );
+  type Page = { total_count: number; workflow_runs: Run[] };
+  const path = `${workflow}?${query}&per_page=100`;
+  const { total_count, workflow_runs } = await get<Page>(path);
+  for (let page = 2; workflow_runs.length < total_count; page++) {
+    const next = await get<Page>(`${path}&page=${page}`);
+    if (next.total_count !== total_count || !next.workflow_runs.length) throw new Error("CI history changed");
+    workflow_runs.push(...next.workflow_runs);
+  }
   if (
     workflow_runs.length !== total_count ||
     new Set(workflow_runs.map((run) => run.id)).size !== total_count ||
@@ -84,8 +91,12 @@ export async function complete(get: Get, run: Run) {
 
 export const dispatches = "branch=main&event=workflow_dispatch";
 
-export async function lastFullRun(get: Get, status?: "completed" | "success", requireComplete = false) {
-  const path = `${workflow}?${dispatches}${status ? `&status=${status}` : ""}&per_page=100`;
+/**
+ * The newest full run: of all, of those that say something, or of the green ones. A first attempt that still runs says
+ * nothing yet. One that is being repeated does, since it may have been red.
+ */
+export async function lastFullRun(get: Get, which: "any" | "telling" | "green", requireComplete = false) {
+  const path = `${workflow}?${dispatches}${which === "green" ? "&status=success" : ""}&per_page=100`;
   for (let page = 1; ; page++) {
     const { total_count, workflow_runs } = await get<{ total_count: number; workflow_runs: Run[] }>(
       page === 1 ? path : `${path}&page=${page}`,
@@ -100,10 +111,11 @@ export async function lastFullRun(get: Get, status?: "completed" | "success", re
         run.path !== ".github/workflows/ci.yml" ||
         !Number.isSafeInteger(run.id) ||
         !Number.isFinite(Date.parse(run.created_at)) ||
-        (status && (run.status !== "completed" || !run.conclusion)) ||
-        (status === "success" && run.conclusion !== "success")
+        !Number.isSafeInteger(run.run_attempt) ||
+        (which === "green" && (run.status !== "completed" || run.conclusion !== "success"))
       )
         throw new Error("Unexpected full run");
+      if (which === "telling" && run.status !== "completed" && run.run_attempt === 1) continue;
       if (run.conclusion !== "cancelled" && (!requireComplete || (await complete(get, run)))) return run;
     }
     if (page * 100 >= total_count) return;
