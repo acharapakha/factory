@@ -1,7 +1,7 @@
 import { validateId, validateItemId, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { read as approval } from "../statements/approvals.ts";
+import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
@@ -124,6 +124,7 @@ export function reads(tx: Tx, projectId: string) {
     },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,
+    latestApprovalId: async (itemId: string) => (await tx.query(newestOfItem, known(itemId)))[0],
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";

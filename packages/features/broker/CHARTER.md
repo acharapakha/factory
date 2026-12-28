@@ -23,6 +23,8 @@ api:
 
 The broker binds a shipping proposal to the repository, revisions, rendered text and audience
 the owner will review. Each write spends one approved step.
+A publication ends when the push and pull request are verified, and `readPublication(body)` gives their proof.
+A separate merge needs its own approval and checks the live pull request against the published number, head, base and text.
 
 ## Boundary
 

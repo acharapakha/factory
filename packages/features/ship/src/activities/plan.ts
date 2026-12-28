@@ -4,6 +4,7 @@ import {
   type CommandId,
   type EffectProposal,
   type EffectStepPlan,
+  type PublicationPlan,
   type Scope,
   type ShipPlan,
   type StageRequest,
@@ -32,24 +33,61 @@ class stale_revision extends Error {
   readonly nonRetryable = true;
 }
 
-export function planShip(request: StageRequest, source: ShipSource | null): ShipPlan {
-  if (!source?.headRevision) throw new stale_revision("No current headRevision to ship");
-  const { projectId, itemId, traversalId, requestId } = request;
-  const commandId = recordId([projectId, requestId, "propose"]);
-  if (!validateCommandId(commandId)) invalid("commandId");
-  return buildPlan({ projectId, itemId, traversalId }, commandId, source);
+type PlanKind = "ship" | "publication" | "merge";
+
+// A different traversal or kind of operation needs its own approval, even on the same commit.
+export function planKey(
+  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
+  { repository, headRevision, baseRevision }: ShipSource,
+  kind: PlanKind,
+) {
+  const key = [projectId, itemId, traversalId, repository, headRevision, baseRevision];
+  return recordId(kind === "ship" ? key : [...key, kind]);
 }
 
-/** The broker must have recorded the proposal for this exact source and traversal. */
-export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSource): ShipPlan | null {
+function command({ projectId, requestId }: StageRequest, kind: PlanKind): CommandId {
+  const key = [projectId, requestId, "propose"];
+  const commandId = recordId(kind === "ship" ? key : [...key, kind]);
+  if (!validateCommandId(commandId)) invalid("commandId");
+  return commandId;
+}
+
+export function planShip(request: StageRequest, source: ShipSource | null): ShipPlan {
+  if (!source?.headRevision) throw new stale_revision("No current headRevision to ship");
+  return buildPlan(request, command(request, "ship"), source, "ship");
+}
+
+export function planPublication(request: StageRequest, source: ShipSource): PublicationPlan {
+  return buildPlan(request, command(request, "publication"), source, "publication");
+}
+
+export function planMerge(request: StageRequest, source: ShipSource): ShipPlan {
+  return buildPlan(request, command(request, "merge"), source, "merge");
+}
+
+/** Callers must explicitly opt into matching a split operation. */
+export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSource): ShipPlan | null;
+export function matchPlan(
+  scope: Scope,
+  proposal: EffectProposal,
+  source: ShipSource,
+  kind: PlanKind,
+): ShipPlan | PublicationPlan | null;
+export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSource, kind: PlanKind = "ship") {
   if (!validateContract("urn:factory:effects:EffectProposal:1", proposal).ok) return null;
   try {
-    const plan = buildPlan(scope, proposal.commandId, source);
+    const plan = buildPlan(scope, proposal.commandId, source, kind);
     return fingerprint(proposal) === fingerprint(plan.proposal) ? plan : null;
   } catch (error) {
     if (error instanceof ActivityContractError) return null;
     throw error;
   }
+}
+
+// A stored three-step plan remains valid even when a new request would plan only the merge.
+export function matchMerge(scope: Scope, proposal: EffectProposal, source: ShipSource) {
+  const plan = matchPlan(scope, proposal, source, proposal.steps?.length === 1 ? "merge" : "ship");
+  return plan && "mergeStepId" in plan ? plan : null;
 }
 
 /** Broker targets use branch coordinates until a PR number is pinned. */
@@ -72,7 +110,9 @@ export function stepProblem(
   return undefined;
 }
 
-function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): ShipPlan {
+function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: "ship" | "merge"): ShipPlan;
+function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: PlanKind): ShipPlan | PublicationPlan;
+function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind: PlanKind) {
   const { projectId, itemId, traversalId } = scope;
   if (!itemId || !traversalId) invalid("scope");
   const {
@@ -125,10 +165,17 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
     invalid("branch");
   if (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) invalid("expectedOldRevision");
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
+  if (kind === "merge" && (openPr === null || expectedOldRevision !== headRevision)) invalid("published change");
 
-  // The broker keeps the scope of an operation, so another traversal has its own, also for the same commit.
-  const operationKey = recordId([projectId, itemId, traversalId, repository, headRevision, baseRevision]);
-  const subject = { system, repository, repo, branch, baseBranch, baseRevision, headRevision, openPr };
+  const operationKey = planKey({ projectId, itemId, traversalId }, source, kind);
+  // Split plans also pin the inputs of the steps they omit. When those destinations were looked at is no input: planning
+  // again must give the same operation. Keep the original digests for replay.
+  const untimed = (id: keyof typeof destinations) => ({ ...destinations[id], checkedAt: null });
+  const inputs: ShipSource = source;
+  const subject =
+    kind === "ship"
+      ? { system, repository, repo, branch, baseBranch, baseRevision, headRevision, openPr }
+      : { ...inputs, destinations: { push: untimed("push"), pr: untimed("pr"), merge: untimed("merge") } };
   const step = (
     stepId: keyof typeof destinations,
     action: CodeHostEffectClass,
@@ -147,26 +194,34 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
     actionContract: action,
     completionContract: probe,
   });
-  const steps = [
-    step("push", "git_push", [], "ref_equals_sha", headRevision, { expectedOldRevision }),
-    openPr === null
-      ? step("pr", "open_pr", ["push"], "pr_exists_matching", "open", { prDigest })
-      : step("pr", "update_pr", ["push"], "pr_matches_digest", "open", { prDigest }),
-    step("merge", "merge", ["pr"], "pr_merged_at_sha", "merged", { mergeMethod }),
-  ];
+  const steps: EffectStepPlan[] = [];
+  if (kind !== "merge") {
+    steps.push(
+      step("push", "git_push", [], "ref_equals_sha", headRevision, { expectedOldRevision }),
+      openPr === null
+        ? step("pr", "open_pr", ["push"], "pr_exists_matching", "open", { prDigest })
+        : step("pr", "update_pr", ["push"], "pr_matches_digest", "open", { prDigest }),
+    );
+  }
+  if (kind !== "publication") {
+    steps.push(step("merge", "merge", kind === "ship" ? ["pr"] : [], "pr_merged_at_sha", "merged", { mergeMethod }));
+  }
   const inputDigest = digest(steps.map(({ stepId, targetRef, inputDigest }) => ({ stepId, targetRef, inputDigest })));
-  const plan: ShipPlan = {
-    proposal: {
-      commandId,
-      scope: { projectId, itemId, traversalId },
-      operationKey,
-      effectClass: "merge",
-      inputDigest,
-      onPartial: "complete_forward",
-      steps,
-    },
-    mergeStepId: "merge",
+  const proposal: EffectProposal = {
+    commandId,
+    scope: { projectId, itemId, traversalId },
+    operationKey,
+    effectClass: kind === "publication" ? "open_pr" : "merge",
+    inputDigest,
+    onPartial: "complete_forward",
+    steps,
   };
+  if (kind === "publication") {
+    const plan = { proposal };
+    if (!validateContract("urn:factory:ship:PublicationPlan:1", plan).ok) invalid("publication plan");
+    return plan;
+  }
+  const plan: ShipPlan = { proposal, mergeStepId: "merge" };
   if (!validateContract("urn:factory:ship:ShipPlan:1", plan).ok) invalid("ship plan");
   return plan;
 }

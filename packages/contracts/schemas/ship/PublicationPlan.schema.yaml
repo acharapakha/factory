@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:PublicationPlan:1
+title: PublicationPlan
+$comment: "lifecycle: draft."
+description: >-
+  A proposal to push the change and prove that its pull request is open and matches the change.
+type: object
+additionalProperties: false
+required: [proposal]
+properties:
+  proposal: { $ref: "urn:factory:effects:EffectProposal:1" }
