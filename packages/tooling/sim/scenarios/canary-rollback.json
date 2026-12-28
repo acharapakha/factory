@@ -3,17 +3,9 @@
   "source": "lifecycle-design",
   "title": "Canary regresses and is rolled back with items in flight",
   "instances": {
-    "relN": {
-      "m": "promotion",
-      "from": "canary"
-    },
     "runC": {
       "m": "run",
       "from": "in_turn"
-    },
-    "irs": {
-      "m": "item_runtime_selection",
-      "from": "stage_active"
     },
     "item": {
       "m": "item",
@@ -25,21 +17,10 @@
   },
   "steps": [
     {
-      "i": "relN",
-      "e": "regression_or_withdrawal",
-      "expect": "halted"
-    },
-    {
       "i": "bug",
       "e": "triage_started",
       "expect": "triaging",
       "note": "bug item opened against the release"
-    },
-    {
-      "i": "relN",
-      "e": "restore_verified",
-      "expect": "rolled_back",
-      "note": "canary pointer unpublished; prior stable retained"
     },
     {
       "i": "runC",
@@ -56,15 +37,6 @@
       }
     },
     {
-      "i": "irs",
-      "e": "runtime_revoked",
-      "g": {
-        "substitute_available": true
-      },
-      "expect": "stage_active",
-      "note": "where unsafe: revocation path, substitute at a fresh boundary"
-    },
-    {
       "i": "item",
       "e": "migration_required",
       "expect": "parked_migration",
@@ -76,21 +48,6 @@
       "text": "No work lost, no side effect applied twice",
       "verdict": "holds",
       "why": "recovery path as agent-killed-mid-turn; effects keyed"
-    },
-    {
-      "text": "Rollback restores the previous version set exactly",
-      "verdict": "holds",
-      "why": "canary: prior stable never left `stable`"
-    },
-    {
-      "text": "Failing signature becomes a golden task before re-promotion",
-      "verdict": "not modelled",
-      "why": "process rule"
-    },
-    {
-      "text": "Rollback is in the ledger with trigger evidence",
-      "verdict": "holds (prose)",
-      "why": ""
     }
   ]
 }

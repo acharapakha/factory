@@ -14,7 +14,7 @@ export const delegationDefaults = {
   ...(existsSync(join(outside, "timeout")) && { helperTimeMs: 60_000 }),
 };
 export const { delegationTransition } = work;
-export const { readTogether, readStageRuntime, recordIndexedDelegation, recordStageFinal } = db;
+export const { readTogether, readStageRuntime, recordStageFinal } = db;
 
 // Lose the reply only after the actual transaction committed. On retry the test has removed the stop.
 async function stopAt(step: string) {

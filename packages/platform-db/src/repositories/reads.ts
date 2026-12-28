@@ -16,7 +16,7 @@ import {
   selectedRun,
   summary,
 } from "../statements/assemblies.ts";
-import { agentSeconds, helperSettings, waitingForSlot } from "../statements/capacity.ts";
+import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
@@ -33,7 +33,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, agentLimit, automaticPlaces, intakeOf, policy, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -96,18 +96,6 @@ export function reads(tx: Tx, projectId: string) {
       });
     },
     delegation: (runId: string) => delegation(tx, known(runId)),
-    /** Choose once when admitting a new round. Recovery uses the width stored with its decision. */
-    async helperWidth(writerRunId: string, parts: number): Promise<1 | 2> {
-      if (!Number.isSafeInteger(parts) || parts < 1) invalid("Invalid part count");
-      if (parts === 1 || (await agentLimit(tx, (await policy(tx)).maxOpen)).limit === 1) return 1;
-      const [writer] = await tx.query(helperSettings, known(writerRunId));
-      if (!writer?.uncapped) return 1;
-      const project = await latest(tx, projectId, { layer: "project", subjectId: projectId });
-      const cap = project?.values["spend.hard_cap"];
-      if (cap && cap.variant !== "off") return 1;
-      const attempts = await tx.query(itemSpendAttempts, writer.itemId);
-      return attempts.some((a) => a.runId === writerRunId) && attempts.every((a) => a.counts) ? 2 : 1;
-    },
     helperReports: (itemId: string, traversalId: string, parentRunId: string) =>
       tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>

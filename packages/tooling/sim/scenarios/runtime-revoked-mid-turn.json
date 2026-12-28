@@ -22,10 +22,6 @@
     "fence": {
       "m": "run_fence"
     },
-    "irs": {
-      "m": "item_runtime_selection",
-      "from": "stage_active"
-    },
     "lt": {
       "m": "logical_turn"
     },
@@ -83,25 +79,12 @@
       "expect": "parked_runtime"
     },
     {
-      "i": "irs",
-      "e": "runtime_revoked",
-      "g": {
-        "substitute_available": false
-      },
-      "expect": "parked_runtime_revoked"
-    },
-    {
       "note": "later: a new eligible set is promoted"
     },
     {
       "i": "item",
       "e": "runtime_available",
       "expect": "running"
-    },
-    {
-      "i": "irs",
-      "e": "new_eligible_set_promoted",
-      "expect": "stage_active"
     },
     {
       "i": "st",

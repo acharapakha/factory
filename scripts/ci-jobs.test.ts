@@ -72,7 +72,7 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
     ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
     ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
-    ["packages/packs/pack-ticket/work-types/ticket.yaml", "packages/features/pipeline/tests/work-item.test.ts"],
+    ["packages/packs/pack-ticket/work-types/ticket-first.yaml", "packages/features/pipeline/tests/work-item.test.ts"],
     // The CLI starts a viewer, which loads the connector.
     ["packages/connectors/attach-tmux/src/index.ts", "apps/cli/tests/attach.test.ts"],
     // It starts "src/main.ts" in the folder of the API.

@@ -59,6 +59,12 @@ describe("planProblem", () => {
     ["tasks in a circle", workType("build"), { build: stage(task("a", "x", ["b"]), task("b", "x", ["a"])) }, /depends/],
     ["a task planned twice", workType("build"), { build: stage(task("a"), task("a")) }, /twice/],
     [
+      "a checkpoint the workflow cannot record",
+      { ...workType("build"), humanCheckpoints: [{ stageId: "build", checkpointId: "approval" }] },
+      { build },
+      /requires outputs or checkpoints/,
+    ],
+    [
       "an output nothing can commit",
       { ...workType("build"), requiredOutputs: [{ outputId: "report", stageId: "build" }] },
       { build },
@@ -90,25 +96,13 @@ describe("planProblem", () => {
   }
 });
 
-// Why: the shipped types are data. The small one must start and the full one must not, before a run is paid for.
-describe("the shipped ticket types", () => {
-  const shipped = (file: "ticket" | "ticket-first") => {
-    const { entry, stagePlans } = shippedType(file);
-    return { entry, problem: decisions.planProblem(valid(entry.definition), stagePlans) };
-  };
-
-  test("the type without a validator can be carried out, and says so", () => {
-    const { entry, problem } = shipped("ticket-first");
-    assert.equal(problem, null);
-    assert.equal(entry.definition.typeId, "ticket_without_validation");
-    assert.match(entry.description, /No second agent validates the work/);
-    assert.equal(entry.mergePolicy, "human_only");
-    assert.ok(!entry.stageBindings.some(({ primaryRole }) => primaryRole === "validator"));
-  });
-
-  test("the full type is refused with its reason", () => {
-    assert.match(shipped("ticket").problem ?? "", /requires outputs or checkpoints/);
-  });
+test("the type without a validator can be carried out, and says so", () => {
+  const { entry, stagePlans } = shippedType("ticket-first");
+  assert.equal(decisions.planProblem(valid(entry.definition), stagePlans), null);
+  assert.equal(entry.definition.typeId, "ticket_without_validation");
+  assert.match(entry.description, /No second agent validates the work/);
+  assert.equal(entry.mergePolicy, "human_only");
+  assert.ok(!entry.stageBindings.some(({ primaryRole }) => primaryRole === "validator"));
 });
 
 // Why: a command no contract can carry out must be refused with its reason, so the owner never sees a false "applied".
