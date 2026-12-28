@@ -33,8 +33,9 @@ type Build = keyof typeof bundles;
 const PINNED = 1;
 const VERSIONED = 2;
 const STARTED = 2;
-/** The event that started the timer: started, task scheduled, started, completed, timer. */
-const FIRST_TIMER = "5";
+
+const millis = (time: { seconds?: unknown; nanos?: number | null } | null | undefined) =>
+  time ? Number(time.seconds) * 1000 + (time.nanos ?? 0) / 1e6 : 0;
 
 async function until<T>(what: string, read: () => Promise<T | undefined>, ms = 60_000): Promise<T> {
   const end = Date.now() + ms;
@@ -43,6 +44,19 @@ async function until<T>(what: string, read: () => Promise<T | undefined>, ms = 6
     if (found !== undefined) return found;
     if (Date.now() > end) throw new Error(`${what}: not within ${ms} ms`);
     await delay(200);
+  }
+}
+
+/** Fails instead of waiting for ever, so that one stuck step can't keep the cleanup from the next. */
+async function within<T>(what: string, work: Promise<T>, ms = 20_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -57,15 +71,19 @@ async function setUp(t: TestContext) {
   // Registered first, so that a failed setup leaves nothing behind either.
   t.after(async () => {
     try {
-      for (const workflowId of begun) {
-        // One that has ended is refused, which is fine.
-        await connection.workflowService
+      // One that has ended is refused, which is fine.
+      const ends = begun.map((workflowId) =>
+        connection.workflowService
           .terminateWorkflowExecution({ namespace, workflowExecution: { workflowId }, identity: "live-test" })
-          .catch(() => {});
-      }
-      await Promise.all([...running.keys()].map(stop));
+          .catch(() => {}),
+      );
+      await within("end the workflows", Promise.all(ends));
     } finally {
-      await connection.close();
+      try {
+        await Promise.all([...running.keys()].map(stop));
+      } finally {
+        await within("close the client", connection.close());
+      }
     }
   });
   const service = connection.workflowService;
@@ -94,9 +112,9 @@ async function setUp(t: TestContext) {
       running.delete(build);
       try {
         group.shutdown();
-        await ended;
+        await within("stop the worker", ended);
       } finally {
-        await native.close();
+        await within("close the worker's connection", native.close());
       }
     });
     await until(`the server knows build ${build}`, async () => {
@@ -160,6 +178,12 @@ async function setUp(t: TestContext) {
             : described.workflowExecutionInfo?.versioningInfo?.deploymentVersion && !described.pendingWorkflowTask;
       return waiting ? true : undefined;
     });
+    if (waits.waitsFor === "child") {
+      await until("the child waits on its timer", async () =>
+        (await history(`run/${itemId}`))?.events?.some((event) => event.timerStartedEventAttributes) ? true : undefined,
+      );
+      assert.equal(await pinnedTo(`run/${itemId}`), "old");
+    }
     assert.equal(await pinnedTo(route.workflowId), "old");
     return route;
   };
@@ -234,8 +258,10 @@ for (const [when, waitMs] of [
     await f.start("new");
     await f.move(route.workflowId, "new");
     assert.deepEqual(await f.result(route), { build: "new" });
-    const order = (await f.history(route.workflowId))?.events?.flatMap((event) =>
-      event.timerFiredEventAttributes?.startedEventId?.toString() === FIRST_TIMER
+    const events = (await f.history(route.workflowId))?.events ?? [];
+    const timer = events.find((event) => event.timerStartedEventAttributes)?.eventId?.toString();
+    const order = events.flatMap((event) =>
+      event.timerFiredEventAttributes?.startedEventId?.toString() === timer
         ? ["fired"]
         : event.workflowExecutionOptionsUpdatedEventAttributes
           ? ["moved"]
@@ -251,8 +277,7 @@ for (const [when, waitMs] of [
     await f.stop("old");
     if (waitMs < 5_000) await delay(waitMs + 1_000);
     await f.start("new");
-    const due = (await f.describe(route.workflowId)).pendingActivities?.[0]?.nextAttemptScheduleTime?.seconds;
-    assert.equal(due !== undefined && due !== null && Number(due) * 1000 > Date.now(), waitMs > 5_000, "due later");
+    const due = millis((await f.describe(route.workflowId)).pendingActivities?.[0]?.nextAttemptScheduleTime);
     const moved = Date.now();
     await f.move(route.workflowId, "new");
     assert.deepEqual(await f.result(route), { build: "new", answer: { variant: "unmoved" } });
@@ -260,6 +285,11 @@ for (const [when, waitMs] of [
       { build: "old", attempt: 1 },
       { build: "new", attempt: 2 },
     ]);
+    const override = (await f.history(route.workflowId))?.events?.find(
+      (event) => event.workflowExecutionOptionsUpdatedEventAttributes,
+    );
+    // A try that is due already has no next time any more.
+    assert.equal(due > millis(override?.eventTime), waitMs > 5_000, "the try was due on this side of the move");
     t.diagnostic(`answered ${Date.now() - moved} ms after the move`);
   });
 }
@@ -274,9 +304,9 @@ test("a call that was running when its worker was killed is repeated by the new 
   assert.equal(await f.takeAndDie(), 2);
   const died = Date.now();
   await f.start("new");
-  const [call] = (await f.describe(route.workflowId)).pendingActivities ?? [];
-  assert.deepEqual([call?.state, call?.attempt], [STARTED, 2], "the server still waits for the killed worker");
   await f.move(route.workflowId, "new");
+  const [call] = (await f.describe(route.workflowId)).pendingActivities ?? [];
+  assert.deepEqual([call?.state, call?.attempt], [STARTED, 2], "the server still waited for the killed worker");
   assert.deepEqual(await f.result(route), { build: "new", answer: { variant: "unmoved" } });
   t.diagnostic(`answered ${Date.now() - died} ms after the worker died`);
   assert.deepEqual(f.calls, [
