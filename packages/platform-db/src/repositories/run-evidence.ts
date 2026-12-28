@@ -12,6 +12,7 @@ import { launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
+import { hasPublication } from "../statements/effects.ts";
 import * as items from "../statements/items.ts";
 import { bindRemarks, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
@@ -564,6 +565,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       remarks,
       deliveries,
       earlierPasses,
+      published: !reviewing && (await tx.query(hasPublication, stored.run.itemId)).length > 0,
       sentBack,
       returns,
       reviewing,

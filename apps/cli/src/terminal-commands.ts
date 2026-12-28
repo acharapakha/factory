@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
 import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
-import { approvalCard } from "./approval-card.ts";
+import { type Approval, approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
@@ -58,10 +58,17 @@ async function givenApprovals(client: Client, itemId: string, call: Parameters<C
   }
 }
 
-const whatNow = (decision: "approve" | "reject", status: string) =>
-  decision === "approve"
+function whatNow(decision: "approve" | "reject", steps: Approval["scope"]["steps"], status: string) {
+  if (steps.length === 2 && steps[0]?.action === "git_push" && decision === "approve")
+    return `Approved. The worker will push the change and ${steps[1]?.action === "update_pr" ? "update" : "open"} the pull request. The merge needs a separate approval. Follow the work with: ${status}`;
+  if (steps.length === 1 && /(^|[._])merge$/.test(steps[0]?.action ?? ""))
+    return decision === "approve"
+      ? `Approved. The worker will merge the open pull request when the checks are green. Follow the work with: ${status}`
+      : `Rejected. The pull request stays open and work on this ticket ends. See the end with: ${status}`;
+  return decision === "approve"
     ? `Approved. The decision is stored. The worker ships the change, or does so as soon as it runs again. It is merged when the checks are green, which can take a while. See how far it is with: ${status}`
     : `Rejected. Nothing of this change is pushed or merged, and the work on this ticket ends. For another attempt, write into the ticket what should be different and start it again. See the end with: ${status}`;
+}
 
 function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const reject = name === "reject";
@@ -223,7 +230,10 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         }
         if (outcome.status === "applied" && view.scope.kind === "gate") {
           const item = scope.operations.includes("GetInbox") ? await itemOfApproval(scope.client, id, call) : undefined;
-          return { ...outcome, note: whatNow(name, commandLine(project, "status", item ?? "<item>")) };
+          return {
+            ...outcome,
+            note: whatNow(name, view.scope.steps, commandLine(project, "status", item ?? "<item>")),
+          };
         }
         return refresh(outcome);
       });

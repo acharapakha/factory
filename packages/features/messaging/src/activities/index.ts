@@ -30,6 +30,8 @@ import {
   returnWords,
 } from "../objective.ts";
 
+export { objectiveContent, returnReason };
+
 export interface MessagingOptions {
   /** The one project this worker serves. */
   readonly context: ProjectContext;

@@ -9,7 +9,10 @@ type Citation = RunEvidence["citations"][number];
 type TurnSources = Extract<Awaited<ReturnType<typeof readTurnSources>>, { evidence: RunEvidence }>;
 
 /** A review needs the return count, never the writer's finding. Null means the pass cannot be explained. */
-export function returnReason({ evidence, earlierPasses, returns, reviewing }: TurnSources, words: readonly Citation[]) {
+export function returnReason(
+  { evidence, earlierPasses, returns, reviewing, published }: TurnSources,
+  words: readonly Citation[],
+) {
   if (returns.some(({ number }, i) => number !== i + 1)) return null;
   const { artifacts, run } = evidence;
   const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === run.assignmentId);
@@ -25,7 +28,7 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
     const latest = ordinary.at(-1);
     const note = words.at(-1);
     const finding = !note || (extra > 0 && latest && latest.observedAt >= note.receivedAt) ? latest : undefined;
-    return { finding, pushed: checks.length > 0, failedCheck: false };
+    return { finding, pushed: published || checks.length > 0, failedCheck: false };
   }
 
   if (!last.automatic) return null;
@@ -34,7 +37,7 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
   const finding = artifacts.find((a) => a.id === artifactId && a.digest === digest);
   if (finding?.mediaKind !== "stage_finding" || finding.sourceObjectId !== assignmentId) return null;
   if (assignmentId !== run.assignmentId)
-    return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: false, failedCheck: false };
+    return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: published, failedCheck: false };
   if (extra < 0) return null;
   const { labels, provenanceRef } = finding;
   if (
