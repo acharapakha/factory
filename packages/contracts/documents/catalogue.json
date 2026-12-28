@@ -3185,7 +3185,7 @@
       "family": "work",
       "name": "DeliveryOrder",
       "major": 1,
-      "digest": "sha256:4725150788c10f57d62de30ee53926ced4e8d017db8283c96cf1d56a98ea7ef3"
+      "digest": "sha256:99ce017998baa8cfa8bbcf909f272bc77b126cb16c647d13996f2df05196640b"
     },
     "urn:factory:work:Dissent:1": {
       "family": "work",
@@ -6910,7 +6910,7 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:DeliveryOrder:1",
       "noStore": true,
-      "outputDigest": "sha256:4725150788c10f57d62de30ee53926ced4e8d017db8283c96cf1d56a98ea7ef3"
+      "outputDigest": "sha256:99ce017998baa8cfa8bbcf909f272bc77b126cb16c647d13996f2df05196640b"
     },
     {
       "operationId": "GetEffectiveSettings",

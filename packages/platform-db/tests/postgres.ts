@@ -6959,10 +6959,8 @@ test("delivery order follows approvals on its snapshot without taking a turn", a
   assert.deepEqual((await order()).next, { variant: "ordered", itemIds: ["a", "b"] });
   assert.equal(await a.claim("first"), "granted");
   await withdraw("first");
-  const before = await order();
-  assert.equal(before.holder.variant, "held");
-  assert.deepEqual(before.next, { variant: "ordered", itemIds: ["b"] });
-  assert.deepEqual(await order(), before);
+  // The next grant clears the lapsed claim, so nobody holds the turn.
+  assert.deepEqual(await order(), { holder: { variant: "none" }, next: { variant: "ordered", itemIds: ["b"] } });
   assert.equal(await b.claim("second"), "granted");
   assert.deepEqual((await order()).next, { variant: "undecided" });
 });
@@ -7089,14 +7087,18 @@ test("a delivery can take its next approved turn without another claimant", asyn
 });
 
 test("a replacement approval cannot carry a claim past an earlier waiter", async (t) => {
-  const { a, b, withdraw } = await deliveryPair(t, "reorder-turn");
+  const { a, b, ctx, withdraw } = await deliveryPair(t, "reorder-turn");
   const earlier = await a.ask("earlier");
   const first = await b.ask("first");
   await first();
   assert.equal(await b.claim("first"), "granted");
   const next = await b.ask("next", "first");
+  const order = () => session.readTogether(ctx, (read) => read.deliveryOrder());
+  const holder = { variant: "none" };
+  assert.deepEqual(await order(), { holder, next: { variant: "undecided" } });
   await earlier();
   await next();
+  assert.deepEqual(await order(), { holder, next: { variant: "ordered", itemIds: ["a", "b"] } });
   assert.equal(await b.claim("first"), "waiting");
   assert.equal(await b.claim("next"), "waiting");
   assert.equal(await a.claim("earlier"), "granted");

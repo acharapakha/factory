@@ -46,8 +46,8 @@ test("each known state and refusal of a project has a sentence of its own, also 
   assert.equal(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size, 9);
 });
 
-// No eligible change yet is different from knowing that the delivery queue is empty.
-test("delivery words distinguish an undecided order from an empty queue", () => {
+// No eligible change yet is different from knowing that nothing is ready.
+test("delivery words distinguish an undecided order from one with nothing ready", () => {
   const holder = { variant: "none" } as const;
   assert.equal(
     deliveryLine({ holder, next: { variant: "undecided" } }),
@@ -55,6 +55,6 @@ test("delivery words distinguish an undecided order from an empty queue", () => 
   );
   assert.equal(
     deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } }),
-    "No change holds the delivery turn. No changes are queued.",
+    "No change holds the delivery turn. No other change is ready for delivery.",
   );
 });

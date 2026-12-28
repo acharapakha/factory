@@ -9,7 +9,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 export interface DeliveryOrder {
   projectId: ProjectId;
   /**
-   * The recorded claim, even during a pause or cleanup. claimedAt is when the item took the turn. stageId names the step of the work that took it.
+   * The change that holds the turn, even during a pause or cleanup. A change that lost its approval before anything was sent no longer holds it. claimedAt is when the item took the turn. stageId names the step of the work that took it.
    */
   holder:
     | {
@@ -22,7 +22,7 @@ export interface DeliveryOrder {
         claimedAt: Instant;
       };
   /**
-   * Eligible changes in turn order, first next, excluding the holder. An empty list means no other delivery is queued. The order is undecided if all waiters still need approval or a shipment blocks delivery without a holder.
+   * Changes that can take the turn, first next, without the holder. Changes that are paused or still need approval are left out. An empty list means that no other change is ready. The order is undecided if all waiters still need approval or a shipment blocks delivery without a holder.
    */
   next:
     | {

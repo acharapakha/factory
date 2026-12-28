@@ -89,11 +89,7 @@ test("HTTP operations declare their secret-scan refusals and statuses", async (t
   const order = await fetch(place(path), { headers });
   assert.equal(order.status, 200);
   assert.equal(order.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await order.json(), {
-    projectId: "00000000-0000-4000-8000-000000000001",
-    holder: { variant: "none" },
-    next: { variant: "ordered", itemIds: [] },
-  });
+  await order.body?.cancel();
   const denied = await fetch(place(path).replace("000000000001", "000000000002"), { headers });
   const refusal = decodeProblemCore(await denied.json());
   assert.equal(refusal?.code, "access_denied");

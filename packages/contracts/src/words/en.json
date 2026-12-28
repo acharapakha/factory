@@ -4,7 +4,7 @@
     "held": "Delivery turn held by {item} in {stage} since {time}.",
     "none": "No change holds the delivery turn.",
     "undecided": "The order is undecided.",
-    "empty": "No changes are queued.",
+    "empty": "No other change is ready for delivery.",
     "one": "{item} is next.",
     "many": "Next in order are {items}."
   },

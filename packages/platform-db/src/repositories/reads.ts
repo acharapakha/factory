@@ -49,24 +49,25 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
-    /** Use the grant's own contender order. Never run its cleanup or take its lock for a read. */
+    /** What the next grant would find: its own order, with lapsed claims seen as cleared. It writes and locks nothing. */
     async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
-      const [claim, another] = await tx.query(items.deliveryClaims);
+      const claims = await tx.query(items.deliveryClaims);
+      const [standing, another] = claims.filter(({ lapsed }) => !lapsed);
       if (another) throw new Error("Multiple delivery claims");
-      const holder = claim ? { variant: "held" as const, ...claim } : { variant: "none" as const };
+      const holder = standing ? { variant: "held" as const, ...standing.claim } : { variant: "none" as const };
       // A shipment without a turn still prevents a grant.
-      if (!claim && (await tx.query(items.blockedTurn, "delivery"))[0])
-        return { holder, next: { variant: "undecided" } };
-      const queue = await tx.query(items.stageTurns, "delivery", true);
-      const itemIds = queue
-        .filter(({ held }) => !held)
-        .map(({ itemId }) => {
-          if (!validateItemId(itemId)) throw new Error("Invalid delivery item");
-          return itemId;
-        });
+      if (!standing && (await tx.query(items.anyShipment))[0]) return { holder, next: { variant: "undecided" } };
+      const lapsed = new Set<string>(claims.filter((one) => one.lapsed).map(({ claim }) => claim.itemId));
+      const waiting = async (contendersOnly: boolean) =>
+        (await tx.query(items.stageTurns, "delivery", contendersOnly)).filter(
+          ({ held, itemId }) => !held || lapsed.has(itemId),
+        );
+      const itemIds = (await waiting(true)).map(({ itemId }) => {
+        if (!validateItemId(itemId)) throw new Error("Invalid delivery item");
+        return itemId;
+      });
       // With only unanswered gates the next change depends on which approval comes first.
-      if (!itemIds.length && (await tx.query(items.stageTurns, "delivery", false)).some(({ held }) => !held))
-        return { holder, next: { variant: "undecided" } };
+      if (!itemIds.length && (await waiting(false)).length) return { holder, next: { variant: "undecided" } };
       return { holder, next: { variant: "ordered", itemIds } };
     },
     /** The ticket of an item and where its work starts from. */
