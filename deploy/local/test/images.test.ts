@@ -15,7 +15,7 @@ const success = (stdout: string) => ({ ok: true, stdout, output: stdout });
 const failed = (output: string) => ({ ok: false, stdout: "", output });
 const absent = failed("No such image");
 
-function programs(...answers: ReturnType<typeof success>[]) {
+function programs(...answers: Awaited<ReturnType<ReturnType<typeof imageProgram>>>[]) {
   const calls: string[] = [];
   const run = async (file: string, args: string[], timeout: number) => {
     const inspecting = args[0] === "image";
@@ -117,6 +117,10 @@ test("a program that hangs or can't start has failed, and says so", async () => 
   const hanging = await run("sleep", ["60"], 200);
   assert.equal(hanging.ok, false);
   assert.match(hanging.output, /Timed out after 0\.2 seconds/);
+  // A silent Docker may have the image. A build would put another one in its place.
+  const { calls, run: silent } = programs(hanging);
+  assert.match((await sandboxImage(undefined, silent, "get", "")).problem ?? "", /Could not inspect.*\n.*Timed out/);
+  assert.deepEqual(calls, [inspect(local)]);
   const absentProgram = await run("no-such-program", [], 1000);
   assert.equal(absentProgram.ok, false);
   assert.match(absentProgram.output, /ENOENT/);
