@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { GITLEAKS } from "../../../packages/platform/scan/src/pin.ts";
+import { readBuild, writeBuild } from "../build.ts";
+
+const repository = join(import.meta.dirname, "../../..");
+const commit = "a".repeat(40);
+const clean = { commit, build: commit.slice(0, 12) };
+
+function folder(t: TestContext) {
+  const HOME = realpathSync(mkdtempSync(join(tmpdir(), "factory-build-")));
+  t.after(() => rmSync(HOME, { recursive: true, force: true }));
+  const root = join(HOME, "release");
+  const file = (name: string) => join(root, name);
+  const put = (name: string, text = "") => {
+    mkdirSync(dirname(file(name)), { recursive: true });
+    writeFileSync(file(name), text);
+  };
+  const env = { HOME, PATH: process.env.PATH };
+  const read = () => readBuild(env, root);
+  return { HOME, root, file, put, read, env };
+}
+
+// Why: an open ticket must keep its build name when the same files are installed without Git.
+test("a clean checkout and its release agree, and only the release ignores the parent repository", async (t) => {
+  const { HOME, root, file, read, env } = folder(t);
+  execFileSync("git", ["clone", "--quiet", "--shared", "--sparse", repository, root], { env });
+  const checkout = await read();
+  assert.ok(checkout);
+  assert.equal(checkout.build, checkout.commit.slice(0, 12));
+  writeBuild(root, checkout.commit);
+  assert.match((await read())?.build ?? "", /^[0-9a-f]{12}-[0-9a-f]{12}$/);
+  renameSync(file(".git"), join(HOME, "history"));
+  assert.deepEqual(await read(), checkout);
+  renameSync(join(HOME, "history"), join(HOME, ".git"));
+  assert.deepEqual(await read(), checkout);
+  writeFileSync(file("build.json"), "{");
+  await assert.rejects(read, /build\.json/);
+});
+
+// Why: even identical bytes can run differently when the executable bit or a link changes.
+test("the first changed, missing or added file is named", async (t) => {
+  const { root, file, put, read } = folder(t);
+  put("src/main.ts", "target");
+  put("target", "target");
+  symlinkSync("target", file("alias"));
+  writeBuild(root, commit);
+  assert.deepEqual(await read(), clean);
+  put("src/main.ts", "edit");
+  put("z.log");
+  await assert.rejects(read, /src\/main\.ts.*changed/);
+  put("src/main.ts", "target");
+  chmodSync(file("src/main.ts"), 0o755);
+  await assert.rejects(read, /src\/main\.ts.*changed/);
+  rmSync(file("src/main.ts"));
+  await assert.rejects(read, /src\/main\.ts.*missing/);
+  symlinkSync("target", file("src/main.ts"));
+  await assert.rejects(read, /src\/main\.ts.*changed/);
+  rmSync(file("src/main.ts"));
+  put("src/main.ts", "target");
+  await assert.rejects(read, /z\.log.*added/);
+  rmSync(file("alias"));
+  symlinkSync("src/main.ts", file("alias"));
+  await assert.rejects(read, /alias.*changed/);
+});
+
+// Why: the same bytes outside the installation must never satisfy a manifest entry.
+test("build.json cannot send the check outside the release or through a link", async (t) => {
+  const { HOME, root, file, put, read } = folder(t);
+  put("src/main.ts");
+  writeBuild(root, commit);
+  const build = readFileSync(file("build.json"), "utf8");
+  renameSync(file("src"), join(HOME, "outside"));
+  symlinkSync("../outside", file("src"));
+  await assert.rejects(read, /src.*changed/);
+  rmSync(file("src"));
+  for (const path of ["../outside/main.ts", join(HOME, "outside/main.ts")]) {
+    put("build.json", build.replace("src/main.ts", path));
+    await assert.rejects(read, /build\.json/);
+  }
+  renameSync(join(HOME, "outside"), file("src"));
+  for (const change of [{ version: 2 }, { commit: clean.build }, { files: [] }]) {
+    put("build.json", JSON.stringify({ ...JSON.parse(build), ...change }));
+    await assert.rejects(read, /build\.json/);
+  }
+  put("build.json", build);
+  renameSync(file("build.json"), join(HOME, "manifest"));
+  symlinkSync("../manifest", file("build.json"));
+  await assert.rejects(read, /build\.json/);
+});
+
+// Why: an ordinary start leaves Compose settings and scanner downloads beside the code.
+test("only the local settings, pinned scanner files and Finder metadata are exempt", async (t) => {
+  const { root, file, put, read } = folder(t);
+  put("code");
+  writeBuild(root, commit);
+  const cache = `packages/platform/scan/.cache/gitleaks-${GITLEAKS.version}`;
+  put("deploy/local/.env");
+  put("deploy/.DS_Store");
+  put(".DS_Store");
+  put(`${cache}/gitleaks`);
+  put(`${cache}/${GITLEAKS.targets["darwin-arm64"].archive}`);
+  assert.deepEqual(await read(), clean);
+  put(`${cache}/extra`);
+  await assert.rejects(read, /extra.*added/);
+  rmSync(file(cache), { recursive: true });
+  symlinkSync("elsewhere", file(cache));
+  await assert.rejects(read, /gitleaks-.*added/);
+});
+
+// Why: a different installation or a redirected workspace link can load different code.
+test("the installed lock, package names and workspace links count together", async (t) => {
+  const { root, file, put, read } = folder(t);
+  const lock = "node_modules/.pnpm/lock.yaml";
+  const link = file("apps/api/node_modules/@scope/lib");
+  put(lock, "first");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync("first", link);
+  writeBuild(root, commit);
+  assert.deepEqual(await read(), clean);
+  put(lock, "second");
+  await assert.rejects(read, /node_modules.*changed/);
+  put(lock, "first");
+  mkdirSync(file("node_modules/.pnpm/extra@1"));
+  await assert.rejects(read, /node_modules.*changed/);
+  rmSync(file("node_modules/.pnpm/extra@1"), { recursive: true });
+  rmSync(link);
+  symlinkSync("second", link);
+  await assert.rejects(read, /node_modules.*changed/);
+});
+
+// Why: the operator needs the offending filename from up itself, even without Git or a running stack.
+test("up refuses a changed release by name", (t) => {
+  const { HOME, root, file, put } = folder(t);
+  put("entry.ts");
+  mkdirSync(file("deploy/local"), { recursive: true });
+  for (const name of readdirSync(join(repository, "deploy/local"))) {
+    if (name.endsWith(".ts")) copyFileSync(join(repository, "deploy/local", name), file(`deploy/local/${name}`));
+  }
+  put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("scanner")');
+  for (const name of [
+    "apps",
+    "packages/connectors",
+    "packages/contracts",
+    "packages/domain",
+    "packages/features",
+    "packages/platform/temporal",
+    "packages/platform/packs",
+    "packages/platform/scan/src",
+  ])
+    symlinkSync(join(repository, name), file(name));
+  writeBuild(root, commit);
+  put("entry.ts", "edited");
+  const result = spawnSync(process.execPath, ["deploy/local/factory.ts", "up"], {
+    cwd: root,
+    env: { HOME, PATH: HOME },
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /entry\.ts.*changed/);
+});

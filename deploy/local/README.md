@@ -177,7 +177,8 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `The command of an earlier backup still runs …`                                           | Wait until it has ended, or run the `kill` command in the line. It may still write.  |
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
 | `… can't be used. Project file, line …`                                                   | Step 2. Correct that line.                                                           |
-| `The factory runs from its Git repository …`                                              | Clone the repository with Git. A download without `.git` doesn't work.               |
+| `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
+| `Release file …`, `Release folder …` or an error about `build.json`                       | Restore the named file or reinstall the same release.                                |
 | `Another login command runs …`                                                            | Wait for it. If none runs, run the `rmdir` command in the line.                      |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
 
