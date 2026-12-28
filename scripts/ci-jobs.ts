@@ -32,6 +32,7 @@ export const live: readonly Entry[] = [
   { test: "first-ticket", "worker-dies": "during the join" },
   { test: "projects", part: "beside" },
   { test: "projects", part: "crash" },
+  { test: "projects", part: "restore" },
   { test: "projects", part: "update" },
 ];
 
