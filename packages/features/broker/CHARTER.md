@@ -97,8 +97,8 @@ for those runs changes. The broker compares the full lists even if the card only
 The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
 falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
-An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
-approval when the owner turned programs off, named another critical path or said something since. Before anything was
+An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to an
+approval by a program or a review when the owner turned it off, named another critical path or said something since. Before anything was
 reserved it is voided with `policy_tightened` and denied with `approval_withdrawn`, so the gate asks again with the reasons
 of now. After that the step stays `proposed` with `approval_held`. It sends nothing and goes on once the approval counts again.
 Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
