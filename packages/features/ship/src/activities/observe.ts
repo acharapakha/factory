@@ -7,7 +7,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type MergeChoice, mergeRoute } from "@acharapakha/factory-domain/decisions";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import type { CodeHostError, CodeHostResult, CodeHostUnknownFact } from "@acharapakha/factory-ports/code-host";
+import type {
+  ChecksSummary,
+  CodeHostError,
+  CodeHostResult,
+  CodeHostUnknownFact,
+} from "@acharapakha/factory-ports/code-host";
 import type { GateHost } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import type { FailedChecks, Publication, ShipStore } from "./types.ts";
@@ -57,9 +62,31 @@ const isFailed = (evidence: unknown, headSha: string): evidence is FailedChecks 
     typeof publicVisibility === "boolean" &&
     checks?.headSha === headSha &&
     checks.overall === "failed" &&
-    Array.isArray(checks.entries)
+    Array.isArray(checks.entries) &&
+    checks.entries.every((entry) => entry && typeof entry === "object" && typeof entry.name === "string") &&
+    (checks.failedSuites === undefined ||
+      (Array.isArray(checks.failedSuites) && checks.failedSuites.every((suite) => Number.isSafeInteger(suite?.id)))) &&
+    // A suite can fail without a run. With neither nobody could tell what failed.
+    checks.entries.length + (checks.failedSuites?.length ?? 0) > 0
   );
 };
+
+/** Only what is declared, so nothing else that a host gives gets into storage. */
+const kept = ({ headSha, overall, awaited, entries, failedSuites }: ChecksSummary): ChecksSummary => ({
+  headSha,
+  overall,
+  ...(awaited !== undefined && { awaited }),
+  entries: entries.map(({ name, kind, status, conclusion, checkRunId, suiteId, appId }) => ({
+    name,
+    kind,
+    status,
+    conclusion,
+    ...(checkRunId !== undefined && { checkRunId }),
+    ...(suiteId !== undefined && { suiteId }),
+    ...(appId !== undefined && { appId }),
+  })),
+  ...(failedSuites && { failedSuites: failedSuites.map(({ id, conclusion }) => ({ id, conclusion })) }),
+});
 
 export async function readObservation(read: Reads, { itemId, requestId }: { itemId: string; requestId: string }) {
   const found = await read.shipRecord("observed", observationRecordId(requestId));
@@ -79,7 +106,7 @@ export async function readFailedChecks(
   if (request.itemId !== itemId || result.status.variant !== "open" || result.status.checks !== "failed") return null;
   if (!isFailed(evidence, result.headRevision))
     throw new ActivityContractError("invalid_request", activity, ["stored_observation"]);
-  return { observation: result, ...evidence };
+  return { observation: result, checks: evidence.checks, publicVisibility: evidence.publicVisibility };
 }
 
 function review(pr: Extract<Status, { state: "open" }>, baseBranch: string, rules?: Rules): Open["review"] {
@@ -164,7 +191,7 @@ async function look(host: ObservationHost, publication: Publication, observation
   });
   if (summary?.overall !== "failed") return { result };
   const publicVisibility = visibility.status === "known" && visibility.visibility === "public";
-  return { result, evidence: { checks: summary, publicVisibility } };
+  return { result, evidence: { checks: kept(summary), publicVisibility } };
 }
 
 export async function observePr(store: ShipStore, host: ObservationHost, input: PrObservationRequest) {

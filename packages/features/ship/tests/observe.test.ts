@@ -265,13 +265,32 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     [unknown, false],
   ] as const) {
     store.observations.clear();
-    store.live = { ...store.live, repo_visibility, checks_on_head: { status: "known", checks } };
+    const given = { ...checks, token: "secret", entries: [{ ...entry, log: "text" }] };
+    store.live = { ...store.live, repo_visibility, checks_on_head: { status: "known", checks: given } };
     const observation = await observe(request);
     assert.deepEqual(await readFailedChecks(read, request), { observation, checks, publicVisibility });
     assert.equal(await readFailedChecks(read, { ...request, itemId: "other" }), null);
   }
-  store.observations.set(stage.requestId, { request, result: await observe(request) });
-  await assert.rejects(readFailedChecks(read, request), { details: ["stored_observation"] });
+  const result = await observe(request);
+  const suite = { ...checks, entries: [], failedSuites: [{ id: 2, conclusion: "failure" }] };
+  const evidence = { checks: suite, publicVisibility: false, observation: "other" };
+  store.observations.set(stage.requestId, { request, result, evidence });
+  assert.deepEqual(await readFailedChecks(read, request), {
+    observation: result,
+    checks: suite,
+    publicVisibility: false,
+  });
+  for (const damaged of [
+    undefined,
+    { checks },
+    { checks: { ...checks, headSha: base }, publicVisibility: true },
+    { checks: { ...checks, entries: [] }, publicVisibility: true },
+    { checks: { ...checks, entries: [null] }, publicVisibility: true },
+    { checks: { ...suite, failedSuites: [null] }, publicVisibility: true },
+  ]) {
+    store.observations.set(stage.requestId, { request, result, evidence: damaged });
+    await assert.rejects(readFailedChecks(read, request), { details: ["stored_observation"] });
+  }
   store.observations.clear();
   store.live = {
     ...store.live,
