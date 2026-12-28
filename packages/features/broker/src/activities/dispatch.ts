@@ -19,6 +19,7 @@ import {
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
+  APPROVAL_HELD,
   APPROVAL_WITHDRAWN,
   afterRefusal,
   awaitedChecks,
@@ -252,6 +253,14 @@ async function reserve(
     return wait(attempt, HOST_UNREADABLE);
   const merged = hasMerged(op, planned, attempt.snapshot);
   const access = merged ? forDone(grant) : await tx.access(request, attempt.snapshot.decision);
+  const { identity, access: right, revocationClear, approverEligible } = access;
+  if (identity === "valid" && right === "allow" && revocationClear && !approverEligible) {
+    // The change is still good, so the item doesn't end. Before the first push it is simply asked about again, with the
+    // reasons of now. After it no other approval can take over, so the step waits until this one counts again.
+    if (op.approvalId !== undefined || op.plan.tag !== "planned") return wait(attempt, APPROVAL_HELD);
+    invalidate(grant, "policy_tightened");
+    return refuse("no_approver", APPROVAL_WITHDRAWN);
+  }
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason && reason === awaitedChecks(op, attempt.snapshot)) return wait(attempt, reason);
   if (reason) {

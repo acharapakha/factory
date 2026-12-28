@@ -30,6 +30,19 @@ export function criticalPathsOf(input: unknown): string[] | undefined {
   return Array.isArray(criticalPaths) && criticalPaths.every(named) ? criticalPaths : undefined;
 }
 
+/** The same list as a program gets it in FACTORY_CRITICAL_PATHS. Throws when it is no list, so nothing starts without it. */
+export function criticalPathsIn(setting = "[]"): readonly string[] {
+  let criticalPaths: unknown;
+  try {
+    criticalPaths = JSON.parse(setting);
+  } catch {
+    // Refused below, like every other wrong value.
+  }
+  const paths = criticalPaths === undefined ? undefined : criticalPathsOf({ criticalPaths });
+  if (!paths) throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
+  return paths;
+}
+
 /** The same hostname grammar as the runner and proxy. */
 export const isAllowedHost = (name: unknown): name is string =>
   typeof name === "string" &&

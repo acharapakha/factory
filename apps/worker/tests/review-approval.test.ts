@@ -6,12 +6,13 @@ import { test } from "node:test";
 test("the worker passes its review switch to the approval request", () => {
   const script = `
     import { approvalDeps } from "./src/bindings/activities.ts";
-    const switches = [{ reviewApproval: true }, { reviewApproval: false }, {}];
+    const criticalPaths = ["infra/**"];
+    const switches = [{ reviewApproval: true, criticalPaths }, { reviewApproval: false, criticalPaths }, { criticalPaths }];
     console.log(JSON.stringify(switches.map(options => approvalDeps(options).reviewApproval)));
   `;
   const result = execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.deepEqual(JSON.parse(result), [true, false, false]);
+  assert.deepEqual(JSON.parse(result), [{ criticalPaths: ["infra/**"] }, false, false]);
 });

@@ -2,7 +2,7 @@ import { changedFiles } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
 import { namedCommands } from "@acharapakha/factory-features/session/activities";
-import { contentMatters, matchProtected } from "@acharapakha/factory-features/ship/activities";
+import { contentMatters } from "@acharapakha/factory-features/ship/activities";
 
 /**
  * An approval without the owner counts only while its own grant and the evidence still hold.
@@ -10,19 +10,6 @@ import { contentMatters, matchProtected } from "@acharapakha/factory-features/sh
  */
 export const approverStillCounts = (approver: ActorRef | null | undefined, allowed: boolean): boolean =>
   approver != null && (allowed || approver.via === undefined);
-
-/** The files of this change that the project's own paths name. Null when its files aren't all known. */
-export const criticalNames = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]) =>
-  !summary || summary.truncated
-    ? null
-    : [
-        ...new Set(
-          matchProtected(
-            summary.files.map(({ path }) => path),
-            criticalPaths,
-          ).map(({ path }) => path),
-        ),
-      ];
 
 /** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
 export function programsMayApprove(

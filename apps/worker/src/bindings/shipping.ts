@@ -32,7 +32,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { approverStillCounts, criticalFacts, criticalNames } from "./critical.ts";
+import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
@@ -607,7 +607,7 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId, traversalId }, approval }, _decision, read) {
+    async access({ scope: { itemId }, approval }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
@@ -615,11 +615,8 @@ export function shipping({
       const byReview = given?.approver?.kind === "service" && given.approver.via === "agent-review";
       let programAllowed = false;
       if ((byReview ? reviewApproval : passthrough) && given?.approver?.via !== undefined && itemId !== undefined) {
-        const named = criticalPaths.length
-          ? criticalNames((await changeOf(itemId, traversalId, read))?.summary, criticalPaths)
-          : [];
         const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
-        programAllowed = named !== null && (await holds(read, given, named));
+        programAllowed = await holds(read, given, criticalPaths);
       }
       return {
         identity: "valid",

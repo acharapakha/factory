@@ -444,6 +444,7 @@ export function terminalFixture(scenario: string) {
           },
           "red-between": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_failed:unit_test" } },
           "host-wait": { pullRequest: { variant: "unknown" }, waitsFor: { kind: "code_host" } },
+          "held-merge": { pullRequest: { ...pull, url }, waitsFor: { kind: "approval" } },
           "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },
           "no-address": { pullRequest: pull },
           closed: { pullRequest: { ...pull, url, mergeRevision } },

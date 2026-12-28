@@ -557,7 +557,7 @@
       "family": "human-desk",
       "name": "ApprovalView",
       "major": 1,
-      "digest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "digest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     "urn:factory:human-desk:AskDesk:1": {
       "family": "human-desk",
@@ -2189,7 +2189,7 @@
       "family": "security",
       "name": "SubmitApprovalDecision",
       "major": 1,
-      "digest": "sha256:a28dcd4afc1aaf10b7b36feb87958cb9fde4b8d3b4e6391065de36c75bb6395c"
+      "digest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5"
     },
     "urn:factory:session:ActivityRow:1": {
       "family": "session",
@@ -3311,7 +3311,7 @@
       "family": "work",
       "name": "WorkProgress",
       "major": 1,
-      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "digest": "sha256:7978c87ef7e7b78ea887ebfeeb7e886f33a2162d39e5f70ee58b119a80a5d88e"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -6709,7 +6709,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
-      "outputDigest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
+      "outputDigest": "sha256:7c29ba1e65bc61853ebb2472c96e2547d59bb92b42189608fb6892eb2d04106c"
     },
     {
       "operationId": "GetApprovalChallenge",
@@ -7391,7 +7391,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkProgress:1",
-      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
+      "outputDigest": "sha256:7978c87ef7e7b78ea887ebfeeb7e886f33a2162d39e5f70ee58b119a80a5d88e"
     },
     {
       "operationId": "GetWorkReason",
@@ -8064,7 +8064,7 @@
       "stepUp": "optional",
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:a28dcd4afc1aaf10b7b36feb87958cb9fde4b8d3b4e6391065de36c75bb6395c",
+      "inputDigest": "sha256:f7d18b4ff68a15aeb4f38301524d0c334c96db7ebbaae547a48e01ad7e3255c5",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {

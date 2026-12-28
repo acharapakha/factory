@@ -38,6 +38,7 @@ import {
 } from "./decisions.ts";
 import {
   ACCESS_WITHDRAWN,
+  APPROVAL_HELD,
   APPROVAL_OUTDATED,
   APPROVAL_WITHDRAWN,
   BASE_MOVED,
@@ -65,6 +66,8 @@ const MAX_JOINS = 5;
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
  */
 const ANSWER_POLL_MS = 6 * 60 * 60_000;
+/** Only a person can end this wait, so it is asked about seldom. Letting a paused item go on asks at once. */
+const HELD_POLL_MS = 60 * 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -526,6 +529,15 @@ async function dispatchAll(
       // Nothing was sent: CI has not finished, or the host could not be read. The step is asked for again.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
+      if (answer.recoveryRef === APPROVAL_HELD) {
+        // No time ends this one: the change is good, and what holds it can be undone. The wait for CI begins again after it.
+        deadline = undefined;
+        await run.waitsForCi(null);
+        const { pauses } = run;
+        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, HELD_POLL_MS);
+        move(run, "wait_ended");
+        continue;
+      }
       awaited = answer.recoveryRef;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };

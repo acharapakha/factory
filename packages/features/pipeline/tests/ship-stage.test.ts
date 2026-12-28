@@ -237,6 +237,38 @@ describe("the ship stage", () => {
     });
   });
 
+  // Why: the ticket is finished and only a person can change what holds it. The two hours for CI must not end it, and
+  // the wait for CI begins anew when it goes on.
+  test("a merge that is held for its approval outlasts the wait for CI and then goes on", async () => {
+    const { host, fakes } = codeHost(["pending", "green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    let held = 0;
+    const holding: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        // The first look finds CI at work, and the approval stops counting after it.
+        const later = stepId === "merge" && host.checks.length === 1 && held < 5;
+        if (!later) return dispatch(request);
+        held += 1;
+        return { operationId, stepId, receiptState: "proposed", recoveryRef: "approval_held", observationRefs: [] };
+      },
+    };
+    await lab.item({ stagePlans }, holding, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("waiting for CI", (s) => awaitingCi(s) && s.ciWaitUntil !== null);
+      const began = await item.now();
+      await item.sleep("1 minute");
+      await item.until("held", (s) => awaitingCi(s) && s.ciWaitUntil === null);
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(held, 5);
+      assert.ok((await item.now()) - began > 4 * 60 * 60_000);
+      assert.deepEqual(host.sent, MERGED);
+      assert.equal(item.inputs("approval.request.v1").length, 1);
+    });
+  });
+
   // Why: a work type may send the item back to work. The old approval must then ship nothing: the new commit is
   // planned under a new key and approved again.
   test("after red CI a new commit needs a new approval", async () => {

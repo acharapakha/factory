@@ -146,7 +146,7 @@ function rulesFor(
           delegation?.variant === "helper"
             ? "Commit any code changes with Git before you end your turn. Uncommitted edits are lost."
             : "Commit the finished change with Git before you end your turn. A change that isn't committed is lost.",
-          "Don't push, open a pull request or merge. The factory does that after the owner approves the commit.",
+          "Don't push, open a pull request or merge. The factory does that once the commit is approved.",
         ]
       : []),
   ].join("\n");

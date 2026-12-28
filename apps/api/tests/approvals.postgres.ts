@@ -154,7 +154,7 @@ const SERVICE = `
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, criticalPaths, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = chatReach(openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     }), async () => owner);
@@ -172,6 +172,7 @@ const SERVICE = `
       ready,
       approvalCode,
       passthrough,
+      criticalPaths,
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
@@ -212,9 +213,16 @@ async function open(
   {
     approvalCode = true,
     passthrough,
+    criticalPaths = [],
     scan = false,
     env: settings,
-  }: { env?: NodeJS.ProcessEnv; scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
+  }: {
+    env?: NodeJS.ProcessEnv;
+    scan?: boolean;
+    approvalCode?: boolean;
+    passthrough?: string | undefined;
+    criticalPaths?: string[];
+  } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -280,6 +288,7 @@ async function open(
     owner: owner.actor,
     approvalCode,
     passthrough,
+    criticalPaths,
     projectId: p1,
     fileRoot,
     seed: seed.toString("hex"),
@@ -316,7 +325,7 @@ async function open(
     clock: { now: () => Date.now() as Instant },
   };
   const [activity, answers] = approvalActivities(deps);
-  const [reviewActivity] = approvalActivities({ ...deps, reviewApproval: true });
+  const [reviewActivity] = approvalActivities({ ...deps, reviewApproval: { criticalPaths: [] } });
 
   async function reviewRun(
     { id, itemId, diffDigest }: { id: string; itemId: string; diffDigest: ReturnType<typeof digest> },
@@ -1135,7 +1144,7 @@ test("mixed cards identify the owner's choice and offer programs no action", asy
     ["private_text", "publish private text"],
     ["taken_back", "refusal or withdrawal"],
     ["sent_back", "your instructions"],
-    ["open_question", "open question"],
+    ["earlier_answer_unknown", "cannot tell if you refused"],
   ] as const) {
     const mark = { hits: [...lost.hits, { rule, reason: "Owner decision.", subjects: ["one"], subjectCount: 1 }] };
     const asked = await ask(rule, false, undefined, undefined, { mark, covered: digest(mark) });
@@ -1146,6 +1155,30 @@ test("mixed cards identify the owner's choice and offer programs no action", asy
       await assert.rejects(decide(asked, { token: "program", checked }), refused("access_denied"));
     assert.equal(await state(asked), "pending");
   }
+});
+
+// Why: the owner can name a file critical while its card is open. A program's answer would be stored, and the worker
+// would then refuse to ship under it. So the program is refused at once, and the request stays for the owner.
+test("a card from before the project's new critical path takes no program's answer", async (t) => {
+  const settings = { approvalCode: false, passthrough: p1, criticalPaths: ["src/**"] };
+  const { ask, as, challenge, decide, sendBack, state } = await open(t, settings);
+  const token = "program";
+  const cases = [
+    [await ask("path-clear", false, undefined, undefined, harmless), undefined],
+    [await ask("path-listed", false, undefined, undefined, { mark: lost, covered: digest(lost) }), ["stored_data"]],
+  ] as const;
+  for (const [asked, checked] of cases) {
+    const view = await as(token).getApproval(asked.approvalId);
+    assert.deepEqual(view.actions, []);
+    assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
+    await assert.rejects(decide(asked, { token, ...(checked && { checked: [...checked] }) }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+  }
+  const [clear] = cases[0];
+  await assert.rejects(sendBack(clear, { token }), refused("access_denied"));
+  const challengeId = await challenge(clear);
+  await decide(clear, { stepUp: { challengeId, proof: "yes" } });
+  assert.equal(await state(clear), "approved");
 });
 
 // Why: an older mark can call an objection about private text a missing review, so its reasons aren't enough.
@@ -1307,7 +1340,7 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       'import { approvalBindings } from "./src/bindings/approvals.ts";',
       `approvalBindings({
         repositories: { resolveScope: (who, ref) => db.resolveScope(who, ref, owner) },
-        owner, ready: () => true, approvalCode: false, passthrough: ${JSON.stringify(passthrough)},
+        owner, ready: () => true, approvalCode: false, passthrough: ${JSON.stringify(passthrough)}, criticalPaths: [],
         credentials: async () => null, servingBuild: "build",
       })`,
       owner.actor,

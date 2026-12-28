@@ -133,8 +133,12 @@ export function approvalDeps({
   service,
   build,
   reviewApproval = false,
+  criticalPaths,
   report,
-}: Pick<ControlOptions, "context" | "service" | "build" | "reviewApproval" | "report">): ApprovalRequestDeps {
+}: Pick<
+  ControlOptions,
+  "context" | "service" | "build" | "reviewApproval" | "criticalPaths" | "report"
+>): ApprovalRequestDeps {
   return {
     async context(projectId) {
       if (projectId !== context.projectId) throw new Error("This worker serves another project");
@@ -143,7 +147,7 @@ export function approvalDeps({
     actor: service,
     servingBuild: build,
     clock,
-    reviewApproval,
+    reviewApproval: reviewApproval && { criticalPaths },
     report,
   };
 }

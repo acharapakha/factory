@@ -46,7 +46,15 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
-import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
+import {
+  type Board,
+  boardLogin,
+  boardProgram,
+  boardStatus,
+  findBoard,
+  installBoard,
+  installNewestBoard,
+} from "./board.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
   acceptPause,
@@ -253,9 +261,11 @@ function programs(
       : env[name];
     return path ? { [name]: path } : {};
   };
-  const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
+  // The API and the worker must judge a program's approval by the same settings.
+  const mode = ({ approvalCode, passthrough, projectId, criticalPaths }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
+    FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
   });
   const own = addresses(env);
   const temporal = (projects: readonly Project[]) => ({
@@ -479,7 +489,6 @@ function programs(
         ...same,
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
-        FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
@@ -1327,6 +1336,7 @@ export async function up(
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
   kind: "start" | "after-update" | "resume" | "maintenance" = "start",
+  newestBoard = false,
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
@@ -1372,6 +1382,9 @@ export async function up(
   }
   if (!continueStartup()) return;
   prepare(at, stack);
+  // Before the logins, which pin the board for this whole start.
+  const installed = newestBoard ? await installNewestBoard(at.home, env) : undefined;
+  if (installed) say(installed);
   const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
@@ -1706,18 +1719,23 @@ export async function runProject(
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
-  const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
+  const options =
+    command === "up" &&
+    new Set(rest).size === rest.length &&
+    rest.every((option) => option === "--after-update" || option === "--newest-board");
+  const afterUpdate = options && rest.includes("--after-update");
+  const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
     else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
     else if (
-      (!afterUpdate && !temporary && rest.length > 0) ||
+      (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update]|resume|recovery|secrets|board [install [version]]|project",
+        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|project",
       );
     else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "recovery") {
@@ -1737,6 +1755,7 @@ if (import.meta.main) {
         process.env,
         undefined,
         temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
+        newestBoard,
       );
   } catch (error) {
     if (command === "recovery") console.error("Recovery check: incomplete.");

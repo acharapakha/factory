@@ -13,7 +13,7 @@ test("off or uncertain leaves the request alone", async () => {
   const store = async () => {
     writes++;
   };
-  for (const deps of [{}, { reviewApproval: false }, { reviewApproval: true }])
+  for (const deps of [{}, { reviewApproval: false as const }, { reviewApproval: { criticalPaths: [] } }])
     await answerFromReview(deps, "gate", eligible, store);
   assert.deepEqual([reads, writes], [1, 0]);
 });
@@ -21,7 +21,7 @@ test("off or uncertain leaves the request alone", async () => {
 // The approval already exists. Failing the activity here would end the ship stage.
 test("a read or write failure is reported and the request still succeeds", async () => {
   const reports: string[] = [];
-  const deps = { reviewApproval: true, report: (line: string) => reports.push(line) };
+  const deps = { reviewApproval: { criticalPaths: [] }, report: (line: string) => reports.push(line) };
   const fail = async () => {
     throw new Error("unavailable");
   };

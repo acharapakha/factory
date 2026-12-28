@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import { reviewMay } from "../src/api/index.ts";
+import { reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
 
 const writer = { runId: "writer", review: false, provider: "first" };
 const reviewer = { runId: "reader", review: true, provider: "second" };
@@ -24,6 +24,11 @@ function judge({
   returns = [],
   questions = [],
   sensitive = false,
+  revoked = false,
+  files = [],
+  projectPaths = [],
+  paths = [],
+  holds = false,
 }: {
   answer?: string | null;
   phase?: string;
@@ -35,6 +40,11 @@ function judge({
   marked?: boolean;
   rules?: string[];
   sensitive?: boolean;
+  revoked?: boolean;
+  files?: string[];
+  projectPaths?: string[];
+  paths?: string[];
+  holds?: boolean;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
@@ -46,9 +56,11 @@ function judge({
     item: async () => ({
       route: [...(stage ? [{ stageId: "review", traversalId: "visit" }] : []), { stageId: "ship" }],
     }),
-    review: async () => ({ runId: reviewer.runId, phase, traversalId, answer: review }),
+    review: async (_: string, evenRevoked = false) =>
+      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review },
+    changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
     itemAttemptUsage: async () => attempts,
-    shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths: [] } }] : []),
+    shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
     returns: async () => returns,
@@ -66,8 +78,8 @@ function judge({
           : []),
       ],
     },
-  } as unknown as Parameters<typeof reviewMay>[1];
-  return reviewMay(read, stored);
+  } as unknown as Parameters<typeof reviewApprovalHolds>[1];
+  return holds ? reviewApprovalHolds(read, stored, paths) : reviewMay(paths)(read, stored);
 }
 
 // Missing evidence can itself be a check. Acknowledging a check cannot supply the review.
@@ -126,4 +138,21 @@ test("a reviewer that read an earlier pass can approve the corrected change", as
   const rules = ["changed_after_red_check"];
   const returns = [{ kind: "automatic_return" }];
   assert.deepEqual(await judge({ attempts, rules, returns }), { reviewRunId: reviewer.runId, rules });
+});
+
+// The owner can name a path while the card is open. The worker would refuse such an approval at the merge.
+test("a path that became critical after the mark was made waits for the owner", async () => {
+  const change = { files: ["infra/main.tf"], paths: ["infra/**"] };
+  const known = { ...change, projectPaths: ["infra/main.tf"], rules: ["project_path"] };
+  for (const holds of [false, true]) {
+    assert.ok(!(await judge({ ...change, holds })));
+    assert.ok(await judge({ ...known, holds }));
+  }
+});
+
+// A withdrawn runtime says nothing about a change that its review approved before.
+test("a review counts at the merge although its runtime was withdrawn, but can't approve any more", async () => {
+  assert.equal(await judge({ revoked: true }), null);
+  assert.equal(await judge({ revoked: true, holds: true }), true);
+  assert.equal(await judge({ revoked: true, holds: true, answer: "return" }), false);
 });

@@ -34,7 +34,8 @@ export interface ApprovalRequestDeps {
   readonly actor: ActorRef;
   readonly servingBuild: string;
   readonly clock: Clock;
-  readonly reviewApproval?: boolean;
+  /** Set only where a passed review may approve. The paths are those that the project calls critical now. */
+  readonly reviewApproval?: { readonly criticalPaths: readonly string[] } | false;
   readonly report?: (line: string) => void;
 }
 
@@ -51,7 +52,7 @@ function reviewOf(body: unknown) {
   if (!validateGateAssessment(assessment) || !validateApprovalEvidenceBundle(bundle) || !validateDigest(bindingDigest))
     return null;
   const hits = "mark" in body && validateCriticalMark(body.mark) ? body.mark.hits : [];
-  const knowsOfNo = hits.some(({ rule }) => rule === "taken_back");
+  const knowsOfNo = hits.some(({ rule }) => rule === "taken_back" || rule === "earlier_answer_unknown");
   const facts = "facts" in body ? body.facts : null;
   const ownerInput =
     hits.length && facts && typeof facts === "object" && "ownerInput" in facts ? facts.ownerInput : null;
@@ -80,7 +81,7 @@ export async function answerFromReview(
   eligible: () => Promise<boolean>,
   store: () => Promise<void>,
 ) {
-  if (reviewApproval !== true) return;
+  if (!reviewApproval) return;
   try {
     if (await eligible()) await store();
   } catch {
@@ -92,14 +93,16 @@ export async function answerFromReview(
   }
 }
 
-function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId, scopeDigest }: ApprovalRef) {
+async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId, scopeDigest }: ApprovalRef) {
+  if (!deps.reviewApproval) return;
+  const mayApprove = reviewMay(deps.reviewApproval.criticalPaths);
   return answerFromReview(
     deps,
     approvalId,
     () =>
       readTogether(ctx, async (read) => {
         const stored = await read.approval(approvalId);
-        return stored?.state.tag === "pending" && (await reviewMay(read, stored)) !== null;
+        return stored?.state.tag === "pending" && (await mayApprove(read, stored)) !== null;
       }),
     async () => {
       const commandId = digest(["approval", approvalId, "agent-review"]);
@@ -115,7 +118,7 @@ function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId,
         },
         approvalPolicy,
         async ({ area, labelCursor }) => {
-          const { answer, approver, stored } = await area.approveByReview(response, reviewMay);
+          const { answer, approver, stored } = await area.approveByReview(response, mayApprove);
           if (!answer || !stored.bundle) throw new StorageRefusal("invalid_request", "missing evidence");
           const fact = approvalFact({
             approvalId,
