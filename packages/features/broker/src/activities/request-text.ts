@@ -8,7 +8,7 @@ export interface PullRequestText {
 }
 
 /** Written before anybody decides, so it names no approver. */
-const MADE = "This change was made by the factory and approved there.";
+const MADE = "This change was made by the factory.";
 const NO_SUBJECT = "Change without a commit message";
 const CUT = "The summary was shortened.";
 /** How many characters are taken, and how long they may get. GitHub takes 256 characters. */

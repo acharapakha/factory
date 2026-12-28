@@ -155,6 +155,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
+    planPublication: counted(((i) =>
+      callActivity("gate.planPublication.v1", CONTROL, i)) as Activity<"gate.planPublication.v1">),
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
     joinBase: counted(((i) => callActivity("gate.joinBase.v1", JOIN, i)) as Activity<"gate.joinBase.v1">),
     returnCi: counted(((i) => callActivity("gate.returnCi.v1", RETURN_CI, i)) as Activity<"gate.returnCi.v1">),
