@@ -6684,7 +6684,7 @@ async function freshProjects(t: TestContext, name: string) {
   const local = await db.resolveScope(who, a);
   const foreign = await db.resolveScope(who, b);
   assert.ok(local.ok && foreign.ok);
-  return { owner, ctx: local.value, other: foreign.value, who };
+  return { db, owner, ctx: local.value, other: foreign.value, who };
 }
 
 async function blockedWriter(owner: Client, table: string, blocker: number | null = null) {
@@ -6857,6 +6857,131 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   assert.equal(await fresh.take("new", "three"), "waiting");
   assert.equal(await b.take("retry", "two"), "granted");
   assert.equal(await fresh.take("new", "three"), "granted");
+});
+
+async function deliveryPair(t: TestContext, name: string, second = "trv_after_approval_b") {
+  const project = await freshProjects(t, name);
+  const { db, ctx, owner } = project;
+  const { projectId } = ctx;
+  const client = proofChannels(`${name}-owner`);
+  await enrol(owner, client.actor, [[projectId, "owner"]]);
+  const context = await db.resolveScope(client, projectId);
+  assert.ok(context.ok);
+  const write = deskWrite(context.value, client);
+  async function queue(id: string, traversalId: string) {
+    const item = stageItem(project, id);
+    const { itemId } = item;
+    await item.enter(1, traversalId, "delivery");
+    async function ask(approvalId: string, previousApprovalId?: string, pass = traversalId) {
+      const scope = gateScope(approvalId);
+      const assessment = {
+        gateKind: "ship",
+        scope: { projectId, itemId, traversalId: pass },
+        approvalId,
+        scopeDigest: scope.scopeDigest,
+      };
+      await keepShipRecord(ctx, "assessment", `review-${approvalId}`, async () => ({
+        subjectId: approvalId,
+        body: { assessment, bindingDigest, approvalScope: scope },
+      }));
+      await write(async ({ area }) => {
+        if (previousApprovalId) await area.replace(itemId, [previousApprovalId]);
+        await area.open({
+          scope,
+          waiter: { kind: "item", itemId },
+          bindingDigest,
+          ...(previousApprovalId && { previousApprovalId }),
+        });
+        return { result: true };
+      });
+      const { issue, approve } = proofFor(scope);
+      await write(issue);
+      return () =>
+        write(async (ops) => {
+          const answer = await approve(ops);
+          // As when publishing the answer, hold the approval while taking the project labels.
+          await ops.labelCursor();
+          return answer;
+        });
+    }
+    return { ...item, ask, claim: () => item.take(traversalId, id) };
+  }
+  const a = await queue("a", "trv_after_approval_a");
+  const b = await queue("b", second);
+  const close = (id: string) => write(async ({ area }) => ({ result: await area.close(id, "digest_changed") }));
+  return { a, b, ctx, owner, close };
+}
+
+// The earlier waiter needs its own assessment. Once both qualify, queue order wins even across workers.
+test("delivery claims require approval for this traversal and serialize competing grants", async (t) => {
+  const { a, b, owner } = await deliveryPair(t, "approved-turns");
+  assert.equal(await a.claim(), "waiting");
+  const earlier = await a.ask("earlier", undefined, "another-pass");
+  await earlier();
+  assert.equal(await a.claim(), "waiting");
+  const approveA = await a.ask("current", "earlier");
+  const approveB = await b.ask("other");
+  await Promise.all([approveA(), approveB()]);
+  assert.equal(await b.claim(), "waiting");
+  assert.deepEqual(await raceWrites(owner, "stage_turns", a.claim, b.claim), ["granted", "waiting"]);
+  assert.equal(await a.claim(), "granted");
+});
+
+// Pause the grant while the earlier approval is being answered. The answer cannot displace the winner.
+test("an earlier pending delivery gives way even when its approval races the grant", async (t) => {
+  const { a, b, owner } = await deliveryPair(t, "pending-turn");
+  const approveA = await a.ask("first");
+  const approveB = await b.ask("second");
+  await approveB();
+  assert.equal(await a.claim(), "waiting");
+  assert.deepEqual(await raceWrites(owner, "stage_turns", b.claim, approveA), ["granted", "approved"]);
+  assert.equal(await a.claim(), "waiting");
+  assert.equal(await b.claim(), "granted");
+});
+
+// A near match would opt in by mistake if the underscores were SQL wildcards.
+test("an approved delivery cannot take a legacy holder's turn during its approval wait", async (t) => {
+  const { a, b } = await deliveryPair(t, "legacy-turn", "trvXafterXapprovalXb");
+  const approveA = await a.ask("first");
+  assert.equal(await b.claim(), "granted");
+  await b.ask("legacy");
+  await approveA();
+  assert.equal(await a.claim(), "waiting");
+  assert.equal(await b.claim(), "granted");
+});
+
+test("a delivery waiting for a second approval yields its claim only while running and settled", async (t) => {
+  const { a, b, ctx, owner, close } = await deliveryPair(t, "joined-turn");
+  const approveA = await a.ask("original");
+  await approveA();
+  assert.equal(await a.claim(), "granted");
+  const approveB = await b.ask("second");
+  await approveB();
+  await a.ask("overlap");
+  assert.equal(await b.claim(), "waiting");
+  await close("overlap");
+  const joined = await a.ask("joined", "original");
+  await a.move(2, "running", "paused");
+  assert.equal(await b.claim(), "waiting");
+  await a.move(3, "paused", "running");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"a"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  assert.equal(await b.claim(), "waiting");
+  assert.equal((await listStageTurns(ctx, "delivery"))[0]?.held, true);
+  await owner.query("update public.operations set state='refused' where operation_id='ship'");
+  assert.deepEqual(await raceWrites(owner, "stage_turns", b.claim, joined), ["granted", "approved"]);
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), [
+    { itemId: "a", traversalId: "trv_after_approval_a", sequence: 1, returned: false, held: false },
+    { itemId: "b", traversalId: "trv_after_approval_b", sequence: 2, returned: false, held: true },
+  ]);
+  assert.equal(await a.claim(), "waiting");
+  await close("second");
+  await b.enter(2, "fix", "agent");
+  assert.equal(await a.claim(), "granted");
 });
 
 // A waiter cannot jump a return by polling first. A paused return must not stall the queue.

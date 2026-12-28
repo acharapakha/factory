@@ -63,7 +63,7 @@ export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
 
 export async function listStageTurns(ctx: ProjectContext, kind: sql.TurnKind) {
   if (kind !== "agent" && kind !== "delivery") invalid("Invalid stage turn kind");
-  return repository(ctx).run((tx) => tx.query(sql.stageTurns, kind));
+  return repository(ctx).run((tx) => tx.query(sql.stageTurns, kind, false));
 }
 
 /** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive. */
@@ -79,8 +79,12 @@ export async function takeStageTurn(
       stale("STALE_TRAVERSAL");
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
-    const queue = await tx.query(sql.stageTurns, turn.kind);
+    const queue = await tx.query(sql.stageTurns, turn.kind, true);
     if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
+    if (turn.kind === "delivery") {
+      if ((await tx.query(sql.unsettledShipment))[0]) return "waiting";
+      await tx.query(sql.yieldWaitingDelivery);
+    }
     if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
     if (!(await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0]) stale("STALE_TRAVERSAL");
     return "granted";
