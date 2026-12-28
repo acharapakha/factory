@@ -353,52 +353,18 @@ const subjects: Record<string, Subject> = {
   },
 };
 
-const projectUnits = ["packages/features/projects", "apps/migrate"];
-const alsoProves: Record<string, string[]> = {
-  storage: ["packages/features/ship", "packages/platform/bus", "packages/platform/temporal"],
-  approvals: ["packages/features/human-desk", "packages/domain/policy"],
-  items: ["packages/features/intake", "packages/features/scheduling"],
-  setup: projectUnits,
-  projects: projectUnits,
-  sessions: ["packages/features/session", "packages/features/broker"],
-};
-
-/** What guards approvals, secrets, logins and merges. All proofs on a real database run for it, whoever names the file. */
-export const guards: readonly string[] = [
-  "apps/api",
-  "apps/proxy",
-  "apps/runner",
-  "packages/connectors/client-auth-file",
-  "packages/connectors/github",
-  "packages/connectors/secrets-file",
-  "packages/connectors/stepup-local",
-  "packages/domain/effects",
-  "packages/domain/policy",
-  "packages/features/broker",
-  "packages/features/gateway",
-  "packages/features/human-desk",
-  "packages/features/promotion",
-  "packages/features/session",
-  "packages/features/ship",
-  "packages/platform/otel",
-  "packages/platform/scan",
-];
-
 export function validateSubjects(globs = unique(Object.values(subjects).flatMap(({ globs }) => globs))) {
   const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1e8 }).split("\0");
   for (const glob of globs)
     if (!files.some((file) => matchesGlob(file, glob))) throw new Error(`No tracked file matches ${glob}`);
-  for (const unit of unique([...Object.values(alsoProves).flat(), ...guards]))
-    if (!files.includes(`${unit}/CHARTER.md`)) throw new Error(`No charter for ${unit}`);
 }
 
 /** Each job and entry with everything that it depends on, and what anything at all is known to use. */
 type Dependencies = {
-  jobs: { job: string; entry: Entry; files: Map<string, string>; units?: Set<string> }[];
+  jobs: { job: string; entry: Entry; files: Map<string, string> }[];
   used: Set<string>;
   proofs: string[];
   owned: string[];
-  unitOf: ReturnType<typeof graph>["unitOf"];
 };
 let read: Dependencies | undefined;
 export function dependencies(): Dependencies {
@@ -418,12 +384,7 @@ export function dependencies(): Dependencies {
     .filter((path) => !proofs.includes(path));
   for (const part of unique(parts.map(([name = ""]) => name))) {
     const own = parts.filter(([name]) => name === part).map(([, file = ""]) => file);
-    const units = new Set(alsoProves[part]);
-    for (const path of own) {
-      const unit = all.unitOf(path);
-      if (unit) units.add(unit);
-    }
-    found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]), units });
+    found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]) });
   }
 
   const start = rootsOf(job(ci, "live-path").replace(LIVE_SCRIPT, ""), all);
@@ -440,7 +401,7 @@ export function dependencies(): Dependencies {
   const owned = readFileSync(".github/CODEOWNERS", "utf8")
     .split("\n")
     .flatMap((line) => /^(?!#)(\S+)\s/.exec(line)?.[1]?.replace(/^\//, "") ?? []);
-  read = { jobs: found, used: all.used(), proofs, owned, unitOf: all.unitOf };
+  read = { jobs: found, used: all.used(), proofs, owned };
   return read;
 }
 
@@ -486,15 +447,15 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
 
 export function select(event: string, changed: readonly string[]): Jobs {
   const whole = wholeRun(event, changed);
-  const { jobs: cases, owned, proofs, unitOf } = dependencies();
+  const { jobs: cases, owned, proofs } = dependencies();
   const jobs: Jobs = {};
-  for (const { job: name, entry, files, units } of cases) {
+  for (const { job: name, entry, files } of cases) {
     jobs[name] ??= [];
     const key = entry.part === "beside" ? "beside" : (entry.test ?? name);
     const subject = subjects[key];
     function reason(path: string) {
       if (path === ".github/dependabot.yml") return;
-      if (proofs.includes(path)) return units && files.get(path) === "" ? path : undefined;
+      if (proofs.includes(path)) return name === "isolation" && files.get(path) === "" ? path : undefined;
       // Only this job runs them. The launcher's tests leave them out by name.
       if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
         return name === "trace-storage" ? path : undefined;
@@ -503,13 +464,9 @@ export function select(event: string, changed: readonly string[]): Jobs {
       if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
       if (!/^deploy\/local\/test\/.*\.test\.\w+$/.test(path) && subject?.globs.some((glob) => matchesGlob(path, glob)))
         return `${path} — ${subject.proves}`;
-      if (units && !proofFile(path)) {
-        if (from !== undefined && path.startsWith("packages/testkit/src/")) return path;
-        if (/^packages\/platform-db\/(src|schema)\//.test(path)) return path;
-        if (entry.part === "items" && path.startsWith("packages/contracts/")) return path;
-        if (path.includes("/src/") && guards.includes(unitOf(path) ?? "")) return path;
-        if (path.includes("/src/") && units.has(unitOf(path) ?? "")) return path;
-      }
+      // The database holds what guards approvals, secrets, logins and merges, and a proof of that can depend on any
+      // package. They are short, so all of them run for everything but texts and tests.
+      if (name === "isolation" && packageOf(path) && !/\/tests\/|\.test\.\w+$/.test(path)) return path;
       if (
         entry["worker-dies"] === "during the join" &&
         (deleted(path) ||
