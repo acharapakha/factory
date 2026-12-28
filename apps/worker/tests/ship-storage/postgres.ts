@@ -2298,10 +2298,12 @@ test("a repair after a program return can be ordinary until the owner sends it b
   await summaryOn(itemId, corrected);
   const [note] = await readTogether(f.service, (read) => read.sentBack(itemId));
   assert.ok(note);
-  await asOperator(
-    "update public.change_summaries set body=jsonb_set(body,'{labels,uSources}',$3) where item_id=$1 and head_revision=$2",
-    [itemId, merged, JSON.stringify(["text", note.citationRef])],
-  );
+  const sources = (...extra: string[]) =>
+    asOperator(
+      "update public.change_summaries set body=jsonb_set(body,'{labels,uSources}',$3) where item_id=$1 and head_revision=$2",
+      [itemId, merged, JSON.stringify(["text", note.citationRef, ...extra])],
+    );
+  await sources();
   // An old or inconsistent record must not grant an exception, even if the approval still names the program.
   for (const change of ["body - 'via'", `body || '{"via":"other"}'`]) {
     await asOperator(`update public.ship_records set body=${change} where kind='sent_back' and record_id=$1`, [
@@ -2321,6 +2323,14 @@ test("a repair after a program return can be ordinary until the owner sends it b
   const same = await assess(corrected, first.id);
   await assert.rejects(Promise.resolve(same.ask()), refused("late_answer"));
   await nextPass(itemId);
+  await sources("outside");
+  const tainted = await assess(corrected, first.id, "next");
+  assert.ok(validateCriticalMark(tainted.mark));
+  assert.deepEqual(
+    tainted.mark.hits.map(({ rule, subjects }) => ({ rule, subjects })),
+    [{ rule: "open_finding", subjects: ["tainted_change: outside"] }],
+  );
+  await sources();
   const repair = await assess(corrected, first.id, "next");
   assert.deepEqual(repair.mark, { hits: [] });
   await repair.ask();

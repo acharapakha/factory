@@ -2263,18 +2263,24 @@ test("a program can send back only an ordinary change and the next card quotes i
   assert.partialDeepStrictEqual(signal?.payload, { state: "denied", sentBack: true });
   assert.deepEqual(more, []);
   const { rows } = await admin.query(
-    `select r.body as record,c.body as citation,a.approver from public.ship_records r
+    `select r.body as record,c.body as citation,a.approver,l.body as fact,l.body->>'statement' as said
+     from public.ship_records r
      join public.citations c on c.project_id=r.project_id and c.citation_id=r.body->>'citationRef'
      join public.approvals a on a.project_id=r.project_id and a.approval_id=r.record_id
+     join public.ledger_entries l on l.project_id=a.project_id and l.body->>'subjectId'=a.approval_id
+      and l.body->>'factType'='approval.sent_back'
      where r.kind='sent_back' and r.record_id=$1`,
     [first.approvalId],
   );
+  assert.equal(rows.length, 1);
   assert.partialDeepStrictEqual(rows[0], {
     approver: people[token]?.actor,
     record: { via: "helper-two", number: 1 },
     citation: { kind: "quoted_third_party", text: note, actor: people[token]?.actor, labels: { untrusted: true } },
   });
-  assert.doesNotMatch((await as("owner").getApproval(first.approvalId)).title, /Approved without you/);
+  assert.match(String(rows[0]?.said), /without the owner, by the program helper-two with its own login/);
+  assert.doesNotMatch(JSON.stringify(rows[0]?.fact), /Retry/);
+  assert.match((await as("owner").getApproval(first.approvalId)).title, /^\[Sent back without you by helper-two\] /);
   const next = await ask("repair", false, undefined, undefined, harmless, undefined, {
     mayReturn: true,
     item,

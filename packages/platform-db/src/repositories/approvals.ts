@@ -295,8 +295,9 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if ((await lockItem(itemId)).ended) refuse("stale_revision", "the item is over or stopping");
         const { via } = repo.actor;
         if (
-          via !== undefined &&
-          (repo.client?.origin !== "connector" ||
+          !repo.owner &&
+          (via === undefined ||
+            repo.client?.origin !== "connector" ||
             !repo.actor.onBehalfOf ||
             !(await tx.query(projectActive))[0] ||
             !(await programMay?.(read, now)))
