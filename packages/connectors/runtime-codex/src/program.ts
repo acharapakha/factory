@@ -115,6 +115,7 @@ function bundledReader<P extends InstalledProgram>(
   });
 }
 
+/** The program with its own list of models, as text. */
 export function reviewerProgram(launcher: string, timeoutMs: number, signal: AbortSignal) {
   // Discovery can select a program from PATH without an explicit choice of the owner.
   const trusted = async (path: string) => {
@@ -153,6 +154,27 @@ export function reviewModel(text: string, recorded?: string) {
     }
   }
   return best?.model;
+}
+
+/** The family's first model in the program's own order that it shows and that can run closed. */
+export function newestOf(text: string, family: string, effort: string) {
+  const list: unknown = JSON.parse(text);
+  if (!isFields(list) || !Array.isArray(list.models))
+    throw new HostProblem("adapter_incompatible", "model_list_unknown");
+  const offered = list.models.flatMap((entry: unknown) => {
+    if (!isFields(entry) || entry.visibility !== "list") return [];
+    const { slug, priority, description } = entry;
+    if (typeof slug !== "string" || typeof priority !== "number" || typeof description !== "string") return [];
+    if (!/^[a-z][a-z0-9.-]{0,63}$/.test(slug) || !slug.endsWith(`-${family}`)) return [];
+    try {
+      closeCatalogue(text, slug, effort);
+    } catch {
+      return [];
+    }
+    return [{ model: slug, priority, description }];
+  });
+  const [first] = offered.sort((a, b) => a.priority - b.priority);
+  return first && { model: first.model, description: first.description };
 }
 
 /** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
