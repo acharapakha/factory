@@ -3,6 +3,7 @@ import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { digestBytes } from "../../../packages/contracts/src/digest.ts";
 import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
 import { reviewAccounts } from "../auto-review.ts";
@@ -76,7 +77,8 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     assert.ok(read(account) === first);
     assert.ok(!existsSync(record));
   };
-  return { ...f, start, file, account, folder, record, original, first, install, parsed, unchanged };
+  const mark = join(folder, `${PROJECT}.writer.json`);
+  return { ...f, start, file, account, folder, record, mark, original, first, install, parsed, unchanged };
 }
 
 test("keep other providers and a known address, and reject a malformed replacement", () => {
@@ -202,7 +204,7 @@ test("a project with only the automatic reviewer gets the writer once, after its
   assert.match(await f.start(), /Codex writes and reviews/);
   const both = read(f.file);
   assert.equal(f.parsed().settings[bindings].lead.chain.length, 2);
-  assert.equal(JSON.parse(read(f.record)).writer, true);
+  assert.deepEqual(JSON.parse(read(f.mark)), { writer: true });
   assert.doesNotMatch(await f.start(), /Codex writes and reviews/);
   assert.equal(read(f.file), both);
 });
@@ -211,10 +213,12 @@ test("an owner who takes the writer out again keeps only the reviewer", async (t
   const f = await fixture(t);
   f.install();
   await f.start();
+  const both = read(f.file);
   const { text } = earlierVersion(f.original);
   writeFileSync(f.file, text);
   await f.start();
   assert.equal(read(f.file), text);
+  assert.deepEqual(JSON.parse(read(f.mark)), { writer: false });
   // It stays so when Codex was away in between.
   f.install(false);
   assert.match(await f.start(), /removed/);
@@ -225,6 +229,37 @@ test("an owner who takes the writer out again keeps only the reviewer", async (t
     assert.match(await f.start(), line);
     assert.deepEqual(f.parsed().settings[bindings].lead.chain, ["main"]);
   }
+  // Roles that the owner wrote stay, even if they are the ones the factory would write.
+  writeFileSync(f.file, both);
+  f.install(false);
+  await f.start();
+  assert.equal(read(f.file), both);
+});
+
+// The mark is written before the file is replaced, so either file can be there after a crash.
+test("after a crash the file tells whether the writer was already added", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  const both = read(f.file);
+  const { text, record } = earlierVersion(f.original);
+  const interrupted = (file: string) => {
+    writeFileSync(f.file, file);
+    writeFileSync(f.record, JSON.stringify({ ...record, state: "applying" }));
+    writeFileSync(f.mark, JSON.stringify({ writer: true, before: digestBytes(Buffer.from(text)) }));
+  };
+  interrupted(text);
+  assert.match(await f.start(), /Codex writes and reviews/);
+  assert.equal(f.parsed().settings[bindings].lead.chain.length, 2);
+  interrupted(both);
+  assert.doesNotMatch(await f.start(), /Codex writes and reviews/);
+  assert.equal(read(f.file), both);
+  // The owner took the writer out before the next start.
+  const edited = text.replace("team1", "newteam");
+  interrupted(edited);
+  await f.start();
+  assert.equal(read(f.file), edited);
+  assert.deepEqual(JSON.parse(read(f.mark)), { writer: false });
 });
 
 test("no program, sign-out, open ticket, refused setup and chosen roles leave settings alone", async (t) => {
@@ -298,7 +333,7 @@ test("the first replacement can survive a crash without looking like an owner op
   await f.start();
   assert.ok(f.parsed().profiles);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
-  assert.equal(readdirSync(f.folder).length, 2);
+  assert.equal(readdirSync(f.folder).length, 3);
 });
 
 test("an account change goes through setup before replacing the protected line", async (t) => {

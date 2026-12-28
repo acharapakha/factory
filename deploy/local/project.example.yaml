@@ -31,7 +31,7 @@ helpers: false
 # Implement a ticket and ship it after your approval. No second agent validates the work. With ticket_with_review a second
 # agent reads the finished change before you are asked. "status" shows what it says, and it decides nothing.
 # If Codex is signed in and this file has no profiles or roles, the next start makes Codex that second agent by itself.
-# Codex then also writes when Claude can't, and Claude reviews that later.
+# Codex then also writes when Claude has no quota left. Claude reviews that once it can.
 workType: ticket_without_validation
 # To keep Codex off, remove both roles and write profiles: {} and workType: ticket_without_validation.
 
