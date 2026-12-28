@@ -1689,10 +1689,12 @@ test("archive verifies the selected storage, maintenance pause, host and workflo
   put("mounted", "db");
   const host = join(data, PROJECT, "host");
   mkdirSync(host, { recursive: true });
-  const active = join(host, "active.json");
-  writeFileSync(active, "{}");
-  assert.match(archive().stderr, /host cleanup/);
-  rmSync(active);
+  for (const name of ["active.json", "active-run.json"]) {
+    const active = join(host, name);
+    writeFileSync(active, "{}");
+    assert.match(archive().stderr, /host cleanup/);
+    rmSync(active);
+  }
   putJson("temporal", { running: [{}] });
   assert.match(archive().stderr, /running workflows/);
   putJson("temporal", { [`proj-${PROJECT}`]: "missing_namespace" });
