@@ -146,7 +146,7 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 
 ### Approvals
 
-The worker can record an independent review as an approval. The API shows the recorded approver on the card. It has no switch or operation for granting a review that right.
+The card names the service's publication rule or independent review when it approved without the owner. The publication rule covers only a push and its pull request. The API grants neither authority.
 
 `approvalBindings({ repositories, owner, approvalCode, ready, passthrough, criticalPaths, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `GetApprovalReturns`, `SendBackApproval`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
@@ -239,7 +239,7 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 
-Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles in preference order, with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, list each role’s profiles (the ticket draws the order of their providers), with the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 
 ```yaml
 settings:

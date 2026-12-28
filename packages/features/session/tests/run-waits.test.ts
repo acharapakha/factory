@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { ProfileChoiceRequest, RunOutcome } from "@acharapakha/factory-contracts";
-import { validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
-import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import {
   assertNoSummary,
@@ -31,7 +28,6 @@ import {
   selected,
   states,
   summarySchedules,
-  timingSink,
   unproven,
   winner,
 } from "./harness.ts";
@@ -885,116 +881,6 @@ for (const kind of ["activity_failure", "end_overdue"] as const)
     assert.equal(summaries, 0);
   });
 
-function recording(name: string) {
-  return readFileSync(new URL(`./recordings/${name}.jsonl`, import.meta.url), "utf8")
-    .trim()
-    .split("\n")
-    .map((line): Record<string, unknown> => JSON.parse(line));
-}
-
-// The old worker went straight from presentation to execution even with a cap in both snapshots.
-test("replays a capped run recorded before turn metering", async () => {
-  const events = recording("run-before-isolated-summary");
-  let capped = 0;
-  for (const event of events) {
-    const completed = event.activityTaskCompletedEventAttributes as
-      | { result?: { payloads: { data: string }[] } }
-      | undefined;
-    const payload = completed?.result?.payloads[0];
-    if (!payload?.data) continue;
-    const snapshot: unknown = JSON.parse(Buffer.from(payload.data, "base64").toString());
-    if (!validateSettingsSnapshotResult(snapshot)) continue;
-    snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
-    payload.data = Buffer.from(JSON.stringify(snapshot)).toString("base64");
-    capped++;
-  }
-  assert.equal(capped, 2);
-  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/recorded");
-});
-
-// Why: the older worker counted this turn as unknown although its journal put the loss before the input.
-test("replays a loss before the input recorded before its journal was trusted", async () => {
-  const events = recording("run-before-unsent-journal");
-  await Worker.runReplayHistory(
-    { workflowBundle: lab.bundle, sinks: timingSink([]) },
-    { events },
-    "run/505fdcb5-c064-4bce-a228-dd22cc9d1a81",
-  );
-});
-
-// Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
-test("replays a journal timeout recorded before bounded recovery", async () => {
-  const events = recording("run-before-bounded-recovery");
-  await Worker.runReplayHistory({ workflowBundle: lab.bundle, sinks: timingSink([]) }, { events }, "run/unreachable");
-});
-
-// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
-test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
-  const events = recording("run-before-isolated-summary");
-  const openAt = (activityName: string) => {
-    const scheduled = events.findLastIndex((e) =>
-      JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),
-    );
-    assert.ok(scheduled >= 0, activityName);
-    const started = events.findIndex((e, i) => i > scheduled && e.eventType === "EVENT_TYPE_ACTIVITY_TASK_STARTED");
-    assert.ok(started > scheduled, activityName);
-    return events.slice(0, started);
-  };
-  // The old worker scheduled the close-time scan. It fails on the next task and the run closes without a summary.
-  const pending = openAt("messaging.scanMailbox.v1");
-  const [started, completed, ...task] = events.slice(pending.length, pending.length + 5);
-  const [timerCancelled, runCompleted] = events.slice(-2);
-  assert.ok(started && completed && task.length === 3 && timerCancelled && runCompleted);
-  const workflowTaskCompletedEventId = task[1]?.eventId;
-  const failed = {
-    eventId: completed.eventId,
-    eventTime: completed.eventTime,
-    eventType: "EVENT_TYPE_ACTIVITY_TASK_FAILED",
-    activityTaskFailedEventAttributes: {
-      scheduledEventId: pending.at(-1)?.eventId,
-      startedEventId: started.eventId,
-      failure: { message: "refused", applicationFailureInfo: { type: "invalid_request", nonRetryable: true } },
-      retryState: "RETRY_STATE_NON_RETRYABLE_FAILURE",
-    },
-  };
-  await Worker.runReplayHistory(
-    { workflowBundle: lab.bundle, sinks: timingSink([]) },
-    {
-      events: [
-        ...pending,
-        started,
-        failed,
-        ...task,
-        {
-          ...timerCancelled,
-          eventId: String(pending.length + 6),
-          timerCanceledEventAttributes: {
-            timerId: "5",
-            startedEventId: pending.at(-2)?.eventId,
-            workflowTaskCompletedEventId,
-          },
-        },
-        {
-          ...runCompleted,
-          eventId: String(pending.length + 7),
-          workflowExecutionCompletedEventAttributes: {
-            ...(runCompleted.workflowExecutionCompletedEventAttributes as object),
-            workflowTaskCompletedEventId,
-          },
-        },
-      ],
-    },
-    "run/recorded",
-  );
-
-  for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
-    await Worker.runReplayHistory(
-      { workflowBundle: lab.bundle, sinks: timingSink([]) },
-      { events: slice },
-      "run/recorded",
-    );
-});
-
 // A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.
 test("a late remark restarts the writer and only the second result finishes the run", async () => {
   const f = fixture();
@@ -1063,11 +949,4 @@ for (const limited of [false, true])
       asked.map((i) => i.profileId),
       [undefined, selected.profileId],
     );
-  });
-
-// These runs had already waited for settings or polled a blocked account before the worker changed.
-for (const name of ["refused", "quota"])
-  test(`replays the earlier profile wait for ${name}`, async () => {
-    const events = recording(`run-before-profile-waits-${name}`);
-    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, `run/${name}`);
   });

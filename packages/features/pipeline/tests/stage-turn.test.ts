@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { StageTurnRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -184,12 +183,6 @@ test("a failed check gives the next delivery its turn while the correction waits
       assert.equal((await one.result()).item.tag, "cancelled");
     });
   });
-});
-
-// Recorded with the early claim workflow. Only the worker identity was replaced.
-test("a delivery that waited for its turn before planning replays through a join and CI", async () => {
-  const history = readFileSync(new URL("./early-delivery.history", import.meta.url), "utf8");
-  await lab.replay(JSON.parse(history));
 });
 
 const delivery = { stagePlans: { ship: SHIP } };

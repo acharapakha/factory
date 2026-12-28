@@ -864,7 +864,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   );
   assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
-  write(undefined, "ticket");
+  write(undefined, "secret_incident");
   assert.match(await refused(), /needs a validator/);
   assert.equal(await lifecycle(projectId), undefined);
 

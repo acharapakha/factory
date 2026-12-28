@@ -184,7 +184,7 @@ describe("the stored answer of the owner", () => {
     ["a push that nobody can tell of", false, false, "operation_needs_owner"],
     ["a change that was pushed", true, true, "base_moved"],
   ] as const)
-    test(`${name} is not joined when the target branch moved`, async () => {
+    test(`${name} is not joined when the target branch ${pushed ? "disappears" : "moves"}`, async () => {
       // A join that must not happen would end the ticket with this.
       const wrong = async () => ({ variant: "refused", reason: "joined_anyway" }) as const;
       const { host, main, fakes } = restless(0, "broker", wrong);

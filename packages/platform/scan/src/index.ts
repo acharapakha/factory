@@ -13,6 +13,7 @@ export { GITLEAKS, type GitleaksPin, type GitleaksTarget, gitleaksTarget } from 
 export { FACTORY_RULE_IDS } from "./rules.ts";
 export {
   DEFAULT_LIMITS,
+  exceedsDecodeDepth,
   type Finding,
   LIMIT_CEILINGS,
   openScanner,

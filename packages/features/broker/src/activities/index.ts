@@ -13,6 +13,7 @@ export { closeForJoin, readPublication, recoverShipment } from "./probe.ts";
 export { type PublishedChange, publishedChange, type TicketPlace } from "./published.ts";
 export { type PullRequestText, pullRequestText } from "./request-text.ts";
 export { type BrokerResolver, brokerStore, readFailedMerge, readShipment } from "./store.ts";
+export { publicationFindings } from "./ticket-named.ts";
 export type {
   BrokerAccess,
   BrokerApproval,

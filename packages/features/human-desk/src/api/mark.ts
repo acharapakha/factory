@@ -85,11 +85,12 @@ export async function markOf(
 
 /**
  * One line, with no words from the ticket or conversation. `rules` are the reasons known now, also those of a mark that
- * no longer fits. `complete`: whether they are all, so that a program could answer. `programs`: whether one may, now.
+ * no longer fits. `published`: the change is public already, so only its merge is left to decide. `complete`: whether
+ * they are all, so that a program could answer. `programs`: whether one may, now.
  */
 export function ownerLine(
   rules: readonly string[],
-  { known, complete, programs }: { readonly known: boolean; readonly complete: boolean; readonly programs: boolean },
+  { known, complete, programs, published }: Readonly<Record<"known" | "complete" | "programs" | "published", boolean>>,
 ): string {
   const decisions = new Set<string>();
   for (const rule of rules) {
@@ -108,7 +109,9 @@ export function ownerLine(
         decisions.add("how to answer the agent’s open question in factory talk");
         break;
       case "private_text":
-        decisions.add("whether to publish private text");
+        decisions.add(
+          published ? "whether to merge a published change with private text" : "whether to publish private text",
+        );
         break;
       default:
         decisions.add(`how to resolve ${rule}`);

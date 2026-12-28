@@ -301,21 +301,6 @@ export const waitingAccounts = declare<
   },
 );
 
-// A stricter setting may have been resolved since the stage was pinned. Ignore other machines.
-export const helperSettings = declare<[string], { itemId: string; uncapped: boolean }>(
-  "callback",
-  `select r.item_id, s.snapshot#>>'{values,spend.hard_cap,variant}'='off' and
-     (select snapshot#>>'{values,spend.hard_cap,variant}' from public.settings_snapshots
-      where machine_id=s.machine_id order by revision desc limit 1)='off' as uncapped
-   from public.runs r join public.stage_runtime_pins p using(project_id,item_id,traversal_id)
-   join public.settings_snapshots s on s.snapshot_id=p.runtime->>'settingsSnapshotRef'
-   where r.run_id=$1`,
-  ({ item_id: itemId, uncapped }) => {
-    if (!validateId(itemId)) throw new Error("Invalid helper item");
-    return { itemId, uncapped: uncapped === true };
-  },
-);
-
 /**
  * For how many seconds the item's runs have held a slot. A run that was killed never gives its slot back itself, so
  * once it has ended or its slot was taken from it, its last fact is the end. That can be too early, because the end of a
