@@ -27,7 +27,7 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
 
-For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
+A plain address counts for Claude. For another provider, or for more than one, edit the same private file and give each provider one line. For example, the file can contain
 
 ```text
 claude: you@example.com
@@ -48,7 +48,7 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-If you add a Codex profile yourself, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+`provider`, `model` and `effort` name what the agents run with: `claude`, `codex` or `agy`. If you use Codex, there or in a profile of your own, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 

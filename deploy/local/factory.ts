@@ -159,9 +159,7 @@ export interface Project {
   readonly file: string;
   readonly projectId: string;
   readonly profileId: string;
-  readonly model: string;
-  readonly effort: string;
-  readonly extraProfiles: WorkerProfiles;
+  readonly profiles: WorkerProfiles;
   readonly allowedHosts?: readonly string[];
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
@@ -249,8 +247,7 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needs = ({ extraProfiles }: Project, id: string) =>
-    Object.values(extraProfiles).some(({ provider }) => provider === id);
+  const needs = ({ profiles }: Project, id: string) => Object.values(profiles).some(({ provider }) => provider === id);
   // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
   const paths = (id: "codex" | "agy", needed: boolean) => {
     const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
@@ -536,22 +533,16 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(1 + Object.keys(project.extraProfiles).length),
+      withinMs: startLimitMs(Object.keys(project.profiles).length),
     }),
   };
 }
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles(
-  { profileId, model, effort, extraProfiles, helpers, allowedHosts }: Project,
-  env: NodeJS.ProcessEnv,
-): Env {
+function runnerProfiles({ profiles, helpers, allowedHosts }: Project, env: NodeJS.ProcessEnv): Env {
   return {
-    FACTORY_PROFILE_ID: profileId,
-    FACTORY_CLAUDE_MODEL: model,
-    FACTORY_CLAUDE_EFFORT: effort,
-    ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+    FACTORY_PROFILES: JSON.stringify(profiles),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
   };
@@ -666,18 +657,12 @@ export function readProject(at: Places): Project | string[] {
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
-  const {
-    profileId,
-    primary,
-    profiles: { [profileId]: _, ...extraProfiles },
-  } = parsed.value;
+  const { profileId, profiles } = parsed.value;
   return {
     file,
     projectId: input.projectId,
     profileId,
-    model: primary.model,
-    effort: primary.effort,
-    extraProfiles,
+    profiles,
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
@@ -1027,13 +1012,8 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   return {
     notices,
     projects: projects.map(({ project, ...launch }): LocalProject => {
-      const {
-        projectId,
-        profileId,
-        model,
-        profiles: { [profileId]: _, ...extraProfiles },
-      } = project;
-      return { ...launch, project, projectId, profileId, ...model, extraProfiles };
+      const { projectId, profileId, profiles } = project;
+      return { ...launch, project, projectId, profileId, profiles };
     }),
   };
 }
@@ -1099,8 +1079,8 @@ function setProblems(at: Places, projects: readonly LocalProject[], whole: boole
 }
 
 function projectProblems(at: Places, projects: readonly LocalProject[]) {
-  const providers = projects.flatMap((p) => Object.values(p.extraProfiles).map(({ provider }) => provider));
-  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
+  const providers = projects.flatMap((p) => Object.values(p.profiles).map(({ provider }) => provider));
+  const account = existsSync(accountFile(at)) ? accountProblem(at, providers) : undefined;
   const code = projects.find((p) => p.approvalCode);
   return [...listed(account), ...listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined)];
 }

@@ -211,7 +211,7 @@ export function automaticReview(
       return project;
     };
     try {
-      if (!workTypes.includes(p.project.workType)) return;
+      if (p.project.provider !== "claude" || !workTypes.includes(p.project.workType)) return;
       if (existsSync(folder) && folderProblem(folder)) throw new Error();
       p.checkFile();
       const before = readFileSync(file);

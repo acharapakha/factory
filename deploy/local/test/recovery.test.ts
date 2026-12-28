@@ -1653,8 +1653,7 @@ test("only a project with setup, worker and registered host is admitted", async 
   assert.equal(runner.PGHOST, undefined);
   const other = parseHostSettings(runner);
   assert.deepEqual(other.proxy?.hosts, ["docs.example.org"]);
-  assert.equal(other.profileId, "other");
-  assert.equal(other.claude.model, "other-model");
+  assert.equal(other.profiles.other?.model, "other-model");
   for (const n of [1, 4]) {
     const worker = read(`worker-${id(n)}`);
     assert.equal(worker.FACTORY_HOST_ID, runner.FACTORY_HOST_ID);
