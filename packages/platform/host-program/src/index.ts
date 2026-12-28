@@ -4,7 +4,6 @@ export {
   count,
   type Fields,
   isFields,
-  isUnknownFrame,
   parseLine,
   readLines,
   readNamed,

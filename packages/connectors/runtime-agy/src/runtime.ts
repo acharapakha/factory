@@ -79,6 +79,7 @@ export type AgyPins = Pick<
 >;
 
 export interface AgyRuntime extends WorkerRuntime<AgyValues> {
+  probe(request: SessionProbeRequest): Promise<SessionProbeResult>;
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<AgyPins>;
   /** Reads the checked program's plan. The host supplies the opaque reference for its login. */

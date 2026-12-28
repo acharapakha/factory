@@ -50,4 +50,11 @@ test("setup divides the machine and runners use installed places on start and re
   putJson("inventory", installed(4, 3));
   assert.doesNotMatch((await start("resume")).calls, /project setup/);
   assert.deepEqual(counts("runner"), ["4", "3"]);
+
+  // The second project has open tickets, so the first gets only what is left.
+  const [first, second] = installed(2, 3).projects;
+  putJson("inventory", { state: "complete", projects: [first, { ...second, openWork: true }] });
+  putJson("installed", installed(3, 3));
+  assert.match((await start("up")).text, /Room for 6 agents, .*factory 3, repo2 3/);
+  assert.equal(read(`places-${PROJECT}`), "3");
 });

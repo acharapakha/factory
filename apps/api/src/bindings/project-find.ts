@@ -164,6 +164,7 @@ export async function findProject(
     workType: project.workType,
     allowedHosts: [],
     skippedPaths: result.skippedPaths,
+    ...(result.questionNotice && { questionNotice: result.questionNotice }),
   };
   if (!isProjectRequestFound(summary) || Buffer.byteLength(JSON.stringify(summary)) > lookupLimit)
     return answer(invalid);

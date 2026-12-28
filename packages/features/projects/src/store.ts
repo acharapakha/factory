@@ -25,6 +25,7 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import {
   hasOpenItems,
+  noteSetupFile,
   type OwnerLayer,
   type ProjectContext,
   type ProjectDirectory,
@@ -97,7 +98,6 @@ export class SetupStepFailed extends Error {
 }
 
 export interface SetupInput {
-  readonly attempt?: boolean;
   readonly places?: number;
   readonly project: Parsed;
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
@@ -202,14 +202,19 @@ async function ensureLayer(
   current: SettingsLayerRevision | undefined,
   values: Values,
   effectiveFrom: string,
+  source?: { file: string[]; added: string[] },
 ) {
   const hash = digest(json(values));
-  if (current?.hash === hash) return current;
+  if (current?.hash === hash) {
+    if (source) await noteSetupFile(ctx, current.revision, source.file);
+    return current;
+  }
   const expectedRevision = current?.revision ?? 0;
   await recordSettingsLayer(
     ctx,
     { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
     { layer, subjectId, expectedRevision, values, effectiveFrom },
+    source,
   );
   const stored = await readSettingsLayer(ctx, { layer, subjectId });
   if (stored?.hash !== hash) throw new Error("The settings changed meanwhile");
@@ -289,13 +294,14 @@ async function planSettings(
   };
   const effective = settled(resolve({ ...defaults, layers })).values;
   const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
-  return { machine, user, userValues, stored, next };
+  const file = [...(project.settings["policy.hard_deny"] ?? [])].sort();
+  const added = next["policy.hard_deny"]?.filter((entry) => !values["policy.hard_deny"]?.includes(entry)) ?? [];
+  return { machine, user, userValues, stored, next, source: { file, added } };
 }
 
-/** Check both the source revisions and the result. The snapshot hash alone says nothing about provenance. */
-export function resolveSetup(
+/** Check the source revisions independently of the defaults installed since setup. */
+export function setupLayers(
   snapshot: SettingsSnapshotResult,
-  defaults: ResolutionInputs,
   project: SettingsLayerRevision,
   owner: OwnerLayer,
   machine: SettingsLayerRevision | undefined,
@@ -307,6 +313,7 @@ export function resolveSetup(
     effectiveScope.projectId !== projectId ||
     snapshotRef.projectId !== projectId ||
     snapshotRef.digest !== snapshotHash ||
+    digest(json(snapshot.values)) !== snapshotHash ||
     refs.length !== sources.length ||
     !sources.every(({ layer, subjectId, revision, hash }, i) => {
       const ref = refs[i];
@@ -329,19 +336,27 @@ export function resolveSetup(
     digest(json(owner.values)) !== owner.hash
   )
     return;
-  const layers = {
+  return {
     project: { revision: project.revision, values: project.values },
     user: { revision: owner.revision, values: owner.values },
     ...(machine && { machine: { revision: machine.revision, values: machineValues } }),
   };
+}
+
+/** Reproduce the result, including provenance which the snapshot hash doesn't cover. */
+export function resolveSetup(
+  snapshot: SettingsSnapshotResult,
+  defaults: ResolutionInputs,
+  layers: ReturnType<typeof setupLayers>,
+) {
+  if (!layers) return;
   const result = resolve({ ...defaults, layers });
   if (
     result.ok &&
-    digest(json(result.value.values)) === snapshotHash &&
     isDeepStrictEqual(result.value.values, snapshot.values) &&
     isDeepStrictEqual(result.value.provenance, snapshot.provenance)
   )
-    return { resolved: result.value, defaults, layers, project, machine };
+    return result.value;
 }
 
 /** The setup activity ID pins the host and pack inputs, including values hidden by other layers. */
@@ -373,14 +388,14 @@ async function recordSettings(
   const { projectId } = ctx;
   const { machine } = plan;
   const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
-  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
+  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at, plan.source);
   const ownerLayer: OwnerLayer = { ...user, layer: "user" };
   // A terminal change has no setup activity to replay.
   const previous = (await readProjectSetup(ctx))?.snapshot;
   if (
     previous?.effectiveScope.machineId === machineId &&
     previous.snapshotRef.provenanceRef === "project-change" &&
-    resolveSetup(previous, defaults, layer, ownerLayer, machine)
+    resolveSetup(previous, defaults, setupLayers(previous, layer, ownerLayer, machine))
   )
     return { snapshot: previous, ownerLayer };
   const snapshot = await recordSnapshot(
@@ -402,10 +417,10 @@ async function recordSettings(
 }
 
 /** Keep the file intact so the next setup retries profiles left out of this release. */
-async function planRelease(input: SetupInput, host: SetupHost, ctx?: ProjectContext) {
+async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
   const facts = await host.runtimeFacts();
-  const active = ctx && (await readActiveRelease(ctx));
-  const open = ctx && active && (await hasOpenItems(ctx));
+  const active = await readActiveRelease(ctx);
+  const open = active !== undefined && (await hasOpenItems(ctx));
   const needed = open ? await readRuntimeRelease(ctx) : undefined;
   if (open && !needed) throw new Error("The active release is missing");
   const { profileId, bindings, explicit, workType } = input.project;
@@ -426,7 +441,7 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx?: ProjectCont
     input.catalogue,
     needed?.manifest,
   );
-  if (ctx && (await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
+  if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
   const kept =
     needed && (!current || needed.manifest.profiles.some((p) => !facts.pins[p.profileId]))
@@ -532,18 +547,27 @@ async function runSteps(
   // Leave open tickets of an earlier setup alone. The next idle setup can record that the file made no choice.
   if (busy && earlier && (await readProjectSetup(busy))?.digest === earlier) file = earlier;
   const loosened = profile && (await loosenedSetting(input, host));
-  let position: ProjectPosition | undefined;
+  const claimed = await directory.claim({
+    ...identities,
+    setup,
+    digest: file,
+    checked: profile !== undefined,
+    loosened,
+  });
+  let position: ProjectPosition = claimed;
+  if (position.tag === "provisioning_failed")
+    position = await directory.move(identities, advance({ type: "provision_retried" }));
+
   async function step<T>(name: SetupStep, work: () => Promise<T>): Promise<T> {
     await held();
     try {
       return await work();
     } catch (cause) {
-      if (!position) throw new SetupStepFailed(name, false, cause);
       // If the failure can't be stored, the project stays in provisioning and the command still names the step.
       const failed = await held()
         .then(() => directory.move(identities, advance({ type: "self_check_failed", step: name })))
         .catch(() => position);
-      throw new SetupStepFailed(name, failed?.tag === "active", cause);
+      throw new SetupStepFailed(name, failed.tag === "active", cause);
     }
   }
   const open = async (ref: string) => {
@@ -552,67 +576,26 @@ async function runSteps(
     return scope.value;
   };
 
-  const prepare = async () => {
-    await step("temporal_route", () => host.ensureNamespace(projectId));
-    await step("storage_root", () => host.ensureFolders(projectId));
-  };
-  const copy = (protect: boolean) =>
-    step("repository_copy", async () => {
-      for (const repo of configuration.repos) await host.copyRepository(projectId, repo, protect);
-    });
-  const tracker = () => step("ticket_tracker", () => host.checkTracker());
-
-  // A refused draft must leave the previous setup available. Never replace an existing copy during an attempt.
-  const attempt = async (values: NonNullable<typeof profile>) => {
-    await prepare();
-    await copy(true);
-    await tracker();
-    const scope = await host.repositories.resolveScope(owner, projectId);
-    const ctx = scope.ok ? scope.value : undefined;
-    const release = await step("runtime_release", () => planRelease(input, host, ctx));
-    const slots = ctx && (await step("capacity", () => planSlots(input, ctx)));
-    const settings =
-      ctx && (await step("settings", async () => planSettings(input, values, ctx, await open("_instance"))));
-    await held();
-    return { release, slots, settings };
-  };
-  const checked = input.attempt && profile ? await attempt(profile) : undefined;
-  const claimed = await directory.claim({
-    ...identities,
-    setup,
-    digest: file,
-    checked: profile !== undefined,
-    loosened,
-  });
-  position = claimed;
-  if (position.tag === "provisioning_failed")
-    position = await directory.move(identities, advance({ type: "provision_retried" }));
-
-  if (!checked) await prepare();
+  await step("temporal_route", () => host.ensureNamespace(projectId));
+  await step("storage_root", () => host.ensureFolders(projectId));
   if (!profile) {
     const { kept } = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
     await step("capacity", async () => planSlots(input, await open(projectId)));
     return kept;
   }
-  if (!checked) {
-    const opened = position.tag === "active";
-    await copy(opened || claimed.used);
-    // It costs a call of the model. An active project was asked with the same file.
-    if (!opened) await tracker();
-  }
-  const release =
-    checked?.release ?? (await step("runtime_release", async () => planRelease(input, host, await open(projectId))));
-  const slots = checked?.slots ?? (await step("capacity", async () => planSlots(input, await open(projectId))));
+  const opened = position.tag === "active";
+  await step("repository_copy", async () => {
+    for (const repo of configuration.repos) await host.copyRepository(projectId, repo, opened || claimed.used);
+  });
+  // It costs a call of the model. An active project was asked with the same file.
+  if (!opened) await step("ticket_tracker", () => host.checkTracker());
+  // Everything that can refuse comes before the first write, so an active project is never half updated.
+  const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
+  const slots = await step("capacity", async () => planSlots(input, await open(projectId)));
   if (release.kept) return release.kept;
   const settings = await step("settings", async () => {
     const [ctx, instance] = [await open(projectId), await open("_instance")];
-    return recordSettings(
-      input,
-      checked?.settings ?? (await planSettings(input, profile, ctx, instance)),
-      ctx,
-      instance,
-      host.now(),
-    );
+    return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
   });
   await step("runtime_release", async () => recordRelease(release, await open(projectId), host.now()));
   if (slots.length)

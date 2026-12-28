@@ -15,16 +15,10 @@ import {
   draftProjectFile,
   generatedModel,
   generatedReviewer,
-  generatedRoles,
-  generatedWriter,
-  ProgramFailure,
   type ProjectFileChange,
   parseProjectFileWithLaunch,
   reviewFile,
-  type SetupHost,
   type SetupInput,
-  SetupStepFailed,
-  setUpProject,
 } from "../src/api/index.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
@@ -113,6 +107,8 @@ test("without a new value the file keeps its exact text", () => {
   const odd = file.replace("[ team-1, team-2 ]", "[  team-1,team-2 ]");
   const same = { teamIds: ["team-2", "team-1"], model: "old-model", effort: "high" };
   assert.equal(changed(odd, same, ["main"]).text, odd);
+  const denied = `${odd}\n\n\n  policy.hard_deny: [tool:pipeline_ask]\n`;
+  assert.equal(changed(denied, same, ["main"]).text, denied);
 });
 
 // The API may report the state only of teams that the project still has.
@@ -158,11 +154,6 @@ test("a project that was copied since can still change", () => {
   const { bindings, profiles } = read(text).project;
   assert.deepEqual(bindings, { lead: { chain: ["p-0f0e0d0c-2"] } });
   assert.equal(profiles["p-0f0e0d0c"], undefined);
-  const reviewed = changed(first, { workType: "ticket_with_review" }, ["main", "p-0f0e0d0c-review"]);
-  assert.equal(reviewed.ownProfile, "p-0f0e0d0c-2");
-  // The first name is free again, but the project's profile stays the same.
-  const later = changed(text, { workType: "ticket_with_review" }, ["main"]).text;
-  assert.deepEqual(Object.keys(parse(later).profiles), ["p-0f0e0d0c-2", "p-0f0e0d0c-2-review"]);
 });
 
 // Which of several models was meant is the owner's to say. Teams have nothing to do with it.
@@ -182,17 +173,7 @@ test("a value that the file can't hold is refused", () => {
     assert.equal(changeProjectFile(file, change, [], defaults).ok, false);
 });
 
-const automatic = reviewFile(file).edit("ticket_with_review", generatedRoles("main", "test-model"));
-// The owner took the writer out.
-const onlyReviewer = reviewFile(file).edit("ticket_with_review", {
-  profiles: {
-    "codex-review-e657f879": { provider: "codex", model: "test-model", effort: "medium", modelClass: "review" },
-  },
-  bindings: {
-    lead: { chain: ["main"] },
-    validator: { chain: ["codex-review-e657f879"], distinct_provider_from: "lead" },
-  },
-});
+const automatic = reviewFile(file).edit("ticket_with_review", generatedReviewer("main", "test-model"));
 
 function setupDigest(project: SetupInput["project"]) {
   const { provider, profileId, workType, allowedTeamIds, configuration, settings, legacy, profiles } = project;
@@ -200,173 +181,56 @@ function setupDigest(project: SetupInput["project"]) {
   return digest(JSON.parse(JSON.stringify({ setup, settings, ...(!legacy && { profiles }) })));
 }
 
-test("the reviewer of Codex belongs to the project's own writer, whatever its name", () => {
-  for (const [id, reviewer] of [
-    ["own", /^own-review$/],
-    ["o".repeat(60), /^review-[a-f0-9]{32}$/],
-  ] as const) {
-    const roles = generatedRoles(id, "test-model").bindings;
-    assert.equal(roles.lead.chain[0], id);
-    assert.match(roles.validator.chain[1] ?? "", reviewer);
-  }
-});
-
-test("Claude and Codex can each write what the other one reviews", () => {
-  const { bindings, profiles } = read(automatic).project;
-  const provider = (role: string) =>
-    bindings[role]?.chain.map((id) => [profiles[id]?.provider, profiles[id]?.modelClass]);
-  assert.deepEqual(provider("lead"), [
-    ["claude", "coding"],
-    ["codex", "coding"],
-  ]);
-  assert.deepEqual(provider("validator"), [
-    ["codex", "review"],
-    ["claude", "review"],
-  ]);
-  assert.equal(bindings.validator?.distinct_provider_from, "lead");
-  assert.ok(generatedWriter(read(automatic).project));
-  assert.ok(!generatedWriter(read(onlyReviewer).project));
-});
-
-for (const [name, generated] of Object.entries({
-  "Codex in both roles": automatic,
-  "only the reviewer": onlyReviewer,
-})) {
-  test(`a new project inherits review without inheriting the generated roles: ${name}`, () => {
-    const first = read(changed(generated, { model: "another" }, ["main"]).text);
-    const { project } = first;
-    const draft = draftProjectFile(
-      first,
-      defaults,
-      {
-        digest: setupDigest(project),
-        values: project.values,
-      },
-      {
-        projectId: "11111111-aaaa-4111-8111-111111111111",
-        allowedTeamIds: ["new"],
-        configuration: project.configuration,
-      },
-    );
-    assert.ok(draft);
-    assert.equal(read(draft.text).project.workType, "ticket_with_review");
-    assert.ok(!reviewFile(draft.text).chosen);
-    assert.equal(read(draft.text).project.model.model, "another");
-  });
-
-  const model = (text: string) => generatedWriter(read(text).project) ?? generatedModel(read(text).project);
-  test(`the primary model and effort can change independently of the generated roles: ${name}`, () => {
-    const { text } = changed(generated, { model: "another", effort: "low" });
-    assert.equal(model(text), "test-model");
-    assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
-    assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
-    const own = changed(text, { effort: "high" }, ["main"]);
-    assert.equal(own.ownProfile, "p-0f0e0d0c");
-    const next = changed(own.text, { model: "new-model" }, ["main"]);
-    const { project } = read(next.text);
-    assert.deepEqual(project.model, read(text).project.model);
-    const claude = { provider: "claude", model: "new-model", effort: "high" };
-    assert.deepEqual(project.profiles["p-0f0e0d0c"], { ...claude, modelClass: "coding" });
-    const { lead, validator } = read(generated).project.bindings;
-    const named = (chain: readonly string[] = []) => chain.map((id) => id.replace(/^main/, "p-0f0e0d0c"));
-    assert.deepEqual(project.bindings.lead?.chain, named(lead?.chain));
-    assert.deepEqual(project.bindings.validator?.chain, named(validator?.chain));
-    if (validator?.chain.includes("main-review"))
-      assert.deepEqual(project.profiles["p-0f0e0d0c-review"], { ...claude, modelClass: "review" });
-    assert.equal(model(next.text), "test-model");
-    const chosen = parse(next.text);
-    const roles = chosen.settings[bindingsKey];
-    const found = (project: Parameters<typeof generatedModel>[0]) =>
-      generatedWriter(project) ?? generatedModel(project);
-    roles.lead.chain.push("main");
-    assert.equal(found({ ...project, bindings: roles }), undefined);
-    roles.lead.chain.pop();
-    roles.validator.chain = ["main-review"];
-    assert.equal(found({ ...project, bindings: roles }), undefined);
-    const profiles = { ...project.profiles, "p-0f0e0d0c": { ...chosen.profiles["p-0f0e0d0c"], provider: "agy" } };
-    assert.equal(found({ ...project, profiles }), undefined);
-    const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
-    assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
-    assert.deepEqual(Object.keys(parse(off.text).profiles), ["p-0f0e0d0c"]);
-    // A name that is free again changes nothing for the profile that the project already has.
-    const second = changed(own.text, { model: "new-model" }, ["main", "p-0f0e0d0c"]).text;
-    const kept = parse(changed(second, { workType: "ticket_without_validation" }, ["main"]).text);
-    assert.deepEqual(Object.keys(kept.profiles), ["p-0f0e0d0c-2"]);
-    // Later the same roles are added again, beside the profile that the project got meanwhile.
-    const again = (generated === automatic ? generatedRoles : generatedReviewer)("main", "test-model");
-    const added = reviewFile(off.text).edit("ticket_with_review", again);
-    assert.deepEqual(read(added).project.bindings, project.bindings);
-    assert.equal(model(added), "test-model");
-    assert.equal(model(text.replace("distinct_provider_from: lead", "")), undefined);
-  });
-}
-
-test("a refused draft keeps the active row and digest until a real claim", async () => {
-  const original = read(file).project;
-  const previous = setupDigest(original);
-  const project = read(automatic).project;
-  const { common, roles, workTypes } = defaults.pack;
-  assert.ok(roles && workTypes);
-  const input: SetupInput = {
-    project,
-    helpers: false,
+test("a new project inherits review without inheriting the automatic reviewer", () => {
+  const first = read(changed(automatic, { model: "another" }, ["main"]).text);
+  const { project } = first;
+  const draft = draftProjectFile(
+    first,
     defaults,
-    instanceId: "local",
-    machineId: "host",
-    packs: { common, roles, workTypes },
-    owner: { instanceId: "local", kind: "human", actorId: "owner" },
-    catalogue: JSON.parse(
-      readFileSync(new URL("../../../contracts/documents/mcp-catalogue.v1.json", import.meta.url), "utf8"),
-    ).tools,
-  };
-  type Position = Awaited<ReturnType<SetupHost["directory"]["move"]>>;
-  let row: Position = { projectId: project.projectId, tag: "active" };
-  let stored: string = previous;
-  let outage = true;
-  const hash = digest("test");
-  const host: SetupHost = {
-    directory: {
-      exclusively: (work) => work(async () => {}),
-      async claim({ digest }) {
-        if (stored !== digest && row.tag === "active") row = { ...row, tag: "provisioning" };
-        stored = digest;
-        return { ...row, used: true };
-      },
-      async move(_, next) {
-        row = next(row);
-        return row;
-      },
+    {
+      digest: setupDigest(project),
+      values: project.values,
     },
-    repositories: { resolveScope: async () => ({ ok: false, error: "unavailable" }) },
-    ensureNamespace: async () => {},
-    ensureFolders: async () => {},
-    copyRepository: async () => {},
-    async checkTracker() {
-      if (outage) throw new Error("offline");
+    {
+      projectId: "11111111-aaaa-4111-8111-111111111111",
+      allowedTeamIds: ["new"],
+      configuration: project.configuration,
     },
-    runtimeFacts: async () => ({
-      workflowBuild: "build",
-      packs: [],
-      sandboxImageDigest: hash,
-      pins: { main: { adapterVersion: "1", cliVersion: "1", cliDigest: hash, configDigest: hash } },
-    }),
-    skippedProfile() {},
-    now: () => new Date().toISOString(),
-  };
-  await assert.rejects(setUpProject({ ...input, attempt: true }, host), { step: "ticket_tracker" });
-  outage = false;
-  await assert.rejects(
-    setUpProject({ ...input, attempt: true }, host),
-    (error) =>
-      error instanceof SetupStepFailed &&
-      error.step === "runtime_release" &&
-      error.cause instanceof ProgramFailure &&
-      error.cause.provider === "codex",
   );
-  assert.equal(stored, previous);
-  assert.equal(row.tag, "active");
-  outage = true;
-  await assert.rejects(setUpProject(input, host), { step: "ticket_tracker" });
-  assert.notEqual(stored, previous);
-  assert.equal(row.tag, "provisioning_failed");
+  assert.ok(draft);
+  assert.equal(read(draft.text).project.workType, "ticket_with_review");
+  assert.ok(!reviewFile(draft.text).chosen);
+  assert.equal(read(draft.text).project.model.model, "another");
+});
+
+test("the primary model and effort can change independently of the generated reviewer", () => {
+  const { text } = changed(automatic, { model: "another", effort: "low" });
+  assert.equal(generatedModel(read(text).project), "test-model");
+  assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
+  assert.ok(!reviewFile(changed(text, { workType: "ticket_without_validation" }).text).chosen);
+  const own = changed(text, { effort: "high" }, ["main"]);
+  assert.equal(own.ownProfile, "p-0f0e0d0c");
+  const next = changed(own.text, { model: "new-model" }, ["main"]);
+  const { project } = read(next.text);
+  assert.deepEqual(project.model, read(text).project.model);
+  assert.deepEqual(project.bindings, generatedReviewer("p-0f0e0d0c", "test-model").bindings);
+  assert.deepEqual(project.profiles["p-0f0e0d0c"], {
+    provider: "claude",
+    model: "new-model",
+    effort: "high",
+    modelClass: "coding",
+  });
+  assert.equal(generatedModel(project), "test-model");
+  const chosen = parse(next.text);
+  const roles = chosen.settings[bindingsKey];
+  roles.lead.chain.push("main");
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  roles.lead.chain.pop();
+  roles.validator.chain = ["main-review"];
+  assert.equal(generatedModel({ ...project, bindings: roles }), undefined);
+  const profiles = { ...project.profiles, "p-0f0e0d0c": { ...chosen.profiles["p-0f0e0d0c"], provider: "agy" } };
+  assert.equal(generatedModel({ ...project, profiles }), undefined);
+  const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
+  assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
+  assert.equal(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project), undefined);
 });

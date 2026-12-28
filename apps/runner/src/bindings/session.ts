@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
-import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { askClaude, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
@@ -119,7 +119,7 @@ export async function checkReports(
       }
       return send();
     }
-    // Withdraw the previous runner's checks before probing. Never publish partial probe results.
+    // Withdraw the previous report before reading the programs.
     await replace([]);
     return {
       passed,
@@ -153,7 +153,7 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and all account
+ * The values that no output may contain are the run's token with its digest, the runner's key and all listed account
  * addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
@@ -223,7 +223,7 @@ export async function openSessionHost(
         ] as const,
     ),
   );
-  // When no program passes, the last line must also tell the owner what to do.
+  // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
@@ -243,7 +243,8 @@ export async function openSessionHost(
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
     createRuntime(options) {
-      if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
+      if (options.provider === "claude" && claude.program)
+        return claudeRuntime({ ...options, program: claude.program });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
       if (options.provider === "agy" && settings.agyProgram)
@@ -313,6 +314,8 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
+    ask: async (question, timeoutMs, signal) =>
+      claude.program ? askClaude(claude.program, question, timeoutMs, signal) : undefined,
     reproduction: {
       async read(digest) {
         // Retry only the read. The test itself must run at most once.
@@ -340,31 +343,33 @@ export async function openSessionHost(
     },
   });
 
-  // Each connector keeps its own pass in memory. A failed check rules out just that profile.
+  // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
   for (const [profileId, { provider }] of Object.entries(profiles)) {
     try {
       const pins = await host.pins(profileId);
-      const result = await probe({
-        ...pins,
-        requestId: `start-${randomUUID()}`,
-        projectId,
-        profileId,
-        probeGeneration: 1,
-        trigger: "probe_started",
-      });
-      if (result.outcome === "isolated") {
+      const result =
+        host.needsProbe(profileId) &&
+        (await probe({
+          ...pins,
+          requestId: `start-${randomUUID()}`,
+          projectId,
+          profileId,
+          probeGeneration: 1,
+          trigger: "probe_started",
+        }));
+      if (!result || result.outcome === "isolated") {
         passed.set(profileId, profileCheck(profileId, pins));
         continue;
       }
     } catch {
       // The host reports the fixed cause. Never copy program output into the log.
     }
-    report(`Profile ${profileId} (${provider}) did not pass the check of its closed settings.`);
+    report(`Profile ${profileId} (${provider}) is unavailable.`);
   }
   if (!passed.size)
     throw new ProgramCheckFailed(
-      `The configured profiles did not pass the check. ${[...new Set(advice)].join(" ")} No agent runs until a profile passes at startup.`,
+      `No configured profile is available. ${[...new Set(advice)].join(" ")} No agent runs until a profile is available at startup.`,
     );
 
   advice = undefined;

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CredentialIsolationEvidence, Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
+import type { Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
 import {
   count,
   exitCode,
@@ -18,7 +18,7 @@ import {
   readLines,
   removeFolder,
 } from "@acharapakha/factory-platform/host-program";
-import { checkUserRules, quotaHome, reviewerProgram, reviewModel } from "./program.ts";
+import { quotaHome, reviewerProgram, reviewModel } from "./program.ts";
 import { quotaArguments } from "./settings.ts";
 
 function kindOf(minutes: number | undefined, name: string): string {
@@ -73,34 +73,26 @@ async function ask(path: string, cwd: string, home: string, signal: AbortSignal,
     signal.throwIfAborted();
     const clientInfo = { name: "factory", version: "1" };
     running.send(line({ id: 1, method: "initialize", params: { clientInfo } }));
-    const requests = [
-      ...(readAccount ? [{ method: "account/read", params: { refreshToken: false } }] : []),
-      { method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } },
-    ];
+    const request = readAccount
+      ? { method: "account/read", params: { refreshToken: false } }
+      : { method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } };
     let expected = 1;
-    let account: unknown;
     let answer: Fields | undefined;
     for await (const text of readLines(running.output)) {
       const message = parseLine(text);
       if (message.id === undefined && typeof message.method === "string") continue;
       if (message.id !== expected || "method" in message || answer) return;
-      const next = requests.shift();
-      if (!next) {
-        // A refused limits read tells us nothing about the windows. The account answer still stands.
-        if ("error" in message || (readAccount && message.result === null)) answer = {};
-        else if (isFields(message.result)) answer = message.result;
-        else return;
-        running.send(null);
-        continue;
-      }
       if ("error" in message || !isFields(message.result)) return;
       if (expected === 1) {
         if (message.result.codexHome !== home || typeof message.result.userAgent !== "string") return;
         running.send(line({ method: "initialized" }));
-      } else account = message.result.account;
-      running.send(line({ id: ++expected, ...next }));
+        running.send(line({ id: ++expected, ...request }));
+      } else {
+        answer = message.result;
+        running.send(null);
+      }
     }
-    if ((await exitCode(running, signal)) === 0 && answer) return { account, limits: answer };
+    if ((await exitCode(running, signal)) === 0 && answer) return answer;
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();
@@ -110,17 +102,17 @@ async function ask(path: string, cwd: string, home: string, signal: AbortSignal,
 export async function readQuota(
   account: Id,
   timeoutMs: number,
-  checked: (signal: AbortSignal) => Promise<{ path: string; home: string }>,
+  installed: (signal: AbortSignal) => Promise<{ path: string; home: string }>,
 ): Promise<QuotaObservation> {
   const signal = AbortSignal.timeout(timeoutMs);
   const about = { provider: "codex", providerAccountRef: account };
   const root = await mkdtemp(join(tmpdir(), "codex-quota-"));
   try {
     const cwd = await privateFolder(root);
-    const { path, home } = await checked(signal);
+    const { path, home } = await installed(signal);
     const answer = await ask(path, cwd, home, signal);
     const now = Date.now();
-    const windows = answer && windowsOf(answer.limits, now);
+    const windows = answer && windowsOf(answer, now);
     if (windows && !signal.aborted)
       return {
         ...about,
@@ -140,22 +132,15 @@ export async function readQuota(
 }
 
 export type CodexReviewer =
-  | {
-      state: "check_failed";
-      reason: NonNullable<CredentialIsolationEvidence["failure"]> | "own_tools_on" | "timeout" | "unknown";
-    }
-  | { state: "ready"; model: string; effort: "medium"; address?: string }
-  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
+  { state: "ready"; model: string; effort: "medium" } | { state: "signed_out" | "no_model" | "unknown" };
 
-export async function askReviewer({
+export async function findCodexReviewer({
   program,
-  model: recorded,
   // The local server alone took up to 18 seconds to start on a busy machine. This is asked once per start.
   askTimeoutMs = 60_000,
   signal: stop,
 }: {
   program: string;
-  model?: string;
   askTimeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexReviewer> {
@@ -169,21 +154,15 @@ export async function askReviewer({
     try {
       const answer = await ask(path, await privateFolder(root), home, signal, true);
       if (!answer || signal.aborted) return unknown;
-      const { account, limits } = answer;
+      const { account } = answer;
       if (account === null) return { state: "signed_out" };
       if (!isFields(account)) return unknown;
-      const { type, email } = account;
+      const { type } = account;
       if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
       if (type !== "chatgpt") return unknown;
-      if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
-      try {
-        await checkUserRules();
-      } catch {
-        return { state: "user_rules" };
-      }
-      const model = reviewModel(list, recorded);
+      const model = reviewModel(list);
       if (!model) return { state: "no_model" };
-      return { state: "ready", model, effort: "medium", ...(typeof email === "string" && { address: email }) };
+      return { state: "ready", model, effort: "medium" };
     } finally {
       await removeFolder({ root });
     }

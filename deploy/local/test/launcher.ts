@@ -50,7 +50,7 @@ const source = (name: string) =>
   JSON.stringify(new URL(`../../../packages/${name}/index.ts`, import.meta.url).pathname);
 
 const api = `${helpers}
-  const [, , command, verb, request, projectOrProfile, projectId] = process.argv;
+  const [, , command, verb, request, , projectId] = process.argv;
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
   const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
@@ -99,19 +99,12 @@ const api = `${helpers}
   } else if (verb === "setup" && !added) {
     const text = readFileSync(request, "utf8");
     const review = text.includes("codex-review-");
-    const attempt = projectOrProfile === "--attempt";
     const digest = (await import("node:crypto")).hash("sha256", text);
     const row = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
     const changed = row.digest !== digest;
-    const tracker = existsSync("tracker-down") && (attempt || changed || row.lifecycle !== "active");
-    if (review && !readFileSync(env.FACTORY_ACCOUNT_FILE, "utf8").includes("codex: ")) process.exit(1);
-    appendFileSync("first-setup", JSON.stringify({ review, attempt, draft: env.FACTORY_ACCOUNT_FILE.endsWith("account.draft") }) + "\\n");
-    if (review && once("ticket-during-setup")) {
-      store({...row, ticket: "T-2"});
-      process.exit(1);
-    }
+    const tracker = existsSync("tracker-down") && (changed || row.lifecycle !== "active");
+    appendFileSync("first-setup", JSON.stringify({ review }) + "\\n");
     const failed = tracker || once("fail-first-setup") || (review && once("fail-review"));
-    if (failed && attempt) process.exit(1);
     if (changed) store({...row, lifecycle: "provisioning", digest});
     if (failed) {
       if (changed || row.lifecycle !== "active")
@@ -119,7 +112,6 @@ const api = `${helpers}
       process.exit(1);
     }
     store({...row, digest, lifecycle: "active", step: undefined, places: Number(env.FACTORY_AGENT_PLACES)});
-    if (attempt && once("crash-trial")) kill();
   }
   else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
@@ -193,17 +185,12 @@ const conditions = `
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
   };
-  const rename = fs.renameSync;
-  fs.renameSync = (from, to) => {
-    rename(from, to);
-    if (String(to).endsWith("/runner/account") && fs.existsSync("crash-account")) process.kill(process.pid, "SIGKILL");
-  };
   syncBuiltinESMExports();`;
 
-export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
+export async function until(done: () => boolean, what: () => string) {
   const end = Date.now() + 20_000;
   while (!done()) {
-    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000)) assert.fail(`Waited too long.\n${what()}`);
+    if (Date.now() > end) assert.fail(`Waited too long.\n${what()}`);
     await pause(20);
   }
 }
@@ -275,7 +262,7 @@ done`;
     await pause(100);
   }
 
-  async function launch(verb = "up", checking?: () => boolean) {
+  async function launch(verb = "up") {
     const child = spawn(
       process.execPath,
       ["--import", join(root, "conditions.mjs"), join(root, "deploy/local/factory.ts"), verb],
@@ -292,7 +279,6 @@ done`;
     await until(
       () => ended() || text.includes("The factory runs"),
       () => text,
-      checking,
     );
     // The queue opens a moment after that line. Until then the API sends every request away.
     const starting = ({ additions: queue }: Readiness) =>

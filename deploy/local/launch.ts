@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
-import { automaticReview, checkReviewRecords, type ReviewOptions } from "./auto-review.ts";
+import { automaticReview, type ReviewOptions } from "./auto-review.ts";
 import { type DockerRoom, planCapacity } from "./capacity.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
@@ -16,6 +16,8 @@ const lifecycles = ["active", "archived", "provisioning", "provisioning_failed",
 type Stored = {
   readonly lifecycle: (typeof lifecycles)[number];
   readonly places?: number;
+  /** It has open tickets, so setup leaves its places as they are. */
+  readonly openWork?: boolean;
   readonly step?: string;
   readonly claims?: Partial<Claims>;
   /** Grows with every move of the project, so also with a setup that took a changed file. */
@@ -47,11 +49,12 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step, claims, version, ticket, unused, places } of projects) {
+        for (const { projectId, lifecycle, step, claims, version, ticket, unused, places, openWork } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
           states.set(projectId, {
             lifecycle,
             ...(typeof places === "number" && { places }),
+            openWork: openWork === true,
             ...(typeof step === "string" && { step }),
             ...(claims && { claims }),
             ...(typeof version === "number" && { version }),
@@ -148,6 +151,7 @@ export function launch(
   let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
   let planned = new Map<string, number>();
+  let wanted = new Map<string, number>();
   let reopened = false;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
@@ -169,8 +173,9 @@ export function launch(
     });
     const participants = projects.filter((p) => !archived.includes(p.projectId));
     if (participants.length) {
-      const plan = planCapacity(room, participants);
-      planned = plan.places;
+      const kept = new Map([...states].flatMap(([id, s]) => (s.openWork ? [[id, s.places ?? 2] as const] : [])));
+      const plan = planCapacity(room, participants, kept);
+      ({ places: planned, wanted } = plan);
       say(plan.message);
     }
     expected = selected.length;
@@ -179,25 +184,13 @@ export function launch(
     check(selected);
     for (const project of selected) project.checkFile();
     const prepare = automaticReview(
-      home,
       review,
       say,
       async (id) => {
         const { command, ...job } = rehearse(jobs.inventory);
         return (await inventory({ ...job, command: [...command, id] }, review.signal)).get(id)?.ticket !== undefined;
       },
-      (project, account, attempt) => {
-        const job = withPlaces(jobs.setup(project), planned.get(project.projectId));
-        return trySetup(
-          rehearse({
-            ...job,
-            command: attempt ? [...job.command, "--attempt"] : job.command,
-            env: { ...job.env, FACTORY_ACCOUNT_FILE: account },
-          }),
-        );
-      },
-      selected,
-      archived,
+      (project) => trySetup(rehearse(withPlaces(jobs.setup(project), planned.get(project.projectId)))),
     );
     const ordinary: LocalProject[] = [];
     let changed = false;
@@ -205,7 +198,7 @@ export function launch(
       if (review.signal.aborted) return [];
       const next = await prepare(p);
       if (!next) ordinary.push(p);
-      else if (p !== next) {
+      else {
         added.replace(next);
         changed = true;
       }
@@ -234,13 +227,13 @@ export function launch(
       states = await inventory(rehearse(jobs.inventory));
       for (const { projectId, label } of selected) {
         const installed = states.get(projectId)?.places ?? 2;
-        if (installed !== planned.get(projectId))
+        const open = states.get(projectId)?.openWork;
+        if (installed !== (open ? wanted : planned).get(projectId))
           say(
             `${label} keeps ${installed} ${installed === 1 ? "agent" : "agents"} until a start without open tickets.`,
           );
       }
       await binding.save(selected);
-      checkReviewRecords(home, selected, "after setup", say);
     } else {
       try {
         states = await directory(jobs.migration.env);

@@ -70,7 +70,7 @@ export async function execute(
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
     profile,
-    // The program must report the exact tools of this session, even when its probe checked more.
+    // Limit the session to the tools of this role.
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,

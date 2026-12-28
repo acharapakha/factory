@@ -502,7 +502,8 @@ async function protectedValues(t: TestContext) {
     );
   }
   await grant(1);
-  const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
+  const encodedDeeply = ["Fix double encoding like %25", "2520 in query string"].join("");
+  const refusal = await factory("cancel", itemId, encodedDeeply);
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
   const wrapped = Buffer.from(runnerKey)
@@ -510,7 +511,7 @@ async function protectedValues(t: TestContext) {
     .replace(/(.{8})/g, "$1\n");
   for (const reason of [
     options.password.revealText(),
-    "Fix double encoding like %252520 in query string",
+    encodedDeeply,
     "owner@example.invalid",
     "OTHER@Example.invalid",
     runnerKey,

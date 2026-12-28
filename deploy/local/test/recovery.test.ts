@@ -2046,7 +2046,7 @@ test("resume checks the saved projects before changing the runner key", async (t
   put("mounted", "");
   const key = () => readFileSync(join(at.runner, "key"), "utf8");
   const before = key();
-  writeFileSync(account, "owner@example.com");
+  writeFileSync(account, "no address");
   const result = run("resume");
   assert.match(result.stderr, /one e-mail address per provider/);
   assert.doesNotMatch(result.stdout, /Starting (API|worker|runner)/);

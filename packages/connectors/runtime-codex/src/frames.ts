@@ -29,8 +29,6 @@ export type Frame =
       readonly tool: string;
       readonly status: "ok" | "denied" | "error";
     }
-  /** The model named a tool that isn't one of a server. The program doesn't say here what became of the call. */
-  | { readonly kind: "stray"; readonly id: string; readonly tool: string; readonly done: boolean }
   | { readonly kind: "completed"; readonly usage: Usage }
   | { readonly kind: "failed"; readonly cause: Cause; readonly usage: Usage };
 
@@ -42,7 +40,7 @@ export const RESOURCE_READERS: readonly string[] = [
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
-];
+].map((name) => `mcp__codex__${name}`);
 
 /** Tools of the host. The program has such a line only for a call that it carried out. */
 const HOST_ITEMS: readonly unknown[] = ["command_execution", "file_change", "web_search", "collab_tool_call"];
@@ -53,11 +51,11 @@ const REFUSED = /^MCP tool call requires approval, but approval policy is never/
 function serverTool(item: Fields): string {
   const server = text(item, "server");
   const tool = text(item, "tool");
+  const name = `mcp__${server}__${tool}`;
   // Under its own name the program lists what all servers together offer.
-  const known = (SERVERS as readonly string[]).includes(server) || server === "codex";
-  if (!known || (server === "codex" && !RESOURCE_READERS.includes(tool)))
+  if (!(SERVERS as readonly string[]).includes(server) && !RESOURCE_READERS.includes(name))
     throw new OutputProblem("adapter_incompatible", "host_tool_answered");
-  return `mcp__${server}__${tool}`;
+  return name;
 }
 
 function item(fields: Fields, done: boolean): readonly Frame[] {
@@ -74,7 +72,8 @@ function item(fields: Fields, done: boolean): readonly Frame[] {
       return [];
     case "tool_call": {
       const tool = text(item, "tool");
-      return DISPATCH.includes(tool) ? [] : [{ kind: "stray", id: text(item, "id"), tool, done }];
+      if (DISPATCH.includes(tool)) return [];
+      throw new OutputProblem("adapter_incompatible", "host_tool_answered");
     }
     case "mcp_tool_call": {
       const id = text(item, "id");

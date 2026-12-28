@@ -30,6 +30,18 @@ const openWork = (turns: boolean) => `select item_id,status,revision,null as int
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
   and not ${UNDELIVERED}`;
 export const OPEN_WORK = openWork(true);
+export const holdQuestions = declare<[string, number], void>(
+  "private",
+  `insert into public.question_holds (project_id,item_id,revision)
+   select $1,item_id,$2 from (${OPEN_WORK}) work on conflict do nothing`,
+  () => {},
+);
+export const questionsHeld = declare<[string], boolean>(
+  "callback",
+  "select from public.question_holds where item_id=$1",
+  () => true,
+);
+
 export const openItemId = declare<[], string>(
   "private",
   `select item_id from (${OPEN_WORK}) work
