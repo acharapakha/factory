@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
@@ -60,6 +60,14 @@ async function within<T>(what: string, work: Promise<T>, ms = 20_000): Promise<T
   }
 }
 
+// A worker that doesn't stop keeps the process alive. This timer alone doesn't, so it only fires then.
+after(() => {
+  setTimeout(() => {
+    console.error("a worker is still running after the last test");
+    process.exit(1);
+  }, 15_000).unref();
+});
+
 async function setUp(t: TestContext) {
   const projectId = randomUUID() as ProjectId;
   const connection = await Connection.connect({ address });
@@ -103,7 +111,7 @@ async function setUp(t: TestContext) {
         { role: "control", projectId, workflowBundle: bundles[build], activities: [join], buildId: build },
       ],
     }).catch(async (error) => {
-      await native.close();
+      await within("close the worker's connection", native.close()).catch(() => {});
       throw error;
     });
     const ended = group.run();
@@ -174,7 +182,7 @@ async function setUp(t: TestContext) {
         waits.waitsFor === "call"
           ? (pending?.attempt ?? 0) > 1
           : waits.waitsFor === "child"
-            ? described.pendingChildren?.length === 1
+            ? described.pendingChildren?.[0]?.runId
             : described.workflowExecutionInfo?.versioningInfo?.deploymentVersion && !described.pendingWorkflowTask;
       return waiting ? true : undefined;
     });
@@ -288,8 +296,9 @@ for (const [when, waitMs] of [
     const override = (await f.history(route.workflowId))?.events?.find(
       (event) => event.workflowExecutionOptionsUpdatedEventAttributes,
     );
+    assert.ok(override?.eventTime, "the history shows the move");
     // A try that is due already has no next time any more.
-    assert.equal(due > millis(override?.eventTime), waitMs > 5_000, "the try was due on this side of the move");
+    assert.equal(due > millis(override.eventTime), waitMs > 5_000, "the try was due on this side of the move");
     t.diagnostic(`answered ${Date.now() - moved} ms after the move`);
   });
 }
