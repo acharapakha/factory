@@ -179,10 +179,14 @@ test("each ticket command gets a fresh home on the finished commit and on the ol
     "tests/new.test.mjs",
     `import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const { HOME } = process.env;
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const { HOME, TMPDIR = "" } = process.env;
 writeFileSync("installed/home", HOME);
+writeFileSync("installed/tmp", TMPDIR);
+assert.equal(dirname(TMPDIR), HOME);
+assert.ok(statSync(TMPDIR).isDirectory());
+writeFileSync(join(TMPDIR, "mine"), "", { flag: "wx" });
 assert.ok(!existsSync(join(HOME, "ignore")));
 assert.doesNotMatch(execFileSync("git", ["config", "--list"], { encoding: "utf8" }), /test[.]writer=|core[.]excludesfile=/);
 assert.ok(!existsSync("spare.txt"));
@@ -193,15 +197,18 @@ assert.equal(process.env.pnpm_config_pm_on_fail, "ignore");
   w.f.state.head = w.commit();
   w.write("spare.txt", "left");
   const homes = new Set<string>();
+  const folders = new Set<string>();
   w.state.after = () => {
-    const home = readFileSync(join(w.f.workspace, "installed/home"), "utf8");
-    homes.add(home);
+    homes.add(readFileSync(join(w.f.workspace, "installed/home"), "utf8"));
+    folders.add(readFileSync(join(w.f.workspace, "installed/tmp"), "utf8"));
   };
   assert.deepEqual((await w.finish()).checks, [
     { command: PASSES, end: passed, oldCode: passed },
     { command: DIRTY, end: passed, oldCode: passed },
   ]);
   assert.equal(homes.size, 4);
+  assert.equal(folders.size, 4);
+  for (const folder of folders) assert.ok(!existsSync(folder));
   for (const home of homes) {
     // The sandbox's /tmp runs no programs, so a package that loads native code from its cache would fail there.
     assert.equal(dirname(home), w.home);
