@@ -290,8 +290,34 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       });
     },
 
-    updatePr: async () =>
-      fail({ kind: "unsupported", capability: "updatePr", reason: "the stand-in has no earlier pull request" }),
+    async updatePr({ repo: asked, prNumber, head, base, title, body, ...expected }) {
+      if (!known(asked)) return notHere;
+      const { expectedHeadSha, expectedPreviousRepresentationDigest, expectedRepresentationDigest } = expected;
+      const pull = await livePull(prNumber);
+      if (pull === undefined || pull.merged || pull.headRef !== head)
+        return fail({ kind: "conflict", resource: "pr", reason: "the branch has no such open pull request" });
+      const [wrong] = differences(pull, {
+        expectedHeadSha,
+        base,
+        expectedDigest: expectedPreviousRepresentationDigest,
+      });
+      if (wrong) return unmet(wrong.expected, wrong.actual);
+      const representationDigest = represent({ head, base, title, body });
+      if (representationDigest !== expectedRepresentationDigest)
+        return unmet(expectedRepresentationDigest, representationDigest);
+      const { headSha, baseSha } = pull;
+      return change((remote) => {
+        remote.pulls = remote.pulls.map((old) =>
+          old.prNumber === prNumber ? { ...old, title, body, representationDigest } : old,
+        );
+        remote.writes.push(`update ${target(prNumber)}`);
+        const url = `https://code-host.test/${repo.owner}/${repo.name}/pull/${prNumber}`;
+        return {
+          ok: true,
+          value: { prNumber, url, state: "open", head, headSha, base, baseSha, representationDigest },
+        };
+      });
+    },
 
     async probePr({ operationId, prNumber, head, base, expectedHeadSha, expectedRepresentationDigest }) {
       const probe = operationId === undefined ? "pr_matches_digest" : "pr_exists_matching";
