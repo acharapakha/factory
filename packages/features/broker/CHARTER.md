@@ -107,6 +107,14 @@ Refreshing an older plan keeps its missing digest. That plan still works on the 
 The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
 with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
+An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
+approval when the owner turned programs off, named another critical path or said something since. Before anything was
+reserved it is voided with `policy_tightened` and denied with `approval_withdrawn`, so the gate asks again with the reasons
+of now. After that the step stays `proposed` with `approval_held`. It sends nothing and goes on once the approval counts again.
+That holds also while the code host can't be read. What rules the change out comes first: a changed target, change or
+setting voids the approval, and checks that failed for good deny the merge, as without the hold. A held attempt can be asked
+about again under its own ID. It is then looked at anew, keeps one snapshot and never sends. Once the hold is over it answers
+`proposed` without `approval_held`, and a new attempt can send.
 Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
 may no longer act, `policy_changed` if the project's settings changed after the approval, and `approval_outdated` if the
 change, its pull request or the approval is no longer as approved. A denial without a reason is the code host's.

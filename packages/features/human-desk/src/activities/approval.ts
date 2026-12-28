@@ -46,7 +46,7 @@ function reviewOf(body: unknown) {
   if (!validateGateAssessment(assessment) || !validateApprovalEvidenceBundle(bundle) || !validateDigest(bindingDigest))
     return null;
   const hits = "mark" in body && validateCriticalMark(body.mark) ? body.mark.hits : [];
-  const knowsOfNo = hits.some(({ rule }) => rule === "taken_back");
+  const knowsOfNo = hits.some(({ rule }) => rule === "taken_back" || rule === "earlier_answer_unknown");
   const facts = "facts" in body ? body.facts : null;
   const ownerInput =
     hits.length && facts && typeof facts === "object" && "ownerInput" in facts ? facts.ownerInput : null;

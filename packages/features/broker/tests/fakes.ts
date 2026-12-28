@@ -154,6 +154,15 @@ export class Memory implements BrokerStore {
       // As in the database, where a step of an approval has one row.
       const used = grant?.rows.map((row) => row.stepScopeDigest) ?? [];
       assert.equal(new Set(used).size, used.length);
+      // As in the database, where only an attempt that wasn't stored before may reserve.
+      const fresh = grant?.rows.some(
+        ({ state, stepScopeDigest }) =>
+          state === "reserved" &&
+          !this.grant?.rows.some((row) => row.stepScopeDigest === stepScopeDigest && row.state === "reserved"),
+      );
+      const allowed = tx.operation?.attempts.findLast(({ check }) => check?.result === "allowed")?.request;
+      if (fresh && this.operation?.attempts.some((a) => a.request.dispatchAttemptId === allowed?.dispatchAttemptId))
+        throw new Error("invalid_request: reservation");
       this.commands = commands;
       this.operation = structuredClone(tx.operation);
       this.grant = structuredClone(grant);

@@ -76,6 +76,7 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
     startedSteps: [],
     bindingDigest,
     bundle: {
+      labels: { sensitive: false },
       items: [
         { variant: "diff", digest: diffDigest, ref: {} },
         ...(critical ? [{ ref: { kind: "critical_mark" }, digest: digest(mark) }] : []),
@@ -101,6 +102,9 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
           changeSummary: async () => (${JSON.stringify(summary)}),
           shipRecords: async kind => kind === "assessment" ? [{ mark: ${JSON.stringify(mark)} }] : [],
           returns: async () => [],
+          openQuestions: async () => [],
+          ownerInput: async () => [],
+          review: async () => null,
         };
         mock.module("@acharapakha/factory-platform-db", { exports: {
           ...db, isOwner: () => true, readApproval: async () => (${JSON.stringify(stored)}),
@@ -109,7 +113,8 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
         const { approvalApi } = await import("../src/api/index.ts");
         const owner = { kind: "human", actorId: "owner", instanceId: "local" };
         const caller = { projectId: "project", principal: { actor: owner, verifiedOwnerChannel: true } };
-        const api = approvalApi({ owner, passthrough: () => false, resolve: async () => ({ ok: true, value: caller }) });
+        const api = approvalApi({ owner, passthrough: () => false, criticalPaths: () => [],
+          resolve: async () => ({ ok: true, value: caller }) });
         const { value: { title, consequences, actions } } = await api.get(caller, "approval");
         console.log(JSON.stringify({ title, text: consequences.approve, shown: actions.length > 0 }));
       `,
@@ -124,7 +129,10 @@ test("a publication offers the push and opening or updating the pull request", (
     const op = card(["git_push", number ? "update_pr" : "open_pr"], number, "open_pr");
     const view = op.show();
     assert.ok(view.shown);
-    assert.match(view.text, number ? /^push .*update pull request #7/ : /^push .*open a pull request/);
+    assert.match(
+      view.text,
+      number ? /^You decide .*\npush .*update pull request #7/ : /^You decide .*\npush .*open a pull request/,
+    );
     assert.match(view.text, /separate approval/);
     assert.match(view.text, /1\. Push commit/);
     assert.match(view.text, number ? /2\. Update pull request #7/ : /2\. Open a pull request/);
@@ -139,7 +147,7 @@ test("a merge shows only its own step and checks and quotes only proved text", (
   const op = card(["merge"], 7, "merge");
   const view = op.show();
   assert.ok(view.shown);
-  assert.match(view.text, /^merge .*pull request #7/);
+  assert.match(view.text, /^You decide .*\nmerge .*pull request #7/);
   assert.ok(view.text.includes(`1. Merge pull request #7 into "main" at ${baseRevision}`));
   assert.match(view.text, /Checks now: no result yet/);
   assert.match(view.text, /The merge: none/);
@@ -220,7 +228,7 @@ test("a ticket warning on a critical merge names only verified places and connec
   assert.ok(view.shown);
   assert.match(view.title, /Names its ticket/);
   assert.doesNotMatch(view.text, /Unproved/);
-  assert.deepEqual(view.text.split("\n").slice(2, 7), [
+  assert.deepEqual(view.text.split("\n").slice(3, 8), [
     "It would also:",
     "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The merge puts the name in the target branch's history. It is in:",
     `  commit message "${headRevision}"`,
@@ -237,7 +245,8 @@ test("a merge does not claim that a draft title is published or that the title i
   assert.doesNotMatch(draft.title + draft.text, /Names its ticket|Unproved|^ {2}pull request title/im);
   Object.assign(merge.source, rendered);
   Object.assign(merge.source.published, { ticketNamed: [{ place: "title", name: rendered.title }] });
-  assert.deepEqual(merge.show().text.split("\n").slice(0, 3), [
+  assert.deepEqual(merge.show().text.split("\n").slice(0, 4), [
+    "You decide whether to merge a published change with private text.",
     "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:",
     "  pull request title",
     "Specifically, it would:",
