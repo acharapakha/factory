@@ -73,7 +73,7 @@ runs:
           touched="$(
             git diff --name-only --no-renames -z "$SINCE" HEAD | jq -Rsc --argjson packages "$packages" '
               split("\u0000") | map(select(length > 0)) as $files
-              | if $files | any(. == "scripts/ci-jobs.ts" or
+              | if $files | any(. == "scripts/ci-jobs.ts" or test("(^|/)(package|tsconfig[\\w.-]*)\\.json$") or
                   (test("^(apps/|packages/|docs/|deploy/local/|images/|scripts/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not))
                 then null
                 else [$packages[].dir as $dir | select($files | any(startswith($dir + "/"))) | $dir]

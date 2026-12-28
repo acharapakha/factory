@@ -42,7 +42,7 @@ test("a merge group starts the checks and never a release, and its run lets nobo
   assert.match(workflow("release-client"), /workflows\/ci\.yml\/runs\?head_sha=\$GITHUB_SHA&event=push&branch=main/);
   const ci = workflow("ci");
   assert.match(ci, /group: ci-\$\{\{ github.event_name == 'pull_request' && github.ref \|\| github.sha \}\}/);
-  assert.match(ci, /group: release-\$\{\{ matrix.package.id \}\}\n +cancel-in-progress: false/);
+  assert.match(ci, /group: release-\$\{\{ matrix.package.id \}\}\n(?: +#.*\n)* +queue: max/);
   assert.match(ci, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
   assert.match(ci, /^ {2}release:\n(?: {4}.*\n)*? {4}if: github\.event_name == 'push' && /m);
   // Nothing else may act outside: only the release has an environment or may do more than read.

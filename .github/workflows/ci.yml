@@ -561,7 +561,8 @@ jobs:
         package: ${{ fromJSON(needs.prepare.outputs.releases) }}
     concurrency:
       group: release-${{ matrix.package.id }}
-      cancel-in-progress: false
+      # All of them wait. By default only the newest does.
+      queue: max
     name: release (${{ matrix.package.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 5

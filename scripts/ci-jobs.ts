@@ -182,6 +182,8 @@ function graph() {
       if (helper.lists || helper.paths.some((file) => packageOf(file) !== owner)) return true;
       for (const file of helper.imports) {
         if (!files.has(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
+        // Code that finds the root of the repository reads files there for whoever calls it.
+        if (!isTest(file) && /new URL\(\s*["'](\.\.\/){3,}/.test(textOf(file))) return true;
         if (isTest(file) || file.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(file)) next.add(file);
       }
     }
@@ -332,7 +334,7 @@ const subjects: Record<string, Subject> = {
   },
   "container-runtime": {
     proves: "The Docker connector enforces the sandbox protections.",
-    globs: ["images/**", "packages/connectors/container-docker/**"],
+    globs: ["images/**", "packages/connectors/container-docker/**", "packages/ports/src/container-runtime/**"],
   },
   images: {
     proves: "The sandbox runs the host, proxy and workspace tools, including the ports tests.",
@@ -420,8 +422,15 @@ export function dependencies(): Dependencies {
 }
 
 const isText = (path: string) => path.endsWith(".md");
-const proofFile = (path: string) => /^(scripts|deploy\/local\/test|images\/test)\/|\/tests\//.test(path);
-const deleted = (path: string) => /^(apps|packages|deploy)\//.test(path) && !existsSync(path);
+/** A proof, or a helper of proofs. */
+const proofFile = (path: string) =>
+  /^(scripts|deploy\/local\/test|images\/test|packages\/testkit\/src)\/|\/tests\//.test(path);
+/**
+ * Code that is gone: an import of it fails the types, and the test runner finds tests by their names. Data and helpers of
+ * a proof are read by path, so nothing shows any more who needs a deleted one.
+ */
+const deleted = (path: string) =>
+  /^(apps|packages|deploy)\/.*\.ts$/.test(path) && (!proofFile(path) || path.endsWith(".test.ts")) && !existsSync(path);
 
 /** A file that somebody must read, though nothing shows who. */
 function isUnexplained(path: string): boolean {
@@ -441,7 +450,6 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
     if (path === ".github/dependabot.yml") continue;
     if (
       globalChange(path) ||
-      /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
       [SHELL, "scripts/isolation-reporter.ts", "packages/testkit/src/isolation-manifest.ts"].includes(path)
     )
       return path;
@@ -465,7 +473,8 @@ export function select(event: string, changed: readonly string[]): Jobs {
       const from = files.get(path);
       if (isText(path)) return from && proofFile(from) && readFileSync(from, "utf8").includes(path) ? path : undefined;
       if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
-      if (subject?.globs.some((glob) => matchesGlob(path, glob))) return `${path} — ${subject.proves}`;
+      if (!path.startsWith("deploy/local/test/") && subject?.globs.some((glob) => matchesGlob(path, glob)))
+        return `${path} — ${subject.proves}`;
       if (units && !proofFile(path)) {
         if (/^packages\/platform-db\/(src|schema)\//.test(path)) return path;
         if (entry.part === "items" && path.startsWith("packages/contracts/")) return path;
@@ -488,7 +497,7 @@ export function select(event: string, changed: readonly string[]): Jobs {
       why = reason(path);
     }
     console.error(
-      `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${why}`}`,
+      `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
     );
     if (why !== undefined) jobs[name].push(entry);
   }
@@ -502,6 +511,7 @@ const scoped = (event: string) => ["pull_request", "draft", "merge_group"].inclu
 const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
 const globalChange = (path: string) =>
   path === "scripts/ci-jobs.ts" ||
+  /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
   !/^(?:apps\/|packages\/|docs\/|deploy\/local\/|images\/|scripts\/|[^/]+\.md$|\.github\/dependabot\.yml$)/.test(path);
 
 /** Packages whose full scripts discover must request. */
@@ -515,6 +525,21 @@ function packagesOf(event: string, changed: readonly string[]): string[] {
     .filter((dir) => all || touched.has(dir));
 }
 
+/** The packages that depend on these, directly or through others. Their types can break. */
+function dependentsOf(folders: readonly string[]): string[] {
+  const all = packagesOf("push", []).map((dir) => {
+    const { name, dependencies, devDependencies } = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
+    return { dir, name, needs: Object.keys({ ...dependencies, ...devDependencies }) };
+  });
+  const found = new Set(folders);
+  // The set grows while it is read.
+  for (const folder of found) {
+    const name = all.find(({ dir }) => dir === folder)?.name;
+    for (const { dir, needs } of all) if (needs.includes(name)) found.add(dir);
+  }
+  return [...found].filter((dir) => !folders.includes(dir));
+}
+
 let crossPackage: string[] | undefined;
 export function readers(event: string, changed: readonly string[]): string[] {
   if (!scoped(event) || changed.some(globalChange)) return [];
@@ -525,7 +550,8 @@ export function readers(event: string, changed: readonly string[]): string[] {
       .filter(
         (path) =>
           packageOf(path) &&
-          path.endsWith(".test.ts") &&
+          // The CLI's own tests include this one. It starts the API from its files.
+          (path.endsWith(".test.ts") || path === "apps/cli/tests/terminal.live.ts") &&
           !path.includes("/fixtures/") &&
           // The worker runs nearly every workflow and activity together in one process.
           (path === "apps/worker/tests/whole-path/whole-path.test.ts" || all.readsOutside(path)),
@@ -550,19 +576,15 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   const packages: { dir: string; scripts: string[]; testShards: string[] }[] | null = JSON.parse(
     prepare.outputs.packages || "null",
   );
-  const left = packagesOf(event, changed).filter((folder) => {
+  const full = packagesOf(event, changed);
+  const left = [...full, ...dependentsOf(full)].filter((folder) => {
     const entry = packages?.find(({ dir }) => dir === folder);
-    if (!entry) return true;
-    const { scripts, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
-    if (!scripts?.test) return false;
+    const { scripts = {}, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
+    const wanted = full.includes(folder) ? Object.keys(scripts) : scripts.typecheck ? ["typecheck"] : [];
+    if (!wanted.every((script) => entry?.scripts?.includes(script))) return true;
     const count = ci?.testShards ?? 1;
-    return (
-      !entry.scripts?.includes("test") ||
-      !isDeepStrictEqual(
-        entry.testShards,
-        Array.from({ length: count }, (_, i) => `${i + 1}/${count}`),
-      )
-    );
+    const shards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
+    return wanted.includes("test") && !isDeepStrictEqual(entry?.testShards, shards);
   });
   if (left.length > 0) return [`prepare left out ${left.join(", ")}`];
   const asked: Record<string, unknown[] | null | undefined> = { ...jobs, package: packages };

@@ -47,6 +47,9 @@ test("cross-package includes file readers and the worker's whole path once", () 
     // The test imports a helper that reads the packs.
     ["packages/packs/pack-core/CHARTER.md", "packages/domain/work/tests/pack-parity.test.ts"],
     ["README.md", "packages/contracts/tests/machines.test.ts"],
+    ["apps/api/src/main.ts", "apps/cli/tests/terminal.live.ts"],
+    // It loads the packs through a function that finds them from the root of the repository.
+    ["packages/packs/pack-ticket/work-types/ticket-with-review.yaml", "apps/worker/tests/shipped-commit.test.ts"],
   ] as const) {
     assert.ok(readers("pull_request", [path]).includes(file), file);
     assert.ok(!readers("merge_group", [file]).includes(file));
@@ -103,6 +106,9 @@ test("the long jobs follow their subjects and proof files", () => {
     "scripts/git-hooks.ts": ["images"],
     "images/sandbox-base/Dockerfile": ["images", "container-runtime", "live-path runner-session"],
     "packages/ports/tests/checks.test.ts": ["images"],
+    "packages/ports/src/container-runtime/conformance.ts": ["images", "container-runtime"],
+    // The proofs on a real database share it.
+    "packages/testkit/src/postgres.ts": ["isolation approvals", "isolation items", "isolation features"],
     "deploy/local/maintenance.ts": ["live-path projects restore", "launcher-tests", "live-path factory-up-tickets"],
     "packages/features/messaging/src/activities/index.ts": ["live-path first-ticket-helpers replay"],
   };
@@ -140,6 +146,10 @@ test("what can change every job runs every job", () => {
     "packages/testkit/src/isolation-manifest.ts",
     "new-surface/file.ts",
     "images/test/gone.test.ts",
+    // A script or a test reads these by their path, and once they are gone nothing shows which.
+    "apps/worker/tests/gone.sql",
+    "deploy/local/test/gone.sh",
+    "packages/features/gone/tests/helper.ts",
   ])
     assert.deepEqual(chosen("README.md", path), everything, path);
   assert.deepEqual(chosen(), everything);
@@ -190,12 +200,15 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   const changed = projects;
   const jobs = select("pull_request", changed);
   const tested = (dir: string) => {
-    const count = JSON.parse(readFileSync(`${dir}/package.json`, "utf8")).ci?.testShards ?? 1;
-    return { dir, scripts: ["test"], testShards: Array.from({ length: count }, (_, i) => `${i + 1}/${count}`) };
+    const { scripts = {}, ci } = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
+    const count = ci?.testShards ?? 1;
+    const testShards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
+    return { dir, scripts: Object.keys(scripts), testShards };
   };
+  const typed = ["apps/runner", "apps/worker"].map((dir) => ({ dir, scripts: ["typecheck"], testShards: [] }));
   const outputs = {
     jobs: JSON.stringify(jobs),
-    packages: JSON.stringify(["apps/api", "packages/features"].map(tested)),
+    packages: JSON.stringify([...["apps/api", "packages/features"].map(tested), ...typed]),
     readers: JSON.stringify(readers("pull_request", changed)),
   };
   const wrong = (needs: Parameters<typeof problems>[0]) => problems(needs, "pull_request", changed);
@@ -263,9 +276,18 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     { ...outputs, readers: "[]" },
     {
       ...outputs,
-      packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), scripts: ["typecheck"] }]),
+      packages: JSON.stringify([
+        tested("apps/api"),
+        { ...tested("packages/features"), scripts: ["typecheck"] },
+        ...typed,
+      ]),
     },
-    { ...outputs, packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), testShards: [] }]) },
+    {
+      ...outputs,
+      packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), testShards: [] }, ...typed]),
+    },
+    // A package that depends on a touched one lost its types.
+    { ...outputs, packages: JSON.stringify([tested("apps/api"), tested("packages/features"), ...typed.slice(1)]) },
   ])
     assert.notDeepEqual(wrong({ ...results, prepare: { result: "success", outputs: lost } }), []);
 });
