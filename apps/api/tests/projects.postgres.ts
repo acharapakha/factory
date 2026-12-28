@@ -2575,8 +2575,11 @@ async function setting(
 test("a profile of a provider that the factory doesn't know is stored, read back and shown", async (t) => {
   const profile = { provider: "newcomer", model: "newcomer-1", effort: "high", modelClass: "coding" };
   const { projectId, run } = project("newcomer");
-  const { db, scope: instance } = await open("api", "_instance");
+  const db = openRepositories(service);
   t.after(() => db.close());
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const instance = await db.resolveScope(login.value.actor, "_instance");
   assert.ok(instance.ok);
   const own = { layer: "user", subjectId: "owner" } as const;
   const before = await readSettingsLayer(instance.value, own);
