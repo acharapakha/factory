@@ -242,11 +242,18 @@ export function toolServer(): McpServer {
     {
       ticket: id("The ticket's key."),
       digest: { type: "string", pattern: DIGEST.source, description: "The digest from factory_ticket." },
+      workType: id(
+        "Only if the user asked for this kind of work: research (a report, no change) or ticket_with_review (a second agent reads the change). Without it the project's own kind is used.",
+      ),
       commandId,
     },
     ["ticket", "digest"],
     (input) => ({
-      options: [...named("seen", input.digest), ...named("command-id", input.commandId)],
+      options: [
+        ...named("seen", input.digest),
+        ...named("work-type", input.workType),
+        ...named("command-id", input.commandId),
+      ],
       words: ["start", word(input.ticket)],
     }),
     true,
