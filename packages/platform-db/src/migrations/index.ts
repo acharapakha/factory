@@ -1,5 +1,6 @@
 import type { Expansion } from "../schema.ts";
 import { admission } from "./admission.ts";
+import { allowQuestions } from "./allow-questions.ts";
 import { approvals } from "./approvals.ts";
 import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
@@ -83,4 +84,5 @@ export const migrations: readonly Expansion[] = [
   handledEffects,
   checkpoints,
   question,
+  allowQuestions,
 ];
