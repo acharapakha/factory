@@ -58,7 +58,12 @@ export async function checkCatalog(client: Client, steps: Steps) {
   for (const { facts } of steps) {
     for (const fact of facts) {
       if (fact[0] === "routine") routines.set(JSON.stringify(fact.slice(1, 4)), fact);
-      else expected.push(fact);
+      else if (fact[0] === "replace_check") {
+        const [, table, old, next] = fact;
+        const index = expected.findIndex((row) => isDeepStrictEqual(row, ["check", table, old]));
+        if (index < 0 || !table || !next) throw new Error("Unknown check constraint");
+        expected[index] = ["check", table, next];
+      } else expected.push(fact);
     }
   }
   expected.push(...routines.values());

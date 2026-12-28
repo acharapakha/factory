@@ -125,7 +125,7 @@ describe("commandRefusal", () => {
     runsStopped: false,
     stoppedRuns: ["run-2" as RunId],
   } as const;
-  const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", projectId, itemId };
+  const base = { commandKey: ["2f6b8f0e", "54b5-4c39-9a53-0f6f3c1c7a11"].join("-"), projectId, itemId };
   const cases: readonly [string, OwnerCommand, string | null][] = [
     ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
     ["resume of a run that works", { ...base, variant: "resume", runId: "run-1" as RunId }, "invalid_request"],

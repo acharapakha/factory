@@ -5,6 +5,7 @@ purpose: Run agent sessions, record their turns once, and check complete output 
 owner: core
 imports: [platform-host-program] # Tests exercise the same turn handle as the connectors.
 tables:
+  reads: [question_holds]
   owns:
     [
       attempts,
@@ -237,6 +238,8 @@ Known limits:
 - the launch content, under `launchContentDigest`;
 - the `SessionAssembly`, under `assemblyDigest`. It names the profile.
 
+Assembly checks `question_holds` for the item before selecting tools, including on resume and for closing runs. A listed item cannot use `pipeline_ask`.
+
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none. Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory. Through one it could read what the writer said about its own work. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
 A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, without a proxy. The only factory tool it can get is `checkpoint`. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
@@ -308,7 +311,7 @@ One scan runs at a time beside the turn, with five seconds for each message and 
 - Only the bound content sink receives clean transcript, journal or artifact bytes. Log text stays private. The result carries only kind and byte count or a fixed failure code.
 - A match, missing values, failed scan, overflow or incomplete input withholds release. The session host checks the buffered bytes in memory for exposure and discards them. It requests containment with the reason alone, even if the exposure check fails. Sink errors are fixed codes.
 
-`checkPush(host, input, report, signal)` checks a proposed push without contacting a remote. The connector owns transport. **An interruption is no finding.** Git, the scanner, the file system or `stage` can be stopped, or the machine can run out of space or handles. The check then runs again from the start, three times at most, and not after `signal`. Content whose scan never came to an end is withheld, whatever stopped the last try. After the last try the turn is refused as `untrusted_fetch`, `scan_failed` or `stage_failed`. A finding is never tried again. `report` gets `untrusted_fetch:<step>` with the step that failed.
+`checkPush(host, input, report, signal)` checks a proposed push without contacting a remote. The connector owns transport. **An interruption is no finding.** Git, the scanner, the file system or `stage` can be stopped, or the machine can run out of space or handles. The check then runs again from the start, three times at most, and not after `signal`. Content whose scan never came to an end is withheld, whatever stopped the last try. After the last try the turn is refused as `untrusted_fetch`, `scan_failed` or `stage_failed`. A finding is never tried again. `report` gets `untrusted_fetch:<step>` with the step that failed. When the check ends with `scan_failed`, it also gets `scan_failed:<cause>` once: the `kind` that the scanner or the comparison with the values in use gave in the last try, or `threw` if one of them threw. Content above the scan limit is `input-too-large`, and an answer of the scanner that can't be read is `report-malformed`. The code holds nothing of the content or of an error.
 
 `composeHelpers(host, request)` applies each sealed helper’s change from its pinned start in plan order. Supply the writer’s head, the selected contributions once each, the usual scans and the policy for the resulting head. It returns the writer, a matching journal or one checked commit on the writer. Overlaps and unverifiable changes are refused. Only a new commit needs `compositionPath(root, itemId, key)`. The worker calls `removeEndedCompositions(root, active)` to remove finished and partial copies after the item ends.
 

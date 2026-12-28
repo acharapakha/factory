@@ -69,6 +69,7 @@ export {
   type ResolutionInputs,
   type Resolved,
   resolve,
+  resolveQuestionChange,
   type SessionOverridesInput,
   type SettingsError,
 } from "./resolve.ts";
