@@ -1095,6 +1095,7 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
     covered: unknown = mark,
     state: object = { tag: "voided", cause: "digest_changed" },
     more: readonly object[] = [],
+    programReturns: readonly string[] = [],
   ) => {
     const items = bundle.items.map((item) =>
       item.ref.kind === "critical_mark"
@@ -1105,13 +1106,25 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
       state: { ...state, scope },
       bundle: { ...bundle, items: [...items, ...more] },
     });
-    return takenBack({ approval: async () => approval, shipRecords: async () => [{ mark }] }, scope.approvalId);
+    return takenBack(
+      { approval: async () => approval, shipRecords: async () => [{ mark }] },
+      scope.approvalId,
+      programReturns,
+    );
   };
   const none = { hits: [] };
   const no = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
   assert.equal(await after(none), false);
   assert.equal(await after(no), true);
   assert.equal(await after(none, none, { tag: "denied" }), true);
+  // Only a program return for this exact denial can leave the next change ordinary. It never clears history.
+  const program = (mark: unknown, covered = mark, state: object = { tag: "denied" }) =>
+    after(mark, covered, state, [], [scope.approvalId]);
+  assert.equal(await program(none), false);
+  assert.equal(await program(no), true);
+  assert.equal(await program(none, no), "unknown");
+  assert.equal(await program(none, none, { tag: "voided", cause: "revoked" }), true);
+  assert.equal(await after(none, none, { tag: "denied" }, [], ["other"]), true);
   // Evidence that names two marks is damaged, and either could be the right one.
   const second = { variant: "other", digest: digest(no), ref: { kind: "critical_mark", id: "second" } };
   for (const lost of [

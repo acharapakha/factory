@@ -1,4 +1,5 @@
-import { validateId } from "@acharapakha/factory-contracts";
+import { validateCitation, validateId } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { declare } from "./declare.ts";
 
 export type ShipRecordKind = "plan" | "assessment" | "accepted" | "joined" | "sent_back" | "automatic_return";
@@ -30,6 +31,8 @@ export const bySubject = declare<[ShipRecordKind, string], unknown>(
 export interface SentBack {
   readonly approvalId: string;
   readonly citationRef: string;
+  /** Absent on owner returns and records written before programs could send work back. */
+  readonly via?: string;
   /** Which return of the ticket it was, from 1. A clock could run backwards. */
   readonly number: number;
 }
@@ -53,11 +56,11 @@ function returnFields(body: unknown) {
   return { approvalId, number, fields };
 }
 
-export function ownerReturn(body: unknown): SentBack {
+export function returnNote(body: unknown): SentBack {
   const { approvalId, number, fields } = returnFields(body);
   const { citationRef } = fields;
   if (!validateId(citationRef)) throw new Error("Invalid stored return");
-  return { approvalId, number, citationRef };
+  return { approvalId, number, citationRef, ...(validateId(fields.via) && { via: fields.via }) };
 }
 
 /** Return history for an item, ordered by the shared ordinal. Keep the body with its return for the turn that needs it. */
@@ -66,17 +69,39 @@ export const returns = declare<
   Pick<SentBack, "approvalId" | "number"> & {
     readonly kind: "sent_back" | "automatic_return";
     readonly recordId: string;
+    readonly program?: { via: string; citationRef: string; text: string };
     readonly body: Partial<Record<string, unknown>>;
   }
 >(
   "callback",
-  `select kind, record_id, body from public.ship_records
-   where kind in ('sent_back','automatic_return') and subject_id=$1 order by (body->>'number')::int`,
-  ({ kind, record_id: recordId, body }) => {
+  `select r.kind, r.record_id, r.body, c.body as citation from public.ship_records r
+   left join public.approvals a on r.kind='sent_back' and r.body ? 'via' and a.project_id=r.project_id
+     and a.item_id=r.subject_id and a.approval_id=r.record_id and a.state='denied'
+     and a.decision->>'citationRef'=r.body->>'citationRef'
+   left join public.visible_citations c on c.project_id=a.project_id and c.item_id=a.item_id
+     and c.citation_id=r.body->>'citationRef' and c.body->'actor'=a.approver
+   where r.kind in ('sent_back','automatic_return') and r.subject_id=$1 order by (r.body->>'number')::int`,
+  ({ kind, record_id: recordId, body, citation }) => {
     if ((kind !== "sent_back" && kind !== "automatic_return") || !validateId(recordId))
       throw new Error("Invalid stored return");
     const { approvalId, number, fields } = returnFields(body);
-    return { kind, recordId, approvalId, number, body: fields };
+    // Only positive, matching evidence of a program can release a later approval to programs.
+    const via = fields.via;
+    const program =
+      recordId === approvalId &&
+      validateId(via) &&
+      validateCitation(citation) &&
+      citation.kind === "quoted_third_party" &&
+      citation.actor.kind === "client" &&
+      citation.actor.via === via &&
+      citation.actor.onBehalfOf !== undefined &&
+      citation.citationId === fields.citationRef &&
+      citation.labels.untrusted &&
+      !citation.labels.sensitive &&
+      citation.textDigest === digestBytes(Buffer.from(citation.text))
+        ? { via, citationRef: citation.citationId, text: citation.text }
+        : null;
+    return { kind, recordId, approvalId, number, body: fields, ...(program && { program }) };
   },
 );
 
@@ -84,5 +109,5 @@ export const returns = declare<
 export const sentBack = declare<[string], SentBack>(
   "callback",
   `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::int`,
-  ({ body }) => ownerReturn(body),
+  ({ body }) => returnNote(body),
 );

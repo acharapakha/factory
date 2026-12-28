@@ -2,6 +2,7 @@
 
 ## 1.1.1
 
+- A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
 
 ## 1.1.0

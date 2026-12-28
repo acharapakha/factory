@@ -5279,7 +5279,7 @@
             }
           }
         },
-        "x-factory-actors": ["owner"],
+        "x-factory-actors": ["eligible_approver"],
         "x-factory-scope": "project",
         "x-factory-idempotency": "R",
         "x-factory-problems": [
@@ -5429,7 +5429,7 @@
             }
           }
         },
-        "x-factory-actors": ["owner"],
+        "x-factory-actors": ["eligible_approver"],
         "x-factory-scope": "project",
         "x-factory-idempotency": "C",
         "x-factory-problems": [
