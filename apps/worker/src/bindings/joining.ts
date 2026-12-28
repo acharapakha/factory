@@ -79,7 +79,8 @@ export async function joinChange(
   const updated = await updateSource();
   if (!updated.ok) return { variant: "refused", reason: "join_failed" };
   const revision = updated.value.baseRevision;
-  if (revision === change.latestBase) return { variant: "unmoved" };
+  // A change that lacks what an earlier join added has to be joined wherever the branch is now.
+  if (revision === change.latestBase && !change.onto?.path) return { variant: "unmoved" };
 
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const mirror = `${change.itemId}.${randomUUID()}`;

@@ -4,7 +4,7 @@ import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } fro
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { Lab, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
 
 describe("a merge denied for a failed check", () => {
   let lab: Lab;
@@ -123,9 +123,11 @@ describe("a merge denied for a failed check", () => {
         },
       };
       await lab.item({ ...ticket, historySoftLimit: 1 }, fakes, async (item) => {
-        await approve(item, "appr-1");
-        await approve(item, "appr-1-next");
-        if (found === "merge" && !spent) await approve(item, "appr-1-next-next");
+        const asked = ["appr-1", "appr-1-next", ...(found === "merge" && !spent ? ["appr-1-next-next"] : [])];
+        for (const [i, approvalId] of asked.entries()) {
+          await item.called("approval.request.v1", i + 1);
+          await approve(item, approvalId);
+        }
         const { item: end } = await item.result();
         if (spent) assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: "base_moved_after_push" });
         else assert.equal(end.tag, "closed");
@@ -144,6 +146,39 @@ describe("a merge denied for a failed check", () => {
       });
     });
   }
+
+  // Why: the answer is stored. Asked for again it would spend one more of the five joins, and the fifth would end the item.
+  test("a runtime revoked while the correction is joined keeps that join", async () => {
+    const { host, fakes } = codeHost(["red", "green"]);
+    const working = Promise.withResolvers<void>();
+    const slow: Fakes = {
+      ...fakes,
+      ...ANOTHER_RUNTIME,
+      "gate.returnCi.v1": async () => {
+        host.head++;
+        return returned;
+      },
+      "gate.joinBase.v1": async () => {
+        await working.promise;
+        return { variant: "unmoved" };
+      },
+    };
+    await lab.item(ticket, slow, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("joining", (s) => s.shipPhase === "joining");
+      await item.signal("pipeline.runtimeRevoked.v1", {
+        revocationId: "revo-1",
+        componentDigest: DIGEST,
+        scope: { projectId: PROJECT },
+        effectiveAt: AT,
+        affectedManifestRefs: ["rt-1"],
+      });
+      working.resolve();
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+    });
+  });
 
   // Why: the correction and main can change the same lines. The owner needs the files, and nothing more may be sent.
   test("a correction that clashes with the target branch ends the item with the files", async () => {

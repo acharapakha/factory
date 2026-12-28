@@ -22,7 +22,7 @@ const ITEM = `
   let main, head, pass;
   const resolver = shipping({
     projectId: ids.projectId, dataRoot: root, writes: () => true, workTypes: [type], criticalPaths: [], report: () => {},
-    files: { put: async () => ({ ok: true }) }, scanner: { scan: async () => ({ ok: true, value: [] }) },
+    files: { put: async () => ({ ok: true }) }, scanner: { scan: async (bytes) => ({ ok: true, value: Buffer.from(bytes).includes("main only") ? ["foreign"] : [] }) },
     updateSource: async () => ({ ok: true, value: { baseRevision: main } }),
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
   });
@@ -65,7 +65,7 @@ const STEPS = `
     const input = await resolves();
     assert.equal(input.headRevision, headRevision);
     assert.equal((await resolver.source(scope(), read)).expectedOldRevision, input.expectedOldRevision);
-    return { ...input, parents: made.summary.commitCount };
+    return input;
   }
   const proofOf = (input) => ({
     headRevision: input.headRevision, prNumber: 7, representationDigest: digest(input.headRevision),
@@ -131,18 +131,16 @@ for (const [name, script] of [
   const pushed = { headRevision: head, baseRevision: began };
   const first = await joined({ ...proofOf(pushed), baseSha: began });
   updates(first, pushed);
-  // The owner can send it back before it is pushed, and a red check afterwards.
-  const { length } = history;
+  // The owner sends it back before it is pushed. Main is back where it was, and the pushed join still has to be followed.
   history.push({ kind: "sent_back", number: 1, recordId: "owner" });
   await corrects(works[1]);
+  main = began;
+  const second = await joined();
+  updates(second, pushed);
+  await returned(second);
+  await corrects(works[2]);
   main = mains[1];
-  updates(await joined(), pushed);
-  history.length = length;
-  joins.length = 1;
-  [head, pass] = [works[0], "first"];
-  await returned(first);
-  await corrects(works[1]);
-  updates(await joined(), first);
+  updates(await joined(), second);
 `,
   ],
   [
@@ -182,15 +180,15 @@ for (const [name, script] of [
       const tree = run(`040000 tree ${github}\t.github\n100644 blob ${blob(ours)}\tours\n`, "mktree");
       return run("", "commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
     };
-    const began = make("Began", "0", "0");
+    const began = make("Began", "0", "nothing");
     const chain = (subjects: readonly string[], side: (i: number) => readonly [string, string]) => {
       const ids: string[] = [];
       for (const [i, subject] of subjects.entries()) ids.push(make(subject, ...side(i + 1), ids.at(-1) ?? began));
       return ids;
     };
-    const works = chain(["First", "Second", "Third"], (i) => [`${i}`, "0"]);
-    const mains = chain(["Main 1", "Main 2", "Main 3"], (i) => ["0", `${i}`]);
-    mains.push(make("Main clash", "other", "3", mains.at(-1)));
+    const works = chain(["First", "Second", "Third"], (i) => [`${i}`, "nothing"]);
+    const mains = chain(["Main 1", "Main 2", "Main 3"], (i) => ["0", `main only ${i}`]);
+    mains.push(make("Main clash", "other", "main only 3", mains.at(-1)));
     execFileSync(process.execPath, ["--input-type=module", "-"], {
       cwd: new URL("../", import.meta.url),
       env: { ...process.env, GIVEN: JSON.stringify({ root, source, began, mains, works }) },

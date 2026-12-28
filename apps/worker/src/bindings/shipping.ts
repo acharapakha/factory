@@ -397,7 +397,9 @@ export function shipping({
         joins: (await joinsOf(read, itemId)).map((join) => join.headRevision),
         ...(onto && {
           onto: {
-            ...{ from: onto.from, baseRevision: onto.baseRevision, headRevision: onto.headRevision },
+            from: onto.from,
+            baseRevision: onto.baseRevision,
+            headRevision: onto.headRevision,
             ...(onto.mirror && { path: join(copiesOf(dataRoot, projectId), onto.mirror) }),
           },
         }),

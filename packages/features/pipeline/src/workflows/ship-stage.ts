@@ -90,7 +90,6 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (state.joinFirst) {
       const joined = await join(run, scope, baseMoved(uuid4(), true));
       if (joined !== "joined") return joined;
-      state.joinFirst = false;
       continue;
     }
 
@@ -344,6 +343,9 @@ async function join(
     move(run, "join_failed");
     return run.stop("join_failed");
   }
+  // Known before a revoked runtime can end this pass. The next one ships what is stored.
+  const first = run.state.joinFirst;
+  if (first && asked.answer.variant !== "refused") run.state.joinFirst = false;
   if (pushed && asked.answer.variant === "joined") {
     await run.operationClosed();
     if (patched("join-after-return")) run.state.pushProved = true;
@@ -356,7 +358,7 @@ async function join(
       move(run, "base_joined");
       return "joined";
     case "unmoved":
-      if (run.state.joinFirst) {
+      if (first) {
         move(run, "base_joined");
         return "joined";
       }

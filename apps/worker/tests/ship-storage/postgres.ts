@@ -2150,6 +2150,7 @@ test("a later pass is joined although the join after a push is spent", async (t)
   await nextPass("joined-next");
   const next = { ...request, traversalId: "next" };
   assert.deepEqual(await joinBase({ ...next, pushed: { operationId: "op", approvalId: "yes" } }), refusal);
+  assert.equal(f.joins.closed, 1);
   f.joins.outcome = () => ({ variant: "unmoved" });
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
