@@ -160,6 +160,9 @@ test("a project that was copied since can still change", () => {
   assert.equal(profiles["p-0f0e0d0c"], undefined);
   const reviewed = changed(first, { workType: "ticket_with_review" }, ["main", "p-0f0e0d0c-review"]);
   assert.equal(reviewed.ownProfile, "p-0f0e0d0c-2");
+  // The first name is free again, but the project's profile stays the same.
+  const later = changed(text, { workType: "ticket_with_review" }, ["main"]).text;
+  assert.deepEqual(Object.keys(parse(later).profiles), ["p-0f0e0d0c-2", "p-0f0e0d0c-2-review"]);
 });
 
 // Which of several models was meant is the owner's to say. Teams have nothing to do with it.
