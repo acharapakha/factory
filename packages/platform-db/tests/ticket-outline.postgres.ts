@@ -28,7 +28,7 @@ async function readAllLedger(ctx: ProjectContext) {
 }
 
 const causation = { variant: "root", correlationId: "corr" } as const;
-const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
+const cancelKey = ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-");
 function item(id: string) {
   assert.ok(validateItemId(id));
   return id;

@@ -135,7 +135,9 @@ With `approvalCode: false`, **a passed review approves the finished change witho
 
 The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card's title says `Approved without you by an independent review`. The repository's checks still have to pass.
 
-If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. Otherwise a doubt, a failed or missing review, a change joined with its target branch after review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
+If the target branch moves after the review, the factory joins it with the change and has the joined commit reviewed again, up to three times per ticket. After that the change waits for another approval.
+
+If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 
@@ -314,15 +316,15 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ### How many tickets and agents work at once
 
-At each full start the launcher checks how much memory and how many processors Docker has. It keeps 2 GiB for the stack, proxy and short helpers, then counts one agent per 2 GiB left and one per pair of processors. The smaller count wins, up to 12 agents so there are enough networks for a second stack for tests. A sandbox can still use up to 4 GiB.
+At each full start the launcher checks how much memory and how many processors Docker has. It keeps 2 GiB for the stack, proxy and short helpers, then counts one agent per 2 GiB left and one per processor, because an agent mostly waits for its model. The smaller count wins, up to 14 agents. Each agent takes one of Docker's roughly 30 networks and the stack takes nine, so a few stay free for test stacks. A sandbox can still use up to 4 GiB.
 
-Each project gets at least two places, even if that exceeds the estimate or Docker can't report its resources. The first project in launch order gets all the places left over. A suspended project keeps its share. Archived projects take none. Projects never borrow from each other. For example, 14 GiB and 16 processors give six places. With two projects the first gets four and the second gets two. A project added while the factory runs gets two until the next full start.
+Each project gets at least two places, even if that exceeds the estimate or Docker can't report its resources. The projects after the first in launch order share a quarter of all places, and the first gets the rest. A suspended project keeps its share. Archived projects take none. Projects never borrow from each other. For example, 14 GiB and 16 processors give six places. With two projects the first gets four and the second gets two. 28 GiB and 16 processors give thirteen: ten and three. A project added while the factory runs gets two until the next full start.
 
 `admission status` shows the project's limit on open tickets. It defaults to one. Use `admission manual --max-open 5` to start tickets yourself or `admission auto --max-open 5` to let the factory start ready tickets. **A ticket in delivery counts too.** With four agent places, five open tickets allow four agents and one delivery. Each project delivers one change at a time. Raising the ticket limit cannot give the project more agents.
 
 An automatic start waits for a free agent. A ticket you start yourself can wait for one. Each agent has its own sandbox and repository copy. Agents of the same provider share its login and plan. An agent waiting for your answer or its plan keeps its place. You can answer, stop or cancel the ticket. Lowering the limit lets existing work finish and limits how many turns can run together. Draining stops new starts and lets existing work continue.
 
-An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Going back is safe because the earlier version allows at most two agents and its setup installs two again when the project is idle.
+An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Until then the other projects get at most the places that are left, but at least two. Going back to an earlier version is safe: its setup installs its own number when the project is idle.
 
 ## Let an agent use the factory
 
@@ -352,6 +354,16 @@ Give a relative path, or end it with `/**` for a subtree. The addition is perman
 While the factory is being started, updated or backed up, `settings add` refuses and changes nothing.
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
+
+## Let agents ask you questions
+
+A project that was set up before agents could ask needs this once. Use the owner's terminal login with the database running. Open tickets don't matter: they go on without questions, and new ones may ask.
+
+```sh
+node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"
+```
+
+`settings explain` with `policy.hard_deny` shows this line with the revision filled in if the project needs it. The command asks for six digits from your authenticator.
 
 ## Archive a project permanently
 

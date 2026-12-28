@@ -27,6 +27,7 @@
     "approved",
     "rejected",
     "sent_back",
+    "review_after_join",
     "approval_unusable",
     "approval_lost",
     "ci_pending",
@@ -47,8 +48,7 @@
     "acceptance_stored_unverified",
     "repair_started",
     "main_verified",
-    "main_failed",
-    "main_wait_exhausted"
+    "main_failed"
   ],
   "transitions": [
     {
@@ -105,6 +105,11 @@
     {
       "from": "assessing",
       "event": "rejected",
+      "to": "finding"
+    },
+    {
+      "from": "assessing",
+      "event": "review_after_join",
       "to": "finding"
     },
     {
@@ -309,11 +314,6 @@
     {
       "from": "verifying_main",
       "event": "main_failed",
-      "to": "escalated"
-    },
-    {
-      "from": "verifying_main",
-      "event": "main_wait_exhausted",
       "to": "escalated"
     },
     { "from": "verifying_main", "event": "repair_started", "to": "waiting_repair" },

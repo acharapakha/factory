@@ -16,6 +16,11 @@ export interface PublishPlanInput {
   readonly journalFile: string;
   /** Whether the tickets are moved to the to-do state once all are linked. */
   readonly todo?: boolean;
+  /**
+   * Whether a ticket that is not as planned, and whose first text the journal doesn't know, stays in the backlog.
+   * Without it, such a ticket is moved.
+   */
+  readonly keepUnknown?: boolean;
   /** Keys that the journal knows and no search finds, to be created again. */
   readonly retry?: readonly string[];
   /** Hears which tickets exist before they are linked, also when not all could be created. */
@@ -39,7 +44,18 @@ export type PublishPlanResult =
   | (Extract<OrderTicketsResult, { ok: true }> & { readonly created: readonly CreatedTicket[] });
 
 export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanResult> {
-  const { source, text, planId, teamId, projectId, journalFile, todo = false, retry = [], onCreated } = input;
+  const {
+    source,
+    text,
+    planId,
+    teamId,
+    projectId,
+    journalFile,
+    todo = false,
+    keepUnknown = false,
+    retry = [],
+    onCreated,
+  } = input;
   const list = readTicketList(text);
   if (!list.ok) return { ok: false, step: "list", problems: list.problems };
   const { tickets } = list;
@@ -66,6 +82,7 @@ export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanR
     tickets,
     created,
     todo,
+    texts: { planned: result.texts, keepUnknown },
   });
   return ordered.ok ? { ...ordered, created } : { ...ordered, step: "order", created };
 }

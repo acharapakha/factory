@@ -156,6 +156,8 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
+    // The target branch itself is fine: a failed check is the change's own fault.
+    getChecks: async (_repo, headSha) => ({ ok: true, value: { headSha, overall: "green", entries: [] } }),
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
@@ -2217,6 +2219,19 @@ test("after a join only the joined commit ships, and an approval of the commit b
   });
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
+  // A second review drops the first ship pass from the route. The join stays with its writer, not with the next one.
+  for (const writer of ["work", "correction"]) {
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([
+        { stageId: "build", traversalId: writer },
+        { stageId: "review", traversalId: "review-again" },
+        { stageId: "ship", traversalId: "ship-again" },
+      ]),
+    ]);
+    const found = await readTogether(f.service, (read) => lastJoin(read, { itemId, traversalId: "ship-again" }));
+    assert.equal(found?.headRevision, writer === "work" ? joined.head : undefined);
+  }
 });
 
 const nextPass = (itemId: string) =>

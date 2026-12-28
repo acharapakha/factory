@@ -160,6 +160,12 @@ export interface SessionHostOptions {
     read(digest: Digest): Promise<Uint8Array | undefined>;
     open(repository: string): Promise<TestRunner>;
   };
+  /** One short turn of a small model without tools. Nothing comes back if it failed. Without this no such look is taken. */
+  ask?(
+    question: { readonly rules: string; readonly text: string },
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */

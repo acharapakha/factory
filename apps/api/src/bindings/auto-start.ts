@@ -17,6 +17,7 @@ const ONE_TICKET = new Set([
   "blocker_open",
   "blocker_unknown",
   "ticket_changed",
+  "tracker_write_unsettled",
   "ticket_too_large",
   // The queue was read well, so this ticket's own answer is bad. One with too many comments ends here.
   "malformed_payload",

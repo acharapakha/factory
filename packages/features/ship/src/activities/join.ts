@@ -61,9 +61,9 @@ export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "num
   recordId([itemId, "join", number]);
 
 /** Only this feature writes these, so a body that differs is damaged. */
-function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
+function joinedIn(body: unknown): JoinedChange | null {
   if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
-  if (body.result.variant !== "joined" || (traversalId && body.request.traversalId !== traversalId)) return null;
+  if (body.result.variant !== "joined") return null;
   const { joined, request } = body;
   const { number } = request;
   if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
@@ -95,15 +95,29 @@ function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
   return { ...change, pushed: { headRevision: head, prNumber, representationDigest, baseSha } };
 }
 
+type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
+
+/** A return trims the route up to the stage it repeats. Only a new writer replaces this visit. */
+export function writerOf(item: Pick<Item, "route"> | null | undefined) {
+  return item?.route.findLast(({ stageId }) => stageId !== "review" && stageId !== "ship")?.traversalId;
+}
+
 /**
- * The last join in this pass through the ship stage, if it had one. An earlier pass shipped another change of the item.
- * Its joins count only for the number, which goes on over the whole item.
+ * The last join of this change, also when the joined commit was reviewed since. An earlier pass of the writer shipped
+ * another change of the item. Its joins count only for the number, which goes on over the whole item.
  */
 export async function lastJoin(
-  read: Pick<Reads, "shipRecords">,
+  read: Pick<Reads, "shipRecords"> & { item(itemId: string): Promise<Pick<Item, "route"> | null | undefined> },
   { itemId, traversalId }: { readonly itemId: string; readonly traversalId: string },
 ): Promise<JoinedChange | null> {
-  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => joinedIn(body, traversalId) ?? []);
+  const writer = writerOf(await read.item(itemId));
+  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => {
+    const joined = joinedIn(body);
+    if (!joined || !record(body) || !record(body.request)) return [];
+    // A join from before the writer was stored counts for its own pass.
+    const own = body.request.traversalId === traversalId || (writer && body.writerTraversalId === writer);
+    return own ? [joined] : [];
+  });
   return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
 }
 

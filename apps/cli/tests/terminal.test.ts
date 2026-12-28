@@ -106,6 +106,10 @@ for (const [scenario, told] of [
   ["new-reason", "Failed. from_a_newer_server\n"],
   ["cancelled", "Cancelled. You cancelled it. (owner_cancelled)\n"],
   ["closed", "Delivered. The change is merged.\nNext: nothing. The work on this ticket is done.\nEnded: "],
+  [
+    "merged-on-red",
+    "Delivered. The change is merged. The named check was already failing on the target branch before this change. (main_red_before:unit)\nNext: nothing. The work on this ticket is done.\n",
+  ],
   // An item can end well without a merge, or on a server that can't tell. Only a recorded merge proves one.
   ["no-merge", "Delivered.\nNext: nothing. The work on this ticket is done.\n"],
 ] as const) {

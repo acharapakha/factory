@@ -136,5 +136,11 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     mark,
     ...(data?.mayReturn && { mayReturn: true }),
   });
-  return { variant: "owner_required", assessmentRef, reasons: finding.reasons, approvalScope };
+  return {
+    variant: "owner_required",
+    assessmentRef,
+    reasons: finding.reasons,
+    approvalScope,
+    ...(facts.review === "joined" && { reviewAfterJoin: true }),
+  };
 }

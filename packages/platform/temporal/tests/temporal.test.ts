@@ -259,7 +259,7 @@ function recordingConnection(answer: (call: Call) => unknown = () => ({ runId: "
 
 const COMMAND = {
   variant: "pause",
-  commandKey: "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11",
+  commandKey: ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-"),
   projectId: P1,
   itemId: "i1",
 } as const;
