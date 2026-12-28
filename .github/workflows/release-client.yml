@@ -15,6 +15,8 @@ jobs:
     permissions:
       contents: write
       checks: read
+      actions: read
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -34,6 +36,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-ok" |
             jq -e '.check_runs | length > 0 and all(.[]; .conclusion == "success")' > /dev/null ||
             { echo "::error::ci-ok has not passed on this commit."; exit 1; }
+          # A merge queue tests the same commit before main has it. Only main's own run counts here.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" |
+            jq -e '.workflow_runs | length > 0 and all(.[]; .conclusion == "success")' > /dev/null ||
+            { echo "::error::main's own run has not passed on this commit."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -59,6 +65,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: none
+      - run: node scripts/already-tested.ts release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @acharapakha/factory-contracts client-package check
       - run: pnpm --filter @acharapakha/factory-contracts client-package build "$RUNNER_TEMP/client"

@@ -1,7 +1,12 @@
-import { validateId, validateItemId, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
+import {
+  type DeliveryOrder,
+  validateId,
+  validateItemId,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { read as approval } from "../statements/approvals.ts";
+import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
@@ -11,7 +16,7 @@ import {
   selectedRun,
   summary,
 } from "../statements/assemblies.ts";
-import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
+import { agentSeconds, helperSettings, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
@@ -28,7 +33,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, ticketsAtWork } from "./intakes.ts";
+import { activeTries, agentLimit, automaticPlaces, intakeOf, policy, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -45,6 +50,27 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    /** What the next grant would find: its own order, with lapsed claims seen as cleared. It writes and locks nothing. */
+    async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
+      const claims = await tx.query(items.deliveryClaims);
+      const [standing, another] = claims.filter(({ lapsed }) => !lapsed);
+      if (another) throw new Error("Multiple delivery claims");
+      const holder = standing ? { variant: "held" as const, ...standing.claim } : { variant: "none" as const };
+      // A shipment without a turn still prevents a grant.
+      if (!standing && (await tx.query(items.anyShipment))[0]) return { holder, next: { variant: "undecided" } };
+      const lapsed = new Set<string>(claims.filter((one) => one.lapsed).map(({ claim }) => claim.itemId));
+      const waiting = async (contendersOnly: boolean) =>
+        (await tx.query(items.stageTurns, "delivery", contendersOnly)).filter(
+          ({ held, itemId }) => !held || lapsed.has(itemId),
+        );
+      const itemIds = (await waiting(true)).map(({ itemId }) => {
+        if (!validateItemId(itemId)) throw new Error("Invalid delivery item");
+        return itemId;
+      });
+      // With only unanswered gates the next change depends on which approval comes first.
+      if (!itemIds.length && (await waiting(false)).length) return { holder, next: { variant: "undecided" } };
+      return { holder, next: { variant: "ordered", itemIds } };
+    },
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
     /** What `readWork` gives. */
@@ -60,6 +86,18 @@ export function reads(tx: Tx, projectId: string) {
       });
     },
     delegation: (runId: string) => delegation(tx, known(runId)),
+    /** Choose once when admitting a new round. Recovery uses the width stored with its decision. */
+    async helperWidth(writerRunId: string, parts: number): Promise<1 | 2> {
+      if (!Number.isSafeInteger(parts) || parts < 1) invalid("Invalid part count");
+      if (parts === 1 || (await agentLimit(tx, (await policy(tx)).maxOpen)).limit === 1) return 1;
+      const [writer] = await tx.query(helperSettings, known(writerRunId));
+      if (!writer?.uncapped) return 1;
+      const project = await latest(tx, projectId, { layer: "project", subjectId: projectId });
+      const cap = project?.values["spend.hard_cap"];
+      if (cap && cap.variant !== "off") return 1;
+      const attempts = await tx.query(itemSpendAttempts, writer.itemId);
+      return attempts.some((a) => a.runId === writerRunId) && attempts.every((a) => a.counts) ? 2 : 1;
+    },
     helperReports: (itemId: string, traversalId: string, parentRunId: string) =>
       tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>
@@ -126,6 +164,7 @@ export function reads(tx: Tx, projectId: string) {
     },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,
+    latestApprovalId: async (itemId: string) => (await tx.query(newestOfItem, known(itemId)))[0],
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";

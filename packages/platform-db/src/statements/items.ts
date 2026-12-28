@@ -1,6 +1,7 @@
 import {
   type AssignmentId,
   type Cohort,
+  type ItemId,
   type ItemLink,
   type ItemState,
   type RunId,
@@ -8,6 +9,7 @@ import {
   validateAssignmentId,
   validateCohort,
   validateId,
+  validateItemId,
   validateItemLink,
   validateItemState,
   validateRunId,
@@ -228,6 +230,47 @@ export const pendingShipment = declare<[string], string>(
   },
 );
 
+const waiting = `exists(select from public.delivery_waits w
+  where (w.project_id,w.item_id,w.traversal_id)=(t.project_id,t.item_id,t.traversal_id) and w.waiting_at is not null)`;
+
+// A broker write may settle one operation and leave another uncertain. Read both on one snapshot.
+export const canWait = declare<[string, string | null], boolean>(
+  "callback",
+  `select $2::varchar is null or exists(select from public.operations where operation_key=$2
+     and proposal->'scope'->>'itemId'=$1 and proposal->>'effectClass'='open_pr' and state='complete') as published,
+     exists(select from (${shipments}) s where s.item_id=$1) as pending`,
+  ({ published, pending }) => {
+    if (typeof published !== "boolean" || typeof pending !== "boolean") throw new Error("Invalid publication");
+    return published && !pending;
+  },
+);
+export const beginWait = declare<[string, string], boolean>(
+  "callback",
+  `with released as (
+     update public.stage_turns set claim_id=null,claimed_at=null
+     where item_id=$1 and traversal_id=$2 and active and kind='delivery'
+     returning project_id,item_id,traversal_id)
+   insert into public.delivery_waits as w
+   select project_id,item_id,traversal_id,clock_timestamp(),null from released
+   on conflict (project_id,item_id,traversal_id) do update
+     set waiting_at=coalesce(w.waiting_at,excluded.waiting_at),requested_at=null returning true`,
+  () => true,
+);
+// The start lock orders requests even when two arrive in one database millisecond.
+export const requestPlace = declare<[string, string], boolean>(
+  "callback",
+  `update public.delivery_waits set requested_at=coalesce(requested_at,
+     greatest(clock_timestamp(),(select max(requested_at) from public.delivery_waits)+interval '1 millisecond'))
+   where item_id=$1 and traversal_id=$2 and waiting_at is not null returning true`,
+  () => true,
+);
+export const endWait = declare<[string, string], boolean>(
+  "callback",
+  `update public.delivery_waits set waiting_at=null,requested_at=null
+   where item_id=$1 and traversal_id=$2 and waiting_at is not null returning true`,
+  () => true,
+);
+
 // Only these traversals will ask again before sending under a new approval. Read the gate without
 // locking it: the desk takes approval locks before the label lock that orders competing claims.
 const afterApproval = "t.kind='delivery' and starts_with(t.traversal_id,'trv_after_approval_')";
@@ -249,21 +292,21 @@ const standingClaim = `exists(with gates as (${shipGate})
         and (n.state in ('pending','approved') or n.opened_at>a.changed_at)))))`;
 
 // Check the shipment and the loss of approval on the same snapshot. The broker can change both.
+const lapsedDelivery = `i.status='running' and i.route -> -1 ->> 'traversalId'=t.traversal_id
+     and t.active and not ${waiting} and t.claim_id is not null and ${afterApproval}
+     and not ${standingClaim}
+     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`;
 export const clearLapsedDelivery = declare<[], void>(
   "callback",
   `update public.stage_turns t set claim_id=null,claimed_at=null
    from public.items_projection i
-   where (i.project_id,i.item_id)=(t.project_id,t.item_id) and i.status='running'
-     and i.route -> -1 ->> 'traversalId'=t.traversal_id
-     and t.active and t.claim_id is not null and ${afterApproval}
-     and not ${standingClaim}
-     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`,
+   where (i.project_id,i.item_id)=(t.project_id,t.item_id) and ${lapsedDelivery}`,
   () => {},
 );
 export const blockedTurn = declare<[TurnKind], boolean>(
   "callback",
-  `select from public.stage_turns join public.items_projection using(project_id,item_id)
-   where active and kind=$1 and claim_id is not null
+  `select from public.stage_turns t join public.items_projection using(project_id,item_id)
+   where active and not ${waiting} and kind=$1 and claim_id is not null
      and (kind='delivery' or status in ('failed','cancelled','closed','delivered'))
    union all select from (${shipments}) s where $1='delivery' limit 1`,
   () => true,
@@ -296,29 +339,59 @@ export const queueStageTurn = declare<[string, string, string, TurnKind, boolean
    from public.stage_turns where project_id=$1`,
   () => {},
 );
-export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState; kind: TurnKind }>(
+export const stageTurn = declare<
+  [string, string],
+  { claimId: string | null; status: ItemState; kind: TurnKind; waiting: boolean; requested: boolean }
+>(
   "callback",
-  `select case when not (${afterApproval}) or ${standingClaim} then t.claim_id end as claim_id,t.kind,i.status
+  `select case when not (${afterApproval}) or ${standingClaim} then t.claim_id end as claim_id,t.kind,i.status,
+     w.waiting_at is not null as waiting,w.requested_at is not null as requested
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   left join public.delivery_waits w using(project_id,item_id,traversal_id)
    where t.item_id=$1 and t.traversal_id=$2 and t.active and i.route -> -1 ->> 'traversalId'=t.traversal_id`,
-  ({ claim_id: claimId, status, kind }) => {
+  ({ claim_id: claimId, status, kind, waiting, requested }) => {
     if (
+      typeof waiting !== "boolean" ||
+      typeof requested !== "boolean" ||
       (kind !== "delivery" && kind !== "agent") ||
       (claimId !== null && !validateId(claimId)) ||
       !validateItemState(status)
     )
       throw new Error("Invalid stage claim");
-    return { claimId, status, kind };
+    return { claimId, status, kind, waiting, requested };
   },
 );
 export const claimStageTurn = declare<[string, string, string], boolean>(
   "callback",
   `update public.stage_turns t set claim_id=$3,claimed_at=clock_timestamp()
-   where item_id=$1 and traversal_id=$2 and active and claim_id is null
+   where item_id=$1 and traversal_id=$2 and active and claim_id is null and not ${waiting}
      and (not (${afterApproval}) or exists(${shipGate} and a.approval_id=$3 and a.state='approved'))
    returning true`,
   () => true,
 );
+// A lapsed claim is only marked here: the next grant clears it. Others can outlive a running item.
+export const deliveryClaims = declare<
+  [],
+  { lapsed: boolean; claim: { itemId: ItemId; stageId: string; claimedAt: string } }
+>(
+  "callback",
+  `select item_id, claimed_at, t.traversal_id, i.route -> -1 as visit, ${lapsedDelivery} as lapsed
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.active and not ${waiting} and t.kind='delivery' and t.claim_id is not null`,
+  ({ item_id: itemId, claimed_at: at, traversal_id, visit, lapsed }) => {
+    if (
+      !validateItemId(itemId) ||
+      !(at instanceof Date) ||
+      !traversal(visit) ||
+      visit.traversalId !== traversal_id ||
+      typeof lapsed !== "boolean"
+    )
+      throw new Error("Invalid delivery claim");
+    return { lapsed, claim: { itemId, stageId: visit.stageId, claimedAt: at.toISOString() } };
+  },
+);
+export const anyShipment = declare<[], boolean>("callback", `select from (${shipments}) s limit 1`, () => true);
+
 export const stageTurns = declare<
   [kind: TurnKind, contendersOnly: boolean],
   { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }
@@ -326,7 +399,7 @@ export const stageTurns = declare<
   "callback",
   `select item_id,traversal_id,sequence,returned,claim_id is not null as held
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
-   where t.kind=$1 and t.active and (t.claim_id is not null or i.status = 'running')
+   where t.kind=$1 and t.active and not ${waiting} and (t.claim_id is not null or i.status = 'running')
      and (not $2 or not (${afterApproval}) or exists(${shipGate} and a.state='approved'))
    order by returned desc,sequence`,
   ({ item_id: itemId, traversal_id: traversalId, sequence, returned, held }) => {

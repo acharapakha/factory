@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { mkdir, rm } from "node:fs/promises";
+import fs, { mkdir } from "node:fs/promises";
 import { isAbsolute, posix, win32 } from "node:path";
 import {
   type ChangeSummary,
@@ -12,10 +12,19 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
-import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
+import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { mirror, objectId, ScanOverflow } from "./git.ts";
-import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
+import {
+  exhausted,
+  filesystemFailure,
+  GitFailed,
+  Interrupted,
+  mirror,
+  objectId,
+  ScanOverflow,
+  TooLarge,
+} from "./git.ts";
+import { type ScanHost, type ScanReason, scan, scanContent, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
 
@@ -62,7 +71,7 @@ type CheckedPush = {
   readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
   readonly poc?: PocRecord;
 };
-type PushError = {
+export type PushError = {
   readonly kind:
     | PushReason
     | "quarantine_failed"
@@ -339,19 +348,61 @@ type Collected = Awaited<ReturnType<typeof collect>>;
 interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
-  exact(bytes: Buffer): Promise<PushReason | undefined>;
-  refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
+  exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
+  refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
+  /** Throws whatever stopped the check. Otherwise only an interruption throws, and the rest gives its step. */
+  readonly raw?: true;
+  /** Gets the content before its scan, and nothing once the scan has an answer. */
+  scanning?(bytes: Buffer | undefined): void;
+  /** Gets the folder that a failed check could not remove. */
+  left?(path: string): void;
 }
 
-async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
-  try {
-    for (const part of parts) {
-      const result = await host.scanner.scan(part);
-      if (result.ok !== true || !Array.isArray(result.value)) return "scan_failed";
-      if (result.value.length) return "secret_detected";
+const TOO_LARGE = new Set<ScanError["kind"]>([
+  "input-too-large",
+  "report-too-large",
+  "decode-budget-exceeded",
+  "decode-depth-exceeded",
+]);
+
+/** Why the scanner came to no result, if another try can. */
+function scanInterruption(error: ScanError): string | undefined {
+  switch (error.kind) {
+    case "aborted":
+    case "timeout":
+    case "spawn-failed":
+    case "stdin-failed":
+    // Findings don't change the engine's exit code, so any other one means that it didn't finish.
+    case "engine-failed":
+      return error.kind;
+    case "workspace-failed":
+    case "binary-unreadable":
+      return exhausted(error.code) ? error.code : undefined;
+    default:
+      return undefined;
+  }
+}
+
+async function scanPush(
+  host: Inspector,
+  parts: Buffer[],
+  bytes: Buffer,
+): Promise<PushReason | "too_large" | undefined> {
+  host.scanning?.(bytes);
+  for (const part of parts) {
+    let result: Awaited<ReturnType<Scanner["scan"]>>;
+    try {
+      result = await host.scanner.scan(part);
+    } catch {
+      throw new Interrupted("scan", "failed");
     }
-  } catch {
-    return "scan_failed";
+    if (result?.ok !== true) {
+      const cause = result?.error && scanInterruption(result.error);
+      if (cause) throw new Interrupted("scan", cause);
+      return result?.error && TOO_LARGE.has(result.error.kind) ? "too_large" : "scan_failed";
+    }
+    if (!Array.isArray(result.value)) return "scan_failed";
+    if (result.value.length) return "secret_detected";
   }
   return host.exact(bytes);
 }
@@ -435,7 +486,10 @@ async function checkPoc(
   return ok(record);
 }
 
-async function inspect(host: Inspector, input: PushInput): Promise<Result<CheckedPush, PushError>> {
+// Keep the step private until the caller decides how to report an untrusted fetch.
+type CheckResult = Result<CheckedPush, PushError | { readonly step: string }>;
+
+async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> {
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
   if (input.scope && headRevision === baseRevision && input.scope.startHead !== baseRevision)
     return err({ kind: "out_of_scope" });
@@ -459,7 +513,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
     parts.flatMap((part) => [part, newline]),
     size,
   );
-  if (!collected) return host.refuse(bytes, "scan_failed");
+  if (!collected) return host.refuse(bytes, "too_large");
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
@@ -473,9 +527,10 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
     commitCount: commits.length,
     files: combined.files,
   };
-  if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ kind: "untrusted_fetch" });
+  if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
   const failure = await scanPush(host, parts, bytes);
+  host.scanning?.(undefined);
   if (failure) return host.refuse(bytes, failure);
   if (input.scope) {
     const scoped = checkScope(input.scope, collected);
@@ -500,39 +555,114 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
   try {
     await host.stage(summary, combined.patch);
   } catch {
-    return err({ kind: "stage_failed" });
+    throw new Interrupted("stage", "failed");
   }
   return ok({ diffDigest, verdicts, ...(POC_BRANCH_NAME.test(branch) && { poc: record }) });
 }
 
-async function check(host: Inspector, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+async function check(host: Inspector, request: PushInput): Promise<CheckResult> {
+  let step = "input";
   let cleanup: string | undefined;
   try {
     const input = structuredClone(request);
-    if (!valid(input)) return err({ kind: "untrusted_fetch" });
-    await mkdir(input.mirrorPath, { mode: 0o700 });
+    if (!valid(input)) return err({ step });
+    step = "mkdir";
+    await mkdir(input.mirrorPath, { mode: 0o700 }).catch(filesystemFailure);
+    step = "object";
     cleanup = input.mirrorPath;
     const result = await inspect(host, input);
     if (result.ok) cleanup = undefined;
     return result;
-  } catch {
-    return err({ kind: "untrusted_fetch" });
+  } catch (error) {
+    if (error instanceof Interrupted || host.raw) throw error;
+    return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
-    if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
+    const path = cleanup;
+    if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
   }
 }
 
-/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
-export const checkPush = (host: PushHost, request: PushInput) =>
-  check(
-    {
-      scanner: host.scanner,
-      stage: (summary, bytes) => host.stage(summary, bytes),
-      exact: (bytes) => scan(host, bytes),
-      refuse: (bytes, reason) => withhold(host, bytes, reason),
+/** One check for the composer, which classifies what stopped it by itself. Content without a finished scan is withheld. */
+export async function checkChange(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+  let unscanned: Buffer | undefined;
+  const inspector: Inspector = {
+    scanner: host.scanner,
+    stage: (summary, bytes) => host.stage(summary, bytes),
+    raw: true,
+    exact: (bytes) => scanContent(host, bytes),
+    async refuse(bytes, reason) {
+      if (reason !== "too_large") return withhold(host, bytes, reason);
+      const withheld = await withhold(host, bytes, "scan_failed");
+      if (!withheld.ok && withheld.error.kind === "scan_failed") throw new TooLarge();
+      return withheld;
     },
-    request,
-  );
+    scanning: (bytes) => {
+      unscanned = bytes;
+    },
+  };
+  try {
+    const result = await check(inspector, request);
+    if (result.ok) return result;
+    return err("step" in result.error ? { kind: "untrusted_fetch" } : result.error);
+  } catch (error) {
+    if (unscanned) await withhold(host, unscanned, "scan_failed");
+    throw error;
+  }
+}
+
+/**
+ * Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. A check that was
+ * interrupted runs again, three times at most and not after `signal`. Then the turn is refused.
+ */
+export async function checkPush(
+  host: PushHost,
+  request: PushInput,
+  report?: (code: string) => void,
+  signal?: AbortSignal,
+): Promise<Result<CheckedPush, PushError>> {
+  // Kept over all tries: another interruption doesn't make content clean that no scan has seen to its end.
+  let unscanned: Buffer | undefined;
+  let left: string | undefined;
+  const inspector: Inspector = {
+    scanner: host.scanner,
+    stage: (summary, bytes) => host.stage(summary, bytes),
+    exact: (bytes) => scan(host, bytes),
+    refuse: (bytes, reason) => withhold(host, bytes, reason === "too_large" ? "scan_failed" : reason),
+    scanning: (bytes) => {
+      unscanned = bytes;
+    },
+    left: (path) => {
+      left = path;
+    },
+  };
+  /** Whether the next try finds its folder free. */
+  async function cleared() {
+    if (!left) return true;
+    const removed = await fs.rm(left, { recursive: true, force: true }).then(
+      () => true,
+      () => false,
+    );
+    if (removed) left = undefined;
+    return removed;
+  }
+  for (let attempt = 1; ; attempt++) {
+    let step: string;
+    try {
+      const result = await check(inspector, request);
+      if (result.ok) return result;
+      if ("kind" in result.error) return err(result.error);
+      step = result.error.step;
+    } catch (error) {
+      if (!(error instanceof Interrupted)) throw error;
+      if (attempt < 3 && !signal?.aborted && (await cleared()) && !signal?.aborted) continue;
+      step = error.step;
+      if (step === "stage") return err({ kind: "stage_failed" });
+    }
+    if (step !== "scan") report?.(`untrusted_fetch:${step}`);
+    if (unscanned) return withhold(host, unscanned, "scan_failed");
+    return err({ kind: "untrusted_fetch" });
+  }
+}
 
 /**
  * The same check for a change that was joined with its target branch. Its commits passed `checkPush` when their turn
@@ -540,14 +670,17 @@ export const checkPush = (host: PushHost, request: PushInput) =>
  * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
  * put one together. Nothing is kept of a refused join.
  */
-export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: PushInput) =>
-  check(
+export async function checkJoin(host: Pick<PushHost, "scanner" | "stage">, request: PushInput) {
+  const result = await check(
     {
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
       joined: true,
       exact: async () => undefined,
-      refuse: async (_, kind) => err({ kind }),
+      refuse: async (_, kind) => err({ kind: kind === "too_large" ? "scan_failed" : kind }),
     },
     request,
   );
+  if (result.ok) return result;
+  return err("step" in result.error ? { kind: `untrusted_fetch:${result.error.step}` } : result.error);
+}

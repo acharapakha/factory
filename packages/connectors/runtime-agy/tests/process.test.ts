@@ -82,6 +82,7 @@ const usage = (times: number) => ({
   cachedTokens: 60 * times,
   quality: "exact",
 });
+const working = { type: "working" };
 const completed = { type: "turn.completed", stopReason: "end" };
 const error = (errorClass: string, detail: string) => ({ type: "error", errorClass, detail });
 
@@ -98,14 +99,19 @@ const end = (more: object = {}) => line("result", { status: "SUCCESS", response:
 
 describe("recordings of the real program", () => {
   // Why: the pieces of one answer are one text, and the model's input is the cached and the other part together.
-  test("a turn calls a tool of each server and completes", async () => {
+  test("a turn calls a tool of each server and completes", async (t) => {
+    t.mock.method(performance, "now", () => 1);
     assert.deepEqual(await play({ scenario: "called" }), [
       { type: "session.started", nativeSessionId: ID, cliVersion: "1.6.1" },
+      working,
+      working,
       { type: "assistant.text", text: "I look first." },
       { type: "tool.requested", tool: SANDBOX, callId: `${ID}/2` },
       { type: "tool.completed", tool: SANDBOX, callId: `${ID}/2`, status: "ok" },
       { type: "tool.requested", tool: FACTORY, callId: `${ID}/3` },
       { type: "tool.completed", tool: FACTORY, callId: `${ID}/3`, status: "ok" },
+      working,
+      working,
       { type: "assistant.text", text: "The word is heron." },
       usage(2),
       completed,
@@ -126,7 +132,13 @@ describe("recordings of the real program", () => {
 
   test("the program's own readers are no tool calls", async () => {
     const events = await play({ scenario: "readers" });
-    assert.deepEqual(events.slice(1), [{ type: "assistant.text", text: "Nothing." }, usage(2), completed]);
+    assert.deepEqual(events.slice(1), [
+      working,
+      working,
+      { type: "assistant.text", text: "Nothing." },
+      usage(2),
+      completed,
+    ]);
   });
 
   // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
@@ -144,6 +156,7 @@ describe("recordings of the real program", () => {
     test(`${scenario} ends with its own cause`, async () => {
       const events = await play({ scenario });
       assert.equal(orderProblem(events), undefined);
+      if (scenario === "rate-limit") assert.ok(!events.some(({ type }) => type === "working"));
       assert.deepEqual(events.at(-1), last);
       assert.deepEqual(
         events.filter(({ type }) => type === "usage"),
@@ -238,7 +251,7 @@ describe("a success that is none", () => {
   test("an answer that broke off is asked for again", async () => {
     const begun = step(1, "agent_response", "ACTIVE", { text_delta: "I wi" });
     const events = await play({ lines: [init, begun, step(2, "error_message", "DONE"), answer, end()] });
-    assert.deepEqual(events[1], { type: "assistant.text", text: "Done." });
+    assert.deepEqual(events.slice(1, 4), [working, working, { type: "assistant.text", text: "Done." }]);
     assert.deepEqual(events.at(-1), completed);
   });
 
@@ -268,7 +281,7 @@ describe("a success that is none", () => {
   // Why: the words are held back until the answer is sure. A turn that fails must still show them.
   test("an answer before a failure is told", async () => {
     const events = await play({ lines: [init, answer, end({ status: "ERROR", error: "x" })] });
-    assert.deepEqual(events[1], { type: "assistant.text", text: "Done." });
+    assert.deepEqual(events[2], { type: "assistant.text", text: "Done." });
     assert.deepEqual(events.at(-1), error("transient", "turn_failed"));
   });
 
@@ -410,6 +423,7 @@ test("a shortened conversation and a repeated report change nothing", async () =
     "session.started",
     "tool.requested",
     "tool.completed",
+    "working",
     "assistant.text",
     "usage",
     "turn.completed",

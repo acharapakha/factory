@@ -957,6 +957,105 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/delivery-order": {
+      "get": {
+        "operationId": "GetDeliveryOrder",
+        "description": "Check that GetProjectCapabilities lists GetDeliveryOrder before requesting it.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeliveryOrder_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
     "/v1/projects/{projectId}/work": {
       "get": {
         "operationId": "ListWork",
@@ -11893,6 +11992,7 @@
           "GetAttachInstructions",
           "GetCommand",
           "GetConversation",
+          "GetDeliveryOrder",
           "GetEffectiveSettings",
           "GetEntryEvidence",
           "GetHumanStep",
@@ -12915,6 +13015,67 @@
         "properties": {
           "target": { "$ref": "#/components/schemas/DeskTarget_v1" },
           "reason": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      "DeliveryOrder_v1": {
+        "title": "DeliveryOrder",
+        "$comment": "lifecycle: draft.",
+        "description": "The project's delivery turn and the order of changes eligible for delivery at one instant. Later approvals, pauses or releases can change the order.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "holder", "next"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "holder": {
+            "description": "The change that holds the turn, even during a pause or cleanup. A running change that lost its approval, or needs a new one after using it, no longer holds it once everything it sent is settled. claimedAt is when the item took the turn. stageId names the step of the work that took it.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "itemId", "stageId", "claimedAt"],
+                "properties": {
+                  "variant": { "const": "held" },
+                  "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                  "stageId": { "$ref": "#/components/schemas/Id_v1" },
+                  "claimedAt": { "$ref": "#/components/schemas/Instant_v1" }
+                }
+              }
+            ]
+          },
+          "next": {
+            "description": "Changes that can take the turn, first next, without the holder. Changes that are paused or still need approval are left out. An empty list means that no change is waiting that could take it now. The order is undecided if all waiters still need approval or a shipment blocks delivery without a holder.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "undecided" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "itemIds"],
+                "properties": {
+                  "variant": { "const": "ordered" },
+                  "itemIds": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "$ref": "#/components/schemas/ItemId_v1" }
+                  }
+                }
+              }
+            ]
+          }
         }
       },
       "ItemStatus_v1": {

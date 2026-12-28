@@ -27,7 +27,7 @@ import {
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
-import { laggingBase, laggingHead, unread } from "./facts.ts";
+import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
 
@@ -146,12 +146,14 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
     if (pr_state.status !== "known") return false;
     const { pr } = pr_state;
     const merge = action === "merge";
-    const text = merge ? planned.rendered?.digest : source.expectedPreviousRepresentationDigest;
+    const text = merge
+      ? mergeDigest(op.proposal, source, planned.rendered)
+      : source.expectedPreviousRepresentationDigest;
     return (
       pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
       pr.state === "open" &&
-      !pr.merged &&
-      !pr.draft &&
+      pr.merged === false &&
+      pr.draft === false &&
       pr.headRef === source.branch &&
       pr.baseRef === source.baseBranch &&
       (pr.baseSha === source.baseRevision ||

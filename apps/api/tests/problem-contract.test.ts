@@ -84,6 +84,17 @@ test("HTTP operations declare their secret-scan refusals and statuses", async (t
   assert.ok(baseUrl, "HTTP service did not start");
   const place = (path: string) =>
     baseUrl + path.replace("{projectId}", "00000000-0000-4000-8000-000000000001").replace("{id}", "item-1");
+  // The delivery order is a read. Even a caller whose writes fail scanning can see it, only in their project.
+  const path = "/v1/projects/{projectId}/delivery-order";
+  const headers = { authorization: "Bearer synthetic-match" };
+  const order = await fetch(place(path), { headers });
+  assert.equal(order.status, 200);
+  assert.equal(order.headers.get("cache-control"), "no-store");
+  await order.body?.cancel();
+  const denied = await fetch(place(path).replace("000000000001", "000000000002"), { headers });
+  const refusal = decodeProblemCore(await denied.json());
+  assert.equal(refusal?.code, "access_denied");
+  assert.ok(publicApi.paths[path]?.get?.["x-factory-problems"].includes("access_denied"));
   // Every write that the service serves is scanned. One without a case above would answer that its input is wrong.
   for (const { operationId, method, path, input } of operations) {
     if ((input?.kind !== "command" && input?.kind !== "json") || operationId in requests) continue;

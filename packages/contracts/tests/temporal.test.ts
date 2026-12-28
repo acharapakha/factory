@@ -200,6 +200,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "gate.planPublication.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "gate.planShip.v1",
     kind: "activity",
     execution: "control",
@@ -215,6 +222,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
   },
   {
     id: "gate.returnCi.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "gate.returnReview.v1",
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],

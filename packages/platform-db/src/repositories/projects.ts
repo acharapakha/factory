@@ -15,6 +15,7 @@ import { grantKind, instanceProject, lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
 import { blockers } from "../statements/archive.ts";
+import { installedPool } from "../statements/capacity.ts";
 import { lockStarts } from "../statements/intakes.ts";
 import { projectActive, projectStatus } from "../statements/project-active.ts";
 import * as sql from "../statements/projects.ts";
@@ -89,6 +90,7 @@ export type ProjectDirectory = Pick<ReturnType<typeof openDirectory>, "exclusive
 interface InventoryProject {
   readonly projectId: ProjectId;
   readonly lifecycle: ProjectTag;
+  readonly places?: number;
   readonly step?: string;
   readonly version: number;
   readonly openWork: boolean;
@@ -276,23 +278,28 @@ export function openDirectory(options: Options) {
       const projects: InventoryProject[] = [];
       const kinds = new Set<string>();
       for (const projectId of before) {
-        const { standard, tag, version, stored, opened, openKinds, ticket } = await scoped(projectId, async (run) => {
-          await verify(run, projectId, ownerKey, []);
-          const [row] = await run(sql.projectRow, projectId);
-          if (!row) throw new ProvisionError("not_available");
-          const [stored] = await run(sql.storedSetup);
-          const opened = (await run(sql.everActive, projectId)).length > 0;
-          const openKinds = row.tag === "archived" ? [] : await run(sql.openKinds);
-          const [item] = projectId === ticketOf ? await run(openItemId) : [];
-          const ticket = item && ((await openTicket(run))?.ticket.identifier ?? item);
-          return { ...row, stored, opened, openKinds, ticket };
-        });
+        const { standard, tag, version, stored, opened, openKinds, ticket, pool } = await scoped(
+          projectId,
+          async (run) => {
+            await verify(run, projectId, ownerKey, []);
+            const [row] = await run(sql.projectRow, projectId);
+            if (!row) throw new ProvisionError("not_available");
+            const [stored] = await run(sql.storedSetup);
+            const opened = (await run(sql.everActive, projectId)).length > 0;
+            const openKinds = row.tag === "archived" ? [] : await run(sql.openKinds);
+            const [item] = projectId === ticketOf ? await run(openItemId) : [];
+            const ticket = item && ((await openTicket(run))?.ticket.identifier ?? item);
+            const [pool] = await run(installedPool);
+            return { ...row, stored, opened, openKinds, ticket, pool };
+          },
+        );
         const failed = tag === "provisioning_failed";
         const step = failed ? stored?.failedStep : undefined;
         if (standard)
           projects.push({
             projectId,
             lifecycle: tag,
+            ...(pool?.poolId === "main" && { places: pool.totalSlots }),
             version,
             openWork: openKinds.length > 0,
             openKinds,

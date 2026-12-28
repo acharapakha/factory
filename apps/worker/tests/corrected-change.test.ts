@@ -55,8 +55,8 @@ const ITEM = `
 /** Joins, returns and corrects the change as the workflow asks for it. */
 const STEPS = `
   /** Joins as storage would, and gives what ships afterwards. */
-  async function joined(pushed) {
-    const request = { itemId: "item", traversalId: pass, number: joins.length + 1, ...(pushed && { pushed: {} }) };
+  async function joined(pushed, unsent = false) {
+    const request = { itemId: "item", traversalId: pass, number: joins.length + 1, ...(pushed && !unsent && { pushed: {} }) };
     const made = await (await resolver.join(request, read))(pushed);
     if (made.variant !== "joined") return made;
     const { headRevision, baseRevision } = made.summary;
@@ -101,6 +101,43 @@ const STEPS = `
 // Why: main moves several times an hour, so most changes are joined before they are pushed. Each correction has to go on
 // top of what was pushed, hold only the agent's own work, and correct the very lines that were pushed.
 for (const [name, script] of [
+  // Why: an unsent join must disappear even when the last push came from a joined mirror. A return must still
+  // start at the writer's commit and put the correction on the newest proved push.
+  [
+    "a change joined twice after its push",
+    `
+  import { execFileSync } from "node:child_process";
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const writer = { headRevision: head, baseRevision: began };
+  const proof = { ...proofOf(writer), baseSha: began };
+  const skipped = await joined(proof);
+  main = mains[1];
+  const pushed = await joined(proof, true);
+  updates(pushed, writer);
+  const check = (input, parent, omitted) => {
+    const git = (...args) => execFileSync("git", args, { cwd: input.mirror.path, encoding: "utf8" }).trim();
+    assert.equal(git("show", "-s", "--format=%P", input.headRevision), parent.headRevision + " " + main);
+    assert.equal(git("diff", "--name-only", main, input.headRevision), "ours");
+    assert.equal(git("show", input.headRevision + ":ours"), "1");
+    assert.ok(!input.published.commits.some(c => c.id === omitted.headRevision));
+  };
+  check(pushed, writer, skipped);
+  // A second verified push advances the lease. A further move before sending keeps it there.
+  const next = { ...proofOf(pushed), baseSha: pushed.baseRevision };
+  main = mains[2];
+  const unsent = await joined(next);
+  main = mains[3];
+  const last = await joined(next, true);
+  check(last, pushed, unsent);
+  updates(last, pushed);
+  assert.deepEqual(last.published.commits.map(c => c.id), [head, pushed.headRevision, last.headRevision]);
+  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+  await corrects(works[1]);
+  updates(await joined(), pushed);
+  // The target didn't move since. Another join would make the same change anew each time somebody asks.
+  assert.deepEqual(await joined(), { variant: "unmoved" });
+`,
+  ],
   [
     "a reviewed change",
     `
@@ -191,7 +228,7 @@ for (const [name, script] of [
   updates(await joined(), first);
   // The correction and main can't both have their way.
   joins.length = 0;
-  main = mains[3];
+  main = mains[4];
   assert.equal((await joined()).reason, "base_clash:ours");
 `,
   ],
@@ -225,7 +262,7 @@ for (const [name, script] of [
       `${i}`,
       "nothing",
     ]);
-    const mains = chain(["Main 1", "Main 2", "Main 3"], (i) => ["0", `main only ${i}`]);
+    const mains = chain(["Main 1", "Main 2", "Main 3", "Main 4"], (i) => ["0", `main only ${i}`]);
     mains.push(make("Main clash", "other", "main only 3", mains.at(-1)));
     execFileSync(process.execPath, ["--input-type=module", "-"], {
       cwd: new URL("../", import.meta.url),
@@ -233,3 +270,27 @@ for (const [name, script] of [
       input: [ITEM, STEPS, script].join("\n"),
     });
   });
+
+// Why: the reviewer is chosen by these names, so whoever wrote a part of the change must be among them.
+test("a change that another provider corrected names both writers without helpers", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-writers-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  mkdirSync(source);
+  const script = `
+  pass = "ship";
+  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+  summaries.set("second", { baseRevision: began, diffDigest: digest("diff"), labels });
+  read.itemAttemptUsage = async () => [{ traversalId: "earlier", stageId: null }];
+  const run = (runId, provider) => [{ runId, provider, phase: "completed", assignmentId: "writer", headRevision: runId }];
+  read.traversalRuns = async (_, id) => (id === "earlier" ? run("first", "one") : run("second", "other"));
+  const { writers } = await resolver.reviewed("item", pass, read);
+  assert.equal(writers.delegated, false);
+  assert.deepEqual(writers.providers.toSorted(), ["one", "other"]);
+`;
+  execFileSync(process.execPath, ["--input-type=module", "-"], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...process.env, GIVEN: JSON.stringify({ root, source, began: "began", mains: [], works: [] }) },
+    input: [ITEM, script].join("\n"),
+  });
+});

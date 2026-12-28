@@ -2,7 +2,8 @@ import { validateCitation, validateId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { declare } from "./declare.ts";
 
-export type ShipRecordKind = "plan" | "assessment" | "accepted" | "joined" | "sent_back" | "automatic_return";
+export type ShipRecordKind =
+  "plan" | "assessment" | "accepted" | "joined" | "sent_back" | "automatic_return" | "review_return";
 
 export const save = declare<[string, ShipRecordKind, string, string | null, string], boolean>(
   "callback",
@@ -37,8 +38,8 @@ export interface SentBack {
   readonly number: number;
 }
 
-/** The part of a stored automatic return that the next turn is checked against. The finding is an artifact. */
-export interface AutomaticReturnRecord {
+/** The part of a stored check or review return that the next turn is checked against. The finding is an artifact. */
+export interface FindingReturnRecord {
   readonly approvalId: string;
   readonly itemId: string;
   readonly assignmentId: string;
@@ -67,7 +68,7 @@ export function returnNote(body: unknown): SentBack {
 export const returns = declare<
   [string],
   Pick<SentBack, "approvalId" | "number"> & {
-    readonly kind: "sent_back" | "automatic_return";
+    readonly kind: "sent_back" | "automatic_return" | "review_return";
     readonly recordId: string;
     readonly program?: { via: string; citationRef: string; text: string };
     readonly body: Partial<Record<string, unknown>>;
@@ -80,14 +81,15 @@ export const returns = declare<
      and a.decision->>'citationRef'=r.body->>'citationRef'
    left join public.visible_citations c on c.project_id=a.project_id and c.item_id=a.item_id
      and c.citation_id=r.body->>'citationRef' and c.body->'actor'=a.approver
-   where r.kind in ('sent_back','automatic_return') and r.subject_id=$1 order by (r.body->>'number')::int`,
+   where r.kind in ('sent_back','automatic_return','review_return') and r.subject_id=$1 order by (r.body->>'number')::int`,
   ({ kind, record_id: recordId, body, citation }) => {
-    if ((kind !== "sent_back" && kind !== "automatic_return") || !validateId(recordId))
+    if ((kind !== "sent_back" && kind !== "automatic_return" && kind !== "review_return") || !validateId(recordId))
       throw new Error("Invalid stored return");
     const { approvalId, number, fields } = returnFields(body);
     // Only positive, matching evidence of a program can release a later approval to programs.
     const via = fields.via;
     const program =
+      kind === "sent_back" &&
       recordId === approvalId &&
       validateId(via) &&
       validateCitation(citation) &&

@@ -21,6 +21,17 @@ const ONE_TICKET = new Set([
   // The queue was read well, so this ticket's own answer is bad. One with too many comments ends here.
   "malformed_payload",
 ]);
+/** When research meets one of these, a ticket of another kind may still start. */
+const RESEARCH_ONLY = new Set([
+  "result_unavailable",
+  "unsupported_work_type",
+  "invalid_work_type",
+  "invalid_bindings",
+  "provider_unavailable",
+  "quota_limited",
+  "profile_missing",
+  "profile_not_checked",
+]);
 
 type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
 
@@ -28,6 +39,7 @@ interface Options {
   readonly served: () => readonly ProjectId[];
   readonly ready: ProjectReady;
   readonly passed: Parameters<typeof admitAuto>[4];
+  readonly researchAvailable?: boolean;
 }
 
 interface Known {
@@ -38,7 +50,7 @@ interface Known {
 
 /** Once a minute, starts the next ready ticket of each project that is set to do so and has room. */
 export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Source, options: Options) {
-  const { served, ready, passed } = options;
+  const { served, ready, passed, researchAvailable } = options;
   const principal = gateway(env);
   const projects = new Map<ProjectId, Known>();
   let timer: NodeJS.Timeout | undefined;
@@ -80,6 +92,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     for (const id of atWork.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
     const queue = await reader.listQueue();
+    known.asked = { wall: Date.now(), steady: performance.now() };
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
     while (!stopped && places > 0) {
@@ -93,7 +106,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         break;
       }
       const { key, ticket } = selected.value;
-      const result = await admitAuto(context, setup, ticket, ready, passed);
+      const result = await admitAuto(context, setup, ticket, ready, passed, researchAvailable);
       if (result.variant === "applied") {
         process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
         local.set(ticket.id, "working");
@@ -102,7 +115,8 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       }
       // Only an ended try needs the owner, so only that line names its ticket.
       report(result.reason, result.reason === "earlier_try" ? key : undefined);
-      if (!ONE_TICKET.has(result.reason)) break;
+      const [code = ""] = result.reason.split(":", 1);
+      if (!ONE_TICKET.has(result.reason) && !(ticket.workType === "research" && RESEARCH_ONLY.has(code))) break;
       local.set(ticket.id, "failed");
     }
     return true;
@@ -122,9 +136,11 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         const entry = key === undefined ? code : `${code} ${key}`;
         if (!known.said.has(entry) && !reasons.has(entry))
           process.stderr.write(
-            key === undefined
-              ? `No automatic start for ${projectId} (${code}).\n`
-              : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+            code === "incomplete_queue"
+              ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
+              : key === undefined
+                ? `No automatic start for ${projectId} (${code}).\n`
+                : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
           );
         reasons.add(entry);
       };

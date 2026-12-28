@@ -1,5 +1,13 @@
 {
   "program": "node apps/cli/src/main.ts",
+  "delivery": {
+    "held": "Delivery turn held by {item} in {stage} since {time}.",
+    "none": "No change holds the delivery turn.",
+    "undecided": "The order is undecided.",
+    "empty": "No change is waiting that could take it now.",
+    "one": "{item} is next.",
+    "many": "Next in order are {items}."
+  },
   "looks": {
     "stuck": { "word": "Stuck", "mark": "▲" },
     "needs_you": { "word": "Needs you", "mark": "◆" },
@@ -76,6 +84,9 @@
     "non_fast_forward": "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit.",
     "pr_representation_changed": "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again.",
     "unknown_pr": "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again.",
+    "pr_closed": "The pull request was closed without a merge. If the change is still wanted, start the ticket again.",
+    "pr_merged_other_commit": "The pull request was merged with another commit than the one the factory published. Check what was merged on the target branch.",
+    "pr_pushed_by_other": "Somebody else pushed to the branch of the pull request, so the factory leaves it to them. Review the pull request and finish it there.",
     "proposal_not_allowed": "The project's rules do not allow this change to ship.",
     "gate_not_assessed": "The factory's own check of the change gave no answer.",
     "inputs_unbound": "The facts for the approval were incomplete or did not fit together.",
@@ -127,6 +138,8 @@
     "cleared_false_positive": "The problem turned out to be none.",
     "run_needs_another_provider": "The run stopped because no other provider could take over or the item reached its limit of automatic switches.",
     "run_not_resumed": "The stopped run could not go on, because no new sandbox could be set up for it. Check that the factory runs with its runner, then start the ticket again.",
+    "progress_silent": "The agent stopped showing any activity. The factory started it again several times. Check that the provider is available, then start the ticket again.",
+    "progress_loop": "The agent kept repeating the same failing call. The factory started it again several times. Check the ticket for missing instructions or tools, then start it again.",
     "unknown_frame": "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
     "program_mismatch": "The agent's program worked in a way this factory doesn't know. Update the factory, then start the ticket again.",
     "program_mismatch:hook_ran": "The agent's program started with something this factory switches off, such as a hook, a skill, a tool, a tool server or another permission mode. Settings that an organization manages can do that. Run `claude` and enter /status: the line \"Setting sources\" names them. If there are none, update the factory. Then start the ticket again.",

@@ -55,6 +55,7 @@ interface Scenario {
   readonly open?: readonly number[];
   readonly draining?: boolean;
   readonly mode?: "auto" | "manual";
+  readonly complete?: boolean;
   readonly admission?: "answers" | "fails" | "not offered";
   readonly work?: "answers" | "fails";
 }
@@ -76,7 +77,7 @@ async function queue(t: TestContext, scenario: Scenario, ...args: string[]) {
       return send({ versions: VERSIONS, projectId: "proj-1", name: "one", operations, channels: [] });
     }
     if (pathname === `${PROJECT}/tickets`) {
-      const list = { tickets: [ticket(9)], complete: true, backlog: { count: 0, complete: true } };
+      const list = { tickets: [ticket(9)], complete: scenario.complete ?? true, backlog: { count: 0, complete: true } };
       const answer = { at: new Date().toISOString(), list };
       return send({ projectId: "proj-1", source: "tracker", asking: false, answer });
     }
@@ -152,6 +153,15 @@ test("queue says whether the factory starts the ready tickets by itself", async 
   assert.equal((await queue(t, { mode: "auto" })).order, BY_ITSELF);
   assert.equal((await queue(t, { mode: "auto", draining: true })).order, BY_ITSELF);
   assert.equal((await queue(t, { mode: "manual" })).order, IF_SWITCHED_ON);
+});
+
+test("queue explains once why an incomplete list stops automatic starts", async (t) => {
+  const { order, text } = await queue(t, { mode: "auto", complete: false });
+  assert.equal(
+    order,
+    "Order: by priority, then the oldest first. No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog.",
+  );
+  assert.doesNotMatch(text, /The list is not complete/);
 });
 
 // Why: the admission state only adds to the queue, so without it nothing may change or fail.

@@ -2,8 +2,8 @@
 
 ## 1.2.0
 
+- Owners and readers can use the draft `getDeliveryOrder()` to see which item holds the delivery turn, its stage and claim time, and the eligible changes in order or that the order is undecided. `deliveryLine` shows it in one line.
 - A project lookup may include `found.questionNotice` when the draft leaves out the source project's restriction on agent questions.
-
 - Owners can use `answerAsk` with the pipeline, question ID, revision and numbered option from `getWriterConversation`. The selection grants no approval.
 - A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.

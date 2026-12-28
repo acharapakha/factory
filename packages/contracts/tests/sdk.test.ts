@@ -191,6 +191,26 @@ test("the work status client accepts new states and enforces omission rules", as
   await assert.rejects(client.getWorkStatus("item-1"), /Invalid API response/);
 });
 
+// A stale or foreign queue could send the reader to the wrong change.
+test("delivery order is fresh, project scoped and cannot rank an undecided queue", async (t) => {
+  const order = fixture("work/DeliveryOrder/held");
+  const fresh = (value: object) => Response.json(value, { headers: { "cache-control": "no-store" } });
+  const requests = replies(
+    t,
+    fresh(order),
+    fresh({ ...order, projectId: "other" }),
+    fresh({ ...order, next: { variant: "ordered", itemIds: ["item-1"] } }),
+    fresh({ ...order, next: { variant: "undecided", itemIds: ["item-2"] } }),
+    fresh({ ...order, holder: { variant: "held", itemId: "item-1", stageId: "ship" } }),
+    Response.json(order),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getDeliveryOrder(), order);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/delivery-order`);
+  assert.equal(requests[0]?.cache, "no-store");
+  for (let i = 0; i < 5; i++) await assert.rejects(client.getDeliveryOrder(), /Invalid API response/);
+});
+
 // Why: the outer item alone cannot vouch for the agent's text or its origin.
 test("a result refuses another item's brief and a brief marked as trusted", async (t) => {
   const { result, ...scope } = research.value;
@@ -233,6 +253,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getCapabilities",
     "getCommand",
     "getConversation",
+    "getDeliveryOrder",
     "getEffectiveSettings",
     "getEntryEvidence",
     "getHumanStep",
