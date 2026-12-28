@@ -283,6 +283,10 @@ for (const [name, generated] of Object.entries({
     const off = changed(next.text, { workType: "ticket_without_validation" }, ["main"]);
     assert.deepEqual(read(off.text).project.bindings, { lead: { chain: ["p-0f0e0d0c"] } });
     assert.deepEqual(Object.keys(parse(off.text).profiles), ["p-0f0e0d0c"]);
+    // A name that is free again changes nothing for the profile that the project already has.
+    const second = changed(own.text, { model: "new-model" }, ["main", "p-0f0e0d0c"]).text;
+    const kept = parse(changed(second, { workType: "ticket_without_validation" }, ["main"]).text);
+    assert.deepEqual(Object.keys(kept.profiles), ["p-0f0e0d0c-2"]);
     // Later the same roles are added again, beside the profile that the project got meanwhile.
     const again = (generated === automatic ? generatedRoles : generatedReviewer)("main", "test-model");
     const added = reviewFile(off.text).edit("ticket_with_review", again);

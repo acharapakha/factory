@@ -124,7 +124,6 @@ export function changeFile(
   const { doc } = yaml.value;
   const { project, launch } = before.value;
   const shared = Object.keys(project.profiles).some((id) => taken.includes(id));
-  const own = ownProfile(project.projectId, taken);
 
   if (teamIds && !isDeepStrictEqual(new Set(teamIds), new Set(project.allowedTeamIds))) {
     doc.set("allowedTeamIds", doc.createNode([...teamIds]));
@@ -140,6 +139,8 @@ export function changeFile(
   const working = generated && lead ? project.profiles[lead] : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
+  // A profile that stays the same keeps its name, also when an earlier name is free again.
+  const own = !other && lead && ownName(project.projectId, lead) ? lead : ownProfile(project.projectId, taken);
   if (other || type !== project.workType) {
     if (!working) return err({ code: "custom_profiles" });
     doc.set("workType", type);

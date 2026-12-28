@@ -377,8 +377,13 @@ export function automaticReview(
         }
         if (account) {
           if (account.fallback) say("Codex gave no address. The factory uses the protected Claude address.");
+          const lead = proposed.project.bindings.lead?.chain[0];
+          const off =
+            lead && lead !== p.profileId
+              ? `keep only the profile ${lead} and its lead role`
+              : "remove both roles, write profiles: {}";
           say(
-            `${record.reviewsOnly ? "Codex reviews" : "Codex writes and reviews changes in"} ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
+            `${record.reviewsOnly ? "Codex reviews" : "Codex writes and reviews changes in"} ${label} with ${record.model}. To turn it off, ${off}, and write workType: ticket_without_validation in the project file.`,
           );
         } else say(`Codex was removed from ${label} because ${reason}.`);
         const placed = await current();

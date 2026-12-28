@@ -359,8 +359,14 @@ test("a project keeps its own Claude profile when Codex signs out, and gets the 
   });
   // The factory wrote that profile, so it is no choice against a reviewer.
   f.install();
-  await f.start();
+  assert.ok((await f.start()).includes(`keep only the profile ${lead} and its lead role`));
   assert.deepEqual(f.parsed(), reviewed);
+  // The owner does what the message says.
+  writeFileSync(f.file, reviewFile(read(f.file)).edit("ticket_without_validation"));
+  const off = read(f.file);
+  assert.match(await f.start(), /stay off/);
+  assert.equal(read(f.file), off);
+  assert.deepEqual(f.parsed().profiles, project.profiles);
 });
 
 test("a full start sets a damaged record aside and resumes only projects that completed setup", async (t) => {

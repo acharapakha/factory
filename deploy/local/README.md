@@ -60,7 +60,7 @@ At each full start the factory checks whether Codex is installed and signed in w
 
 The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds Codex again when it is available.
 
-To turn this off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while Codex is withdrawn.
+To turn this off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. If the project has a Claude profile of its own (`p-…`), keep that profile and its `lead` role instead. This works even while Codex is withdrawn.
 
 ### More than one project
 
