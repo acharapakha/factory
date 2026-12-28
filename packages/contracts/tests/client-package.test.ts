@@ -204,3 +204,28 @@ test("the newest release is the one to compare with", async (t) => {
   assert.ok(existsSync(join(folder, "package/package.json")));
   assert.match(asked.at(-1) ?? "", /client-v1\.10\.0\/factory-client-1\.10\.0\.tgz$/);
 });
+
+// One lost connection must not stop a change that has nothing to do with the client.
+test("a lost connection is tried again, a refusal is not", async (t) => {
+  let asked = 0;
+  const answers = (...answer: (() => Response)[]) => {
+    asked = 0;
+    t.mock.method(globalThis, "fetch", async () => (answer[asked++] ?? answer.at(-1))?.());
+  };
+  const lost = (): Response => {
+    throw new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+  };
+  answers(
+    lost,
+    () => new Response("", { status: 502 }),
+    () => Response.json([]),
+  );
+  assert.equal(await lastReleased("unused", 0), undefined);
+  assert.equal(asked, 3);
+  answers(lost);
+  await assert.rejects(lastReleased("unused", 0), /ECONNRESET from https:\/\/api\.github\.com\//);
+  assert.equal(asked, 4);
+  answers(() => new Response("", { status: 403 }));
+  await assert.rejects(lastReleased("unused", 0), /HTTP 403/);
+  assert.equal(asked, 1);
+});
