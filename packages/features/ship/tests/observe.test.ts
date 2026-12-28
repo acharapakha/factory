@@ -249,7 +249,14 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     suiteId: 2,
     checkRunId: 3,
   } as const;
-  const checks = { headSha: head, overall: "failed", awaited: "ci_failed:test", entries: [entry] } as const;
+  const pending = { name: "deploy", kind: "commit_status", status: "in_progress", conclusion: "pending" } as const;
+  const queued = { name: "slow", kind: "check_run", status: "queued", conclusion: null } as const;
+  const checks = {
+    headSha: head,
+    overall: "failed",
+    awaited: "ci_failed:test",
+    entries: [entry, pending, queued],
+  } as const;
   const known = { status: "known", ownerType: "User", defaultBranch: "main" } as const;
   const read = {
     shipRecord: async () => {
@@ -265,7 +272,7 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     [unknown, false],
   ] as const) {
     store.observations.clear();
-    const given = { ...checks, token: "secret", entries: [{ ...entry, log: "text" }] };
+    const given = { ...checks, token: "secret", entries: [{ ...entry, log: "text" }, pending, queued] };
     store.live = { ...store.live, repo_visibility, checks_on_head: { status: "known", checks: given } };
     const observation = await observe(request);
     assert.deepEqual(await readFailedChecks(read, request), { observation, checks, publicVisibility });
@@ -290,7 +297,10 @@ test("a failed check is kept with its run and the repository's visibility", asyn
     { checks: { ...suite, failedSuites: [{ id: 2 }] }, publicVisibility: true },
     { checks: { ...checks, entries: [{ name: "test" }] }, publicVisibility: true },
     { checks: { ...checks, entries: [{ ...entry, checkRunId: "3" }] }, publicVisibility: true },
-    { checks: { ...checks, entries: [{ ...entry, conclusion: "success" }] }, publicVisibility: true },
+    ...["success", "pending", "bogus"].map((conclusion) => ({
+      checks: { ...checks, entries: [{ ...entry, conclusion }] },
+      publicVisibility: true,
+    })),
   ]) {
     store.observations.set(stage.requestId, { request, result, evidence: damaged });
     await assert.rejects(readFailedChecks(read, request), { details: ["stored_observation"] });

@@ -62,10 +62,10 @@ const isId = (id: unknown) => Number.isSafeInteger(id) && Number(id) > 0;
 const isEntry = (entry: Partial<CheckEntry> | null) =>
   typeof entry?.name === "string" &&
   (entry.kind === "check_run" || entry.kind === "commit_status") &&
-  (entry.status === "completed"
-    ? typeof entry.conclusion === "string"
-    : (entry.status === "queued" || entry.status === "in_progress") && entry.conclusion === null) &&
   [entry.checkRunId, entry.suiteId, entry.appId].every((id) => id === undefined || isId(id));
+/** A required check also stands in the way of a merge by being skipped or neutral. */
+const stopped = ({ status, conclusion }: CheckEntry) =>
+  status === "completed" && (conclusion === "neutral" || conclusion === "skipped" || isFailedConclusion(conclusion));
 
 function isFailed(evidence: unknown, headSha: string): evidence is FailedChecks {
   const { checks, publicVisibility } = (evidence ?? {}) as { [K in keyof FailedChecks]?: Partial<FailedChecks[K]> };
@@ -76,8 +76,8 @@ function isFailed(evidence: unknown, headSha: string): evidence is FailedChecks 
     entries.every(isEntry) &&
     Array.isArray(failedSuites) &&
     failedSuites.every((suite) => isId(suite?.id) && isFailedConclusion(suite.conclusion)) &&
-    // A suite can fail without a run, and a required check also by being skipped. Without any of them nothing failed.
-    (failedSuites.length > 0 || entries.some(({ conclusion }) => conclusion !== null && conclusion !== "success"))
+    // A suite can fail without a run. Without any of them nothing failed.
+    (failedSuites.length > 0 || entries.some(stopped))
   );
 }
 
