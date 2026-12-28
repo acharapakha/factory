@@ -1,7 +1,7 @@
 // Only on full starts, under the start lock, before the first service.
 import { existsSync, readFileSync } from "node:fs";
 import { type CodexReviewer, findCodexReviewer } from "../../packages/connectors/runtime-codex/src/index.ts";
-import { generatedReviewer, reviewFile } from "../../packages/features/projects/src/api/index.ts";
+import { generatedRoles, reviewFile } from "../../packages/features/projects/src/api/index.ts";
 import { type LocalProject, writePrivate } from "./factory.ts";
 
 const reasons = {
@@ -33,20 +33,20 @@ export function automaticReview(
     const yaml = reviewFile(before.toString());
     if (yaml.chosen) return;
     if (!program || !existsSync(program)) {
-      if (!reviewer) say(`No reviewer was added this time because ${reasons.missing}.`);
+      if (!reviewer) say(`Codex was not added this time because ${reasons.missing}.`);
       reviewer ??= { state: "missing" };
       return;
     }
     if (await open(projectId)) {
-      say(`Codex review for ${label} was left unchanged because a ticket is open.`);
+      say(`Codex was not added to ${label} because a ticket is open. The next full start tries again.`);
       return;
     }
     if (!reviewer) {
       reviewer = await findCodexReviewer({ program, signal });
-      if (reviewer.state !== "ready") say(`No reviewer was added this time because ${reasons[reviewer.state]}.`);
+      if (reviewer.state !== "ready") say(`Codex was not added this time because ${reasons[reviewer.state]}.`);
     }
     if (reviewer.state !== "ready" || signal.aborted) return;
-    const text = yaml.edit("ticket_with_review", generatedReviewer(p.profileId, reviewer.model));
+    const text = yaml.edit("ticket_with_review", generatedRoles(p.profileId, reviewer.model));
     p.checkFile();
     writePrivate(file, text);
     const next = await read().then(
@@ -54,7 +54,9 @@ export function automaticReview(
       () => undefined,
     );
     if (next && (await setup(next))) {
-      say(`Codex reviews ${label} with ${reviewer.model}. To turn it off, write profiles: {} instead of the roles.`);
+      say(
+        `Codex writes and reviews in ${label} with ${reviewer.model}. To turn it off, write profiles: {} instead of the roles.`,
+      );
       return next;
     }
     // Never write over a change that the owner made meanwhile.

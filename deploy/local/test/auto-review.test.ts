@@ -58,24 +58,29 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   return { ...f, start, file, original, install, parsed };
 }
 
-test("setup and runner agree on the new reviewer and a second start writes nothing", async (t) => {
+test("setup and runner agree on both roles and a second start writes nothing", async (t) => {
   const f = await fixture(t);
   f.install();
   const text = await f.start();
-  assert.match(text, /Codex reviews .*codex-fixture/);
+  assert.match(text, /Codex writes and reviews .*codex-fixture/);
   const project = f.parsed();
-  const id = Object.keys(project.profiles)[0] ?? "";
-  assert.match(id, /^codex-review-[a-f0-9]{8}$/);
+  const [writer = "", reviewer = ""] = Object.keys(project.profiles);
+  assert.match(writer, /^codex-write-[a-f0-9]{8}$/);
+  assert.match(reviewer, /^codex-review-[a-f0-9]{8}$/);
   assert.equal(project.projectId, PROJECT);
   assert.equal(project.profileId, "main");
   assert.equal(project.workType, "ticket_with_review");
   assert.deepEqual(project.settings[bindings], {
-    lead: { chain: ["main"] },
-    validator: { chain: [id], distinct_provider_from: "lead" },
+    lead: { chain: ["main", writer] },
+    validator: { chain: [reviewer, "main-review"], distinct_provider_from: "lead" },
   });
-  assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
+  const codex = { provider: "codex", model, effort: "medium" };
+  assert.deepEqual(project.profiles, {
+    [writer]: { ...codex, modelClass: "coding" },
+    [reviewer]: { ...codex, modelClass: "review" },
+  });
   assert.ok(read(f.file).includes("# The Linear teams"));
-  assert.deepEqual(f.read("first-profiles")[id], project.profiles[id]);
+  for (const id of [writer, reviewer]) assert.deepEqual(f.read("first-profiles")[id], project.profiles[id]);
   const before = statSync(f.file).mtimeMs;
   const calls = f.lines("answers.launches").length;
   await f.start();
@@ -107,7 +112,7 @@ test("no program, sign-out, open ticket and chosen roles leave settings alone", 
   assert.equal(f.lines("answers.launches").length, launches);
 });
 
-test("a failed setup restores the original file and retries without the reviewer", async (t) => {
+test("a failed setup restores the original file and retries without Codex", async (t) => {
   const f = await fixture(t);
   f.install();
   f.put("fail-review", "");

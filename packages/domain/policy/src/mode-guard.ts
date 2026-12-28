@@ -125,7 +125,7 @@ const WATCHED = new Map([
       "chain",
       "distinct_provider_from",
       "generatedModel",
-      "generatedReviewer",
+      "generatedRoles",
       "lead",
       "profiles",
       "validator",
@@ -194,7 +194,7 @@ const WATCHED = new Map([
     ],
   ],
   // The validator supplies the review that can count towards approval.
-  ["deploy/local/auto-review.ts", ["checkFile", "generatedReviewer", "reviewFile"]],
+  ["deploy/local/auto-review.ts", ["checkFile", "generatedRoles", "reviewFile"]],
   // Decides which project joins the running ones.
   [
     "deploy/local/addition-effects.ts",

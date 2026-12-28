@@ -54,13 +54,13 @@ An Antigravity profile takes only a model whose name begins with `gemini-`. It n
 
 You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
-### Automatic review by Codex
+### Codex beside Claude
 
-On a full start, the factory can add a Codex reviewer to a ticket project with no profiles, role choices or open ticket. It asks the installed Codex program for a signed-in ChatGPT plan and a suitable model. If either is unavailable, the file stays as it is.
+On a full start, the factory can add Codex to a ticket project with no profiles, role choices or open ticket. It asks the installed Codex program for a signed-in ChatGPT plan and a suitable model. If either is unavailable, the file stays as it is.
 
-The factory writes the roles and `ticket_with_review` into the project file. Claude writes the change and Codex reviews it. If setup fails, the factory restores the original file and runs setup again. After setup succeeds, the roles are yours. Later starts leave them alone, even if Codex signs out or changes its model list. A resume never adds a reviewer.
+The factory writes the roles and `ticket_with_review` into the project file. Claude and Codex take turns at new tickets, and each reviews what the other one wrote. A correction goes back to its writer. If setup fails, the factory restores the original file and runs setup again. After setup succeeds, the roles are yours. Later starts leave them alone, even if Codex signs out or changes its model list. A resume never adds Codex. While a ticket is open, the roles aren’t added; the next full start without one tries again.
 
-To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file.
+To turn this off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file.
 
 ### More than one project
 

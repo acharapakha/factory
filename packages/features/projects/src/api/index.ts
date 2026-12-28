@@ -54,7 +54,7 @@ export { criticalPathsIn } from "../switches.ts";
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
-export { generatedModel, generatedReviewer, reviewFile } from "./change.ts";
+export { generatedModel, generatedRoles, reviewFile } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, allowQuestions, QuestionRefusal, questionOffer, readProjectSetting } from "./settings.ts";
 
@@ -346,7 +346,7 @@ export function draftProjectFile(
     if (entries.length) settings[key] = entries;
     else delete settings[key];
   }
-  // Generated reviewers must be generated again. Only declared profiles have a line in the file.
+  // Generated roles must be generated again. Only declared profiles have a line in the file.
   const generated = generatedModel(project);
   if (generated) delete settings[bindingsKey];
   const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];

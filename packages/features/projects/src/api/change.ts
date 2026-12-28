@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import { ownReviewer } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
@@ -17,13 +18,18 @@ const bindingsKey = "project.bindings.{role}";
 type Parse = typeof parseProjectFileWithLaunch;
 type Read = Extract<ReturnType<Parse>, { ok: true }>["value"];
 
-export function generatedReviewer(leadProfileId: string, model: string) {
-  const profile = { provider: "codex", model, effort: "medium", modelClass: "review" };
-  const profileId = `codex-review-${digest(profile).slice(7, 15)}`;
+/** Both programs write, and each reviews what the other one wrote. */
+export function generatedRoles(leadProfileId: string, model: string) {
+  const writer = { provider: "codex", model, effort: "medium", modelClass: "coding" };
+  const reviewer = { ...writer, modelClass: "review" };
+  const writerId = `codex-write-${digest(writer).slice(7, 15)}`;
+  const reviewerId = `codex-review-${digest(reviewer).slice(7, 15)}`;
   return {
-    profileId,
-    profiles: { [profileId]: profile },
-    bindings: { lead: { chain: [leadProfileId] }, validator: { chain: [profileId], distinct_provider_from: "lead" } },
+    profiles: { [writerId]: writer, [reviewerId]: reviewer },
+    bindings: {
+      lead: { chain: [leadProfileId, writerId] },
+      validator: { chain: [reviewerId, ownReviewer(leadProfileId)], distinct_provider_from: "lead" },
+    },
   };
 }
 
@@ -38,14 +44,17 @@ export function generatedModel(project: Read["project"]) {
   if (!lead || !id || project.workType !== "ticket_with_review") return;
   const model = project.profiles[id]?.model;
   if (!model) return;
-  const expected = generatedReviewer(lead, model);
+  const expected = generatedRoles(lead, model);
   if (!isDeepStrictEqual(project.bindings, expected.bindings)) return;
   const declared = Object.fromEntries(Object.keys(project.profileLines).map((key) => [key, project.profiles[key]]));
   if (lead !== project.profileId) {
     const profile = declared[lead];
     if (!profile || !ownName(project.projectId, lead)) return;
     if (profile.provider !== "claude" || profile.modelClass !== "coding") return;
+    const reviewer = ownReviewer(lead);
+    if (!isDeepStrictEqual(declared[reviewer], { ...profile, modelClass: "review" })) return;
     delete declared[lead];
+    delete declared[reviewer];
   }
   if (isDeepStrictEqual(declared, expected.profiles)) return model;
 }
@@ -119,16 +128,14 @@ export function changeFile(
       const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === type);
       if (!work) return err({ code: "unknown_work_type" });
       const bound: Record<string, { chain: string[]; distinct_provider_from?: string }> = {};
-      for (const role of new Set(work.stageBindings.map((stage) => stage.primaryRole))) {
+      const roles = new Set(work.stageBindings.map((stage) => stage.primaryRole));
+      const both = generated && roles.has("validator") ? generatedRoles(own, generated).bindings : undefined;
+      for (const role of roles) {
         const review = role === "validator";
-        if (review && generated) {
-          bound[role] = generatedReviewer(own, generated).bindings.validator;
-          continue;
-        }
         const id = review ? `${own}-review` : own;
         const profile = { provider: "claude", ...wanted, modelClass: review ? "review" : "coding" };
         for (const [key, value] of Object.entries(profile)) doc.setIn(["profiles", id, key], value);
-        bound[role] = { chain: [id] };
+        bound[role] = (review ? both?.validator : both?.lead) ?? { chain: [id] };
       }
       const now = Object.values(bound).flatMap(({ chain }) => chain);
       const then = project.explicit ? Object.values(project.bindings).flatMap((binding) => binding?.chain ?? []) : [];

@@ -9,6 +9,7 @@ import {
   type WorkerStatus,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   isCurrent,
   nextProfile,
@@ -113,7 +114,7 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
 
 async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest): Promise<ProfileChoice> {
   const { context, hostId } = host;
-  const { itemId, traversalId, workerStatus } = request;
+  const { itemId, traversalId, assignmentId, workerStatus } = request;
   const { values, manifest, role } = await readSelection(host, request);
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
@@ -130,7 +131,20 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     if (pool && matches.length === 1 && pool.provider === provider) pools.set(profileId, pool);
   }
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
-  const chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  if (!exact && role.roleId === "lead" && chain.length > 1) {
+    const wrote = await stored(
+      readTogether(context, async (read) => {
+        const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+        return pass && (await read.traversalRuns(itemId, pass)).findLast((run) => run.headRevision)?.provider;
+      }),
+    );
+    // A correction waits for its writer, so the other provider can still review it. New tickets take turns by their ID.
+    const first = Number.parseInt(digest(itemId).slice(-8), 16) % chain.length;
+    chain = wrote
+      ? chain.filter((id) => profiles[id]?.provider === wrote)
+      : [...chain.slice(first), ...chain.slice(0, first)];
+  }
   const reviews = role.roleId === "validator";
   const writers = reviews ? await stored(host.writers(itemId, traversalId)) : undefined;
   const providers = writers?.providers ?? [];

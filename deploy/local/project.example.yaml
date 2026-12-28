@@ -33,9 +33,9 @@ passthrough: false
 helpers: false
 
 # With ticket_with_review a second agent reviews the change and may approve it as described above. Claude writes the change.
-# On a full start with no open ticket, profiles or roles, a signed-in Codex plan adds the reviewer and changes
-# this work type to ticket_with_review. Later starts leave the roles alone.
-# To keep automatic review off, add an empty map named profiles before the first start (see the README).
+# On a full start with no open ticket, profiles or roles, a signed-in Codex plan joins as writer and reviewer, and
+# this work type becomes ticket_with_review. Later starts leave the roles alone.
+# To keep Codex out, add an empty map named profiles before the first start (see the README).
 workType: ticket_without_validation
 
 # The Linear teams whose tickets may be started, by their IDs.
