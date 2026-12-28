@@ -71,7 +71,8 @@ function writer(t: TestContext, ticket: string) {
     ran.push(command);
     const file = /^node --test (tests\/[a-z]+\.test\.mjs)$/.exec(command)?.[1];
     assert.ok(file, `not a command of this test: ${command}`);
-    return [process.execPath, ["--test", file]];
+    // Without --test: on Linux that runner can lose part of a file's output when the file ends with an uncaught error.
+    return [process.execPath, [file]];
   }
   f.options.containers.exec = async (_id, _scope, { argv }) => {
     const program = programOf(argv);
