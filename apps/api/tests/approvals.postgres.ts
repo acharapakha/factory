@@ -415,7 +415,8 @@ async function open(
       checks,
     }: {
       workflows?: Record<string, object>;
-      reviewed?: boolean;
+      /** True: a yes. `missing`: the route has a review, and the approval names none. */
+      reviewed?: boolean | "ask_owner" | "missing";
       mayReturn?: boolean;
       item?: string;
       head?: string;
@@ -588,11 +589,13 @@ async function open(
       },
       digest: itemDigest,
     });
+    const said = reviewed === "ask_owner" ? "ask_owner" : "approve";
+    const review = reviewed && (await reviewRun({ id, itemId, diffDigest }, said, true));
     const bundle = {
       operationKey,
       items: [
         item("diff", summary.diffRef, diffDigest),
-        ...(reviewed ? [await reviewRun({ id, itemId, diffDigest }, "approve", true)] : []),
+        ...(review && reviewed !== "missing" ? [review] : []),
         item("gate_assessment", `review-${id}`, digest(["review", id])),
         ...(marked ? [item("critical_mark", `mark-${id}`, marked.covered)] : []),
       ],
@@ -1215,6 +1218,31 @@ test("a critical mark from before the rules for programs stays with the owner", 
     assert.match(view.consequences.approve, /^You decide because the reasons below may leave something out\./);
     await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
     assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: a program may acknowledge that a review is missing. After a review found a mistake only a new review can say
+// that it is gone.
+test("a program can't acknowledge away the review of a corrected change", async (t) => {
+  const { admin, ask, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const [rule, reviewed] of [
+    ["missing_review", "missing"],
+    ["review_objection", "ask_owner"],
+  ] as const) {
+    const mark = { hits: [{ rule, reason: "Look.", subjects: ["review"], subjectCount: 1 }] };
+    const marked = { mark, covered: digest(mark) };
+    const asked = await ask(`corrected-${rule}`, false, undefined, undefined, marked, undefined, { reviewed });
+    await admin.query(
+      `insert into public.ship_records select project_id,'review_return',item_id,item_id,
+       '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
+      [asked.approvalId],
+    );
+    await assert.rejects(decide(asked, { token: "program", checked: [rule] }), refused("access_denied"));
+    assert.equal(await state(asked), "pending");
+    // Without the return the same words are enough.
+    await admin.query("delete from public.ship_records where kind='review_return' and subject_id=$1", [asked.itemId]);
+    await decide(asked, { token: "program", checked: [rule] });
+    assert.equal(await state(asked), "approved");
   }
 });
 

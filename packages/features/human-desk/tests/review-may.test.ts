@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import { reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
+import { programApprovalHolds, reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
 
 const writer = { runId: "writer", review: false, provider: "first" };
 const reviewer = { runId: "reader", review: true, provider: "second" };
 const headRevision = "a".repeat(40);
 const diffDigest = digest("change");
 
-function judge({
+function given({
   answer = "approve",
   phase = "completed",
   traversalId = "visit",
@@ -28,7 +28,6 @@ function judge({
   files = [],
   projectPaths = [],
   paths = [],
-  holds = false,
 }: {
   answer?: string | null;
   phase?: string;
@@ -44,7 +43,6 @@ function judge({
   files?: string[];
   projectPaths?: string[];
   paths?: string[];
-  holds?: boolean;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
@@ -79,8 +77,14 @@ function judge({
       ],
     },
   } as unknown as Parameters<typeof reviewApprovalHolds>[1];
+  return [read, stored, paths] as const;
+}
+type Case = Parameters<typeof given>[0];
+function judge({ holds, ...change }: Case & { holds?: boolean } = {}) {
+  const [read, stored, paths] = given(change);
   return holds ? reviewApprovalHolds(read, stored, paths) : reviewMay(paths)(read, stored);
 }
+const programHolds = (change: Case) => programApprovalHolds(...given(change));
 
 // Missing evidence can itself be a check. Acknowledging a check cannot supply the review.
 test("only a completed yes on this pass and this exact change can answer", async () => {
@@ -155,4 +159,58 @@ test("a review counts at the merge although its runtime was withdrawn, but can't
   assert.equal(await judge({ revoked: true }), null);
   assert.equal(await judge({ revoked: true, holds: true }), true);
   assert.equal(await judge({ revoked: true, holds: true, answer: "return" }), false);
+});
+
+// The reviewer read the corrected change again, so its answer says whether the mistake is gone.
+test("only a fresh yes to the corrected change answers after a review sent it back", async () => {
+  const attempts = [writer, { ...reviewer, runId: "earlier" }, { ...writer, runId: "correction" }, reviewer];
+  const returns = [{ kind: "review_return" }];
+  assert.deepEqual(await judge({ attempts, returns }), { reviewRunId: reviewer.runId, rules: [] });
+  assert.equal(await judge({ attempts, returns, holds: true }), true);
+  assert.equal(await programHolds({ returns }), true);
+  for (const change of [
+    { answer: "ask_owner", rules: ["review_objection"] },
+    { head: "b".repeat(40), rules: ["review_objection"] },
+    { diff: digest("old"), rules: ["review_objection"] },
+    { evidence: false, rules: ["missing_review"] },
+    { stage: false },
+  ]) {
+    assert.equal(await programHolds({ ...change, returns }), false, JSON.stringify(change));
+    assert.equal(await judge({ ...change, attempts, returns }), null, JSON.stringify(change));
+  }
+});
+
+test("a review return hides neither the owner's return nor a failed check beside it", async () => {
+  for (const other of ["sent_back", "automatic_return"])
+    for (const returns of [
+      [{ kind: other }, { kind: "review_return" }],
+      [{ kind: "review_return" }, { kind: other }],
+    ]) {
+      assert.equal(await judge({ returns }), null, JSON.stringify(returns));
+      assert.equal(await programHolds({ returns }), false, JSON.stringify(returns));
+    }
+});
+
+test("a fresh yes answers a mixed history in any order, and nothing replaces it", async () => {
+  const attempts = [writer, { ...reviewer, runId: "earlier" }, { ...writer, runId: "correction" }, reviewer];
+  const back = { kind: "review_return" };
+  for (const { other, rules } of [
+    { other: { kind: "sent_back", program: "helper" }, rules: [] },
+    { other: { kind: "automatic_return" }, rules: ["changed_after_red_check"] },
+  ])
+    for (const returns of [
+      [other, back],
+      [back, other],
+    ]) {
+      const now = { attempts, returns, rules };
+      assert.deepEqual(await judge(now), { reviewRunId: reviewer.runId, rules }, JSON.stringify(returns));
+      assert.equal(await programHolds(now), true);
+      for (const change of [
+        { answer: "ask_owner", rules: [...rules, "review_objection"] },
+        { evidence: false, rules: [...rules, "missing_review"] },
+      ]) {
+        assert.equal(await judge({ ...now, ...change }), null, JSON.stringify(change));
+        assert.equal(await programHolds({ ...now, ...change }), false, JSON.stringify(change));
+      }
+    }
 });
