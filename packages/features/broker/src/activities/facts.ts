@@ -204,6 +204,7 @@ export async function inspect(
   prNumber = source.openPr,
   /** Called instead of going on without facts that may be there a moment later. */
   onHiccup?: () => never,
+  prior?: Snapshot,
 ): Promise<Snapshot> {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
@@ -235,7 +236,12 @@ export async function inspect(
     })
     .catch(() => null);
   if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
-  const live = read?.ok ? read.value : null;
+  let live = read?.ok ? read.value : null;
+  // Refreshing a stored plan cannot add evidence to its approval or change its binding just because the host now supplies it.
+  if (prior && !prior.live?.triggers_executor.workflowDigest && live?.triggers_executor.workflowDigest) {
+    const { workflowDigest, ...triggers_executor } = live.triggers_executor;
+    live = { ...live, triggers_executor };
+  }
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
   const reach = reachOf(declaration, paths(deps, live, source.destination));

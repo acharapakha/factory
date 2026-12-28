@@ -56,7 +56,6 @@ export { listCitations, recordCitation } from "./repositories/citations.ts";
 export {
   recordDelegationDecision,
   recordDelegationEnd,
-  recordIndexedDelegation,
   recordStageFinal,
 } from "./repositories/delegations.ts";
 export { effectTransaction } from "./repositories/effects.ts";

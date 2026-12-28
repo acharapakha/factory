@@ -14,7 +14,7 @@ import { isOperation, redUntil } from "../stored-operation.ts";
 import { fingerprint, isBoundOperation } from "./facts.ts";
 import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
-import { ticketNamed } from "./ticket-named.ts";
+import { publicationFindings } from "./ticket-named.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
 
 /** What the app knows beyond storage. Both run inside the operation's transaction and read storage only through `read`. */
@@ -90,7 +90,7 @@ export function readShipment(body: unknown) {
   const merge =
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
-    ticketNamed: ticketNamed(source),
+    ...publicationFindings(source),
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:

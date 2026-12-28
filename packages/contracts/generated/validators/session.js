@@ -8269,6 +8269,11 @@ const schema119 = {
         },
       },
     },
+    failure: {
+      description: "A fixed reason when the routes and tool names alone cannot explain the result.",
+      type: "string",
+      enum: ["run_token_found", "token_search_unproven", "login_sent_to_stand_in", "tool_list_missing"],
+    },
   },
 };
 function validate38(
@@ -9603,8 +9608,48 @@ function validate38(
         errors++;
       }
     }
+    if (data.failure !== undefined) {
+      let data26 = data.failure;
+      if (typeof data26 !== "string") {
+        const err80 = {
+          instancePath: instancePath + "/failure",
+          schemaPath: "#/properties/failure/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err80];
+        } else {
+          vErrors.push(err80);
+        }
+        errors++;
+      }
+      if (
+        !(
+          data26 === "run_token_found" ||
+          data26 === "token_search_unproven" ||
+          data26 === "login_sent_to_stand_in" ||
+          data26 === "tool_list_missing"
+        )
+      ) {
+        const err81 = {
+          instancePath: instancePath + "/failure",
+          schemaPath: "#/properties/failure/enum",
+          keyword: "enum",
+          params: { allowedValues: schema119.properties.failure.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err81];
+        } else {
+          vErrors.push(err81);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err80 = {
+    const err82 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -9612,9 +9657,9 @@ function validate38(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err80];
+      vErrors = [err82];
     } else {
-      vErrors.push(err80);
+      vErrors.push(err82);
     }
     errors++;
   }

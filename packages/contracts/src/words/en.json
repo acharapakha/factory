@@ -97,6 +97,7 @@
     "contract_unamended": "The change touches contract tests that nobody agreed to change.",
     "out_of_scope": "The change touches files outside the agreed scope.",
     "review_after_join": "The target branch moved. The joined change needs another review.",
+    "review_objected": "The target branch moved, and the review objected to the change joined with it. Nothing was merged. Start the ticket again.",
     "main_repair": "The change is merged. It broke the named check on the target branch. A repair is under way.",
     "main_red": "The change is merged. The named check failed on the target branch. Look at it there.",
     "main_red_before": "The change is merged. The named check was already failing on the target branch before this change.",

@@ -136,6 +136,12 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       )
         refuse("challenge_closed");
     }
+    function service(via: "agent-review" | "publication-rule") {
+      const { actor } = repo;
+      if (actor.kind !== "service" || actor.via !== undefined || actor.onBehalfOf !== undefined)
+        refuse("invalid_request", "decision");
+      return { ...actor, via };
+    }
     async function approveAs<T>(
       input: C.ApprovalResponse,
       approver: C.ActorRef,
@@ -284,7 +290,12 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         input: C.ApprovalResponse,
         mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean | Review>,
       ) {
-        if (repo.actor.onBehalfOf === undefined || repo.actor.via === undefined) refuse("invalid_request", "decision");
+        if (
+          repo.actor.onBehalfOf === undefined ||
+          repo.actor.via === undefined ||
+          repo.actor.via === "publication-rule"
+        )
+          refuse("invalid_request", "decision");
         const result = await approveAs(input, repo.actor, async (read, stored) => ({
           review: await mayApprove(read, stored),
           answer: null,
@@ -295,13 +306,25 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         input: C.ApprovalResponse,
         mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<AgentReview | null>,
       ) {
-        const { actor } = repo;
-        if (actor.kind !== "service" || actor.via !== undefined || actor.onBehalfOf !== undefined)
-          refuse("invalid_request", "decision");
-        return approveAs(input, { ...actor, via: "agent-review" }, async (read, stored) => {
+        return approveAs(input, service("agent-review"), async (read, stored) => {
           const answer = await mayApprove(read, stored);
           const rules = answer?.rules ?? [];
           return { review: rules.length ? { rules, checked: rules } : answer !== null, answer };
+        });
+      },
+      async approveByPublicationRule(
+        input: C.ApprovalResponse,
+        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+      ) {
+        return approveAs(input, service("publication-rule"), async (read, stored) => {
+          const publicationSteps = stored.state.scope.steps;
+          if (
+            publicationSteps.length !== 2 ||
+            publicationSteps[0]?.action !== "git_push" ||
+            (publicationSteps[1]?.action !== "open_pr" && publicationSteps[1]?.action !== "update_pr")
+          )
+            refuse("ineligible_approver", "publication steps");
+          return { review: (await mayApprove(read, stored)) === true, answer: null };
         });
       },
       /**

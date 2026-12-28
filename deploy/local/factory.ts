@@ -45,6 +45,7 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
+import { checkReviewRecords } from "./auto-review.ts";
 import {
   type Board,
   boardLogin,
@@ -1395,14 +1396,15 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
+    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
   if (!continueStartup()) return;
   prepare(at, stack);
   // Before the logins, which pin the board for this whole start.
-  const installed = newestBoard ? await installNewestBoard(at.home, env) : undefined;
-  if (installed) say(installed);
+  const boardLine = newestBoard ? await installNewestBoard(at.home, env) : undefined;
+  if (boardLine) say(boardLine);
   const logins = await startLogins(at, env, say, !resume);
   const closesAt = Date.now() + SETUP_LOGIN_MS;
 
@@ -1429,6 +1431,13 @@ export async function up(
     afterUpdate,
     room,
     managed: !!choice.pair,
+    review: {
+      signal: stop.signal,
+      accountFile: accountFile(at),
+      program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
+      read: async (draft) => (await readLocal(at, env, draft)).projects,
+      bind,
+    },
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);

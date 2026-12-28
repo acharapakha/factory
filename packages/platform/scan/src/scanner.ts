@@ -356,6 +356,11 @@ function checkDecodeDepth(bytes: Uint8Array, maxDepth: number): Result<null, Sca
   return ok(null);
 }
 
+/** Whether `bytes`, taken alone, exceed the default decoding depth or budget. */
+export function exceedsDecodeDepth(bytes: Uint8Array): boolean {
+  return !checkDecodeDepth(bytes, DEFAULT_LIMITS.maxDecodeDepth).ok;
+}
+
 /** Keeps only the rule id and location of each entry; the values gitleaks reports are dropped. */
 function parseReport(text: string, scanDigest: string): Result<readonly Finding[], ScanError> {
   if (text.trim() === "") return ok([]);

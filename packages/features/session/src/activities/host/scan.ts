@@ -51,7 +51,7 @@ export async function scan(
   return failure === "too_large" ? "scan_failed" : failure;
 }
 
-export async function scanContent(
+async function scanContent(
   host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
   bytes: Uint8Array,
   failed?: Failed,

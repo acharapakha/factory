@@ -255,6 +255,7 @@ test("a change to the rules themselves stays visible and says that it can be tak
     "packages/platform-db/src/statements/ship.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
+    "packages/domain/policy/src/publication.ts",
     "packages/domain/policy/src/compile.ts",
     "packages/domain/policy/src/machine.ts",
     "packages/domain/policy/machines/approval.machine.json",
@@ -273,6 +274,7 @@ test("a change to the rules themselves stays visible and says that it can be tak
     "packages/platform-db/src/repositories/reads.ts",
     "packages/platform-db/src/statements/remarks.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
+    "packages/features/broker/src/activities/published.ts",
     "packages/features/human-desk/src/api/mark.ts",
     "packages/features/human-desk/src/api/who-approves.ts",
     "packages/connectors/github/src/changed-files.ts",
@@ -296,11 +298,11 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
     ["apps/cli/src/terminal-commands.ts", 3],
-    ["packages/features/human-desk/src/api/index.ts", 2],
+    ["packages/features/human-desk/src/api/index.ts", 3],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
-    ["packages/features/human-desk/src/api/approvals.ts", 17],
-    ["packages/features/human-desk/src/activities/approval.ts", 6],
-    ["packages/platform-db/src/repositories/approvals.ts", 13],
+    ["packages/features/human-desk/src/api/approvals.ts", 18],
+    ["packages/features/human-desk/src/activities/approval.ts", 10],
+    ["packages/platform-db/src/repositories/approvals.ts", 16],
     ["packages/platform-db/src/statements/runs.ts", 4],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
@@ -311,7 +313,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 2],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/store.ts", 8],
+    ["packages/features/ship/src/activities/store.ts", 10],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
@@ -321,12 +323,14 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
-    ["apps/worker/src/bindings/shipping.ts", 13],
-    ["apps/worker/src/bindings/activities.ts", 2],
+    ["apps/worker/src/bindings/shipping.ts", 15],
+    ["apps/worker/src/bindings/activities.ts", 3],
     ["apps/worker/src/bindings/service.ts", 3],
     ["apps/worker/src/bindings/worker.ts", 5],
     ["deploy/local/factory.ts", 12],
     ["deploy/local/launch.ts", 10],
+    ["deploy/local/auto-review.ts", 4],
+    ["packages/features/projects/src/api/change.ts", 8],
     ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
@@ -342,8 +346,8 @@ test("in the larger files only the code that decides who approves needs the owne
   }
 });
 
-// Why: these names let a review approve. The code that will have them must ask from its first change on.
-test("code that lets a review approve needs the owner", () => {
+// These names grant approvals without the owner. Cover changes from the first use of each name.
+test("code that lets a review or the publication rule approve needs the owner", () => {
   const desk = "packages/features/human-desk/src/activities/approval.ts";
   for (const [file, name] of [
     ["apps/worker/src/bindings/shipping.ts", "reviewApproval"],
@@ -362,6 +366,16 @@ test("code that lets a review approve needs the owner", () => {
     ["apps/worker/src/bindings/activities.ts", "approvalDeps"],
     ["apps/worker/src/bindings/shipping.ts", "reviewApprovalHolds"],
     ["apps/worker/src/bindings/shipping.ts", "byReview"],
+    ["apps/worker/src/bindings/shipping.ts", "publicationApprovalHolds"],
+    ["apps/worker/src/bindings/shipping.ts", "home"],
+    ["packages/platform-db/src/repositories/approvals.ts", "approveByPublicationRule"],
+    ["packages/platform-db/src/repositories/approvals.ts", "publicationSteps"],
+    ["packages/platform-db/src/repositories/approvals.ts", "publication-rule"],
+    ["packages/features/human-desk/src/api/approvals.ts", "publication-rule"],
+    [desk, "approveByPublicationRule"],
+    [desk, "publicationApprovalHolds"],
+    [desk, "answerAutomatically"],
+    [desk, "tryPublication"],
     [desk, "reviewMay"],
     [desk, "tryReview"],
     [desk, "answerFromReview"],
@@ -369,10 +383,37 @@ test("code that lets a review approve needs the owner", () => {
     [desk, "reviewApproval"],
   ] as const) {
     const asks = [["mode_guard", `${file}: ${name}`]];
-    const before = `const given = { ${name}: false };`;
+    const before = `const given = { ${name.includes("-") ? json(name) : name}: false };`;
     assert.deepEqual(rules([changed(file, "", before)]), asks, `added: ${file}`);
     assert.deepEqual(rules([changed(file, before, before.replace("false", "true"))]), asks, `changed: ${file}`);
   }
+});
+
+test("the mode guard reports a wider publication, a client that claims the rule and a lost search for the home folder", () => {
+  const storage = "packages/platform-db/src/repositories/approvals.ts";
+  const api = "packages/features/human-desk/src/api/approvals.ts";
+  const worker = "apps/worker/src/bindings/shipping.ts";
+  for (const [file, name, old, now] of [
+    [storage, "publicationSteps", "publicationSteps.length !== 2", "publicationSteps.length < 2"],
+    [storage, "publication-rule", /\|\|\s*repo\.actor\.via === "publication-rule"/, ""],
+    [api, "publication-rule", 'if (pending && principal.actor.via === "publication-rule") return null;', ""],
+    [api, "publication-rule", ' || principal.actor.via === "publication-rule"', ""],
+    [worker, "home", "{ title, body, branch }, home)", "{ title, body, branch })"],
+    [worker, "home", "home = homedir()", 'home = ""'],
+  ] as const) {
+    const before = source(file);
+    assert.notEqual(before.replace(old, now), before, String(old));
+    const hits = rules([changed(file, before, before.replace(old, now))]);
+    assert.ok(
+      hits.some(([rule, ...subjects]) => rule === "mode_guard" && subjects.includes(`${file}: ${name}`)),
+      String(old),
+    );
+  }
+  // The return after a failed check also reads steps.
+  const before = source(storage);
+  const after = before.replace("steps.find((step) => step.action", "steps.find((entry) => entry.action");
+  assert.notEqual(after, before);
+  assert.deepEqual(rules([changed(storage, before, after)]), []);
 });
 
 // Why: the state of a steer can be in a different piece of code from the name of the reader.
@@ -396,6 +437,7 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
     ["deploy/local/launch.ts", "served = readable.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
+    ["packages/features/projects/src/api/change.ts", ', distinct_provider_from: "lead"', ""],
     ["deploy/local/addition-effects.ts", "compatible(next);", ""],
     ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],
     ["deploy/local/addition-effects.ts", "if (id === projectId || unused ||", "if (id === projectId ||"],
@@ -516,6 +558,7 @@ const facts: CriticalGateFacts = {
   labels: { untrusted: true, sensitive: false, uSources: ["ticket", "comment"], sSources: [] },
   ownSources: ["ticket", "comment"],
   ticketNamed: [],
+  privatePaths: [],
   takenBack: false,
   sentBack: false,
   commands: [],
@@ -544,6 +587,7 @@ test("the usual findings of the gate are not critical, and every other open one 
   // Nobody has said yet whom a new rule of the gate asks. A program must not get it by default.
   const [later, ...others] = criticalFindings({ ...facts, findings: [finding("O10", "later", "x")] });
   assert.deepEqual([later?.rule, later?.kind, others], ["unknown_finding", "owner", []]);
+  assert.deepEqual(said({ privatePaths: null }), [["private_text", "Private paths not searched"]]);
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");

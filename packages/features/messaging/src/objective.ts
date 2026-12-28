@@ -8,20 +8,23 @@ type Citation = RunEvidence["citations"][number];
 
 type TurnSources = Pick<
   Extract<Awaited<ReturnType<typeof readTurnSources>>, { evidence: RunEvidence }>,
-  "earlierPasses" | "returns" | "reviewing"
+  "earlierPasses" | "published" | "returns" | "reviewing"
 > & { evidence: Pick<RunEvidence, "artifacts" | "run"> };
 
 /** A review needs the return count, never the writer's finding. Null means the pass cannot be explained. */
-export function returnReason({ evidence, earlierPasses, returns, reviewing }: TurnSources, words: readonly Citation[]) {
+export function returnReason(
+  { evidence, earlierPasses, returns, reviewing, published }: TurnSources,
+  words: readonly Citation[],
+) {
   if (returns.some(({ number }, i) => number !== i + 1)) return null;
   // A review also starts again when its commit was joined with the target branch. That leaves no return and no finding.
   if (reviewing) return { finding: undefined, pushed: false, failedCheck: false };
   const { artifacts, run } = evidence;
   const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === run.assignmentId);
-  // A recorded finding and its return explain just one pass. Only a failed check proves a push.
+  // A recorded finding and its return explain just one pass. Only a failed check or a publication proves a push.
   const recorded = returns.map(({ automatic, review }) => (automatic ?? review)?.artifactId);
   const ordinary = findings.filter((a) => !recorded.includes(a.id));
-  const pushed = returns.some(({ kind }) => kind === "automatic_return");
+  const pushed = published || returns.some(({ kind }) => kind === "automatic_return");
   const extra = earlierPasses - returns.length;
   if (extra > ordinary.length) return null;
 
@@ -41,7 +44,7 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
   const finding = artifacts.find((a) => a.id === artifactId && a.digest === digest);
   if (finding?.mediaKind !== "stage_finding" || finding.sourceObjectId !== assignmentId) return null;
   if (assignmentId !== run.assignmentId)
-    return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: false, failedCheck: false };
+    return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: published, failedCheck: false };
   // The ship stage asks for an approval when it never learned of a review return. No pass followed that one.
   if (extra < -returns.slice(0, -1).filter(({ kind }) => kind === "review_return").length) return null;
   const { labels, provenanceRef } = finding;

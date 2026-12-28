@@ -25,6 +25,8 @@ const isTest = (path: string) => /(^|\/)tests?\/|\.(test|spec)\.[^/]+$/.test(pat
 const freshHome = `HOME=$(mktemp -d "$HOME/check.XXXXXXXXXX") || exit 1
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
+mkdir "$HOME/tmp" || exit 1
+export TMPDIR="$HOME/tmp"
 if [[ -n $XDG_CONFIG_HOME ]]; then export XDG_CONFIG_HOME="$HOME/.config"; fi
 if [[ -n $XDG_CACHE_HOME ]]; then export XDG_CACHE_HOME="$HOME/.cache"; fi
 if [[ -n $XDG_DATA_HOME ]]; then export XDG_DATA_HOME="$HOME/.local/share"; fi

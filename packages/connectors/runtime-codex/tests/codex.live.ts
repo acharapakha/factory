@@ -1,6 +1,7 @@
-// The real program with the login of this machine: the check, a turn, one with fewer tools, a stop and a wrong
-// token. Four short turns of a small model. Run it by hand with `pnpm run live-codex`; it is
-// never part of `test` or of CI. CODEX_PROGRAM names the program when it isn't the one from Homebrew.
+// By hand only with `pnpm run live-codex`. Never run in CI. Uses the installed login and plan quota.
+// Check both the small model and the model automatic review selects. Each check can try its live turn twice.
+// The small model also works with full and reduced tool lists, stops and refuses a wrong token.
+// CODEX_PROGRAM selects a different installation.
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -23,7 +24,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { type CodexValues, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
+import { type CodexValues, codexRuntime, findCodexReviewer } from "@acharapakha/factory-connectors/runtime-codex";
 import {
   type AssignmentId,
   type AttemptId,
@@ -37,6 +38,7 @@ import { install } from "./fake.ts";
 
 const PROGRAM = process.env.CODEX_PROGRAM ?? "/opt/homebrew/bin/codex";
 const TOKEN = randomBytes(32).toString("base64url");
+const tools = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"];
 const profile = { model: "gpt-6-luna", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-live-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -84,6 +86,11 @@ const server = createServer(async (request, response) => {
   response.end(JSON.stringify({ jsonrpc: "2.0", id, ...(result === undefined ? { error } : { result }) }));
 });
 
+test("the model chosen for automatic review passes the check", async () => {
+  const reviewer = await findCodexReviewer({ program: PROGRAM, tools });
+  assert.equal(reviewer.state, "ready", reviewer.state === "check_failed" ? reviewer.reason : reviewer.state);
+});
+
 /** Tells a change without opening the file. */
 const stamp = (path: string) => (existsSync(path) ? `${statSync(path).size} ${statSync(path).mtimeMs}` : "none");
 
@@ -98,7 +105,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   const runtime = codexRuntime({
     program: PROGRAM,
     profile,
-    tools: ["mcp__factory__record_evidence", "mcp__sandbox__read_file"],
+    tools,
     checkFolder: join(root, "checks"),
     runToken: async () => token,
   });

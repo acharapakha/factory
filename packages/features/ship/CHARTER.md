@@ -40,7 +40,7 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
-`shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, facts, privateText, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
@@ -51,7 +51,7 @@ GitHub's proof that the pull request merged exactly the approved head into the a
 and uses the actual first parent, which can differ from the approved base.
 
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
-  including the worker's search for the ticket in the proposed public text, before planning
+  including the worker's search for private paths and the ticket in the proposed public text, before planning
   the push and pull request. An ineligible or already published change gets `not_now`.
 - `gate.planShip.v1` plans a merge alone for an open pull request at the exact head.
   A broker operation that already includes the push and pull request keeps all three steps.

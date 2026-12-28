@@ -22,7 +22,7 @@ import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
-import { changeFile, type ProjectFileChange } from "./change.ts";
+import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
@@ -54,6 +54,7 @@ export { criticalPathsIn } from "../switches.ts";
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
+export { generatedModel, generatedReviewer, reviewFile } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, allowQuestions, QuestionRefusal, questionOffer, readProjectSetting } from "./settings.ts";
 
@@ -346,12 +347,18 @@ export function draftProjectFile(
     else delete settings[key];
   }
   // Generated reviewers must be generated again. Only declared profiles have a line in the file.
-  const profiles = Object.fromEntries(Object.keys(project.profileLines).map((id) => [id, project.profiles[id]]));
+  const generated = generatedModel(project);
+  if (generated) delete settings[bindingsKey];
+  const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];
+  if (!primary) return;
+  const declaredIds = generated ? [] : Object.keys(project.profileLines);
+  const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
   const text = stringify({
     ...target,
     provider: project.provider,
     profileId: project.profileId,
-    ...project.model,
+    model: primary.model,
+    effort: primary.effort,
     ...(Object.keys(profiles).length && { profiles }),
     workType: project.workType,
     approvalCode: launch.approvalCode,

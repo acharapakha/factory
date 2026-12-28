@@ -1,9 +1,13 @@
 // The workspace tools' server over HTTP, with a scripted container. What happens inside a real one is tested in
-// images/test/workspace-tools.test.ts. No command of a tool may ever run on this machine: one of them ends every
-// process it can reach.
+// images/test/workspace-tools.test.ts. The sweep may never run on this machine: it ends every process it can reach.
+// Only a test's own harmless command runs here.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
   serveWorkspaceTools,
@@ -19,7 +23,7 @@ const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" }
 interface Script {
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
-  readonly output?: (command: string) => string | Promise<string>;
+  readonly output?: (command: string, argv: readonly string[]) => string | Promise<string>;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -58,7 +62,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
         if (!sweep) end = () => resolve("");
       });
       if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
-      const text = sweep ? "" : Promise.race([swept, script.output?.(command) ?? ""]);
+      const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv) ?? ""]);
       async function* stdout() {
         yield Buffer.from(await text);
         if (!sweep && script.breaks === "throws") throw new Error("connection lost");
@@ -307,6 +311,29 @@ test("output is framed as untrusted, and can't end its own frame", async (t) => 
   const second = frame.exec(await call("run", { command: "b" }));
   assert.equal(first?.[2], forged);
   assert.notEqual(first?.[1], second?.[1]);
+});
+
+// Why: /tmp in the sandbox runs no programs, so a test that starts one from its temporary folder would fail there.
+test("a command of the agent has a temporary folder in its home that runs programs", async (t) => {
+  // Not below the temporary folder, which may run no programs.
+  const root = mkdtempSync(join(homedir(), ".tools-home-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "file");
+  writeFileSync(file, "");
+  let home = root;
+  const { call } = await serve(t, {
+    output: (_command, [program = "", ...args]) =>
+      spawnSync(program, args, { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" }).stdout,
+  });
+  const command = [
+    '[[ $TMPDIR == "$HOME"/* && -d $TMPDIR ]] || { echo "no folder"; exit; }',
+    `printf '#!/bin/sh\\necho started\\n' > "$TMPDIR/program"`,
+    'chmod +x "$TMPDIR/program" && "$TMPDIR/program"',
+  ].join("\n");
+  assert.match(await call("run", { command }), /\nstarted\n/);
+  // A home that can't hold the folder doesn't stop the command.
+  home = file;
+  assert.match(await call("run", { command: "echo still runs" }), /\nstill runs\n/);
 });
 
 // Why: two commands at once could change each other's files, and ending one would end the other.

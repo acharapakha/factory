@@ -39,6 +39,7 @@ export interface Control {
   models: unknown;
   text?: string;
   frame?: object;
+  account?: object | null;
   list?: readonly object[];
   liveReplies?: readonly ("no-result" | "no-proof" | "proven" | "exposed" | "exposed-with-limit" | "late-exposure")[];
 }

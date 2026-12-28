@@ -153,7 +153,7 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and all account
+ * The values that no output may contain are the run's token with its digest, the runner's key and all listed account
  * addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(

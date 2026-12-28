@@ -453,6 +453,24 @@ export function nextProfile(input: ProfileSelectionInput): Result<ProfileSelecti
   return ok({ choice, skipped });
 }
 
+/**
+ * The first two profiles of the chain that can work now and have different providers are the candidates. The one whose
+ * account has more left does the work. An unknown rest ranks last, and an equal one leaves the first in place.
+ */
+export function chooseWorker(
+  input: ProfileSelectionInput,
+  remaining: Readonly<Record<string, number>>,
+): ReturnType<typeof nextProfile> {
+  const first = nextProfile(input);
+  if (!first.ok || first.value.choice.variant !== "selected") return first;
+  const { profileId, provider } = first.value.choice;
+  const second = nextProfile({ ...input, excludedProviders: [...(input.excludedProviders ?? []), provider] });
+  if (!second.ok || second.value.choice.variant !== "selected") return first;
+  const { choice } = second.value;
+  const more = (own(remaining, choice.profileId) ?? -1) > (own(remaining, profileId) ?? -1);
+  return more ? ok({ choice, skipped: first.value.skipped }) : first;
+}
+
 const BACKOFF_START_MS = 30_000;
 const BACKOFF_MAX_MS = 900_000;
 const MIN_RESET_WAIT_MS = 1_000;

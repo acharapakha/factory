@@ -864,7 +864,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   );
   assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
-  write(undefined, "ticket");
+  write(undefined, "secret_incident");
   assert.match(await refused(), /needs a validator/);
   assert.equal(await lifecycle(projectId), undefined);
 
@@ -967,6 +967,31 @@ exit 1
     timeout: 30_000,
   });
   assert.equal(readFileSync(calls, "utf8"), "call\n");
+});
+
+test("a refused attempt leaves the active setup and a successful one asks the tracker once", async () => {
+  const { projectId, file, run } = project("attempt");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const original = readFileSync(file, "utf8");
+  const draft = original.replace("ticket_without_validation", "ticket_with_review");
+  const { db, scope } = await open("worker", projectId);
+  assert.ok(scope.ok);
+  const before = await readProjectSetup(scope.value);
+  writeFileSync(file, draft);
+  const attempt = ["setup", file, "--attempt"];
+  const refused = await start(attempt, { tracker: "forbidden" }).ended;
+  assert.ok(!refused.ok);
+  assert.match(refused.output, /step ticket_tracker/);
+  assert.equal(await lifecycle(projectId), 2);
+  assert.equal((await readProjectSetup(scope.value))?.digest, before?.digest);
+  await db.close();
+  writeFileSync(file, original);
+  assert.doesNotMatch(await run({ tracker: "forbidden" }), /Linear was asked/);
+  writeFileSync(file, draft);
+  const accepted = await start(attempt).ended;
+  assert.ok(accepted.ok, accepted.output);
+  assert.equal(accepted.output.match(/Linear was asked/g)?.length, 1);
 });
 
 // A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.

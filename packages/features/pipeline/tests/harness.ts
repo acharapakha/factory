@@ -147,7 +147,7 @@ export function approvalScope(approvalId: string, stepIds = STEPS, operationKey 
 }
 
 /** A shipped work type or a test definition, with one task in each stage that does not ship. */
-export function shippedType(file: "ticket" | "ticket-first" | "ticket-with-review" | "research" | "bug") {
+export function shippedType(file: "ticket-first" | "ticket-with-review" | "research" | "bug") {
   const url = new URL(
     file === "bug" ? "./bug.yaml" : `../../../packs/pack-ticket/work-types/${file}.yaml`,
     import.meta.url,
@@ -403,10 +403,6 @@ export class Lab {
   static async open(workflowsPath?: string): Promise<Lab> {
     const code = workflowsPath ? await bundleWorkflowCode({ workflowsPath, logger: temporalLog }) : await bundle();
     return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
-  }
-
-  async replay(history: Parameters<typeof Worker.runReplayHistory>[1]) {
-    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
   }
 
   async replayChild(workflowId: string) {
