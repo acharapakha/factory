@@ -1,8 +1,6 @@
 // test-results: a reporter for Node's test runner that writes the result of each test to a file of its own, in the folder
 // that its address names. Node's printed output can't say it: that names no file and no group for a test that passed.
-// CI adds it to all its test commands at once, beside the readable reporter, which goes on writing to the log:
-//   NODE_OPTIONS='--test-reporter=spec --test-reporter-destination=stdout
-//                 --test-reporter=file:///<this file>?to=<folder> --test-reporter-destination=stdout'
+// scripts/keep-results.sh adds it beside the readable reporter, which goes on writing to the log.
 // It never changes how the tests end. When it can't write, it says so and the rest is missing.
 
 import { randomUUID } from "node:crypto";
@@ -12,7 +10,7 @@ import type { TestEvent } from "node:test/reporters";
 
 /** One line of a results file. */
 export interface Result {
-  /** From the root of the repository. */
+  /** The file that Node was started with, from the root of the repository. The test itself can be in a file that it imports. */
   readonly file: string;
   /** The names of its groups, from the outermost, and its own. */
   readonly path: readonly string[];
@@ -63,12 +61,12 @@ export default async function* testResults(source: AsyncIterable<TestEvent>): As
   for await (const event of source) {
     if (event.type === "test:start") path = [...path.slice(0, event.data.nesting), event.data.name];
     if (event.type !== "test:pass" && event.type !== "test:fail") continue;
-    const { nesting, file, entryFile } = event.data;
-    // Without an entry file it is the result of a whole file, under the file's name.
-    if (!file || !entryFile || !results) continue;
+    const { nesting, entryFile, testId } = event.data;
+    // Without an entry file it is the result of a whole file, and without an ID that of a teardown outside any test.
+    if (!entryFile || testId === undefined || !results) continue;
     const to = results;
     const result: Result = {
-      file: relative(root, file),
+      file: relative(root, entryFile),
       path: path.slice(0, nesting + 1),
       ...(decided(event) && { passed: event.type === "test:pass" }),
     };

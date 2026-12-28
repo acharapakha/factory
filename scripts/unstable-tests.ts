@@ -1,7 +1,7 @@
 // unstable-tests: names the tests that failed and passed on the same files.
 // It compares the attempts and runs of the full run, whose jobs keep what scripts/test-results.ts wrote as artifacts named
 // "tests-<attempt>-<job>", and prints Markdown:
-//   node scripts/unstable-tests.ts [days]     needs `gh` with `actions: read`; GITHUB_REPOSITORY names the repository
+//   node scripts/unstable-tests.ts     needs `gh` with `actions: read`; GITHUB_REPOSITORY names the repository
 // It leaves out what nothing tells apart, such as two tests of one name in the same group of a file, and failed setups.
 
 import { execFileSync } from "node:child_process";
@@ -82,7 +82,7 @@ export function markdown(tests: readonly Unstable[], days: number): string {
     lines.push("| Failed | Test | File | Job | Runs |", "|---|---|---|---|---|");
     for (const { times, path, file, job, runs } of tests)
       lines.push(
-        `| ${times} | ${code(path.join(" > "))} | ${code(file)} | ${code(job)} | ${[...runs].map(({ id, url }) => `[${id}](${url})`).join(", ")} |`,
+        `| ${times} | ${path.map(code).join(" > ")} | ${code(file)} | ${code(job)} | ${[...runs].map(({ id, url }) => `[${id}](${url})`).join(", ")} |`,
       );
   }
   return `${lines.join("\n")}\n`;
@@ -103,11 +103,11 @@ export function read(folder: string): Tested[] {
 }
 
 if (import.meta.main) {
-  const days = Number(process.argv[2] ?? 7);
+  const days = 7;
   // biome-ignore lint/suspicious/noUndeclaredEnvVars: GitHub Actions sets this, and no Turborepo task runs this file.
   const repository = process.env.GITHUB_REPOSITORY ?? "";
-  if (!Number.isInteger(days) || days < 1 || days > 90 || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
-    console.error("Usage: GITHUB_REPOSITORY=<owner>/<name> node scripts/unstable-tests.ts [days, 1 to 90]");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+    console.error("Usage: GITHUB_REPOSITORY=<owner>/<name> node scripts/unstable-tests.ts");
     process.exit(2);
   }
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });

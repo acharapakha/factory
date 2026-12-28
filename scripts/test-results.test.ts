@@ -23,7 +23,14 @@ test("each test's file, groups and result are kept, and the log and the tests' o
      test("to do", { todo: true }, ${no});
      test("environment", () => { if (process.env.NODE_OPTIONS !== "--no-warnings") throw new Error("changed"); });`,
   );
-  writeFileSync(join(folder, "two.test.mjs"), `import { test } from "node:test"; test("same", ${no});`);
+  writeFileSync(
+    join(folder, "shared.mjs"),
+    `import { test } from "node:test"; export const same = () => test("same", ${no});`,
+  );
+  writeFileSync(
+    join(folder, "two.test.mjs"),
+    `import { after } from "node:test"; import { same } from "./shared.mjs"; same(); after(${no});`,
+  );
   writeFileSync(join(folder, "none.test.mjs"), "");
   writeFileSync(join(folder, "broken.test.mjs"), "throw new Error('no');");
   // Inside a test, Node's runner would report to this one.

@@ -87,7 +87,7 @@ test("a test's name stays text", () => {
   const tests = unstable([run(1, "x", "success", 2)], () => [job(result(name, false)), job(result(name, true))]);
   assert.match(
     markdown(tests, 3),
-    /\n\| 1 \| `group > aˋ ¦ @somebody \[x\]\(https:\/\/example\.test\)` \| `a\.test\.ts` \| `test-0` \|/,
+    /\n\| 1 \| `group` > `aˋ ¦ @somebody \[x\]\(https:\/\/example\.test\)` \| `a\.test\.ts` \| `test-0` \|/,
   );
   assert.match(markdown([], 3), /last 3 days\n\nNone\.\n$/);
 });
