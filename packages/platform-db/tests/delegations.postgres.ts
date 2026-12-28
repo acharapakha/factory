@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Labels, RequestIdentity } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import * as db from "@acharapakha/factory-platform-db";
 import {
   clean,
@@ -25,19 +25,25 @@ const plan = {
 const accepted = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
 const refused = { reason: "helper_limit", limit: 1 } as const;
 
-interface Change {
+interface Change extends Pick<Parameters<typeof db.commitTurn>[2], "report" | "research"> {
   readonly fail?: boolean;
   readonly labels?: Labels;
   readonly turnLabels?: Labels;
   readonly diff?: string;
   readonly exitCode?: number;
 }
-async function writer(project: LiveProject, name: string, head = headRevision, traversal = "first") {
+async function writer(
+  project: LiveProject,
+  name: string,
+  head = headRevision,
+  traversal = "first",
+  launch: Parameters<typeof startRun>[2] = { writing: baseRevision },
+) {
   const { context: ctx, asOwner } = project;
   const { logicalTurn, fence, runId, itemId } = await startRun(project, name, {
     item: "one",
     traversal,
-    writing: baseRevision,
+    ...launch,
   });
   const batchId = `batch-${name}`;
   const checkpointId = `checkpoint-${name}`;
@@ -62,7 +68,7 @@ async function writer(project: LiveProject, name: string, head = headRevision, t
   const commit = (
     stagedRequests: RequestIdentity[],
     change = false,
-    { fail = false, labels = clean, turnLabels = clean, diff = "diff", exitCode }: Change = {},
+    { fail = false, labels = clean, turnLabels = clean, diff = "diff", exitCode, report, research }: Change = {},
   ) => {
     const command = aTurnCommit({
       ...input,
@@ -76,6 +82,8 @@ async function writer(project: LiveProject, name: string, head = headRevision, t
       command,
       {
         labels: turnLabels,
+        ...(report && { report }),
+        ...(research && { research }),
         resultRef: journalId,
         completion: {
           ...input,
@@ -297,6 +305,59 @@ test("a closing writer can keep the helper's head with joined labels and exact t
   await closing.complete();
   await project.asOwner("update public.items_projection set status='paused'");
   assert.deepEqual(await db.recordStageFinal(ctx, closing.final, rules), { runId, headRevision, journalId });
+});
+
+// A report-only helper reaches the gate through the completed checkpoint even without a change summary.
+for (const exposed of [false, true])
+  test(`the closing change inherits ${exposed ? "both helper inputs" : "no source from a clean helper"}`, async (t) => {
+    const project = await openProject(t);
+    const { context } = project;
+    const planner = await writer(project, "planner");
+    await planner.commit([(await planner.stage()).requestIdentity]);
+    await planner.complete();
+    const helper = await writer(project, "helper", headRevision, "first", {
+      writing: baseRevision,
+      helper: { variant: "helper", parentRunId: planner.final.runId, partIndex: 0, allowedPaths: ["tests"] },
+    });
+    if (exposed)
+      await db.readRunEvidence(context, helper.input.fence, () => ({ value: null, labels: untrusted("stored") }));
+    const bytes = Buffer.from("Checked");
+    const report = { digest: digestBytes(bytes), size: bytes.length };
+    const turnLabels = exposed ? untrusted("turn") : clean;
+    const expected = exposed ? rules.joinLabels(turnLabels, untrusted("stored")) : clean;
+    const saved = await helper.commit([], false, { report, turnLabels });
+    assert.deepEqual(saved.labels, expected);
+    await helper.complete();
+    const closing = await writer(project, "closing");
+    await closing.commit([], true);
+    await closing.complete();
+    await db.recordStageFinal(context, closing.final, rules);
+    assert.deepEqual((await db.readChangeSummary(context, closing.final.itemId, headRevision))?.labels, expected);
+  });
+
+test("a research report cannot claim a helper launch and keeps its checkpoint source", async (t) => {
+  const project = await openProject(t);
+  const run = await writer(project, "research", headRevision, "first", { baseRevision, research: "report" });
+  const { itemId, traversalId, runId } = run.final;
+  const result = {
+    kind: "report" as const,
+    projectId: project.projectId,
+    itemId,
+    traversalId,
+    runId,
+    sourceRevision: baseRevision,
+    body: {
+      findings: "One entry point",
+      references: [{ path: "index.ts", line: 1 }],
+      unverified: "Other callers",
+      recommendations: "Keep it",
+      followUps: "Check callers",
+    },
+  };
+  const resultDigest = digest(result);
+  await assert.rejects(run.commit([], false, { report: { digest: resultDigest, size: 1 } }), /helper launch/);
+  const saved = await run.commit([], false, { research: { result, resultDigest } });
+  assert.deepEqual(saved.labels, untrusted(run.checkpointId));
 });
 
 test("the final change carries the labels of completed helpers and a plan without a commit exactly once", async (t) => {

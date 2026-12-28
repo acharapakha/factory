@@ -491,8 +491,12 @@ async function checkpoint(
     invalid("Invalid membership");
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
+  // Use the launch that produced the result even when another attempt adopted the seal.
+  const [launch] =
+    data.completion.turnOutcome === "result" ? await tx.query(launchOf, ...execution(data.completion.fence)) : [];
+  const helper = launch?.delegation?.variant === "helper";
   const own =
-    data.research || data.report
+    data.research || (data.report && !helper)
       ? channel.joinLabels(data.labels, {
           untrusted: true,
           uSources: [checkpointId],
@@ -507,8 +511,6 @@ async function checkpoint(
   let summaryDigest: C.Digest | null = null;
   let reportContext: { itemId: C.ItemId; traversalId: string } | undefined;
   if (data.completion.turnOutcome === "result") {
-    // Use the launch that produced the result even when another attempt adopted the seal.
-    const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
     // Unconsumed deliveries return to pending regardless of which staged requests are published.
     const consumed = new Set(consumedDeliveryIds);
     if (
@@ -539,7 +541,7 @@ async function checkpoint(
         ? { headRevision: data.summary.headRevision, journalId: data.completion.journalRef }
         : (continueFrom ?? start ?? { headRevision: baseRevision });
     }
-    if (outcome.turnOutcome === "result" && (launch?.delegation?.variant === "helper") !== Boolean(data.report))
+    if (outcome.turnOutcome === "result" && helper !== Boolean(data.report))
       invalid("Helper report must match a helper launch");
     if (outcome.turnOutcome === "result" && data.report) {
       const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
