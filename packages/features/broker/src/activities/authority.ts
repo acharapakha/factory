@@ -20,6 +20,7 @@ import {
   CI_FAILED,
   type CodeHostLiveFacts,
   type CodeHostResult,
+  finished,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   hasFailed,
@@ -255,8 +256,7 @@ export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksS
   const fact = live?.checks_on_head;
   if (!target.ok) return HOST_UNREADABLE;
   // One failed check makes the whole run "failed" while others still run.
-  if (target.value.overall === "pending" || target.value.entries.some(({ status }) => status !== "completed"))
-    return CI_PENDING;
+  if (target.value.overall === "pending" || !target.value.entries.every(finished)) return CI_PENDING;
   const failed = fact?.status === "known" ? fact.checks.entries.filter(hasFailed) : [];
   const before = target.value.entries.filter(hasFailed);
   return failed.length > 0 && failed.every((check) => before.some(sameCheck(check))) ? CI_BASE_FAILED : null;
