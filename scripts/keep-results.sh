@@ -8,4 +8,5 @@ if [[ ${GITHUB_EVENT_NAME-} == workflow_dispatch ]]; then
   options="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=$own --test-reporter-destination=stdout"
   export NODE_OPTIONS="$options${NODE_OPTIONS:+ $NODE_OPTIONS}"
 fi
-"$@"
+# Bash would leave out "_" and add one to SHLVL.
+exec env "_=$(command -v "$1")" "$@"
