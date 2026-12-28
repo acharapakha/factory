@@ -1,4 +1,4 @@
-import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
+import { commandLine, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
@@ -16,9 +16,13 @@ function heading({ ticket: { key, title } }: Row): string {
   return `${key} ${JSON.stringify(signs.length > TITLE_LIMIT ? `${signs.slice(0, TITLE_LIMIT).join("")}...` : title)}`;
 }
 
-function endedLine(row: Row, end: string): string {
-  const { itemId, lastTransitionAt: at } = row.status;
-  return `${heading(row)}: ${end}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
+/** The ticket's line, and below it why it ended without a delivery, if the server says so. */
+function endedLines(row: Row, end: string): string[] {
+  const { itemId, status, lastTransitionAt: at } = row.status;
+  const line = `${heading(row)}: ${end}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
+  const { endReason } = row.reason;
+  const undelivered = status === "failed" || status === "cancelled";
+  return undelivered && endReason !== undefined ? [line, `  Reason: ${reasonText(endReason)}`] : [line];
 }
 
 export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
@@ -41,7 +45,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         for (const row of page.items) {
           const end = endWord(row.status);
           if (end !== undefined) {
-            ended.push(endedLine(row, end));
+            ended.push(...endedLines(row, end));
             continue;
           }
           const { status: work, reason, progress } = row;
