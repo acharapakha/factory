@@ -6946,6 +6946,27 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
   return { a, b, ctx, owner, close, withdraw };
 }
 
+// An earlier unanswered gate cannot outrank an approved change. A read cannot grant or clear a claim.
+test("delivery order follows approvals on its snapshot without taking a turn", async (t) => {
+  const { a, b, ctx, withdraw } = await deliveryPair(t, "order");
+  const order = () => session.readTogether(ctx, (read) => read.deliveryOrder());
+  const first = await a.ask("first");
+  const second = await b.ask("second");
+  assert.deepEqual((await order()).next, { variant: "undecided" });
+  await second();
+  assert.deepEqual((await order()).next, { variant: "ordered", itemIds: ["b"] });
+  await first();
+  assert.deepEqual((await order()).next, { variant: "ordered", itemIds: ["a", "b"] });
+  assert.equal(await a.claim("first"), "granted");
+  await withdraw("first");
+  const before = await order();
+  assert.equal(before.holder.variant, "held");
+  assert.deepEqual(before.next, { variant: "ordered", itemIds: ["b"] });
+  assert.deepEqual(await order(), before);
+  assert.equal(await b.claim("second"), "granted");
+  assert.deepEqual((await order()).next, { variant: "undecided" });
+});
+
 // The earlier waiter needs its own assessment. Once both qualify, queue order wins even across workers.
 test("delivery claims require approval for this traversal and serialize competing grants", async (t) => {
   const { a, b, owner } = await deliveryPair(t, "approved-turns");
@@ -7220,6 +7241,11 @@ test("a pending shipment without a delivery turn still holds the build and the n
   const next = stageItem(project, "next");
   await next.enter(1, "send", "delivery");
   assert.equal(await next.take("send", "one"), "waiting");
+  // No recorded holder does not mean the queue is free to proceed.
+  assert.deepEqual(await session.readTogether(ctx, (read) => read.deliveryOrder()), {
+    holder: { variant: "none" },
+    next: { variant: "undecided" },
+  });
 });
 
 async function pinRun(owner: Client, id: string, item: string, run: string) {

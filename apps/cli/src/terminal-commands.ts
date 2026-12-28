@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
+import { commandLine, deliveryLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
@@ -416,6 +416,9 @@ function readStatus(
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
     const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
+    const deliveryOrder = operations.includes("GetDeliveryOrder")
+      ? await client.getDeliveryOrder(call).catch(() => null)
+      : null;
     const readCosts = async () => {
       if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
@@ -440,6 +443,7 @@ function readStatus(
       returns: [...returns.values()],
       usage,
       timing,
+      deliveryOrder,
       approved: given,
     };
     const told = workText({
@@ -459,7 +463,7 @@ function readStatus(
     const answer = (costs: readonly string[]): Outcome => ({
       status: "ok",
       data,
-      text: [told, ...costs, ...givenLines].join("\n"),
+      text: [told, ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []), ...costs, ...givenLines].join("\n"),
     });
     seen?.({
       // Null means that it can't be read, which must never look like "nothing waits".

@@ -1,4 +1,9 @@
-import { validateId, validateItemId, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
+import {
+  type DeliveryOrder,
+  validateId,
+  validateItemId,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
@@ -44,6 +49,26 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    /** Use the grant's own contender order. Never run its cleanup or take its lock for a read. */
+    async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
+      const [claim, another] = await tx.query(items.deliveryClaims);
+      if (another) throw new Error("Multiple delivery claims");
+      const holder = claim ? { variant: "held" as const, ...claim } : { variant: "none" as const };
+      // A shipment without a turn still prevents a grant.
+      if (!claim && (await tx.query(items.blockedTurn, "delivery"))[0])
+        return { holder, next: { variant: "undecided" } };
+      const queue = await tx.query(items.stageTurns, "delivery", true);
+      const itemIds = queue
+        .filter(({ held }) => !held)
+        .map(({ itemId }) => {
+          if (!validateItemId(itemId)) throw new Error("Invalid delivery item");
+          return itemId;
+        });
+      // With only unanswered gates the next change depends on which approval comes first.
+      if (!itemIds.length && (await tx.query(items.stageTurns, "delivery", false)).some(({ held }) => !held))
+        return { holder, next: { variant: "undecided" } };
+      return { holder, next: { variant: "ordered", itemIds } };
+    },
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
     /** What `readWork` gives. */

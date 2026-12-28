@@ -1,5 +1,13 @@
 {
   "program": "node apps/cli/src/main.ts",
+  "delivery": {
+    "held": "Delivery turn held by {item} in {stage} since {time}.",
+    "none": "No change holds the delivery turn.",
+    "undecided": "The order is undecided.",
+    "empty": "No changes are queued.",
+    "one": "{item} is next.",
+    "many": "Next in order are {items}."
+  },
   "looks": {
     "stuck": { "word": "Stuck", "mark": "▲" },
     "needs_you": { "word": "Needs you", "mark": "◆" },

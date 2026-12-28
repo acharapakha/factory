@@ -724,6 +724,15 @@ export function terminalFixture(scenario: string) {
         };
       },
     ]);
+  if (scenario === "delivery")
+    bindings.push([
+      "GetDeliveryOrder",
+      () => ({
+        projectId: "proj-1",
+        holder: { variant: "held", itemId: "item-1", stageId: "ship", claimedAt: "2026-01-02T03:04:05.000Z" },
+        next: { variant: "ordered", itemIds: ["item-3", "item-2"] },
+      }),
+    ]);
   if (scenario === "asks") {
     const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };
     const at = { openedAt: "2026-01-02T03:04:05.000Z", waitUntil: "2099-01-02T03:04:05.000Z" };

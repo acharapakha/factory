@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
-import { changeText, failureText, projectLook, projectText } from "../src/words/index.ts";
+import { changeText, deliveryLine, failureText, projectLook, projectText } from "../src/words/index.ts";
 
 // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
 test("an unknown reason is shown as it is, also one that every object knows", () => {
@@ -44,4 +44,17 @@ test("each known state and refusal of a project has a sentence of its own, also 
     );
   }
   assert.equal(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size, 9);
+});
+
+// No eligible change yet is different from knowing that the delivery queue is empty.
+test("delivery words distinguish an undecided order from an empty queue", () => {
+  const holder = { variant: "none" } as const;
+  assert.equal(
+    deliveryLine({ holder, next: { variant: "undecided" } }),
+    "No change holds the delivery turn. The order is undecided.",
+  );
+  assert.equal(
+    deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } }),
+    "No change holds the delivery turn. No changes are queued.",
+  );
 });

@@ -1,6 +1,7 @@
 import {
   type AssignmentId,
   type Cohort,
+  type ItemId,
   type ItemLink,
   type ItemState,
   type RunId,
@@ -8,6 +9,7 @@ import {
   validateAssignmentId,
   validateCohort,
   validateId,
+  validateItemId,
   validateItemLink,
   validateItemState,
   validateRunId,
@@ -319,6 +321,19 @@ export const claimStageTurn = declare<[string, string, string], boolean>(
    returning true`,
   () => true,
 );
+// Read the actual claim independently of eligibility. It can outlive an approval or a running item.
+export const deliveryClaims = declare<[], { itemId: ItemId; stageId: string; claimedAt: string }>(
+  "callback",
+  `select item_id, claimed_at, t.traversal_id, i.route -> -1 as visit
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.active and t.kind='delivery' and t.claim_id is not null`,
+  ({ item_id: itemId, claimed_at: at, traversal_id, visit }) => {
+    if (!validateItemId(itemId) || !(at instanceof Date) || !traversal(visit) || visit.traversalId !== traversal_id)
+      throw new Error("Invalid delivery claim");
+    return { itemId, stageId: visit.stageId, claimedAt: at.toISOString() };
+  },
+);
+
 export const stageTurns = declare<
   [kind: TurnKind, contendersOnly: boolean],
   { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }
