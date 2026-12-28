@@ -76,9 +76,12 @@ jobs:
       - name: Check generated contracts and compatibility
         if: fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/')
         working-directory: packages/contracts
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
+          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
           pnpm run check
-          pnpm run compat --base HEAD^1
+          pnpm run compat --base "$BASE"
       # Node reads the shard before the test script's file glob.
       - run: |
           if [ "$SHARD" != "1/1" ]; then
