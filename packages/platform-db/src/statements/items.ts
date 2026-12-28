@@ -1,6 +1,7 @@
 import {
   type AssignmentId,
   type Cohort,
+  type ItemId,
   type ItemLink,
   type ItemState,
   type RunId,
@@ -8,6 +9,7 @@ import {
   validateAssignmentId,
   validateCohort,
   validateId,
+  validateItemId,
   validateItemLink,
   validateItemState,
   validateRunId,
@@ -408,6 +410,27 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
     )
       throw new Error("Invalid stored run");
     return { itemId, runId, assignmentId, provider, phase, headRevision };
+  },
+);
+export interface WriterRun {
+  readonly itemId: ItemId;
+  readonly provider: string;
+  /** It finished a change. */
+  readonly changed: boolean;
+}
+/** The runs of these items that could write, the oldest first. */
+export const writerRuns = declare<[items: readonly string[]], WriterRun>(
+  "callback",
+  `select r.item_id,r.provider,r.head_revision is not null as changed
+ from public.runs r where r.item_id=any($1::varchar[]) and exists(
+   select from public.session_assemblies a
+   join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
+   where (a.project_id,a.run_id)=(r.project_id,r.run_id) and v.launch_content->>'writer'='true')
+ order by public.run_began_at(r.run_id),r.run_id`,
+  ({ item_id: itemId, provider, changed }) => {
+    if (!validateItemId(itemId) || !validateId(provider) || typeof changed !== "boolean")
+      throw new Error("Invalid stored run");
+    return { itemId, provider, changed };
   },
 );
 /**

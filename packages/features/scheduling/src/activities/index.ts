@@ -12,6 +12,7 @@ import {
 import {
   isCurrent,
   nextProfile,
+  orderWriters,
   type ProfileCandidateFacts,
   parseWireInstant,
   type ReviewWriters,
@@ -30,7 +31,7 @@ import {
   StorageError,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { allowance } from "./quota.ts";
+import { allowance, remaining } from "./quota.ts";
 
 export interface SchedulingHost {
   readonly packs: {
@@ -94,7 +95,7 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
 
-  return { values: snapshot.values, manifest, role };
+  return { values: snapshot.values, manifest, role, work };
 }
 
 function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
@@ -112,25 +113,36 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
 }
 
 async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest): Promise<ProfileChoice> {
-  const { context, hostId } = host;
+  const { context, hostId, packs } = host;
   const { itemId, traversalId, workerStatus } = request;
-  const { values, manifest, role } = await readSelection(host, request);
+  const { values, manifest, role, work } = await readSelection(host, request);
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
   const exact = request.role === undefined;
+  const writes = !exact && role.roleId === "lead";
+  // Whoever reviews must differ from the writer, so a writer's choice looks at the reviewers, too.
+  const reviewer =
+    writes && work.stageBindings.some((b) => b.primaryRole === "validator")
+      ? packs.roles.find((r) => r.roleId === "validator")
+      : undefined;
+  const reviewers = reviewer && values["project.bindings.{role}"][reviewer.roleId];
+  const separate =
+    reviewer?.distinctProviderFrom?.includes("lead") || reviewers?.distinct_provider_from === "lead"
+      ? (reviewers?.chain ?? [])
+      : undefined;
   const pins = new Map(manifest.profiles.map((p) => [p.profileId, p]));
   // Older callers without a selector require one unambiguous pool. Exact recovery never walks the chain.
   const pools = new Map<string, Awaited<ReturnType<typeof readCapacityPools>>[number]>();
   for (const { profileId, provider } of manifest.profiles) {
     if (exact && request.profileId && (request.profileId !== profileId || request.provider !== provider)) continue;
-    if (!exact && !configured?.chain.includes(profileId)) continue;
+    if (!exact && !configured?.chain.includes(profileId) && !separate?.includes(profileId)) continue;
     const matches = await stored(readCapacityPools(context, profileId, hostId));
     const [pool] = matches;
     if (exact && matches.length > 1) refuse("Ambiguous profile pool");
     if (pool && matches.length === 1 && pool.provider === provider) pools.set(profileId, pool);
   }
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
-  const chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
   const reviews = role.roleId === "validator";
   const writers = reviews ? await stored(host.writers(itemId, traversalId)) : undefined;
   const providers = writers?.providers ?? [];
@@ -142,12 +154,22 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     exclusions.some((id) => id !== "lead" || !writers);
   const independent =
     writers?.delegated || exclusions.includes("lead") || configured?.distinct_provider_from === "lead";
-  const excludedProviders = unproven ? manifest.profiles.map((p) => p.provider) : independent ? providers : [];
+  let excludedProviders: readonly string[] = unproven
+    ? manifest.profiles.map((p) => p.provider)
+    : independent
+      ? providers
+      : [];
   const now = new Date().toISOString();
   const instant = parseWireInstant(now);
   if (instant === null) refuse("Invalid clock");
   const candidates: Record<string, ProfileCandidateFacts> = Object.create(null);
-  const accounts = new Map<string, ReturnType<typeof allowance>>();
+  const accounts = new Map<string, ReturnType<typeof allowance> & { remaining: number }>();
+  /** The settings allow it, and it passed its check on this host. */
+  const usable = (id: string, pin = pins.get(id), pool = pools.get(id), provider = profiles[id]?.provider) =>
+    !!provider &&
+    provider === pin?.provider &&
+    values[`machine.providers.${provider}`].adapter !== "disabled" &&
+    !!(workerStatus && pool && checked(workerStatus, pin, pool.providerAccountRef));
   for (const profileId of chain) {
     const profile = profiles[profileId];
     const pin = pins.get(profileId);
@@ -159,7 +181,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       const reading = await stored(
         readQuotaAccount(context, { provider: pool.provider, providerAccountRef: pool.providerAccountRef }),
       );
-      accounts.set(account, allowance(reading, now));
+      accounts.set(account, { ...allowance(reading, now), remaining: remaining(reading, now) });
     }
     const block = account ? accounts.get(account)?.block : undefined;
     candidates[profileId] = {
@@ -172,6 +194,38 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       health: "healthy",
       ...(block && { accountBlock: block }),
     };
+  }
+  if (writes && chain.length > 1) {
+    const { open, runs } = await stored(readTogether(context, (read) => read.writers(itemId)));
+    const provider = (id: string) => profiles[id]?.provider;
+    const wrote = runs.filter((run) => run.itemId === itemId && run.changed).map((run) => run.provider);
+    const reviewed = (id: string) =>
+      separate?.some((other) => {
+        const by = provider(other);
+        return by !== undefined && by !== provider(id) && !wrote.includes(by) && usable(other);
+      }) ?? true;
+    // If nobody can review any of them, the change goes to the owner without a review. Then all may write it.
+    const alone = chain.some(reviewed) ? chain.filter((id) => !reviewed(id)) : [];
+    excludedProviders = manifest.profiles.map((p) => p.provider).filter((p) => alone.some((id) => provider(id) === p));
+    const writing = packs.workTypes.filter((w) => w.stageBindings.some((b) => b.primaryRole === role.roleId));
+    const kinds = new Set(writing.map((w) => w.definition.typeId));
+    const accountOf = (id: string) => {
+      const pool = pools.get(id);
+      return pool && accounts.get(`${pool.provider}:${pool.providerAccountRef}`);
+    };
+    chain = orderWriters(chain, {
+      itemId,
+      open: open
+        .filter((item) => kinds.has(item.workType))
+        .map((item) => ({
+          itemId: item.itemId,
+          provider: runs.findLast((run) => run.itemId === item.itemId)?.provider,
+        })),
+      wrote,
+      providerOf: provider,
+      free: (id) => usable(id) && !alone.includes(id) && !accountOf(id)?.block,
+      remaining: (id) => accountOf(id)?.remaining ?? 0,
+    });
   }
   const result = nextProfile({
     binding: { ...configured, chain },

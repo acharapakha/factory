@@ -173,6 +173,11 @@ export function reads(tx: Tx, projectId: string) {
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     automaticPlaces: () => automaticPlaces(tx),
     openIntakes: () => activeTries(tx.query),
+    /** The runs of this item and of all open ones that could write, and the open items with the oldest start first. */
+    async writers(itemId: string) {
+      const open = (await activeTries(tx.query)).map(({ itemId, workType }) => ({ itemId, workType }));
+      return { open, runs: await tx.query(items.writerRuns, [known(itemId), ...open.map((item) => item.itemId)]) };
+    },
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });

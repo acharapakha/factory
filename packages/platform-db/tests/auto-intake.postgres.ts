@@ -16,7 +16,7 @@ import {
   submitIntake,
 } from "../src/index.ts";
 import { openDirectory } from "../src/provision.ts";
-import { clean, openOwner, openProject, untrusted } from "./live-run.ts";
+import { clean, openOwner, openProject, startRun, untrusted } from "./live-run.ts";
 
 const account = { provider: "claude", providerAccountRef: "host-login" };
 const setupDigest = digest("setup");
@@ -130,7 +130,7 @@ async function setup(t: TestContext) {
       await gate.query("commit");
     }
   }
-  return { ...project, owner, command, automatic, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, command, change, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
 
 test("only a service outside a client connection can start automatically", async (t) => {
@@ -393,4 +393,30 @@ test("a retained agent blocks new work and a local dependency needs confirmed co
     [projectId, intakeId],
   );
   assert.equal((await dependent()).variant, "applied");
+});
+
+// Who writes the next ticket depends on these rows. A review or a finished ticket must not count.
+test("the open tickets come in the order of their start, with only the runs that could write", async (t) => {
+  const project = await setup(t);
+  const { context, asOwner, manual, change } = project;
+  await change({ mode: "manual", maxOpen: 3 });
+  for (const id of ["one", "two", "gone"]) assert.equal((await manual(id)).decline, undefined);
+  const writing = "a".repeat(40);
+  const run = (name: string, item: string, provider: string, rest: Parameters<typeof startRun>[2] = { writing }) =>
+    startRun(project, name, { item, provider, ...rest });
+  await run("first", "two-1", "claude");
+  await run("review", "two-1", "codex", { reviews: writing });
+  await run("second", "two-1", "codex");
+  await run("over", "gone-1", "codex");
+  await run("own", "mine", "claude");
+  await asOwner("update public.items_projection set status='closed' where item_id='item-gone-1'");
+  await asOwner("update public.runs set head_revision=$1 where run_id in ('run-first','run-review')", [writing]);
+  assert.deepEqual(await readTogether(context, (read) => read.writers("item-mine")), {
+    open: ["item-one-1", "item-two-1"].map((itemId) => ({ itemId, workType })),
+    runs: [
+      { itemId: "item-two-1", provider: "claude", changed: true },
+      { itemId: "item-two-1", provider: "codex", changed: false },
+      { itemId: "item-mine", provider: "claude", changed: false },
+    ],
+  });
 });

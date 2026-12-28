@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type OpenTicket, orderWriters } from "../src/index.ts";
+
+const chain = ["claude-1", "claude-2", "codex-1"];
+const providerOf = (id: string) => id.split("-")[0];
+const ticket = (itemId: string, provider?: string): OpenTicket => ({ itemId, provider });
+const order = (open: OpenTicket[], more: Partial<Parameters<typeof orderWriters>[1]> = {}) =>
+  orderWriters(chain, {
+    itemId: "mine",
+    open: [...open, ticket("mine")],
+    wrote: [],
+    providerOf,
+    free: () => true,
+    remaining: () => 100,
+    ...more,
+  });
+const CLAUDE = chain;
+const CODEX = ["codex-1", "claude-1", "claude-2"];
+
+test("the provider with the fewest open tickets writes, and the list decides between equals", () => {
+  assert.deepEqual(order([]), CLAUDE);
+  assert.deepEqual(order([ticket("a", "claude")]), CODEX);
+  assert.deepEqual(order([ticket("a", "claude"), ticket("b", "codex")]), CLAUDE);
+  assert.deepEqual(order([ticket("a", "claude"), ticket("b", "codex"), ticket("c", "codex")]), CLAUDE);
+});
+
+test("at equal numbers the provider with more quota left writes", () => {
+  const remaining = (id: string) => (id === "codex-1" ? 80 : 30);
+  assert.deepEqual(order([], { remaining }), CODEX);
+  assert.deepEqual(order([ticket("a", "codex")], { remaining }), CLAUDE);
+});
+
+test("the ticket's own earlier writer doesn't count against its provider", () => {
+  assert.deepEqual(order([], { open: [ticket("mine", "claude")] }), CLAUDE);
+});
+
+test("tickets that start together are shared, each by its place", () => {
+  const items = ["a", "b", "c", "d"];
+  const open = items.map((id) => ticket(id));
+  const first = (more = {}) => items.map((itemId) => providerOf(order([], { itemId, open, ...more })[0] ?? ""));
+  assert.deepEqual(first(), ["claude", "codex", "claude", "codex"]);
+  // Nobody waits for a provider that can't start now, so it gets no place.
+  assert.deepEqual(first({ free: (id: string) => id !== "codex-1" }), ["claude", "codex", "codex", "codex"]);
+});
+
+test("a correction goes to the provider that wrote the change, whatever else is open", () => {
+  const busy = [ticket("a", "codex"), ticket("b", "codex")];
+  assert.deepEqual(order(busy, { wrote: ["codex"], remaining: (id) => (id === "codex-1" ? 1 : 100) }), CODEX);
+  assert.deepEqual(order([ticket("a", "claude")], { wrote: ["claude", "codex"] }), CODEX);
+});
