@@ -5,7 +5,15 @@ import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/f
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile, parseProjectFileWithLaunch, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
+import {
+  parseProjectFile,
+  parseProjectFileWithLaunch,
+  SERVED_TOOLS,
+  type SetupHost,
+  type SetupInput,
+  servedTools,
+  setUpProject,
+} from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -327,4 +335,51 @@ test("use the existing owner layer revision when resolving the primary profile",
   const user = { revision: 3, values: {} };
   const project = parseProject(reviewFile, { ...defaults, layers: { user } });
   assert.equal(project.profileRevision, user.revision);
+});
+
+// Why: a repository may merge through a queue, or leave merging to other people.
+test("take each way to merge from the project file", () => {
+  for (const merge of ["direct", "queue", "external"] as const)
+    assert.equal(parseProject(`${file}\nmerge: ${merge}`).merge, merge);
+  assert(!("merge" in parseProject(file)));
+  for (const value of ["", '""', "Direct", "auto", "true", "[queue]", "hidden"])
+    assert.deepEqual(
+      parseProjectFile(`${file}\nmerge: ${value}`, defaults),
+      { ok: false, error: { code: "invalid_merge", line: 19 } },
+      value,
+    );
+});
+
+/** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */
+async function claimedDigest(text: string) {
+  let claimed: string | undefined;
+  const host = {
+    directory: {
+      exclusively: <T>(work: (held: () => Promise<void>) => Promise<T>) => work(async () => {}),
+      claim: async ({ digest }: { digest: string }) => {
+        claimed = digest;
+        throw new Error("claimed");
+      },
+    },
+    repositories: { resolveScope: async () => ({ ok: false, error: "new" }) },
+  } as unknown as SetupHost;
+  const workType = { definition: { typeId: "ticket_without_validation", requiredOutputs: [] }, stageBindings: [] };
+  const input = {
+    project: parseProject(text.replace("workType: change", "workType: ticket_without_validation")),
+    owner: { instanceId: "instance", kind: "user", actorId: "owner" },
+    instanceId: "instance",
+    defaults,
+    packs: { workTypes: [workType] },
+  } as unknown as SetupInput;
+  await assert.rejects(setUpProject(input, host), /claimed/);
+  return claimed;
+}
+
+// Why: a changed way to merge is a changed setup, and a file that never named one must not count as changed.
+test("count the way to merge in the file digest only when it is there", async () => {
+  const without = await claimedDigest(file);
+  assert.equal(without, "sha256:983c5bd809ab73afd04a2b11338e1a688e1129649d12d157825216632a625ef0");
+  const digests: (string | undefined)[] = [without];
+  for (const merge of ["direct", "queue", "external"]) digests.push(await claimedDigest(`${file}\nmerge: ${merge}`));
+  assert.equal(new Set(digests).size, 4);
 });

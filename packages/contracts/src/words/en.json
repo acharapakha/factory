@@ -281,7 +281,7 @@
       "shippingWait": "the change is merged when the checks are green.{nobody} If they are not green {inTime}, nothing is merged and the item ends.",
       "merged": "the factory finishes the item.{nobody}",
       "approval": "it has to be approved or rejected. Once approved, it is merged when the checks are green.",
-      "approvalHeld": "something changed after the approval, such as the critical paths, the switch that allowed the approval, or your own words on the ticket. If you undo a setting and start the factory again, the merge goes on within an hour. Otherwise merge the pull request yourself or end the item.",
+      "approvalHeld": "something changed after the approval, such as the critical paths, the switch that allowed the approval, or your own words on the ticket. If you undo a setting and start the factory again, the factory looks again within an hour, or after the first day within a day. Pausing and resuming the item makes it look at once. Otherwise end the item. If its pull request is open, you can merge it yourself.",
       "noStage": "Unknown. The records name nothing it waits for.",
       "ship": "an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green.{nobody}",
       "noAgent": "an agent starts on it.{nobody}",

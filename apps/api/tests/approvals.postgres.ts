@@ -1176,6 +1176,22 @@ test("a card from before the project's new critical path takes no program's answ
   }
   const [clear] = cases[0];
   await assert.rejects(sendBack(clear, { token }), refused("access_denied"));
+  // What a program answered before the path was named isn't answered anew: a repeat gets the first receipt.
+  const before = await open(t, { approvalCode: false, passthrough: p1 });
+  const given = await before.ask("path-given", false, undefined, undefined, harmless);
+  const once = { token, commandId: "path-given-once" };
+  const receipt = await before.decide(given, once);
+  assert.deepEqual(await decide(given, once), receipt);
+  await assert.rejects(decide(given, { ...once, commandId: "path-given-other" }), refused("access_denied"));
+  await assert.rejects(decide(given, { ...once, token: "other-program" }), refused("access_denied"));
+  // The same ID on another approval is no repeat.
+  await assert.rejects(decide(clear, once), refused("access_denied"));
+  const returned = await before.ask("path-returned", false, undefined, undefined, harmless, undefined, {
+    mayReturn: true,
+  });
+  const back = { token, commandId: "path-returned-once", note: "Again." };
+  const sent = await before.sendBack(returned, back);
+  assert.deepEqual(await sendBack(returned, back), sent);
   const challengeId = await challenge(clear);
   await decide(clear, { stepUp: { challengeId, proof: "yes" } });
   assert.equal(await state(clear), "approved");

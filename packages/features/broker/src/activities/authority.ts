@@ -255,6 +255,12 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
   };
 }
 
+/** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed for good. */
+export function ruledOut(op: BrokerOperation, current: Snapshot) {
+  const same = changes(op, step(op, current.facts.stepId), current);
+  return Object.values(same).includes(false) || (!awaitedChecks(op, current) && failedChecks(current) !== undefined);
+}
+
 /**
  * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
  * and audience as a wait. The host's refusal by itself says nothing about the checks.

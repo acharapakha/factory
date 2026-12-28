@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalMark, validateCriticalMark } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { criticalKind } from "@acharapakha/factory-domain/policy";
+import { criticalKind, ruleOf } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 
@@ -120,6 +120,20 @@ export function ownerLine(
   if (programs) return "Nothing here needs you";
   return "No open decision was found. It waits for your approval because no program may approve here now.";
 }
+
+/** The mark as the card shows it now. The stored one stays as the gate wrote it. `asking`: whether a question is open. */
+export const shownMark = ({ state, mark }: Mark, asking: boolean): Mark => ({
+  state,
+  ...(mark && {
+    mark: {
+      hits: mark.hits.map((hit) => {
+        const rule = ruleOf(hit);
+        const closed = rule === "open_question" && !asking;
+        return { ...hit, rule, ...(closed && { reason: "The agent had asked a question. It is closed now." }) };
+      }),
+    },
+  }),
+});
 
 /** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */
 export function hitLines({ mark }: Mark, quoted: (text: string) => string): string[] {

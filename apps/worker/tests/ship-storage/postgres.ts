@@ -2730,14 +2730,16 @@ test("the card's first line names a private objection and only an open question"
   const reasons = [{ code: "private_text", text: "A name.", paths: [] }];
   const { f, itemId, runId, logicalTurnSeq, approval, api, person } = await reviewed(t, "first-line", reasons);
   const { projectId } = f.service;
-  const line = async () => {
+  const text = async () => {
     const card = await api.get(person, approval.id);
     assert.ok(card.ok);
-    return card.value.consequences.approve.split("\n")[0] ?? "";
+    return card.value.consequences.approve;
   };
+  const line = async () => (await text()).split("\n")[0] ?? "";
+  const REASONS: Record<string, string> = { open_question: "The agent is waiting for your answer." };
   assert.match(await line(), /whether to publish private text/);
   const mark = (...rules: string[]) => ({
-    hits: rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 })),
+    hits: rules.map((rule) => ({ rule, reason: REASONS[rule] ?? "Look.", subjects: ["one"], subjectCount: 1 })),
   });
   const older = async (value: ReturnType<typeof mark>) => {
     await asOperator("update public.ship_records set body=jsonb_set(body,'{mark}',$2) where subject_id=$1", [
@@ -2786,11 +2788,19 @@ test("the card's first line names a private objection and only an open question"
     [projectId, runId, logicalTurnSeq],
   );
   assert.match(await line(), /open question in factory talk/);
+  assert.match(await text(), /owner open_question: The agent is waiting for your answer/);
   await asOperator(
     "update public.asks set open=false,cancel_reason='item_cancelled',proof_ref='cancel' where project_id=$1",
     [projectId],
   );
   assert.equal(await line(), both);
+  assert.doesNotMatch(await text(), /waiting for your answer|factory talk/);
+  assert.match(await text(), /owner open_question: The agent had asked a question. It is closed now./);
+  // An older mark gave an unknown answer the rule of a known no. Its words tell the two apart.
+  REASONS.taken_back = "Nobody can tell whether you already said no to this change.";
+  await older(mark("review_objection", "taken_back"));
+  assert.match(await line(), /cannot tell if you refused this change before/);
+  assert.doesNotMatch(await text(), /taken_back/);
 });
 
 /** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */

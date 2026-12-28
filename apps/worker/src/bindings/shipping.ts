@@ -217,7 +217,7 @@ export function shipping({
         for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
       }
     }
-    return { delegated, providers: delegated ? [...providers] : change.providers };
+    return { delegated, providers: [...providers] };
   }
 
   /** The push that an automatic return proves. An owner return can change the next starting commit, but proves none. */

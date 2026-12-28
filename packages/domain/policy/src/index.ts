@@ -55,6 +55,7 @@ export {
   criticalChange,
   criticalFindings,
   criticalKind,
+  ruleOf,
   STORED_DATA,
   type TicketCommand,
 } from "./critical.ts";
