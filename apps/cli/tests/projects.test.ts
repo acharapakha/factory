@@ -249,7 +249,10 @@ test("a request is followed until the project is ready, by the command and by th
   const shell = await api(t, steps);
   const { status, stdout, stderr } = await shell.run(...add);
   assert.equal(status, 0, stderr);
-  assert.equal(stdout, "docs: The project is ready. Its tickets can be started.\n");
+  assert.equal(
+    stdout,
+    "docs: The project is ready. Its tickets can be started.\nIts agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.\n",
+  );
 
   const chat = await api(t, steps);
   const { isError, json } = await chat.call("project_add", {
