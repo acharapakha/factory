@@ -208,6 +208,7 @@ for (const [name, expected] of [
 ] as const)
   test(`the writer gets the end of a failed command's output only when it may (${name})`, async (t) => {
     const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+    w.write("value.mjs", `export { value } from "./added.mjs";\n`);
     w.write(
       "tests/missing.test.mjs",
       `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause " + value);\n`,
