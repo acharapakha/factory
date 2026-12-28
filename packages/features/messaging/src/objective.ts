@@ -160,12 +160,19 @@ function marked({ labels, provenanceRef }: Source): Labels {
 /** The content is never cleaner than the run it is for, and never clean. */
 export function objectiveDerivation(
   context: Labels,
-  sources: readonly Source[],
+  outside: readonly Source[],
+  helperReports: readonly Source[],
   words: readonly Citation[],
   received: readonly Labels[],
 ): Derivation {
-  // The owner's own words leave the content as it is. The ticket beside them is untrusted anyway.
-  const all = [...sources.map(marked), ...words.map(({ labels }) => labels), ...received];
+  // Reports verified against the producing helper checkpoints already carry their inputs' labels.
+  const sources = [...outside, ...helperReports];
+  const all = [
+    ...outside.map(marked),
+    ...helperReports.map((r) => r.labels),
+    ...words.map((w) => w.labels),
+    ...received,
+  ];
   const uniqueSources = [...new Map(sources.map((s) => [s.id, s])).values()];
   return {
     labels: all.reduce(joinLabels, context),
