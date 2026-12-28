@@ -35,6 +35,16 @@ class stale_revision extends Error {
 
 type PlanKind = "ship" | "publication" | "merge";
 
+// A different traversal or kind of operation needs its own approval, even on the same commit.
+export function planKey(
+  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
+  { repository, headRevision, baseRevision }: ShipSource,
+  kind: PlanKind,
+) {
+  const key = [projectId, itemId, traversalId, repository, headRevision, baseRevision];
+  return recordId(kind === "ship" ? key : [...key, kind]);
+}
+
 function command({ projectId, requestId }: StageRequest, kind: PlanKind): CommandId {
   const key = [projectId, requestId, "propose"];
   const commandId = recordId(kind === "ship" ? key : [...key, kind]);
@@ -55,7 +65,7 @@ export function planMerge(request: StageRequest, source: ShipSource): ShipPlan {
   return buildPlan(request, command(request, "merge"), source, "merge");
 }
 
-/** Existing gate activities require the full plan. Only an explicit caller can match a split operation. */
+/** Callers must explicitly opt into matching a split operation. */
 export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSource): ShipPlan | null;
 export function matchPlan(
   scope: Scope,
@@ -72,6 +82,12 @@ export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSo
     if (error instanceof ActivityContractError) return null;
     throw error;
   }
+}
+
+// A stored three-step plan remains valid even when a new request would plan only the merge.
+export function matchMerge(scope: Scope, proposal: EffectProposal, source: ShipSource) {
+  const plan = matchPlan(scope, proposal, source, proposal.steps?.length === 1 ? "merge" : "ship");
+  return plan && "mergeStepId" in plan ? plan : null;
 }
 
 /** Broker targets use branch coordinates until a PR number is pinned. */
@@ -151,9 +167,7 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource, kind:
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
   if (kind === "merge" && (openPr === null || expectedOldRevision !== headRevision)) invalid("published change");
 
-  // The broker keeps the scope of an operation, so another traversal has its own, also for the same commit.
-  const key = [projectId, itemId, traversalId, repository, headRevision, baseRevision];
-  const operationKey = recordId(kind === "ship" ? key : [...key, kind]);
+  const operationKey = planKey({ projectId, itemId, traversalId }, source, kind);
   // Split plans also pin the inputs of the steps they omit. When those destinations were looked at is no input: planning
   // again must give the same operation. Keep the original digests for replay.
   const untimed = (id: keyof typeof destinations) => ({ ...destinations[id], checkedAt: null });

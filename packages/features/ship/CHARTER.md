@@ -17,6 +17,7 @@ activities:
   implements:
     - gate.assess.v1
     - gate.joinBase.v1
+    - gate.planPublication.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
     - gate.returnCi.v1
@@ -36,14 +37,18 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host, ci?)` and the storage types.
-`shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
 a given item and traversal. It answers false on a miss and throws when storage fails.
 
-- `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
-  and a merge. The store pins the first answer per project and request, including the
+- `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
+  including the worker's search for the ticket in the proposed public text, before planning
+  the push and pull request. An ineligible or already published change gets `not_now`.
+- `gate.planShip.v1` plans a merge alone for an open pull request at the exact head.
+  A broker operation that already includes the push and pull request keeps all three steps.
+  Other changes get a push, a pull request creation or update, and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
 - `gate.joinBase.v1` joins the finished change with a target branch that moved before the push or merge.
   After a push the store checks the whole item for a previous such join before closing the operation and again when storing the proof with the join. Such a join
@@ -56,7 +61,7 @@ a given item and traversal. It answers false on a miss and throws when storage f
   reviewing agent or an approval, does not count for it: bind any such answer to the head revision.
   A clash names its files in the reason as far as they fit; the record has all of them.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
-  scope for owner review. The stored findings name unresolved inputs. With the scope it
+  scope for owner review. Publication and merge each require their own assessment and approval. The stored findings name unresolved inputs. With the scope it
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence
   that the approval covers names that mark. Every assessment binds the item's owner citations and
   their digests, including the question and option IDs for answers. A remark stays open for O6

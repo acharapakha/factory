@@ -26,7 +26,10 @@ export type MissingEvidence =
 
 /** Where the planned ship operation expects the task branch on the code host before dispatch. */
 export type BranchExpectation =
-  { readonly kind: "at_head" } | { readonly kind: "before_push"; readonly expectedOldRevision: string | null };
+  | { readonly kind: "at_head" }
+  /** Published at the head. Whoever merges waits for the checks, so their result may still be deferred. */
+  | { readonly kind: "before_merge" }
+  | { readonly kind: "before_push"; readonly expectedOldRevision: string | null };
 
 export type GateBranchFacts =
   | { readonly status: "missing"; readonly evidenceRefs?: readonly Id[] }

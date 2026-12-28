@@ -2773,6 +2773,12 @@
       "major": 1,
       "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
     },
+    "urn:factory:ship:PublicationAnswer:1": {
+      "family": "ship",
+      "name": "PublicationAnswer",
+      "major": 1,
+      "digest": "sha256:68ca79d74d6030f2fcb6333cf4849303f351fe516e77403f8606ca7fc74bfc4f"
+    },
     "urn:factory:ship:PublicationPlan:1": {
       "family": "ship",
       "name": "PublicationPlan",
@@ -3573,6 +3579,26 @@
       "identity": "requestIdentity",
       "authority": "workflowControl",
       "evidence": ["BaseJoined"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.planPublication.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageRequest:1",
+      "inputDigest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d",
+      "output": ["urn:factory:ship:PublicationAnswer:1"],
+      "outputDigests": {
+        "urn:factory:ship:PublicationAnswer:1": "sha256:68ca79d74d6030f2fcb6333cf4849303f351fe516e77403f8606ca7fc74bfc4f"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["PublicationPlanned"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
