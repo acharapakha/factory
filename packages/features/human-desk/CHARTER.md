@@ -72,7 +72,7 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
-**Approvals.** A work item that reached its ship step asks for an approval. Whoever answers reads what would be pushed and merged and answers once: the owner with a fresh code or a yes, or, where the owner allows it, a program with its own login that names every check, or a passed independent review. The item hears the answer from the same transaction that stores it.
+**Approvals.** A work item that reached its ship step asks for an approval, unless the gate first sends it back for a review's correctable objection. Whoever answers reads what would be pushed and merged and answers once: the owner with a fresh code or a yes, or, where the owner allows it, a program with its own login that names every check, or a passed independent review. The item hears the answer from the same transaction that stores it.
 
 **Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 
