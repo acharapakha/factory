@@ -16,6 +16,7 @@ import {
   readRepairSource,
   readTogether,
   recordAdmission,
+  recordCapacityPool,
   recordItemTransition,
   recordRuntimeRelease,
   StorageRefusal,
@@ -367,6 +368,24 @@ test("an automatic start waits for a return from delivery to the agent", async (
     await gate.query("commit");
   }
   assert.deepEqual(await result, refused("agent_busy"));
+});
+
+test("with four agents and five open places, two agents and one delivery leave two places", async (t) => {
+  const { auto, context } = await inDelivery(t, 5);
+  await recordCapacityPool(context, {
+    ...account,
+    poolId: "main",
+    profileId: "main",
+    hostId: "local",
+    totalSlots: 4,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal((await auto("two")).variant, "applied");
+  assert.equal((await auto("three")).variant, "applied");
+  assert.equal(await readTogether(context, (read) => read.automaticPlaces()), 2);
+  assert.equal((await auto("four")).variant, "applied");
+  assert.equal((await auto("five")).variant, "applied");
+  assert.deepEqual(await auto("six"), refused("agent_busy"));
 });
 
 test("delivery frees the agent but still occupies a place", async (t) => {

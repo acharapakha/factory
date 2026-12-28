@@ -6,7 +6,7 @@ import type {
   CodeHostHealth,
   CodeHostRepo,
   CodeHostResult,
-  CodeHostUnknownFact,
+  MergeQueue,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import {
@@ -53,6 +53,7 @@ import { readWith, sha } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { commitParents } from "./probes.ts";
 import { pullOperations } from "./pulls.ts";
+import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
@@ -137,7 +138,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
+interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
   includesCommit(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
   readCheckEvidence(input: EvidenceRequest, observe?: ObserveAttempts): Promise<GitHubEvidence>;
@@ -147,7 +148,7 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
   /** Whether a pull request can be merged, what its reviews say and whose review is missing, for one head. */
   prStatus(repo: CodeHostRepo, number: number): Promise<CodeHostResult<PrStatus>>;
   /** What GitHub itself asks for before a merge into the branch, or that it can't be read just now. */
-  mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule | CodeHostUnknownFact>>;
+  mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule>>;
   dispose(): Promise<void>;
 }
 
@@ -479,6 +480,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     return result.ok ? ok(result.value.grantedPermissions) : result;
   }
 
+  const graphql = (base: string) => `${base.replace(/\/api\/v3$/, "/api")}/graphql`;
+
   async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
     if (!base.ok) return base;
     const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
@@ -504,6 +507,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
           ? entry.grantedPermissions.pull === "read" &&
             ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
           : Object.hasOwn(entry.grantedPermissions, name),
+      graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
       getPages: (url, onPage) => pages(url, maxPages, get, aliases, onPage),
     });
@@ -521,7 +525,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     return ok({
       session: session.value,
       recheck: entry.recheck,
-      write: (method, path, body) => entry.send(url + path, method, body),
+      write: (method, path, body) => entry.send(path === "/graphql" ? graphql(base.value) : url + path, method, body),
     });
   };
 
@@ -537,6 +541,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
+    ...queueOperations(openReadSession, openWriter, now),
     ...pullOperations(openReadSession, openWriter, instanceId, now),
     ...gitOperations(verifiedToken, runner, base, now, hostname, source.guard),
     health: source.health,
@@ -612,10 +617,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
     },
     prStatus: prStatusReader(openReadSession),
-    async mergeRule(repo, branch) {
-      const session = await openReadSession(repo);
-      return session.ok ? ok(await fetchMergeRule(session.value, branch)) : session;
-    },
+    mergeRule: (repo, branch) =>
+      readWith(openReadSession)(repo, async (session, target) => ok(await fetchMergeRule(session, target, branch))),
     dispose,
     async verifyWebhook(input) {
       const event = await verifyWebhook(auth, input);

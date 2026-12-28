@@ -52,6 +52,7 @@ export const TABLE: readonly Line[] = [
   offThePath("intake.startRepair.v1"),
   offThePath("gate.verifyRepair.v1"),
   offThePath("gate.returnCi.v1"),
+  standIn("gate.returnReview.v1", () => async () => ({ variant: "not_needed" })),
   offThePath("effect.reconcile.v1"),
   offThePath("humanDesk.requestStep.v1"),
   offThePath("intake.dismissAdmission.v1"),

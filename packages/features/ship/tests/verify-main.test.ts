@@ -38,7 +38,9 @@ function fixture(summary: Partial<ChecksSummary>, object = target.object) {
       return { ok: true, value: { headSha: merged, overall: "failed", entries: [], ...summary } };
     },
   };
-  const verify = shipActivities(store, { liveFacts: async () => assert.fail() }, undefined, host)["gate.verifyMain.v1"];
+  const verify = shipActivities(store, { liveFacts: async () => assert.fail() }, undefined, undefined, host)[
+    "gate.verifyMain.v1"
+  ];
   return { host, store, verify, run: () => verify(request), reads: () => reads, saved: () => saved };
 }
 test("a green merge has durable proof for this branch and revision", async () => {
@@ -183,7 +185,7 @@ function repairFixture() {
   assert.ok(validateItemId(repairItemId));
   const fixed = { ...target, revision: "4".repeat(40) };
   f.store.readRepair = async () => ({ target: fixed, proof: { ...fixed, time: "2026-01-01T00:00:00.000Z" } });
-  const activities = shipActivities(f.store, { liveFacts: async () => assert.fail() }, undefined, f.host);
+  const activities = shipActivities(f.store, { liveFacts: async () => assert.fail() }, undefined, undefined, f.host);
   return { ...f, fixed, poll: () => activities["gate.verifyRepair.v1"]({ ...request, repairItemId }) };
 }
 

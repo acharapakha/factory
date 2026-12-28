@@ -221,6 +221,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "gate.returnReview.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "gate.verifyMain.v1",
     kind: "activity",
     execution: "control",

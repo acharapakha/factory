@@ -49,7 +49,15 @@ for (const scenario of ["settled", "open approval", "unfinished step", "agent", 
         assert.deepEqual(params, ["item", "pass"]);
         return scenario === "missing"
           ? []
-          : [{ kind: scenario === "agent" ? "agent" : "delivery", claim_id: "claim", status: "running" }];
+          : [
+              {
+                kind: scenario === "agent" ? "agent" : "delivery",
+                claim_id: "claim",
+                status: "running",
+                waiting: false,
+                requested: false,
+              },
+            ];
       }
       if (sql.startsWith("select operation_id"))
         return scenario === "unfinished step" ? [{ operation_id: "merge" }] : [];

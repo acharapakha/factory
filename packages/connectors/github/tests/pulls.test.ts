@@ -1762,6 +1762,23 @@ for (const path of ["GET /user", "GET ", "GET /pulls/1", "POST /pulls"]) {
     assert.equal(h.calls.filter((c) => c === "GET /user").length, 2);
   });
 }
+// Why: a login that ran out in the middle would otherwise look like rules that nobody may read.
+for (const path of ["GET /user", "GET /rules/branches/main"]) {
+  test(`gh reads the merge rule again after a 401 at ${path}`, async () => {
+    const h = open(login);
+    let reads = 0;
+    h.overrides.set(path, () =>
+      ++reads === 1 ? json({ message: token }, 401) : path === "GET /user" ? undefined : json([]),
+    );
+    h.overrides.set("GET /branches/main", () => json({ name: "main", protected: false }));
+    assert.partialDeepStrictEqual(value(await h.host.mergeRule(repo, "main")), {
+      requiredApprovals: 0,
+      requiresCodeOwnerReview: false,
+    });
+    assert.equal(h.commands.length, 2);
+  });
+}
+
 test("gh stops after two rejected credentials and never retries a forbidden write", async () => {
   for (const status of [401, 403]) {
     const h = open(login);

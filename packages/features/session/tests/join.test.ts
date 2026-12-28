@@ -4,8 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { ok } from "@acharapakha/factory-contracts/kernel";
-import { type JoinRequest, joinBase } from "../src/activities/host/index.ts";
+import { inspect } from "node:util";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
+import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 type Files = Readonly<Record<string, string | null>>;
 const NINE = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
@@ -59,7 +61,12 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
 
   let attempt = 0;
   const diffs: string[] = [];
-  async function run(overrides: Partial<JoinRequest> = {}, findings: string[] = []) {
+  async function run(
+    overrides: Partial<JoinRequest> = {},
+    findings: string[] = [],
+    host: Partial<Pick<PushHost, "scanner" | "stage">> = {},
+    stays = false,
+  ) {
     attempt += 1;
     const request: JoinRequest = {
       workPath: join(root, `work-${attempt}`),
@@ -86,10 +93,11 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
         stage: async (_summary, diff) => {
           diffs.push(Buffer.from(diff).toString("utf8"));
         },
+        ...host,
       },
       request,
     );
-    assert.equal(existsSync(request.workPath), false, "the work folder is gone");
+    assert.equal(existsSync(request.workPath), stays, "the work folder is gone");
     assert.equal(existsSync(request.mirrorPath), made.variant === "joined", "only a joined change leaves a copy");
     return { made, request, seen };
   }
@@ -314,4 +322,108 @@ test("a join after a push keeps that commit first and checks the change against 
   );
   assert.ok(seen.some((text) => text.includes("+work")));
   assert.equal(f.git(request.mirrorPath, "diff", "--name-only", f.revision, headRevision), "ours");
+});
+
+// Why: an interrupted check must leave the same folders available to the activity retry.
+test("a killed fsck leaves no copy and the same join succeeds on retry", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "fsck");
+  const paths = { workPath: join(f.root, "work"), mirrorPath: join(f.root, "mirror") };
+  await assert.rejects(f.run(paths), { message: "fsck: killed" });
+  assert.ok(!existsSync(paths.workPath) && !existsSync(paths.mirrorPath));
+  await f.joined(paths);
+});
+
+// Why: a stopped ancestry check says nothing about whether a correction would rewrite the last push.
+test("a merge-base that cannot start interrupts the join", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "merge-base", 1, "missing");
+  const onto = { baseRevision: f.baseRevision, headRevision: f.baseRevision, from: f.baseRevision };
+  await assert.rejects(f.run({ onto }), { message: "merge-base: spawn failed" });
+});
+
+// Why: Git reports a full disk with the exit code of a broken object. Neither may its message, which holds a path, go on.
+for (const command of ["init", "pack-objects", "fsck", "merge-base"]) {
+  test(`a disk that is full during ${command} interrupts the join`, async (t) => {
+    const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+    interruptGit(t, command, 1, "full");
+    await assert.rejects(f.run(), { message: `${command}: resources` });
+    await f.joined();
+  });
+}
+
+// Why: Git tells of memory in its own words, and the stored failure of an activity includes the stack.
+for (const cause of ["memory", "diskspace", "quota"] as const) {
+  test(`a machine without ${cause} interrupts the join and names no folder`, async (t) => {
+    const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+    interruptGit(t, "fsck", 1, cause);
+    await assert.rejects(f.run(), { message: "fsck: resources", stack: "fsck: resources" });
+  });
+}
+
+// Why: a source that Git can't read fails before the check begins. That failure is stored too.
+test("a failure while the join is made names only Git's step", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "pack-objects", 1, "broken");
+  await assert.rejects(f.run(), { message: "Git failed: pack-objects", stack: "Git failed: pack-objects" });
+});
+
+// Why: a folder that stays is removed later. Its error would replace what was found, and a refusal would be tried again.
+test("a work folder that cannot be removed hides no finding", async (t) => {
+  const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
+  failRemovals(t, 1, "work-");
+  assert.deepEqual((await f.run({}, ["synthetic"], {}, true)).made, { variant: "refused", kind: "secret_detected" });
+});
+
+// Why: a folder that can't be made is retried, and Node's own message would carry its path into the stored failure.
+test("a folder that cannot be made gives only the code", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  await assert.rejects(f.run({ workPath: join(f.root, "missing", "work") }), {
+    message: "The file system failed: ENOENT",
+  });
+});
+
+// Why: another attempt would produce the same invalid summary. Only the step may go in the reason.
+test("an invalid summary refuses the join and names the step", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  const { made } = await f.run({ repository: "invalid id" });
+  assert.deepEqual(made, { variant: "refused", kind: "untrusted_fetch:summary" });
+});
+
+// Why: content that a push must never hold stays refused. Taken for an interruption, it would be tried for hours.
+test("a join of a change that declares a submodule is refused at once", async (t) => {
+  const f = fixture(t, {}, { ".gitmodules": '[submodule "x"]\n path = x\n url = ../x\n' }, { theirs: "b" });
+  const { made } = await f.run();
+  assert.deepEqual(made, { variant: "refused", kind: "untrusted_fetch:object" });
+});
+
+// Why: the activity can repeat an unfinished scan or write, but a finding must end it.
+test("a scan timeout and a failed write interrupt a join, a finding refuses it", async (t) => {
+  const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
+  const scanner = { scan: async () => err({ kind: "timeout" as const, limitMs: 1 }) };
+  await assert.rejects(f.run({}, [], { scanner }), (error: Error) => {
+    assert.equal(error.message, "scan: timeout");
+    assert.doesNotMatch(inspect(error, { showHidden: true, depth: 9 }), /synthetic|tests/);
+    return true;
+  });
+  const exited = { scan: async () => err({ kind: "engine-failed" as const, exitCode: 2, signal: null }) };
+  await assert.rejects(f.run({}, [], { scanner: exited }), { message: "scan: engine-failed" });
+  for (const error of [
+    { kind: "workspace-failed" as const, code: "ENOSPC" },
+    { kind: "binary-unreadable" as const, code: "EMFILE" },
+  ])
+    await assert.rejects(f.run({}, [], { scanner: { scan: async () => err(error) } }), {
+      message: `scan: ${error.code}`,
+    });
+  const missing = { scan: async () => err({ kind: "binary-unreadable" as const, code: "ENOENT" }) };
+  assert.deepEqual((await f.run({}, [], { scanner: missing })).made, { variant: "refused", kind: "scan_failed" });
+  const stage = async () => {
+    throw new Error("private location");
+  };
+  await assert.rejects(f.run({}, [], { stage }), { message: "stage: failed" });
+  assert.deepEqual((await f.run({}, ["synthetic"])).made, { variant: "refused", kind: "secret_detected" });
+  assert.deepEqual(
+    readdirSync(f.root).filter((name) => /^(work|joined)-/.test(name)),
+    [],
+  );
 });

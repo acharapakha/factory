@@ -75,6 +75,8 @@ const REASONS = [
   "run_needs_another_provider",
   "spend_limit",
   "spend_unknown",
+  "progress_silent",
+  "progress_loop",
   "protected_value_shown",
   "brief_withheld",
   "report_withheld",

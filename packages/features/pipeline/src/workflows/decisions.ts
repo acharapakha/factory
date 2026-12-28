@@ -16,6 +16,7 @@ import type {
   ReceiptState,
   RepairStart,
   RepairVerification,
+  ReviewReturn,
   RunOutcome,
   ShipPlan,
   StageEvidence,
@@ -501,6 +502,20 @@ export function gateDecision(
       return covered ? { next: "ask", scope: verdict.approvalScope } : escalate("approval_scope_incomplete");
     }
   }
+}
+
+/** No call without a route back. Only a stored finding replaces the question to the owner. */
+export function reviewReturn(def: ValidWorkType, stageId: string, counters: EdgeCounters) {
+  const back = route({ def, stageId, outcome: "sent_back", counters, extensions: [] });
+  if (
+    !back.ok ||
+    back.value.decision !== "take" ||
+    back.value.chosenBy === "on_cap" ||
+    back.value.edge.to.variant !== "stage"
+  )
+    return null;
+  return (answer: ReviewReturn | null): GateExit | null =>
+    answer?.variant === "returned" ? { result: "finding", findingId: answer.ref, kind: "sent_back" } : null;
 }
 
 /** The digest of the approved scope of one step, which its dispatch consumes. */

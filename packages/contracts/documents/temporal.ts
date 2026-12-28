@@ -208,6 +208,8 @@ import type { RecordAcceptedInput } from "../generated/types/ship/RecordAccepted
 import type { RepairStart } from "../generated/types/ship/RepairStart.ts";
 import type { RepairVerification } from "../generated/types/ship/RepairVerification.ts";
 import type { RepairVerificationRequest } from "../generated/types/ship/RepairVerificationRequest.ts";
+import type { ReviewReturn } from "../generated/types/ship/ReviewReturn.ts";
+import type { ReviewReturnRequest } from "../generated/types/ship/ReviewReturnRequest.ts";
 import type { ShipPlan } from "../generated/types/ship/ShipPlan.ts";
 import type { AssessmentOutcome } from "../generated/types/tools/AssessmentOutcome.ts";
 import type { HumanStepRef } from "../generated/types/tools/HumanStepRef.ts";
@@ -238,6 +240,7 @@ export const activityNames = [
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
+  "gate.returnReview.v1",
   "gate.verifyMain.v1",
   "gate.verifyRepair.v1",
   "humanDesk.checkInQuestion.v1",
@@ -348,6 +351,7 @@ export const activities = {
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "gate.returnCi.v1": { kind: "activity", name: "gate.returnCi.v1", execution: "control" } as const,
+  "gate.returnReview.v1": { kind: "activity", name: "gate.returnReview.v1", execution: "control" } as const,
   "gate.verifyMain.v1": { kind: "activity", name: "gate.verifyMain.v1", execution: "control" } as const,
   "gate.verifyRepair.v1": { kind: "activity", name: "gate.verifyRepair.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
@@ -527,6 +531,7 @@ export interface AllActivities {
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "gate.returnCi.v1": (input: AutomaticReturnRequest) => Promise<AutomaticReturn>;
+  readonly "gate.returnReview.v1": (input: ReviewReturnRequest) => Promise<ReviewReturn>;
   readonly "gate.verifyMain.v1": (input: MainVerificationRequest) => Promise<MainVerification>;
   readonly "gate.verifyRepair.v1": (input: RepairVerificationRequest) => Promise<RepairVerification>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;

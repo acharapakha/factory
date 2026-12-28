@@ -51,6 +51,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "gate.planShip.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.recordAccepted.v1": { ...itemOnly, ...SCOPE },
   "gate.returnCi.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "gate.returnReview.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.verifyMain.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.verifyRepair.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "humanDesk.checkInQuestion.v1": { ...itemOnly, project: PROJECT, item: ITEM },

@@ -67,6 +67,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:ship:AutomaticReturnRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:AutomaticReturn:1"], v),
   },
+  "gate.returnReview.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:ReviewReturnRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:ReviewReturn:1"], v),
+  },
   "gate.verifyMain.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:MainVerification:1"], v),

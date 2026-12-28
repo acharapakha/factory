@@ -436,6 +436,8 @@ const OUTLINE_REASONS = new Set([
   "owner_clearance_required",
   "policy_changed",
   "program_mismatch",
+  "progress_loop",
+  "progress_silent",
   "proposal_not_allowed",
   "protected_value_shown",
   "rejected",

@@ -17,6 +17,8 @@ import type { RecordAcceptedInput } from "../types/ship/RecordAcceptedInput.ts";
 import type { RepairStart } from "../types/ship/RepairStart.ts";
 import type { RepairVerification } from "../types/ship/RepairVerification.ts";
 import type { RepairVerificationRequest } from "../types/ship/RepairVerificationRequest.ts";
+import type { ReviewReturn } from "../types/ship/ReviewReturn.ts";
+import type { ReviewReturnRequest } from "../types/ship/ReviewReturnRequest.ts";
 import type { ShipPlan } from "../types/ship/ShipPlan.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -43,4 +45,6 @@ export declare const validateRecordAcceptedInput: Validator<RecordAcceptedInput>
 export declare const validateRepairStart: Validator<RepairStart>;
 export declare const validateRepairVerification: Validator<RepairVerification>;
 export declare const validateRepairVerificationRequest: Validator<RepairVerificationRequest>;
+export declare const validateReviewReturn: Validator<ReviewReturn>;
+export declare const validateReviewReturnRequest: Validator<ReviewReturnRequest>;
 export declare const validateShipPlan: Validator<ShipPlan>;
