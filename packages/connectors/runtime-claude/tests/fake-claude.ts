@@ -21,6 +21,12 @@ if (args[0] === "--version") {
   process.exit(0);
 }
 
+// Nothing to read in it, as in a program that shows no plan. The tests of the reading bring their own answers.
+if (args[1] === "/usage") {
+  process.stdout.write('{"result":""}');
+  process.exit(0);
+}
+
 // The one short question of the host, which only this switch marks. A session gets its rules in a file.
 if (args.includes("--system-prompt")) {
   for await (const _ of process.stdin);
