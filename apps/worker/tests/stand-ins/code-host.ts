@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { githubCodeHost, judgeChecks } from "@acharapakha/factory-connectors/github";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import type { BrokerHost } from "@acharapakha/factory-features/broker/activities";
 import type {
   CheckEntry,
   ChecksOnHeadFact,
@@ -38,23 +39,11 @@ export interface DiskCodeHostOptions {
 }
 
 /** The methods the factory uses on its way from an approval to a merge. */
-export type DiskCodeHost = Pick<
-  CodeHost,
-  | "manifest"
-  | "render"
-  | "liveFacts"
-  | "getChecks"
-  | "pushBranch"
-  | "probeRef"
-  | "openPr"
-  | "updatePr"
-  | "probePr"
-  | "mergePr"
-  | "probeMerge"
-> & {
-  readonly repository: string;
-  writes(): readonly string[];
-};
+export type DiskCodeHost = BrokerHost &
+  Pick<CodeHost, "getChecks"> & {
+    readonly repository: string;
+    writes(): readonly string[];
+  };
 
 const CHECK = "test";
 /**
@@ -194,6 +183,10 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : `${SETTLE_TIME_MS}ms`,
       })),
     render: github.render,
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: cut,
+    enqueuePr: cut,
+    dequeuePr: cut,
 
     async getChecks(asked, sha, branch) {
       if (!known(asked) || branch !== repo.defaultBranch) return notHere;
