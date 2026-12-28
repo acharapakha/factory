@@ -18,7 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
-import { checkLines, programApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
+import { checkLines, programApprovalHolds, reviewApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -31,7 +31,7 @@ import {
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
-import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
@@ -57,6 +57,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
+  readonly reviewApproval?: boolean;
 }
 
 /**
@@ -129,6 +130,7 @@ export function shipping({
   writes,
   criticalPaths,
   passthrough,
+  reviewApproval = false,
   accountEmails,
   ...joining
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
@@ -173,7 +175,10 @@ export function shipping({
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
-      const { ticket, record } = intake;
+      const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+      const original = connectorInstanceId === REPAIR_SOURCE ? await read.intake(sourceObjectId) : intake;
+      if (!original || original.record.sourceObject.connectorInstanceId === REPAIR_SOURCE) return null;
+      const { ticket, record } = original;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
@@ -183,7 +188,7 @@ export function shipping({
         assignmentId: run.assignmentId,
         ticket: named,
         ownSources,
-        objective: ticket.objective.text,
+        objective: intake.ticket.objective.text,
         summary,
         // A join keeps these. Its own commit has none.
         checks: summary.checks,
@@ -616,10 +621,12 @@ export function shipping({
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
-      // A program answered for the reasons of its card. What the owner said or named critical since then isn't among them.
+      // A client may call itself agent-review. Only the worker's service can answer for the review.
+      const byReview = given?.approver?.kind === "service" && given.approver.via === "agent-review";
       let programAllowed = false;
-      if (passthrough && given?.approver?.via !== undefined && itemId !== undefined) {
-        programAllowed = await programApprovalHolds(read, given, criticalPaths);
+      if ((byReview ? reviewApproval : passthrough) && given?.approver?.via !== undefined && itemId !== undefined) {
+        const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
+        programAllowed = await holds(read, given, criticalPaths);
       }
       return {
         identity: "valid",

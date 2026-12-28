@@ -41,6 +41,7 @@ describe("the whole path", () => {
       assert.deepEqual(world.codeHost, { main: mergeOf(commit("a")), branch: commit("a"), pullRequest: "merged" });
       // Three steps, and one more ask for the merge: CI was not finished at the first.
       assert.equal(world.count("effect.dispatch.v1"), 4);
+      assert.equal(world.count("gate.verifyMain.v1"), 1);
       assert.equal(world.count("session.runTurn.v1"), 1);
       // The control worker accepts a real child of this item in the project namespace.
       assert.deepEqual(

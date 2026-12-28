@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:RepairVerificationRequest:1
+title: RepairVerificationRequest
+$comment: "lifecycle: draft."
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, revisionRef, repairItemId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  revisionRef: { $ref: "urn:factory:common:Id:1" }
+  repairItemId: { $ref: "urn:factory:common:ItemId:1" }

@@ -3113,7 +3113,7 @@ helpers: true
   assert.deepEqual(launch, {
     approvalCode: false,
     passthrough: false,
-    reviewApproval: false,
+    reviewApproval: true,
     helpers: false,
     criticalPaths: ["**/keys/**"],
     allowedHosts: [],

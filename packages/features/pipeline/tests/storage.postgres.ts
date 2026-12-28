@@ -16,6 +16,7 @@ import {
   bindBatch,
   commitTurn,
   listStageTurns,
+  REPAIR_SOURCE,
   type RelayTargets,
   readAdmission,
   readStageOutputs,
@@ -322,6 +323,30 @@ test("only a stored command for this run or its own item interrupts it", async (
     assert.equal(await why({ causeRef }, early), undefined, causeRef);
   assert.equal(await why({ causeRef: itemId }, other), undefined);
   assert.equal(await why({}), undefined);
+});
+
+test("a repair can cancel by item or task before assembly, but cannot cancel another item's run", async (t) => {
+  const project = await setup(t);
+  const key = "b".repeat(64);
+  const itemId = `repair-${key}`;
+  await submitIntake(
+    await project.openAsClient(),
+    command("start", "SubmitIntake", "repair"),
+    {
+      connectorInstanceId: REPAIR_SOURCE,
+      sourceObjectId: "original",
+      ticket: { identifier: "repair:unit", objective: { text: "Repair", labels: clean } },
+      workType: "ticket-first",
+    },
+    () => ({ ok: true, value: { itemId } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  const { runId } = aFence({ runId: "early" });
+  const other = await startRun(project, "another");
+  for (const causeRef of [itemId, `task-${key}-0`]) {
+    assert.equal((await readInterruption(project.context, { runId, causeRef }))?.type, "run_cancelled");
+    assert.equal(await readInterruption(project.context, { runId: other.runId, causeRef }), undefined);
+  }
 });
 
 // Why: a record is repeated word for word. What storage learned about the item since must not turn it into another one.

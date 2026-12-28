@@ -1,0 +1,6 @@
+{
+  "value": {
+    "variant": "failed",
+    "check": "unit_tests"
+  }
+}

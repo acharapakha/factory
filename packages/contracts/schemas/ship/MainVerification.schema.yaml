@@ -1,0 +1,35 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:MainVerification:1
+title: MainVerification
+$comment: "lifecycle: draft."
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: passed }
+  - type: object
+    additionalProperties: false
+    required: [variant, check]
+    properties:
+      variant: { const: failed }
+      # Recorded failures without a cause can have 119 characters.
+      check: { type: string, pattern: "^[A-Za-z0-9._~-]{1,119}$" }
+      cause: { type: string, enum: [caused_here, broken_before, maybe_chance, unknown] }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: pending }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: none }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: unavailable }

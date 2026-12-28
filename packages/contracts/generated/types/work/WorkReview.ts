@@ -5,7 +5,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * What a second agent said about the finished change of an item. It decides nothing. Every text in it is that agent's own word, so show it as a quotation.
+ * What a second agent said about the finished change of an item. It approves the change only where the project allows it. Every text in it is that agent's own word, so show it as a quotation.
  */
 export interface WorkReview {
   projectId: ProjectId;
