@@ -177,5 +177,3 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
   });
 }
-
-// Measures how long CI takes for a small change. Not to be merged.
