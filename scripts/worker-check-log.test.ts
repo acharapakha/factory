@@ -3,12 +3,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import {
-  type CheckLogHost,
-  readCheckLog,
-  readMainEvidence,
-  workerGitHub,
-} from "../apps/worker/src/bindings/check-log.ts";
+import { type CheckLogHost, checkLogs, readCheckLog, readMainEvidence } from "../apps/worker/src/bindings/check-log.ts";
+import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
 import type { Scanner } from "../packages/platform/scan/src/index.ts";
 
 const repo = { owner: "octo", name: "widget" };
@@ -88,18 +84,15 @@ function fixture(t: TestContext, scan: Scanner["scan"] = async () => ({ ok: true
   }
   let log = "";
   const login = { value: "synthetic-login" };
-  const host = workerGitHub(
-    {
-      gh: { hostname: "github.com", account: "owner", allowedRepos: [repo], exec: async () => login.value },
-      transport: async ({ url }) => {
-        if (url === `${root}/actions/jobs/31/steps/2/logs`) return Response.redirect(signed);
-        if (url === signed) return new Response(log);
-        return Response.json(answers.get(url));
-      },
+  const host = githubCodeHost({
+    gh: { hostname: "github.com", account: "owner", allowedRepos: [repo], exec: async () => login.value },
+    transport: async ({ url }) => {
+      if (url === `${root}/actions/jobs/31/steps/2/logs`) return Response.redirect(signed);
+      if (url === signed) return new Response(log);
+      return Response.json(answers.get(url));
     },
-    { scan },
-    file,
-  );
+    checkLogs: checkLogs({ scan }, file),
+  });
   t.after(() => host.dispose());
   function read(text = "failed", publicVisibility = true) {
     log = text;

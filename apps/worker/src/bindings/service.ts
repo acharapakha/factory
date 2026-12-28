@@ -1,12 +1,10 @@
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import { type githubCodeHost, githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type BrokerDependencies, recoverShipment } from "@acharapakha/factory-features/broker/activities";
+import { recoverShipment } from "@acharapakha/factory-features/broker/activities";
 import {
   enabledProviders,
-  githubRepository,
   machineDefaults,
   repositoryPath,
   serviceIdentities,
@@ -25,22 +23,15 @@ import {
   recoverStageTurns,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
-import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, clock, controlActivities } from "./activities.ts";
-import { type CheckLogHost, workerGitHub } from "./check-log.ts";
+import { checkLogs } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
+import { chooseCodeHost, type Place, type WorkerHost } from "./code-hosts.ts";
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 
-type Place = NonNullable<ReturnType<typeof githubRepository>>;
-type GitHub = ReturnType<typeof githubCodeHost>;
-/** What the worker needs of a code host. A test on this machine brings another one. */
-export type WorkerHost = BrokerDependencies["host"] &
-  Pick<CodeHost, "liveFacts" | "getChecks"> &
-  Pick<GitHub, "mirrorRepository"> &
-  CheckLogHost;
 export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
 }
@@ -48,8 +39,11 @@ export interface Outside {
 /** The open tickets need another build. The rest of the factory goes on without this worker. */
 export class OtherBuild extends Error {}
 
-export function stepReader(place: Place, repoId: string, stored: Pick<StoredSetup, "digest" | "snapshot">) {
-  const guide = githubReadGuide(place);
+export function stepReader(
+  guide: ReturnType<ReturnType<typeof chooseCodeHost>["readGuide"]>,
+  repoId: string,
+  stored: Pick<StoredSetup, "digest" | "snapshot">,
+) {
   return (
     guide &&
     stored.snapshot && {
@@ -78,16 +72,17 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   if (build !== buildId)
     throw new OtherBuild(`Project ${projectId} needs a worker of build ${build}, and this one is ${buildId}`);
   const [repo, ...others] = configuration.repos;
-  const place = repo && githubRepository(repo);
-  if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
-  const reader = stepReader(place, repo.repoId, stored);
+  if (!repo || others.length > 0) throw new Error(`Project ${projectId} must name one repository`);
+  const codeHost = chooseCodeHost(configuration, repo);
+  const reader = stepReader(codeHost.readGuide(), repo.repoId, stored);
   const used = enabledProviders(stored.snapshot?.values);
   return {
     reader,
     repoId: repo.repoId,
     baseRef: repo.baseRef,
     connectorInstanceId: repo.codeHostInstanceId,
-    place,
+    place: codeHost.place,
+    openCodeHost: codeHost.open,
     used,
   };
 }
@@ -113,11 +108,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     if ((await files.health()).status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");
     const scanner = await openScanner({ binaryPath: config.scanner });
     if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-    const { hostname, account, repo } = place;
     const openHost = () =>
-      outside
-        ? outside.codeHost(place)
-        : workerGitHub({ gh: { hostname, account, allowedRepos: [repo] } }, scanner.value, config.accountFile);
+      outside ? outside.codeHost(place) : repository.openCodeHost(checkLogs(scanner.value, config.accountFile));
     const host = openHost();
     closing.push(async () => host.dispose?.());
     const packs = await loadPacks();

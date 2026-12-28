@@ -27,7 +27,6 @@ import {
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
-import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
   type JoinedChange,
@@ -39,6 +38,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import type { Place } from "./code-hosts.ts";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
@@ -55,7 +55,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
     readonly repoId: string;
     readonly baseRef: string;
     readonly connectorInstanceId: string;
-    readonly place: NonNullable<ReturnType<typeof githubRepository>>;
+    readonly place: Place;
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;

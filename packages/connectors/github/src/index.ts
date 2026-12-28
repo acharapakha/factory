@@ -17,6 +17,7 @@ import {
   type Reading,
   readEvidence,
 } from "./check-evidence.ts";
+import { codeHostEntry } from "./entry.ts";
 import {
   fetchHeadIncludesBase,
   fetchMergeRule,
@@ -81,6 +82,7 @@ export { type PublishedCommit, type PublishedRange, type PublishedTexts, publish
 export type { ReviewComment, ReviewThread } from "./review-threads.ts";
 
 export const githubReadGuide = readGuide.bind(undefined, githubCodeHost);
+export const githubEntry = codeHostEntry(githubCodeHost);
 
 export interface Credential {
   reveal(): Uint8Array;
