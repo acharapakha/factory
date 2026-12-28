@@ -4,7 +4,7 @@ import test from "node:test";
 
 interface Facts {
   /** The open tickets with their last writer, the oldest start first. The ticket itself is "mine". */
-  open?: [itemId: string, provider?: string, workType?: string][];
+  open?: [itemId: string, provider?: string | undefined, workType?: string][];
   /** Who already changed the ticket. */
   wrote?: string[];
   /** The percentage that a provider has left, or 0 with a reset in an hour. */
