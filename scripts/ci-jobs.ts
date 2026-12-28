@@ -3,8 +3,8 @@
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
-// The event is pull_request, draft, merge_group or push. The file holds the changed paths, each ended by NUL. A push to
-// main needs none, because it runs everything.
+// Only pull_request, draft and merge_group need the changed paths, each ended by NUL.
+// A proven push needs the release packages. Other pushes and both nightly events run everything.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
@@ -473,7 +473,9 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
   return undefined;
 }
 
-export function select(event: string, changed: readonly string[]): Jobs {
+const long = ["isolation", "live-path", "images", "container-runtime", ...STAND_INS];
+export function select(event: string, changed: readonly string[], explain = true): Jobs {
+  if (event === "proven") return Object.fromEntries(long.map((name) => [name, []]));
   const whole = wholeRun(event, changed);
   const { jobs: cases, owned, proofs, unitOf } = dependencies();
   const jobs: Jobs = {};
@@ -514,9 +516,10 @@ export function select(event: string, changed: readonly string[]): Jobs {
       if (why) break;
       why = reason(path);
     }
-    console.error(
-      `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
-    );
+    if (explain)
+      console.error(
+        `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
+      );
     if (why !== undefined) jobs[name].push(entry);
   }
   return jobs;
@@ -592,6 +595,27 @@ export function readers(event: string, changed: readonly string[]): string[] {
   return found.filter((path) => !tested.has(packageOf(path) ?? ""));
 }
 
+/** Names as GitHub shows them, including individual matrix entries. */
+export function affected(files: string[]) {
+  const selected = select("pull_request", files, false);
+  const names = new Set(
+    Object.entries(selected).flatMap(([name, entries]) =>
+      entries.map((entry) => (Object.keys(entry).length ? `${name} (${Object.values(entry).join(", ")})` : name)),
+    ),
+  );
+  const full = packagesOf("pull_request", files);
+  const typed = dependentsOf(full);
+  return (name: string) => {
+    const match = /^package \(([^)]+)\) \/ (.+)$/.exec(name);
+    if (match) {
+      const folders = match[2] === "typecheck" ? [...full, ...typed] : full;
+      return folders.some((dir) => dir.endsWith(`/${match[1]}`));
+    }
+    if (name.startsWith("launcher-tests (")) return names.has("launcher-tests");
+    return long.includes(name.split(" ")[0] ?? "") ? names.has(name) : true;
+  };
+}
+
 /**
  * What is wrong with a finished run. A job that was not asked for is skipped, and every other one succeeded. What
  * prepare asked for is worked out again here, since a list that lost an entry looks as good as a whole one.
@@ -604,13 +628,21 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
     return ["prepare did not ask for the jobs that this change needs"];
   if (!isDeepStrictEqual(JSON.parse(prepare.outputs.readers || "null"), readers(event, changed)))
     return ["prepare did not ask for the cross-package tests that this change needs"];
-  const packages: { dir: string; scripts: string[]; testShards: string[] }[] | null = JSON.parse(
+  const packages: { dir: string; publishable?: boolean; scripts: string[]; testShards: string[] }[] | null = JSON.parse(
     prepare.outputs.packages || "null",
   );
-  const full = packagesOf(event, changed);
-  const left = [...full, ...dependentsOf(full)].filter((folder) => {
+  const proven = event === "proven";
+  const full = packagesOf(event, changed).filter((folder) => {
+    if (!proven) return true;
+    const manifest = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
+    return !manifest.private && manifest.scripts?.build;
+  });
+  if (proven && (!packages || packages.length !== full.length || prepare.outputs.packages !== prepare.outputs.releases))
+    return ["the release packages do not match"];
+  const left = (proven ? full : [...full, ...dependentsOf(full)]).filter((folder) => {
     const entry = packages?.find(({ dir }) => dir === folder);
     const { scripts = {}, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
+    if (proven && !entry?.publishable) return true;
     const wanted = full.includes(folder) ? Object.keys(scripts) : scripts.typecheck ? ["typecheck"] : [];
     if (!wanted.every((script) => entry?.scripts?.includes(script))) return true;
     const count = ci?.testShards ?? 1;
@@ -620,7 +652,7 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   if (left.length > 0) return [`prepare left out ${left.join(", ")}`];
   const asked: Record<string, unknown[] | null | undefined> = { ...jobs, package: packages };
   const always = ["prepare", "audit", "lint", "boundaries", "security", "cross-package"];
-  const chosen = ["package", "isolation", "live-path", "images", "container-runtime", ...STAND_INS];
+  const chosen = ["package", ...long];
   const missing = [...always, ...chosen].filter((name) => !needs[name]).map((name) => `${name} is not a part of ci-ok`);
   return [
     ...missing,

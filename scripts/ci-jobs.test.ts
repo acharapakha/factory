@@ -216,14 +216,14 @@ test("a new file that nothing names runs every job unless a job already covers i
   assert.deepEqual(seen(terminal), [representative]);
 });
 
-// Why: a missing diff must fail a queued run. A push has no diff.
-test("only a push can choose jobs without reading the list", (t) => {
+// Why: a missing diff must fail a queued run. Full runs and proven pushes have no diff.
+test("only scoped runs need a list of changed files", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "ci-jobs-"));
   t.after(() => rmSync(folder, { recursive: true }));
   const file = join(folder, "changed");
   const run = (event: string) =>
     spawnSync(process.execPath, ["scripts/ci-jobs.ts", "readers", event, file], { encoding: "utf8" });
-  assert.equal(run("push").stdout.trim(), "[]");
+  for (const event of ["push", "schedule", "workflow_dispatch", "proven"]) assert.equal(run(event).stdout.trim(), "[]");
   assert.notEqual(run("merge_group").status, 0);
   writeFileSync(file, "pnpm-lock.yaml\0");
   assert.equal(run("merge_group").stdout.trim(), "[]");
@@ -297,12 +297,24 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   const folders = globSync("{apps,packages}/*/package.json").map((path) => tested(dirname(path)));
   assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), "push", changed), []);
   assert.equal(problems(ran(whole, JSON.stringify(folders.slice(1))), "push", changed).length, 1);
+  // Why: an absent proof must turn the same skipped jobs into a failed gate.
+  const short: Parameters<typeof problems>[0] = ran(select("proven", []), "[]");
+  for (const name of [...Object.keys(whole), "package"]) short[name] = { result: "skipped", outputs: {} };
+  Object.assign(short.prepare?.outputs ?? {}, { releases: "[]" });
+  assert.deepEqual(problems(short, "proven", []), []);
+  for (const event of ["push", "workflow_dispatch", "schedule"]) {
+    assert.notDeepEqual(problems(short, event, []), []);
+    assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), event, []), []);
+  }
   const one = { ...whole, "live-path": live.slice(0, 1) };
   assert.equal(problems(ran(one, JSON.stringify(folders)), "push", changed).length, 1);
   assert.deepEqual(problems(results, "merge_group", changed), []);
   // Every other job of the workflow is a part of it, and it knows each of them.
   const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
-  assert.deepEqual(Object.keys(results).sort(), all.filter((name) => !["ci-ok", "release"].includes(name)).sort());
+  assert.deepEqual(
+    Object.keys(results).sort(),
+    all.filter((name) => !["ci-ok", "release", "nightly"].includes(name)).sort(),
+  );
   const { images: _, ...without } = results;
   assert.deepEqual(wrong(without), ["images is not a part of ci-ok"]);
   assert.equal(wrong({ ...results, extra: { result: "success", outputs: {} } }).length, 1);
@@ -326,4 +338,32 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     { ...outputs, packages: JSON.stringify([tested("apps/api"), tested("packages/features"), ...typed.slice(1)]) },
   ])
     assert.notDeepEqual(wrong({ ...results, prepare: { result: "success", outputs: lost } }), []);
+});
+
+// Why: the release has to publish a tarball built and smoke-tested in this run.
+test("a proven push still needs every release package", (t) => {
+  const folder = copy(t);
+  const dir = "apps/cli";
+  writeFileSync(join(folder, dir, "package.json"), JSON.stringify({ scripts: { build: "build" } }));
+  const jobs = select("proven", []);
+  const packages = JSON.stringify([{ dir, publishable: true, scripts: ["build"] }]);
+  const check = (entries: string, result: string) => {
+    const outputs = { jobs: JSON.stringify(jobs), readers: "[]", packages: entries, releases: entries };
+    const needs = {
+      ...Object.fromEntries(
+        ["audit", "lint", "boundaries", "security", "cross-package"].map((name) => [name, { result: "success" }]),
+      ),
+      ...Object.fromEntries(Object.keys(jobs).map((name) => [name, { result: "skipped" }])),
+      prepare: { result: "success", outputs },
+      package: { result },
+    };
+    return spawnSync(process.execPath, [join(import.meta.dirname, "ci-jobs.ts"), "gate", "proven"], {
+      cwd: folder,
+      input: JSON.stringify(needs),
+      encoding: "utf8",
+    });
+  };
+  assert.equal(check(packages, "success").stdout.trim(), "PASSED");
+  assert.equal(check(packages, "skipped").status, 1);
+  assert.equal(check("[]", "skipped").status, 1);
 });

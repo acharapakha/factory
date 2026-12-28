@@ -4,7 +4,7 @@ name: ci
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
 #             ├── cross-package (tests that read files outside their package)
-#             └── package / <typecheck dependents, full checks for touched packages and on main>:
+#             └── package / <typecheck dependents, full checks for touched packages and on full runs>:
 #                 typecheck and test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
@@ -26,27 +26,37 @@ on:
   pull_request:
     # A draft runs only the quick checks. The long jobs start once it is ready for review.
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
   push:
     branches: [main]
   # The commit that the queue would put on main. Only its own run decides whether it gets there.
   merge_group:
     types: [checks_requested]
-permissions:
-  contents: read
+permissions: {}
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || github.event_name == 'pull_request' && github.ref || github.sha }}
   # Superseded PR runs are cancelled; runs on main finish, so a release is never cut off.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   TURBO_TELEMETRY_DISABLED: 1
 jobs:
   prepare:
+    # Record the target even when GitHub later drops the link to the pull request.
+    name: "${{ github.event.pull_request.base.ref == 'main' && !github.event.pull_request.draft && format('prepare (main #{0})', github.event.number) || github.event.merge_group.base_ref == 'refs/heads/main' && 'prepare (queue for main)' || 'prepare' }}"
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Frozen install once (every later job restores this exact node_modules), then
     # list the workspace packages for the matrix below (on a PR, the affected ones).
     outputs:
-      packages: ${{ steps.discover.outputs.packages }}
+      proof: ${{ steps.proof.outputs.run }}
+      packages: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
       # For each job below that not every change needs: its matrix entries that must run.
       jobs: ${{ steps.jobs.outputs.jobs }}
@@ -70,6 +80,14 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: install
+      - id: proof
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          run=$(node scripts/already-tested.ts)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - id: discover
         uses: $/.github/actions/discover
         with:
@@ -77,17 +95,22 @@ jobs:
       - id: jobs
         # Which of the long jobs this change can affect, and why. scripts/ci-jobs.ts reads it from the files themselves.
         env:
-          EVENT: ${{ github.event.pull_request.draft && 'draft' || github.event_name }}
+          EVENT: ${{ steps.proof.outputs.run && 'proven' || github.event.pull_request.draft && 'draft' || github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           # -z: without it, Git quotes a name with special characters, and no path would match it.
-          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          case "$EVENT" in
+            pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
+          esac
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
           readers=$(node scripts/ci-jobs.ts readers "$EVENT" "$RUNNER_TEMP/changed")
           echo "readers=$readers" >> "$GITHUB_OUTPUT"
 
   audit:
+    permissions:
+      contents: read
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Reads only the lockfile; any known vulnerability fails.
@@ -107,6 +130,8 @@ jobs:
       - run: pnpm audit --audit-level low
 
   lint:
+    permissions:
+      contents: read
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -184,6 +209,7 @@ jobs:
           pnpm --silent run boundaries:protected --base "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
 
   security:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     # Runs at once (no install needed): scans our workflows and actions with zizmor, runs the
     # real-binary scanner tests, and scans every commit in the change for secret patterns.
     runs-on: ubuntu-latest
@@ -223,6 +249,8 @@ jobs:
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
 
   cross-package:
+    permissions:
+      contents: read
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -263,6 +291,8 @@ jobs:
           JS
 
   isolation:
+    permissions:
+      contents: read
     # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
     # to the script.
     name: isolation (${{ matrix.part }})
@@ -292,6 +322,8 @@ jobs:
           PART: ${{ matrix.part }}
 
   local-stack:
+    permissions:
+      contents: read
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['local-stack'][0]
@@ -320,6 +352,8 @@ jobs:
       - run: deploy/local/test/upgrade.test.sh
 
   launcher-tests:
+    permissions:
+      contents: read
     # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
     # local-stack instead of holding it up. scripts/launcher-parts.test.ts holds the parts to the script and the files.
     name: launcher-tests (${{ matrix.part }})
@@ -350,6 +384,8 @@ jobs:
         timeout-minutes: 5
 
   trace-storage:
+    permissions:
+      contents: read
     # Mostly waits for traces to expire, so it runs beside local-stack. It needs no packages.
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['trace-storage'][0]
@@ -371,6 +407,8 @@ jobs:
       - run: node deploy/local/test/jaeger.test.mjs
 
   images:
+    permissions:
+      contents: read
     # Sandbox image (container profile requirements): build it locally on the runner (nothing is pushed),
     # then start it with images/sandbox-base/profile.json and check it from inside.
     # No credential of any kind is used: the test supplies placeholders only.
@@ -404,6 +442,8 @@ jobs:
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
 
   container-runtime:
+    permissions:
+      contents: read
     # The only place where the connector meets AppArmor and Linux file permissions (docs/adr/container-runtime.v1.md).
     # No login and no provider CLI is used: every secret in these suites is made up.
     needs: prepare
@@ -428,6 +468,8 @@ jobs:
       - run: pnpm --filter @acharapakha/factory-connectors run sandbox
 
   live-path:
+    permissions:
+      contents: read
     # The whole factory as its owner starts it, on real PostgreSQL, Temporal and containers. Claude, GitHub and Linear
     # are stand-ins, and every password and login is made for the run, so the printed lines hold nothing secret.
     needs: prepare
@@ -483,6 +525,8 @@ jobs:
         run: node --test "scripts/${TEST}.live.ts"
 
   package:
+    permissions:
+      contents: read
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
     strategy:
@@ -497,7 +541,11 @@ jobs:
   ci-ok:
     # The single status to require on main. A job passes when it succeeded, or when prepare left it out for this change
     # and it was skipped. Any failure or cancellation fails, and so does a job that should have run and didn't.
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     # Without a check of the required name a draft can't be merged. Skipping it would count as passed.
     name: ${{ github.event.pull_request.draft && 'ci-ok (draft)' || 'ci-ok' }}
     needs:
@@ -536,14 +584,22 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           package-manager-cache: false
+      - if: github.event_name == 'push' && needs.prepare.outputs.proof
+        env:
+          BEFORE: ${{ github.event.before }}
+          PROOF: ${{ needs.prepare.outputs.proof }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/already-tested.ts verify
       - env:
-          EVENT: ${{ github.event.pull_request.draft && 'draft' || github.event_name }}
+          EVENT: ${{ github.event_name == 'push' && needs.prepare.outputs.proof && 'proven' || github.event.pull_request.draft && 'draft' || github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
-          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          case "$EVENT" in
+            pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
+          esac
           # The word is asked for, too, so a check that did nothing can't pass.
           verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
           echo "Verdict: $verdict"
@@ -612,3 +668,54 @@ jobs:
       - if: steps.check.outputs.publish == 'true'
         working-directory: ${{ runner.temp }}/pack
         run: npm publish ./*.tgz --access public
+
+  nightly:
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      issues: write
+      actions: read
+      contents: read
+    needs:
+      [
+        prepare,
+        audit,
+        lint,
+        boundaries,
+        security,
+        cross-package,
+        isolation,
+        local-stack,
+        launcher-tests,
+        trace-storage,
+        images,
+        container-runtime,
+        live-path,
+        package,
+        ci-ok,
+        release,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Expression comparisons ignore case.
+      - run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
+      - if: success() && !cancelled()
+        run: node scripts/nightly.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
