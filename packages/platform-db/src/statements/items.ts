@@ -232,10 +232,10 @@ const waiting = `exists(select from public.delivery_waits w
   where (w.project_id,w.item_id,w.traversal_id)=(t.project_id,t.item_id,t.traversal_id) and w.waiting_at is not null)`;
 
 // A broker write may settle one operation and leave another uncertain. Read both on one snapshot.
-export const canWait = declare<[string, boolean], boolean>(
+export const canWait = declare<[string, string | null], boolean>(
   "callback",
-  `select not $2::boolean or exists(select from public.operations where proposal->'scope'->>'itemId'=$1
-     and proposal->>'effectClass'='open_pr' and state='complete') as published,
+  `select $2::varchar is null or exists(select from public.operations where operation_key=$2
+     and proposal->'scope'->>'itemId'=$1 and proposal->>'effectClass'='open_pr' and state='complete') as published,
      exists(select from (${shipments}) s where s.item_id=$1) as pending`,
   ({ published, pending }) => {
     if (typeof published !== "boolean" || typeof pending !== "boolean") throw new Error("Invalid publication");

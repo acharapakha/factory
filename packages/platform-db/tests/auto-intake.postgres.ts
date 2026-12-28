@@ -377,7 +377,7 @@ test("automatic starts respect a waiting predecessor and its request to go on", 
     projectId,
     JSON.stringify({ scope: stage, effectClass: "open_pr" }),
   ]);
-  assert.equal((await startDeliveryWait(context, { ...stage, waitsFor: "pull_request" })).variant, "waiting");
+  assert.equal((await startDeliveryWait(context, { ...stage, publication: "pr" })).variant, "waiting");
   assert.deepEqual(await auto("two", ["one"]), refused("blocker_open"));
   const second = await auto("two");
   assert.equal(second.variant, "applied");
@@ -387,7 +387,7 @@ test("automatic starts respect a waiting predecessor and its request to go on", 
     reason: "source_update_failed",
   });
   assert.equal((await auto("three")).variant, "refused");
-  assert.equal((await startDeliveryWait(context, { ...stage, waitsFor: "pull_request" })).variant, "waiting");
+  assert.equal((await startDeliveryWait(context, { ...stage, publication: "pr" })).variant, "waiting");
   assert.equal((await auto("three")).variant, "applied");
 });
 

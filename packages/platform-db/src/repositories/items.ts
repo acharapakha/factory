@@ -80,19 +80,20 @@ async function deliveryTurn(tx: Tx, project: string, itemId: string, traversalId
 }
 
 /**
- * People outside may take days, and so may a repair of the target branch. Meanwhile the delivery takes no place. The
- * first kind of wait needs a finished publication. The second can begin before anything was sent.
+ * People outside may take days, and so may a repair of the target branch. Meanwhile the delivery takes no place. A
+ * wait for people names the operation of the finished publication they look at: an earlier one of the ticket says nothing
+ * about a newer change. Without one it waits for the target branch, which can break before anything was sent.
  */
 export async function startDeliveryWait(
   ctx: ProjectContext,
-  { itemId, traversalId, waitsFor }: Stage & { waitsFor: "pull_request" | "target_branch" },
+  { itemId, traversalId, publication }: Stage & { publication: string | null },
 ): Promise<{ variant: "waiting" } | { variant: "refused"; reason: "cannot_wait" }> {
   return repository(ctx).run(async (tx) => {
-    if (waitsFor !== "pull_request" && waitsFor !== "target_branch") invalid("Invalid delivery wait");
+    if (publication !== null && !validateId(publication)) invalid("Invalid delivery wait");
     const turn = await deliveryTurn(tx, ctx.projectId, itemId, traversalId);
     const refused = { variant: "refused", reason: "cannot_wait" } as const;
     if (turn?.status !== "running") return refused;
-    const [allowed] = await tx.query(sql.canWait, itemId, waitsFor === "pull_request");
+    const [allowed] = await tx.query(sql.canWait, itemId, publication);
     if (allowed === undefined) throw new Error("Missing publication check");
     if (!allowed) return refused;
     if ((!turn.waiting || turn.requested) && !(await tx.query(sql.beginWait, itemId, traversalId))[0])

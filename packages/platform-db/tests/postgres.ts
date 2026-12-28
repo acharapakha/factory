@@ -6848,10 +6848,10 @@ async function publishing(t: TestContext, name: string) {
     const stage = { itemId: item.itemId, traversalId: "ship" };
     await item.enter(1, "ship", "delivery");
     assert.equal(await item.take("ship", id), "granted");
-    const wait = () => session.startDeliveryWait(ctx, { ...stage, waitsFor: "pull_request" });
+    const wait = (publication = id) => session.startDeliveryWait(ctx, { ...stage, publication });
     assert.equal((await wait()).variant, "refused");
     // The target branch can break before anything was sent. The delivery takes its claim again afterwards.
-    assert.equal((await session.startDeliveryWait(ctx, { ...stage, waitsFor: "target_branch" })).variant, "waiting");
+    assert.equal((await session.startDeliveryWait(ctx, { ...stage, publication: null })).variant, "waiting");
     assert.equal(await session.endDeliveryWait(ctx, stage), "granted");
     assert.equal(await item.take("ship", id), "granted");
     await owner.query("insert into public.operations values ($1,$2,$2,'digest',$3,'complete','digest','{}')", [
@@ -6880,6 +6880,8 @@ test("only a settled publication gives up the delivery and its place", async (t)
   assert.deepEqual(await a.wait(), { variant: "refused", reason: "cannot_wait" });
   assert.equal((await start("blocked", "two")).disposition, "declined");
   await owner.query(`update public.steps set receipt='{"tag":"verified"}' where operation_id='push'`);
+  // An operation of the item that published nothing says nothing about a pull request.
+  assert.deepEqual(await a.wait("push"), { variant: "refused", reason: "cannot_wait" });
   assert.equal((await a.wait()).variant, "waiting");
   const stored = async () =>
     (
@@ -6914,7 +6916,7 @@ test("only a settled publication gives up the delivery and its place", async (t)
 
 // Polling order must not decide who goes first, and a cancellation must not leave a reservation behind.
 test("the first request goes on first even after a retry", async (t) => {
-  const { ctx, publish } = await publishing(t, "return-order");
+  const { ctx, owner, publish } = await publishing(t, "return-order");
   const a = await publish("one");
   await a.wait();
   const b = await publish("two");
@@ -6928,12 +6930,30 @@ test("the first request goes on first even after a retry", async (t) => {
   assert.equal(await b.resume(), "granted");
   assert.equal(await a.resume(), "waiting");
   await a.move(2, "running", "stopping");
+  const left = `select from public.delivery_waits where item_id='${a.itemId}' and (waiting_at,requested_at) is distinct from (null,null)`;
+  assert.equal((await owner.query(left)).rowCount, 0);
   await assert.rejects(a.resume(), { code: "stale_revision" });
   await a.move(3, "stopping", "cancelled");
   await assert.rejects(a.resume(), { code: "stale_revision" });
   assert.deepEqual((await session.readAdmission(ctx)).activeItemIds.toSorted(), [b.itemId, c.itemId]);
   await b.wait();
   assert.equal(await c.resume(), "granted");
+});
+
+// Both see the one free place. Only the lock of the starts keeps them from taking it together.
+test("a delivery that goes on and a new start take turns", async (t) => {
+  const { ctx, owner, start, publish } = await publishing(t, "return-race");
+  const a = await publish("one");
+  await a.wait();
+  await owner.query("begin");
+  await owner.query("select pg_advisory_xact_lock(hashtextextended($1, 3))", [ctx.projectId]);
+  const back = a.resume();
+  await waitBehind(owner, 1);
+  const late = start("late", "two");
+  await waitBehind(owner, 2);
+  await owner.query("commit");
+  assert.equal(await back, "granted");
+  assert.deepEqual((await late).decline?.recovery, { variant: "ref", recoveryRef: `open_item:${a.itemId}` });
 });
 
 // Two workers can race for a traversal. Holding it must leave every other item free to run.

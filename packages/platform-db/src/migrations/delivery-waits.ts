@@ -1,7 +1,8 @@
 import type { Expansion } from "../schema.ts";
 import { id, key, scoped } from "./scoped.ts";
 
-// The turn and its wait are written together. Check the claim after both writes.
+// The turn and its wait are written together, so check the claim after both. This covers the first wait of a stage. The
+// catalogue has no triggers for updates, so for later ones the statement that begins a wait has to take the claim away.
 const body = `
 begin
  if not exists(select from public.stage_turns

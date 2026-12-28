@@ -59,7 +59,7 @@ async function session(t: TestContext) {
         },
       ];
     if (sql.includes("from public.operations"))
-      return [{ published: params[1] === false || effects.published, pending: effects.uncertain }];
+      return [{ published: params[1] === null || effects.published, pending: effects.uncertain }];
     if (sql.includes("insert into public.delivery_waits")) {
       waits.set(id, null);
       return [{}];
@@ -144,8 +144,8 @@ async function session(t: TestContext) {
     ctx,
     start,
     effects,
-    wait: (id = "one", waitsFor: "pull_request" | "target_branch" = "pull_request") =>
-      db.startDeliveryWait(ctx, { ...stage(id), waitsFor }),
+    wait: (id = "one", publication: string | null = "publication") =>
+      db.startDeliveryWait(ctx, { ...stage(id), publication }),
     resume: (id = "one") => db.endDeliveryWait(ctx, stage(id)),
     places: () => db.readTogether(ctx, (read) => read.automaticPlaces()),
   };
@@ -191,9 +191,9 @@ test("a wait for the target branch needs no publication, only settled writes", a
   const { wait, effects, places } = await session(t);
   effects.published = false;
   effects.uncertain = true;
-  assert.deepEqual(await wait("one", "target_branch"), refused);
+  assert.deepEqual(await wait("one", null), refused);
   effects.uncertain = false;
-  assert.deepEqual(await wait("one", "target_branch"), waiting);
+  assert.deepEqual(await wait("one", null), waiting);
   assert.equal(await places(), 1);
 });
 
