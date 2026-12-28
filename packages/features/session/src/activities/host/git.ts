@@ -148,6 +148,11 @@ async function openAll(folder: string) {
   }
 }
 
+/** One folder in Git's list of them. Everything but plain text is escaped as in C, which Git reads and JSON is not. */
+function quoted(path: string) {
+  return `"${path.replace(/[^ !#-[\]-\uffff]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
+}
+
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
 export function mirror(cwd: string, length: number) {
@@ -231,7 +236,7 @@ export function mirror(cwd: string, length: number) {
       {
         ...environment,
         GIT_OBJECT_DIRECTORY: scratch,
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: quoted(objects),
       },
       objects,
     );
