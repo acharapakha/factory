@@ -281,8 +281,8 @@ export const originalStart = declare<[string, string], Record<string, unknown>>(
 );
 
 // A closed dependency with no local history needs only the tracker's proof. For a local
-// predecessor, require confirmation for the latest try, never a previous one. After a merge that ended without
-// a green target branch the factory never completes the ticket, so there the tracker's proof counts again.
+// predecessor, require confirmation for the latest try, never a previous one. After a try that failed or was
+// cancelled the factory never completes the ticket, so there the tracker's proof counts again.
 export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
   "callback",
   `select from (select distinct on (source_object_id) intake_id,project_id,item_id from public.intakes
@@ -291,8 +291,7 @@ export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
    where not exists(select from public.tracker_updates u
      where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed')
    and not exists(select from public.items_projection p
-     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled')
-       and exists(select from ${acceptance})) limit 1`,
+     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled')) limit 1`,
   () => true,
 );
 

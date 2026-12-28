@@ -567,31 +567,20 @@ test("a retained agent blocks new work and a local dependency needs confirmed co
 });
 
 // Why: the factory never completes such a ticket itself. Without this its dependents could only be started by hand.
-test("a dependency that ended after its merge needs only the tracker's proof", async (t) => {
-  const { auto, enable, manual, asOwner, projectId, context } = await setup(t);
-  await enable();
-  const intakeId = (await manual()).resultingRef?.provenanceRef;
-  assert.ok(intakeId);
-  await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
-  await asOwner(
-    `insert into public.items_projection values
-    ($1,'item-one-1',$2,'failed',0,'{"variant":"stable"}',null,'[{"stageId":"ship","traversalId":"last"}]',4,'end')`,
-    [projectId, workType],
-  );
-  const dependent = () => auto("two", ["one"]);
-  assert.deepEqual(await dependent(), refused("blocker_unknown"));
-  const scope = { projectId, itemId: "item-one-1", traversalId: "last" };
-  await keepShipRecord(context, "assessment", "assessed", async () => ({
-    subjectId: "approval",
-    body: { assessment: { approvalId: "approval", gateKind: "ship", scope } },
-  }));
-  assert.deepEqual(await dependent(), refused("blocker_unknown"));
-  await keepShipRecord(context, "accepted", "digest", async () => ({
-    subjectId: "revision",
-    body: { integrityDecisionRef: "approval", revisionRef: "revision", revisionDigest: "digest" },
-  }));
-  assert.equal((await dependent()).variant, "applied");
-});
+for (const status of ["failed", "cancelled"])
+  test(`a dependency whose last try was ${status} needs only the tracker's proof`, async (t) => {
+    const { auto, enable, manual, asOwner, projectId, context } = await setup(t);
+    await enable();
+    const intakeId = (await manual()).resultingRef?.provenanceRef;
+    assert.ok(intakeId);
+    await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+    await asOwner(
+      `insert into public.items_projection values
+      ($1,'item-one-1',$2,$3,0,'{"variant":"stable"}',null,'[]',4,'end')`,
+      [projectId, workType, status],
+    );
+    assert.equal((await auto("two", ["one"])).variant, "applied");
+  });
 
 test("one concurrent repair at capacity takes the next agent turn while dependents stay blocked", async (t) => {
   const { enable, auto, automatic, context, projectId, asOwner, race, provenance, drain } = await setup(t);
