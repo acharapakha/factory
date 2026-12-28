@@ -24,5 +24,9 @@ export type GateVerdict =
        * @minItems 1
        */
       reasons: GateOwnerReason[];
+      /**
+       * A join displaced a completed review and no rule requires the owner.
+       */
+      reviewAfterJoin?: boolean;
       approvalScope: ApprovalScope;
     };

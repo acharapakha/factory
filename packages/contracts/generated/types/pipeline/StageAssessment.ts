@@ -22,6 +22,7 @@ export type StageAssessment =
         | "not_ready"
         | "local_fix"
         | "systemic_redesign"
+        | "review_after_join"
         | "ship_condition_unmet"
         | "rejected"
         | "still_active"

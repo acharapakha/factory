@@ -93,7 +93,7 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
+  /** The writer's finished change or the latest checked join of it. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
 
@@ -199,7 +199,7 @@ export function shipping({
     return null;
   }
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
-  type Change = Finished & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
+  type Change = Finished & { joinedMirror?: string } & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -319,11 +319,44 @@ export function shipping({
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
     return withEarlierLabels(
-      { ...finished, summary, headRevision, baseRevision, mirrorPath, joined: finished, ...(pushed && { pushed }) },
+      {
+        ...finished,
+        summary,
+        headRevision,
+        baseRevision,
+        mirrorPath,
+        joinedMirror: mirror,
+        joined: finished,
+        ...(pushed && { pushed }),
+      },
       from,
       read,
     );
   }
+  /** A later move may follow several joins since the last review. Compare with the copy that run read. */
+  async function reviewedRange(finished: Finished, joins: readonly JoinedChange[], read: Reads) {
+    const { item, itemId } = finished;
+    const stage = item.route.at(-2);
+    if (stage?.stageId !== "review") return undefined;
+    const run = await read.review(itemId);
+    if (
+      run?.traversalId !== stage.traversalId ||
+      run.phase !== "completed" ||
+      run.answer?.answer !== "approve" ||
+      run.answer.headRevision !== run.headRevision
+    )
+      return undefined;
+    const { headRevision } = run;
+    const prior = joins.find((j) => j.from === finished.headRevision && j.headRevision === headRevision);
+    const summary =
+      headRevision === finished.headRevision
+        ? finished.summary
+        : prior && (await read.changeSummary(itemId, headRevision));
+    if (!summary || summary.truncated || summary.diffDigest !== run.answer.diffDigest) return undefined;
+    const path = prior ? join(copiesOf(dataRoot, projectId), prior.mirror) : finished.mirrorPath;
+    return { path, headRevision, baseRevision: summary.baseRevision };
+  }
+
   /** Read the frozen mirror again each time, so the approval covers what is pushed. */
   async function rangeOf(
     change: Change,
@@ -355,12 +388,18 @@ export function shipping({
       run.answer?.headRevision !== run.headRevision
     )
       return "missing" as const;
-    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
     const traversalId = item.route.at(-1)?.traversalId;
     if (
       joined &&
       traversalId &&
-      reviewAfterJoin(await read.shipRecords("joined", itemId), { itemId, traversalId }, summary, run.answer)
+      reviewAfterJoin(
+        await read.shipRecords("joined", itemId),
+        { itemId, traversalId },
+        summary,
+        run.answer,
+        item.route,
+      )
     )
       return "approve" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
@@ -480,10 +519,11 @@ export function shipping({
       const { headRevision, baseRevision } = parent ?? finished;
       const afterPush = !!(pushed || carried);
       const onto = afterPush ? null : await lastPush(itemId, read);
+      const reviewed = await reviewedRange(finished, joins, read);
       const change = {
         itemId,
         from: finished.headRevision,
-        originalBase: finished.baseRevision,
+        ...(reviewed && { reviewed }),
         pushed: afterPush,
         branch: branchOf(itemId),
         mirrorPath: parent ? join(copiesOf(dataRoot, projectId), parent.mirror) : finished.mirrorPath,
@@ -516,7 +556,7 @@ export function shipping({
       };
     },
     async reviewed(itemId, traversalId, read) {
-      const change = await finishedChange(itemId, traversalId, read);
+      const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary } = change;
       const writers = await writersOf(change, read);
@@ -524,7 +564,12 @@ export function shipping({
       return {
         writers,
         workspace: { repository: repoId, baseRevision: headRevision },
-        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+        review: {
+          baseRevision,
+          diffDigest: summary.diffDigest,
+          journalId,
+          ...(change.joinedMirror && { joinedMirror: change.joinedMirror }),
+        },
       };
     },
     async source({ itemId, traversalId }, read) {

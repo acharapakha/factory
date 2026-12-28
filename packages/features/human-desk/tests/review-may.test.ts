@@ -61,6 +61,7 @@ function judge({
   const read = {
     item: async () => ({
       route: [
+        { stageId: "implement", traversalId: "writer-pass" },
         ...(stage ? [{ stageId: "review", traversalId: "visit" }] : []),
         { stageId: "ship", traversalId: "shipping" },
       ],
@@ -119,7 +120,7 @@ test("only a completed yes on this pass and this exact change can answer", async
 test("the desk verifies the join again both when answering and at dispatch", async () => {
   const from = "b".repeat(40);
   const request = { itemId: "item", traversalId: "shipping", number: 2 };
-  const joined = { from, headRevision, apart: true };
+  const joined = { from, headRevision, apart: from };
   const join = { request, result: { variant: "joined", headRevision }, joined };
   const later = { ...join, request: { ...request, number: 7 }, joined: { ...joined, headRevision: "later" } };
   const change = { head: from, joins: [join] };
@@ -127,6 +128,7 @@ test("the desk verifies the join again both when answering and at dispatch", asy
   assert.equal(await judge({ ...change, holds: true }), true);
   assert.equal(await judge({ ...change, program: true }), true);
   for (const bad of [
+    { joins: [{ ...join, joined: { from, headRevision, apart: true } }] },
     { joins: [{ ...join, joined: { from, headRevision } }] },
     { joins: [{ ...join, joined: { ...joined, from: "other" } }] },
     { joins: [{ ...join, request: { ...request, traversalId: "earlier" } }] },
@@ -141,6 +143,21 @@ test("the desk verifies the join again both when answering and at dispatch", asy
     assert.equal(await judge({ ...input, holds: true }), false, JSON.stringify(bad));
   }
   assert.equal(await judge({ ...change, program: true, joins: [] }), false);
+  // A later join can carry the review of a join, even with the same reviewer as before.
+  const earlier = {
+    writerTraversalId: "writer-pass",
+    request: { ...request, traversalId: "previous", number: 1 },
+    result: { variant: "joined", headRevision: from },
+    joined: { from: "writer", headRevision: from },
+  };
+  const next = { ...join, writerTraversalId: "writer-pass", joined: { ...joined, from: "writer" } };
+  const again = { ...change, attempts: [writer, { ...reviewer, runId: "first-review" }, reviewer] };
+  assert.ok(await judge({ ...again, joins: [next, earlier] }));
+  assert.equal(await judge({ ...again, joins: [next, { ...earlier, writerTraversalId: "old" }] }), null);
+  assert.equal(
+    await judge({ ...again, joins: [earlier, { ...next, joined: { ...next.joined, apart: "writer" } }] }),
+    null,
+  );
 });
 
 // Scheduling can allow the same provider. Every helper and earlier pass matters, even with no token counts.

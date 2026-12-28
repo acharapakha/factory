@@ -29,13 +29,13 @@ export interface FinishedChange {
   readonly branch: string;
   readonly mirrorPath: string;
   readonly from: string;
-  readonly originalBase: string;
+  readonly reviewed?: JoinRequest["reviewed"];
   readonly pushed: boolean;
   readonly baseRevision: string;
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
-  /** Whether this pass has joined the change already. */
+  /** Whether this writer’s change has been joined already. */
   readonly joined?: boolean;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
@@ -141,7 +141,7 @@ export async function joinChange(
       repository: repoId,
       branch,
       pushed: change.pushed,
-      finished: { baseRevision: change.originalBase, headRevision: change.from },
+      ...(change.reviewed && { reviewed: change.reviewed }),
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
@@ -158,7 +158,7 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
-        ...(made.apart && { apart: true }),
+        ...(made.apart && { apart: made.apart }),
         discard: () => rm(join(folder, mirror), { recursive: true, force: true }),
       };
     case "contained":

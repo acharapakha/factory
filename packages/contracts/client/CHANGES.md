@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.3.0
+
+- When the target branch moves and a second agent reviews the joined change, `getWorkProgress` reports `review_after_join` in `waitsFor.kind`. The shared status sentence explains why the review is repeated.
+
 ## 1.2.0
 
 - A program with approval enabled can pass `checked` on `submitApprovalDecision` to name every distinct check rule on the current digest. The card identifies decisions reserved for the owner. The shared words treat “Nothing here needs you” as ordinary text. Omitting the list still requires a clear mark for programs.

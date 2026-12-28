@@ -2,7 +2,7 @@ schemaVersion: 1
 description: >-
   Implement a ticket, let a second agent read the finished change, and ship it. An independent review may approve
   that version when the project allows it and the owner has no decision left. The review can still count after a
-  factory join on this pass with the same diff and separate paths. The repository's checks still apply.
+  factory join with the same diff and separate paths. Otherwise a new review can read the joined change. The repository's checks still apply.
 definition:
   schemaVersion: 1
   typeId: ticket_with_review
@@ -56,6 +56,15 @@ definition:
       to:
         variant: terminate
         outcomeId: delivered
+    # A join can displace a completed review. Ship checks the cap before leaving and asks for approval when spent.
+    - edgeId: ship_review_again
+      from: ship
+      onOutcome: review_after_join
+      to:
+        variant: stage
+        stageId: review
+      cap: 3
+      onCap: ship_escalate
     # The owner and eligible failed checks share two returns. The writer gets the owner's notes or the scanned check output.
     - edgeId: ship_sent_back
       from: ship
@@ -112,8 +121,8 @@ definition:
   lineageRules:
     maximumDepth: 3
   limits:
-    # implement to review to ship, and twice back and through all three again: 2 + 2 * 3.
-    maxTransitions: 8
+    # Two initial transitions, two writer returns of three each and three review returns of two each.
+    maxTransitions: 14
 verificationLevel: minimal
 humanInteraction: gated
 # The gate still needs a recorded approval, including when the desk takes it from the review.

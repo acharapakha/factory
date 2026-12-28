@@ -333,6 +333,7 @@ const SHIP_STEPS = {
   },
   assessing: {
     owner_required: "awaiting_approval",
+    review_after_join: "finding",
     gate_failed: "finding",
     gate_unusable: "escalated",
     rejected: "finding",

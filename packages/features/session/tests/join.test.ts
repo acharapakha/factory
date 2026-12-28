@@ -68,6 +68,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
       repository: "repo",
       branch: "factory/item",
       change: { path: change, baseRevision, headRevision },
+      reviewed: { path: change, baseRevision, headRevision },
       main: { path: main, revision },
       labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
       protectedPaths: [".github/**"],
@@ -133,7 +134,7 @@ test("separate paths keep the writer's exact diff", async (t) => {
   const f = fixture(t, { f: NINE }, { f: "edited\n" }, { g: "other\n" });
   const patch = f.git(f.source, "diff", "--no-renames", "--binary", "--full-index", f.baseRevision, f.headRevision);
   const joined = await f.joined();
-  assert.equal(joined.apart, true);
+  assert.equal(joined.apart, f.headRevision);
   assert.equal(joined.diffDigest, digestBytes(Buffer.from(`${patch}\n`)));
 });
 
@@ -150,10 +151,18 @@ test("a second join still compares from the writer's base", async (t) => {
     main,
     pushed: true,
     change: { path: first.mirrorPath, baseRevision: first.baseRevision, headRevision: first.headRevision },
-    finished: { baseRevision: f.baseRevision, headRevision: f.headRevision },
+    reviewed: { path: f.change, baseRevision: f.baseRevision, headRevision: f.headRevision },
     joins: [first.headRevision],
   });
   assert.equal(pushed.apart, undefined);
+  // Once the joined commit itself has been reviewed, only later moves can displace that review.
+  const reviewed = { path: first.mirrorPath, baseRevision: first.baseRevision, headRevision: first.headRevision };
+  const clean = await f.joined({ main, reviewed });
+  assert.equal(clean.apart, first.headRevision);
+  assert.equal(clean.diffDigest, first.diffDigest);
+  const shared = f.commit({ f: NINE.replace("9", "changed again") }, "another move");
+  f.git(f.main, "fetch", "-q", f.source, "+main:main");
+  assert.equal((await f.joined({ main: { ...main, revision: shared }, reviewed })).apart, undefined);
 });
 
 // Why: a commit is published with its whole content. What the agent added and took out again is in no diff that the owner
@@ -335,10 +344,9 @@ test("a correction goes on top of the pushed join, and one that adds nothing or 
 
 test("a join after a push keeps that commit first and checks the change against main", async (t) => {
   const f = fixture(t, {}, { ours: "work\n" }, { ".github/main": "main only\n" });
-  const finished = { baseRevision: f.baseRevision, headRevision: f.headRevision };
-  const { made, request, seen } = await f.run({ pushed: true, finished }, ["main only"]);
+  const { made, request, seen } = await f.run({ pushed: true }, ["main only"]);
   assert.ok(made.variant === "joined", JSON.stringify(made));
-  assert.equal(made.apart, true);
+  assert.equal(made.apart, f.headRevision);
   const { headRevision, files } = made.summary;
   assert.equal(f.git(request.mirrorPath, "log", "-1", "--format=%P", headRevision), `${f.headRevision} ${f.revision}`);
   assert.deepEqual(

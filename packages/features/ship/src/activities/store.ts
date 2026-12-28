@@ -15,6 +15,7 @@ import {
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { joinWriter } from "@acharapakha/factory-domain/policy";
 import {
   keepShipRecord,
   type ProjectContext,
@@ -159,6 +160,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const current =
       item?.status === "running" || (stoppedToo && item?.status === "paused") ? item.route.at(-1) : undefined;
     if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId) refuse(activity, "stage");
+    return item;
   }
   const joinedBefore = (body: unknown, input: BaseJoinRequest): BaseJoin => {
     if (!record(body) || !validateBaseJoinRequest(body.request) || !validateBaseJoin(body.result))
@@ -195,12 +197,13 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
-          await atStage(activity, input, read, true);
+          const item = await atStage(activity, input, read, true);
+          const writerTraversalId = item && joinWriter(item.route);
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)
             return { body: joinRecord(input, unproved), subjectId: input.itemId };
           return {
-            body: joinRecord(input, outcome, pushed),
+            body: { ...joinRecord(input, outcome, pushed), ...(writerTraversalId && { writerTraversalId }) },
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };
@@ -244,6 +247,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             previous?.stageId === "review"
               ? {
                   traversalId: previous.traversalId,
+                  route: item.route,
                   run: await read.review(itemId),
                   joins: await read.shipRecords("joined", itemId),
                 }

@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
-import { type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+import type { Fakes } from "./contract-checks.ts";
+import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
 
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
@@ -26,7 +27,9 @@ describe("the shipped type with a review, beside a join and a return", () => {
   /** The run of the review's pass number `pass`, as soon as it is at work. */
   const reviewRun = async (item: Item, pass: number) => {
     const at = ({ stage: now, heldTurnSlots, edgeCounters }: WorkItemSnapshot) =>
-      now?.traversal.stageId === "review" && heldTurnSlots === 1 && (edgeCounters.ship_sent_back ?? 0) === pass - 1;
+      now?.traversal.stageId === "review" &&
+      heldTurnSlots === 1 &&
+      (edgeCounters.ship_sent_back ?? 0) + (edgeCounters.ship_review_again ?? 0) === pass - 1;
     const { runs } = await item.until(`review ${pass} runs`, at);
     return Object.keys(runs)[0] ?? assert.fail("the review has no run");
   };
@@ -35,8 +38,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
       ({ to, payload }) => to === `run/${runId}` && JSON.stringify(payload).includes("stage_time_over"),
     ).length;
 
-  // Why: nothing leads from the ship stage to a review but the owner's return. A join that began one would spend the
-  // passes of the owner's returns, and the owner would wait for an answer that decides nothing.
+  // Why: the gate can still prove an unchanged diff with separate paths. That review costs no extra turn.
   test("reviewed, joined, approved and shipped: the join starts no second review", async () => {
     const { host, fakes } = restless(1, "gate");
     await lab.item(reviewed(), fakes, async (item) => {
@@ -49,8 +51,134 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
   });
 
-  // Why: the corrected change is another one, so what was said about the first says nothing about it. This is the longest
-  // way through the type: with one transition less in its limits, the second return would end the ticket.
+  /** Each shared move displaces one review. Only the desk signals approval, even for an automatic yes. */
+  function moving(shared: number, scenario?: "after push" | "doubt") {
+    const afterPush = scenario === "after push";
+    const { host, fakes } = restless(0, "gate");
+    const assess = fakes["gate.assess.v1"];
+    const dispatch = fakes["effect.dispatch.v1"];
+    assert.ok(assess && dispatch);
+    let joined = false;
+    const calls: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        if (afterPush && host.base === 1 && stepId === "merge") {
+          joined = true;
+          return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+        }
+        return dispatch(request);
+      },
+      "gate.assess.v1": async (request) => {
+        if (!joined && shared && (!afterPush || host.base > 1)) {
+          joined = true;
+          return { variant: "failed", assessmentRef: "move", reasonCode: "head_moved" };
+        }
+        const verdict = await assess(request);
+        if (verdict.variant !== "owner_required") return verdict;
+        if (!joined) return scenario === "doubt" ? { ...verdict, reasons: ["unfavourable"] } : verdict;
+        joined = false;
+        shared--;
+        return { ...verdict, reviewAfterJoin: true };
+      },
+    };
+    return { host, calls };
+  }
+
+  // Why: a new review spends neither a writer return nor an approval. A proved push survives the stage boundary.
+  for (const pushed of [false, true])
+    test(`the joined change is reviewed and approved automatically, push before join ${pushed}`, async () => {
+      const { host, calls } = moving(1, pushed ? "after push" : undefined);
+      const open = calls["approval.request.v1"];
+      assert.ok(open);
+      const desk: Fakes = {
+        ...calls,
+        // The broker voids the first approval when it refuses the merge on a moved target.
+        "approval.readAnswer.v1": async ({ approvalId }) =>
+          pushed && host.base > 1 && approvalId === "appr-1"
+            ? {
+                variant: "resolved",
+                resolved: {
+                  projectId: PROJECT,
+                  approvalId,
+                  scopeDigest: approvalScope(approvalId).scopeDigest,
+                  state: "voided",
+                  voidCause: "target_changed",
+                },
+              }
+            : { variant: "none" },
+        "approval.request.v1": async (request) => {
+          const result = await open(request);
+          assert.ok(request.variant === "open");
+          const { approvalId, scopeDigest } = request.approvalScope;
+          await lab.env.client.workflow
+            .getHandle(`wi/${request.scope.itemId}`)
+            .signal("pipeline.approvalResolved.v1", { projectId: PROJECT, approvalId, scopeDigest, state: "approved" });
+          return result;
+        },
+      };
+      await lab.item({ ...reviewed(), historySoftLimit: 1 }, desk, async (item) => {
+        const end = await item.result();
+        assert.equal(end.item.tag, "closed");
+        assert.deepEqual(end.edgeCounters, { impl_passed: 1, review_passed: 2, ship_review_again: 1, ship_passed: 1 });
+        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+        assert.equal(item.inputs("approval.request.v1").length, pushed ? 2 : 1);
+        assert.deepEqual(host.sent, [...(pushed ? MERGED("1").slice(0, 2) : []), ...MERGED("1.2")]);
+      });
+    });
+
+  // Why: a doubt, an old definition and a spent allowance must all leave a live request for a person.
+  for (const [why, moves, returns] of [
+    ["doubt", 1, 1],
+    ["old definition", 1, 0],
+    ["limit", 4, 3],
+  ] as const)
+    test(`approval waits after a join with ${why}`, async () => {
+      const { host, calls } = moving(moves, why === "doubt" ? "doubt" : undefined);
+      const start = reviewed();
+      if (!returns)
+        start.workDefinition = {
+          ...entry.definition,
+          edges: entry.definition.edges.filter((e) => e.onOutcome !== "review_after_join"),
+          limits: { maxTransitions: 8 },
+        };
+      await lab.item(start, calls, async (item) => {
+        const state = await item.until("approval waits", approvalPending);
+        assert.equal(state.edgeCounters.review_passed, returns + 1);
+        assert.equal(item.inputs("approval.request.v1").length, 1);
+        assert.deepEqual(host.sent, []);
+        await approve(item, `appr-1.${moves + 1}`);
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+  // Why: no approval exists during this review. A late no cannot decide a future request. The owner's actual no ends it.
+  for (const cancel of [true, false])
+    test(cancel ? "cancel closes the second review" : "only a no for the joined change ends it", async () => {
+      const { host, calls } = moving(1);
+      await lab.item(reviewed("held"), calls, async (item) => {
+        await reviewRun(item, 1);
+        await item.finishRun("review-1");
+        const second = await reviewRun(item, 2);
+        assert.equal(item.inputs("approval.request.v1").length, 0);
+        if (cancel) await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
+        else {
+          await item.resolveApproval("denied");
+          await item.finishRun("review-1");
+          const { approval } = await item.until("joined request", approvalPending);
+          assert.ok(approval);
+          await item.resolveApproval("denied", { approvalId: approval.approvalId, scopeDigest: approval.scopeDigest });
+        }
+        assert.partialDeepStrictEqual(
+          (await item.result()).item,
+          cancel ? { tag: "cancelled" } : { tag: "failed", reasonRef: "rejected" },
+        );
+        assert.equal(await item.child(`run/${second}`), "COMPLETED");
+        assert.deepEqual(host.sent, []);
+      });
+    });
+
+  // Why: a writer return gets its own fresh review and has an independent limit.
   test("sent back twice, reviewed each time, joined and shipped, and a third return ends the ticket", async () => {
     for (const third of ["approved", "sent back"] as const) {
       const back = restless(0, "gate");

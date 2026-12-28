@@ -240,9 +240,9 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.deepEqual(writes(), [], "something left with the approval of the earlier commit");
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);
-    assert.match(card, /no second agent has read it/);
+    assert.match(card, /The agent's tests were not run again on this commit\./);
     assert.match(card, objection, "the join hides what the reviewer said about the commit before it");
-    // The join began no other review, and the owner must not take the one there was for one of this commit.
+    // An objection stays with the owner. The review still names the commit before the join.
     const { text: joined } = await factory(["status", itemId]);
     const { review } = JSON.parse((await factory(["status", itemId, "--json"])).text);
     assert.equal(review.runId, reviews.at(-1));

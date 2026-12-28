@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { assessGate } from "@acharapakha/factory-domain/decisions";
+import { criticalKind } from "@acharapakha/factory-domain/policy";
 import { type Bound, bind, type GateHost, unknownLabels } from "./bind.ts";
 import { fingerprint, recordId } from "./identity.ts";
 import { markEvidence, markOf } from "./mark.ts";
@@ -136,5 +137,12 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     mark,
     ...(data?.mayReturn && { mayReturn: true }),
   });
-  return { variant: "owner_required", assessmentRef, reasons: finding.reasons, approvalScope };
+  const reviewAfterJoin = facts.review === "joined" && mark.hits.every(({ rule }) => criticalKind(rule) === "check");
+  return {
+    variant: "owner_required",
+    assessmentRef,
+    reasons: finding.reasons,
+    approvalScope,
+    ...(reviewAfterJoin && { reviewAfterJoin }),
+  };
 }

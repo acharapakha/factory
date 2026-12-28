@@ -64,11 +64,7 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "",
     "box",
   ],
-  [
-    "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
-    "",
-    "box",
-  ],
+  ["The agent's tests were not run again on this commit. The repository's checks still apply.", "", "box"],
   // The board has a box of its own for a critical change, so this is no second warning.
   ["MAKE A CRITICAL CHANGE. Review each reason below.", "", "text"],
   ["  … …: …", "  check stored_data: A revert does not bring the data back.", "text"],
@@ -209,6 +205,7 @@ function saysFor(kind: string | undefined, stage = "ship") {
     status: "running",
     stage,
     ...(kind && { waitsFor: { kind } }),
+    ...(kind === "review_after_join" && { stage: "review", tasks: [{ state: "running", phase: "in_turn" }] }),
     // Only an agent's run can be stopped, and shipping has none.
     ...(kind === "resume" && { stage: "implement", tasks: [{ state: "running", phase: "stopped" }] }),
     openApprovals: 0,
@@ -221,6 +218,7 @@ test("the clients recognise every kind of wait that the factory gives", () => {
   const words: Readonly<Record<string, string>> = {
     workflow_missing: reasonText("workflow_missing"),
     run_slot: "Waiting for a free run slot.",
+    review_after_join: "An agent is working on another review because the target branch moved.",
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
     code_host: "Waiting for the code host, which can't be read at the moment.",

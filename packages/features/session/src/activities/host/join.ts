@@ -13,8 +13,8 @@ export interface JoinRequest {
   readonly branch: string;
   /** The finished change in its sealed mirror, and where it began. */
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
-  /** The writer's own range when the pushed parent can itself be a join. */
-  readonly finished?: { readonly baseRevision: string; readonly headRevision: string };
+  /** The exact copy, base and commit of the latest completed review. */
+  readonly reviewed?: JoinRequest["change"];
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
   /** A verified push must stay the first parent so the next push is a fast-forward. */
@@ -40,7 +40,7 @@ export interface JoinRequest {
 const MAX_BYTES = 4 * 1024 ** 3;
 
 export type Join =
-  | { readonly variant: "joined"; readonly summary: ChangeSummary; readonly apart?: true }
+  | { readonly variant: "joined"; readonly summary: ChangeSummary; readonly apart?: string }
   | { readonly variant: "clash"; readonly files: readonly string[] }
   /** The target branch already holds everything that the change does. */
   | { readonly variant: "contained" }
@@ -48,20 +48,20 @@ export type Join =
   | { readonly variant: "rewritten" }
   | { readonly variant: "refused"; readonly kind: string };
 
-/** A clean merge can still combine edits to the same file. Compare both sides from the writer's original base. */
-async function apart(git: ReturnType<typeof mirror>, { pushed, finished, change, main }: JoinRequest) {
-  const range = pushed ? finished : change;
-  if (!range) return false;
-  const { baseRevision, headRevision } = range;
-  if (!objectId(baseRevision, main.revision.length) || !objectId(headRevision, main.revision.length)) return false;
+/** The reviewed commit can be an unsent join, absent from both parents. Read it only for the proof. */
+async function apart(git: ReturnType<typeof mirror>, { reviewed, change, main }: JoinRequest, remaining: number) {
+  if (!reviewed) return undefined;
+  const { baseRevision, headRevision, path } = reviewed;
+  if (!objectId(baseRevision, main.revision.length) || !objectId(headRevision, main.revision.length)) return undefined;
   try {
+    if (headRevision !== change.headRevision) await git.take(path, headRevision, remaining);
+    if (!(await git.descends(baseRevision, main.revision))) return undefined;
     const ours = await git.changes(baseRevision, headRevision);
     const paths = new Set(ours.files.map(({ path }) => path));
     const theirs = await git.changes(baseRevision, main.revision);
-    return theirs.files.every(({ path }) => !paths.has(path));
+    if (theirs.files.every(({ path }) => !paths.has(path))) return headRevision;
   } catch {
-    // A pushed mirror may no longer contain the writer's commit. The join can still go ahead.
-    return false;
+    // A missing copy or an unreadable comparison leaves the join without proof.
   }
 }
 
@@ -97,8 +97,8 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     const git = mirror(dir, headRevision.length);
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);
-    const both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
-    if (onto?.path) await git.take(onto.path, onto.headRevision, maxBytes - both);
+    let both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
+    if (onto?.path) both += await git.take(onto.path, onto.headRevision, maxBytes - both);
     else if (onto && !(await git.isAncestor(onto.headRevision, headRevision)))
       return { variant: "refused", kind: "non_fast_forward" };
     for (const began of [baseRevision, ...(onto ? [onto.baseRevision] : [])])
@@ -149,7 +149,8 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     );
     if (!checked.ok) return { variant: "refused", kind: checked.error.kind };
     if (!summary) throw new Error("The joined change has no summary");
-    return { variant: "joined", summary, ...((await apart(git, request)) && { apart: true }) };
+    const proof = await apart(git, request, maxBytes - both);
+    return { variant: "joined", summary, ...(proof && { apart: proof }) };
   } catch (error) {
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
     throw error;

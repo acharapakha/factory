@@ -11,22 +11,20 @@ export interface Joined {
   readonly checks: ChangeSummary["checks"];
 }
 
-type Node = Readonly<Record<string, unknown>>;
-const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null;
-
 /** Null when this commit is the agent's own. The owner must learn of a join, so a record nobody can read counts. */
 export async function joinedOf(
   read: Pick<Reads, "shipRecords" | "changeSummary">,
   itemId: string | undefined,
   headRevision: string,
   traversalId: string | undefined,
+  route: Parameters<typeof latestJoin>[2],
 ): Promise<Joined | null | "unreadable" | "stale"> {
   if (itemId === undefined) return null;
-  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId);
+  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId, route);
   if (latest === "unreadable") return latest;
   if (!latest) return null;
   if (latest.head !== headRevision) return "stale";
-  const { previousBase, baseRevision, from } = isNode(latest.joined) ? latest.joined : {};
+  const { previousBase, baseRevision, from } = latest.joined;
   if (typeof previousBase !== "string" || typeof baseRevision !== "string") return "unreadable";
   // Missing results must not block the approval. The card then says that none of the commands was run.
   const before = typeof from === "string" ? await read.changeSummary(itemId, from) : undefined;
@@ -44,5 +42,5 @@ export const joinLines = (
   "An approval of the earlier commit doesn't count here. Look at the list of files and the diff again: a file that was moved in the meantime can be another one now.",
   reviewed
     ? `The review of ${reviewed} counts on, only ${quoted(baseBranch)} was joined.`
-    : "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
+    : "The agent's tests were not run again on this commit. The repository's checks still apply.",
 ];

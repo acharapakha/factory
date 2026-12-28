@@ -13,6 +13,7 @@ import {
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import {
   joinLabels,
+  latestJoin,
   matchProtected,
   outsideScope,
   reviewAfterJoin,
@@ -109,9 +110,9 @@ async function observe(
   };
 }
 
-/** A return can reproduce the same bytes. Only a join on this pass can keep a review of another commit. */
+/** A return can reproduce the same bytes. Only a join since the writer finished can keep a review of another commit. */
 function reviewOf(
-  { traversalId, run, joins = [] }: NonNullable<ShipSnapshot["reviewer"]>,
+  { traversalId, run, joins = [], route }: NonNullable<ShipSnapshot["reviewer"]>,
   { headRevision, diffDigest }: ChangeSummary,
   bundle: ApprovalEvidenceBundle,
   scope: GateAssessmentInput["scope"],
@@ -122,12 +123,23 @@ function reviewOf(
   if (!current) return { reviewedChange, review: "not_started" };
   const { answer, phase, refusal, runId } = current;
   const same = current.headRevision === headRevision;
-  if (!same && !(answer && reviewAfterJoin(joins, scope, { headRevision, diffDigest }, answer))) {
+  if (!same && !(answer && reviewAfterJoin(joins, scope, { headRevision, diffDigest }, answer, route))) {
     // Even when the review no longer counts, the join hasn't answered an objection.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
     if (objected) return { reviewedChange, review: "ask_owner", reviewReasons: answer.reasons.map(({ code }) => code) };
-    return { reviewedChange, review: refusal?.decision ?? "joined" };
+    if (refusal) return { reviewedChange, review: refusal.decision };
+    const last = latestJoin(joins, scope.traversalId, route);
+    const displaced =
+      phase === "completed" &&
+      validateReviewAnswer(answer) &&
+      answer.answer === "approve" &&
+      answer.reasons.length === 0 &&
+      answer.headRevision === current.headRevision &&
+      last &&
+      last !== "unreadable" &&
+      last.replaces(scope.itemId, headRevision, answer.headRevision);
+    return { reviewedChange, review: displaced ? "joined" : "unanswered" };
   }
   if (
     phase === "completed" &&

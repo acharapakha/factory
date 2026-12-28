@@ -2062,6 +2062,19 @@ test("after a join only the joined commit ships, and an approval of the commit b
   });
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
   assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
+  // The route forgets the earlier ship pass. A review keeps the writer, even a byte-identical correction replaces it.
+  for (const writer of ["work", "correction"]) {
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([
+        { stageId: "build", traversalId: writer },
+        { stageId: "review", traversalId: "review-again" },
+        { stageId: "ship", traversalId: "ship-again" },
+      ]),
+    ]);
+    const found = await readTogether(f.service, (read) => lastJoin(read, { itemId, traversalId: "ship-again" }));
+    assert.equal(found?.headRevision, writer === "work" ? joined.head : undefined);
+  }
 });
 
 const nextPass = (itemId: string) =>
@@ -2492,7 +2505,7 @@ for (const [name, reason] of [
       await keepShipRecord(f.service, "joined", itemId, async () => ({
         subjectId: itemId,
         body: {
-          request: { traversalId: "pass", number: 1 },
+          request: { itemId, traversalId: "pass", number: 1 },
           result: { variant: "joined", headRevision: merged, baseRevision: base },
           joined: { from: head, previousBase: base, baseRevision: base, headRevision: merged },
         },

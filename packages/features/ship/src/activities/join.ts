@@ -8,6 +8,7 @@ import {
   validateDigest,
   validateId,
 } from "@acharapakha/factory-contracts";
+import { latestJoin } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
@@ -23,7 +24,7 @@ export type JoinOutcome =
       /** The name of the checked copy that holds the joined commit. */
       readonly mirror: string;
       readonly summary: ChangeSummary;
-      readonly apart?: true;
+      readonly apart?: string;
       /** Removes the copy when another attempt's join was stored instead. */
       discard(): Promise<void>;
     }
@@ -40,7 +41,7 @@ export interface PushedChange {
 /** The change that ships instead of the finished one. */
 export interface JoinedChange {
   readonly number: number;
-  readonly apart?: true;
+  readonly apart?: string;
   readonly pushed?: PushedChange;
   readonly from: string;
   readonly previousBase: string;
@@ -50,6 +51,7 @@ export interface JoinedChange {
 }
 
 export interface JoinRecord {
+  readonly writerTraversalId?: string;
   readonly request: BaseJoinRequest;
   readonly result: BaseJoin;
   readonly joined?: Omit<JoinedChange, "number">;
@@ -63,9 +65,9 @@ export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "num
   recordId([itemId, "join", number]);
 
 /** Only this feature writes these, so a body that differs is damaged. */
-function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
+function joinedIn(body: unknown): JoinedChange | null {
   if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
-  if (body.result.variant !== "joined" || (traversalId && body.request.traversalId !== traversalId)) return null;
+  if (body.result.variant !== "joined") return null;
   const { joined, request } = body;
   const { number } = request;
   if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
@@ -85,7 +87,7 @@ function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
     baseRevision,
     headRevision,
     mirror,
-    ...(joined.apart === true && { apart: true }),
+    ...(typeof joined.apart === "string" && { apart: joined.apart }),
   };
   const { pushed } = joined;
   if (!request.pushed && pushed === undefined) return change;
@@ -105,16 +107,15 @@ function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
   return { ...change, pushed: { headRevision: head, prNumber, representationDigest, baseSha } };
 }
 
-/**
- * The last join in this pass through the ship stage, if it had one. An earlier pass shipped another change of the item.
- * Its joins count only for the number, which goes on over the whole item.
- */
+/** The newest join since the writer finished. A review keeps that writer on the active route. */
 export async function lastJoin(
-  read: Pick<Reads, "shipRecords">,
+  read: Pick<Reads, "shipRecords" | "item">,
   { itemId, traversalId }: { readonly itemId: string; readonly traversalId: string },
 ): Promise<JoinedChange | null> {
-  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => joinedIn(body, traversalId) ?? []);
-  return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
+  const route = (await read.item(itemId))?.route;
+  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId, route);
+  if (latest === "unreadable") throw new Error("Invalid join");
+  return latest && joinedIn(latest.body);
 }
 
 /** Every commit that a join of the item made, over all its passes. */
@@ -165,7 +166,7 @@ export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome, pushe
       baseRevision,
       headRevision,
       mirror,
-      ...(outcome.apart === true && { apart: true }),
+      ...(outcome.apart && { apart: outcome.apart }),
       ...(pushed && { pushed }),
     },
   };

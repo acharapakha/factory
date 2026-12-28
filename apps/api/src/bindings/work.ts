@@ -133,6 +133,16 @@ function progressOf(
   { change, waitsForSlot, workflowMissing }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
+  // Returning to review trims the ship and review visits, leaving a gap after the same writer.
+  const writer = item?.route.at(-2);
+  const review = item?.route.at(-1);
+  const reviewingJoin =
+    item?.workType === "ticket_with_review" &&
+    review?.stageId === "review" &&
+    writer?.stageId === "implement" &&
+    writer.traversalSeq !== undefined &&
+    review.traversalSeq !== undefined &&
+    review.traversalSeq > writer.traversalSeq + 1;
   const waitsFor = workflowMissing
     ? { kind: "workflow_missing" }
     : !item || OVER.includes(item.status)
@@ -145,7 +155,9 @@ function progressOf(
           : // A run that was stopped does nothing until a person lets it go on or ends the item.
             item.status === "running" && runs.some(({ phase }) => phase === "stopped")
             ? { kind: "resume" }
-            : undefined;
+            : reviewingJoin
+              ? { kind: "review_after_join" }
+              : undefined;
   return {
     projectId,
     itemId,

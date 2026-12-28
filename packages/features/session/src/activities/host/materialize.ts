@@ -11,9 +11,13 @@ import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
-  // A review reads the host's sealed copy of the finished change. It needs no network, so it gets none.
+  // A review reads the checked join or the writer's sealed copy. It needs no network, so it gets none.
   if (review) {
-    const path = mirrorPath(host.root, review.journalId);
+    const { joinedMirror } = review;
+    if (joinedMirror !== undefined) requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]*$/.test(joinedMirror), "invalid_join");
+    const path = joinedMirror
+      ? join(dirname(host.root), "joined", joinedMirror)
+      : mirrorPath(host.root, review.journalId);
     return { repository: { path, baseRevision: workspace.baseRevision }, hosts: [] };
   }
   const { path, hosts } = await host.repository(workspace.repository);

@@ -56,7 +56,7 @@ export async function agentReview(
     !summary ||
     summary.truncated ||
     summary.headRevision !== headRevision ||
-    !reviewAfterJoin(await read.shipRecords("joined", itemId), { itemId, traversalId }, summary, answer)
+    !reviewAfterJoin(await read.shipRecords("joined", itemId), { itemId, traversalId }, summary, answer, item?.route)
   )
     return { verdict: "stale" };
   return { verdict: "approve", join: { from: answer.headRevision, headRevision } };

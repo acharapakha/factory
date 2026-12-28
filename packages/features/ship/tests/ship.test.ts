@@ -942,7 +942,7 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
 });
 
-// Why: a return can reproduce the very same diff. Only a proven join of this pass can keep a favourable review.
+// Why: a return can reproduce the very same diff. Only a proven join of this writer’s change can keep a favourable review.
 test("only a completed answer for this review pass, head and diff counts", async () => {
   const { snapshot, assess, store } = await fixture();
   for (const item of snapshot.evidence)
@@ -986,7 +986,7 @@ test("only a completed answer for this review pass, head and diff counts", async
     assert.equal(named, undefined);
     assert.notEqual(verdict.approvalScope.scopeDigest, first.verdict.approvalScope.scopeDigest);
   }
-  const joined = { from: merged, headRevision: head, apart: true };
+  const joined = { from: merged, headRevision: head, apart: merged };
   const join = { request: { ...stage, number: 3 }, result: { variant: "joined", headRevision: head }, joined };
   const reader = { ...run, headRevision: merged, answer: { ...answer, headRevision: merged } };
   const later = { ...join, request: { ...stage, number: 8 }, result: { ...join.result, headRevision: base } };
@@ -995,8 +995,37 @@ test("only a completed answer for this review pass, head and diff counts", async
   assert.equal(kept.record.facts?.review, "approve");
   assert.equal(kept.record.facts?.reviewedChange?.headRevision, merged);
   assert.deepEqual(kept.record.mark?.hits, []);
+  // A further move must be compared with the join that was reviewed, even if the writer's diff also matches.
+  const route = [{ stageId: "implement", traversalId: "writer" }];
+  const previous = {
+    writerTraversalId: "writer",
+    request: { ...stage, traversalId: "earlier", number: 1 },
+    result: { variant: "joined", headRevision: merged },
+    joined: { from: base, headRevision: merged },
+  };
+  for (const apart of [merged, base, null]) {
+    const next = {
+      ...join,
+      writerTraversalId: "writer",
+      joined: { from: base, headRevision: head, ...(apart && { apart }) },
+    };
+    const again = await check({ traversalId, run: reader, route, joins: [next, previous] });
+    assert.equal(again.named?.digest, apart === merged ? digest(reader.answer) : undefined);
+    assert.equal(again.verdict.reviewAfterJoin, apart === merged ? undefined : true);
+  }
+  const legacy = { ...join, joined: { ...joined, apart: true } };
+  for (const unproved of [legacy, { ...join, joined: { from: merged, headRevision: head } }]) {
+    const missed = await check({ traversalId, run: reader, joins: [unproved] });
+    assert.equal(missed.verdict.reviewAfterJoin, true);
+    assert.equal(missed.named, undefined);
+    for (const stopped of [
+      { ...reader, phase: "failed" },
+      { ...reader, answer: null },
+      { ...reader, refusal: { decision: "spend_limit" as const, diffDigest } },
+    ])
+      assert.equal((await check({ traversalId, run: stopped, joins: [unproved] })).verdict.reviewAfterJoin, undefined);
+  }
   for (const joins of [
-    [{ ...join, joined: { from: merged, headRevision: head } }],
     [{ ...join, joined: { ...joined, from: base } }],
     [later, join],
     [{ ...join, request: { ...join.request, traversalId: "earlier" } }],
@@ -1004,8 +1033,14 @@ test("only a completed answer for this review pass, head and diff counts", async
   ]) {
     const refused = await check({ traversalId, run: reader, joins });
     assert.equal(refused.named, undefined);
-    assert.equal(refused.record.facts?.review, "joined");
+    assert.equal(refused.verdict.reviewAfterJoin, undefined);
   }
+  // An owner decision cannot be settled by a better review.
+  const critical = snapshot.critical;
+  assert.ok(critical);
+  snapshot.critical = { ...critical, takenBack: true };
+  assert.equal((await check({ traversalId, run: reader, joins: [legacy] })).verdict.reviewAfterJoin, undefined);
+  snapshot.critical = critical;
   const different = { ...reader, answer: { ...reader.answer, diffDigest: digest("different") } };
   assert.equal((await check({ traversalId, run: different, joins: [join] })).named, undefined);
   // An answer completed before cancellation stays an objection even if a later call was refused.
@@ -1029,6 +1064,7 @@ test("only a completed answer for this review pass, head and diff counts", async
       run: { ...run, headRevision, answer: { ...leak, headRevision } },
       joins: [join],
     });
+    assert.equal(found.verdict.reviewAfterJoin, undefined);
     if (headRevision === merged) assert.equal(found.named, undefined);
     assert.deepEqual(marked(found), [
       ["private_text", "The reviewer found private text in the change."],
@@ -1238,7 +1274,7 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
   const records = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
   const last = (traversalId: string) =>
     lastJoin(
-      { shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
+      { item: async () => null, shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
       {
         itemId: "item",
         traversalId,

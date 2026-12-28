@@ -87,7 +87,8 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
+    if (state.reviewingJoin) delete state.reviewingJoin;
+    else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
@@ -164,6 +165,36 @@ export async function ship(
         return end;
       }
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
+    }
+
+    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
+      // Preview the actual route. Taking its on-cap edge would end the item instead of asking for approval.
+      const next = route({
+        def,
+        stageId: state.nextStageId,
+        outcome: "review_after_join",
+        counters: state.edgeCounters,
+        extensions: [],
+      });
+      if (
+        next.ok &&
+        next.value.decision === "take" &&
+        next.value.chosenBy === "only_edge" &&
+        next.value.edge.to.variant === "stage" &&
+        next.value.edge.to.stageId === "review"
+      ) {
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        // A revoked runtime can leave an open request. The desk must replace it before we leave delivery.
+        if (!state.usedApprovals.some(({ answer }) => answer?.state === "pending" || answer?.state === "approved")) {
+          state.reviewingJoin = true;
+          return leave(run, "review_after_join", {
+            result: "finding",
+            findingId: verdict.assessmentRef,
+            kind: "review_after_join",
+          });
+        }
+      }
     }
 
     // Set before the request: the answer may arrive before the request returns.
@@ -357,7 +388,7 @@ async function join(
     // the runtime was revoked. Storage takes no join for an ended one.
     const revoked = await settledDespiteRevocation(run, scope);
     const denied = denialIn(run, scope);
-    // The next pass through a stage takes no join of this one. A revoked stage can only be left with a new runtime.
+    // A revoked stage can only be left with a new runtime.
     if (denied && revoked) throw revoked;
     if (denied) return leave(run, ...saidNo(denied));
     move(run, "join_failed");

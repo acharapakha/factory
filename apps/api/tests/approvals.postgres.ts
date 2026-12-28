@@ -1058,7 +1058,7 @@ test("the card of a joined change names both states of the target branch", async
     `  before: ${previousBase}`,
     `  now:    ${base}`,
   ]);
-  assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
+  assert.ok(card.some((line) => line.includes("tests were not run again")));
   const heading = card.indexOf(
     "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
   );
@@ -1066,7 +1066,7 @@ test("the card of a joined change names both states of the target branch", async
   assert.equal(card[heading + 1], '  passed: "pnpm test"');
   assert.ok(!card.some((line) => line.startsWith("The factory ran none")));
   // The earlier commit is stale. A damaged record hides what the owner must know.
-  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
+  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase, from });
   assert.match(other.join("\n"), /has since been joined/);
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
 });
@@ -1402,8 +1402,9 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
 test("only a join of separate paths can use the earlier review, once, and names both commits", async (t) => {
   const { admin, ctx, ask, as, reviewActivity, signals, state } = await open(t, { approvalCode: false });
   const headRevision = "8".repeat(40);
-  for (const apart of [false, true]) {
-    const asked = await ask(`joined-review-${apart}`, true, undefined, undefined, harmless, undefined, {
+  for (const mode of ["missing", "proved", "correction"]) {
+    const apart = mode === "proved";
+    const asked = await ask(`joined-review-${mode}`, true, undefined, undefined, harmless, undefined, {
       reviewed: true,
       head: headRevision,
     });
@@ -1414,11 +1415,12 @@ test("only a join of separate paths can use the earlier review, once, and names 
       baseRevision: base,
       headRevision,
       mirror: id,
-      ...(apart && { apart }),
+      ...(mode !== "missing" && { apart: revision }),
     };
     await keepShipRecord(ctx, "joined", `join.3.${id}`, async () => ({
       body: {
-        request: { itemId, traversalId: `pass-${id}`, number: 3 },
+        writerTraversalId: mode === "correction" ? "earlier-writer" : `traversal-${id}`,
+        request: { itemId, traversalId: `earlier-${id}`, number: 3 },
         result: { variant: "joined", headRevision, baseRevision: base },
         joined,
       },

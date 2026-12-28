@@ -158,6 +158,8 @@ export interface WorkItemState extends ItemConfig {
   pushProved?: boolean;
   /** This pass corrects a pushed change. It is joined with the target branch before it is planned. */
   joinFirst?: boolean;
+  /** A review leaves the writer and the proof of the last push alone. */
+  reviewingJoin?: boolean;
   /** While the merge waits for CI: when that wait ends for good. */
   ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */

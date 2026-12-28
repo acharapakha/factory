@@ -299,6 +299,7 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean, pat
     effect.proposal.scope.itemId,
     operation.headRevision,
     effect.proposal.scope.traversalId,
+    item.route,
   );
   if (found === "stale") return unshown("the change has since been joined with the target branch.");
   if (found === "unreadable") return unshown("the join with the target branch cannot be read.");
