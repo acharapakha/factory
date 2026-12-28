@@ -42,7 +42,8 @@ function pullRequestOf(op: BrokerOperation): StoredPullRequest {
     (opened && "prNumber" in opened ? opened.prNumber : undefined) ??
     seenOf(step?.facts.stepId)?.prNumber ??
     source.openPr;
-  if (!step || number === null) {
+  const target = step ?? (steps.length === 1 && source.openPr === op.verifiedPrNumber ? merge : undefined);
+  if (!target || number === null) {
     const receipt = plan.steps.find(({ stepKey }) => stepKey === step?.facts.stepId)?.receipt;
     // A call under way has no answer yet, so it may have opened one.
     return { variant: receipt?.applied === "not_applied" && receipt.tag !== "dispatching" ? "none" : "unknown" };
@@ -53,7 +54,7 @@ function pullRequestOf(op: BrokerOperation): StoredPullRequest {
   const { owner, name } = source.repo;
   return {
     variant: "known",
-    connectorInstanceId: step.facts.targetRef.system,
+    connectorInstanceId: target.facts.targetRef.system,
     repo: { owner, name },
     number,
     ...(mergeRevision && { mergeRevision }),

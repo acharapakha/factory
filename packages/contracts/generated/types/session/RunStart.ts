@@ -1,12 +1,13 @@
 import type { AssignmentId } from "../common/AssignmentId.ts";
 import type { Id } from "../common/Id.ts";
+import type { Instant } from "../common/Instant.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 import type { StageRuntime } from "../releases/StageRuntime.ts";
 
 /**
- * Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.
+ * Request either an exact provider and profileId or the role whose binding to resolve. Control checks the request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover. In a stage with a time limit, askUntil is when an open question to the owner has to end, so that time is left to use the answer.
  */
 export interface RunStart {
   projectId: ProjectId;
@@ -20,6 +21,7 @@ export interface RunStart {
   roleMode: "default" | "code" | "web";
   purpose: "standard" | "released_question" | "check_in_validator";
   stageRuntime: StageRuntime;
+  askUntil?: Instant;
   predecessor?: {
     runId: RunId;
     reason: "redirect" | "failover" | "revoke" | "resume";

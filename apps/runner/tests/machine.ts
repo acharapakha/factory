@@ -15,7 +15,7 @@ export const KEY = "k".repeat(43);
 const packages = fileURLToPath(new URL("../../../packages/", import.meta.url));
 // In one piece, so that the choice of the CI jobs finds who reads this folder.
 const stand = fileURLToPath(new URL("../../../packages/connectors/runtime-claude/tests/", import.meta.url));
-const SERVED = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED = ["checkpoint", "evidence_read", "get_work_context", "pipeline_ask", "pipeline_read", "record_evidence"];
 
 /**
  * The other stand-in plays the version and the check. A real turn commits a file through the sandbox and then says

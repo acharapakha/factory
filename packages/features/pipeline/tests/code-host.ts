@@ -103,7 +103,7 @@ export const restless = (moves: number, found: "gate" | "broker", answer?: Fakes
         return {
           variant: "joined",
           headRevision: revisionOf(`op-key-${host.head}.${host.base}`),
-          baseRevision: `${host.base}`.repeat(40),
+          baseRevision: host.base < 10 ? `${host.base}`.repeat(40) : `${host.base}`.padStart(40, "0"),
         };
       }),
   };
@@ -131,4 +131,14 @@ export const sendBack = async (
   host.base = 1;
   main.moves = moves;
   await item.resolveApproval("denied", { approvalId, scopeDigest: approval.scopeDigest, sentBack: true });
+};
+
+/** Withdraws the item's approvals from the one with this number to the last, each as soon as it is asked for. */
+export const withdraw = async (item: Item, from: number, last: number) => {
+  for (let n = from; n <= last; n += 1) {
+    const { approval } = await item.until(`approval ${n}`, (s) => approvalPending(s) && s.usedApprovals.length === n);
+    assert.ok(approval);
+    const { approvalId, scopeDigest } = approval;
+    await item.resolveApproval("voided", { approvalId, scopeDigest, voidCause: "revoked" });
+  }
 };

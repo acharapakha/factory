@@ -80,7 +80,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 96);
+  assert.equal(rows.length, 97);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 11);
   for (const row of pending) {
@@ -110,6 +110,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "inbox/{entryId}/evidence/{id}",
           "work/{id}/conversation",
           "work/{id}/drafts/{draftId}/discard",
+          "delivery-order",
           "work",
           "work/{id}/path",
           "work/{id}/progress",
@@ -523,4 +524,21 @@ test("attach, watch, path and timing advertise owner access, scope isolation and
     assert.equal(route.responses["404"].description, "access_denied");
     assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
   }
+});
+
+// Older services have no project delivery read. Clients must discover it before asking for the current queue.
+test("delivery order advertises a draft read for project readers", () => {
+  const route = publicApi.paths[`${project}/delivery-order`].get;
+  assert.equal(route["x-factory-lifecycle"], "draft");
+  assert.ok(route.description.includes("GetProjectCapabilities"));
+  assert.deepEqual(route["x-factory-actors"], ["reader"]);
+  assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
+});
+
+// Answering can expose private text to a scanner. The route must tell clients why a scan refused it.
+test("the project owner answer declares both scan refusals", () => {
+  const op = publicApi.paths["/v1/projects/{projectId}/pipelines/{id}/answers"].post;
+  assert.equal(op.operationId, "AnswerAsk");
+  assert.deepEqual(op["x-factory-actors"], ["owner"]);
+  for (const code of ["quarantined", "scan_timeout"]) assert.ok(op["x-factory-problems"].includes(code));
 });
