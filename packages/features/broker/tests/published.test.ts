@@ -120,10 +120,12 @@ test("the worker's home is private anywhere, up to the end of its name", () => {
     ["Users", name].join("\\\\"),
     `/Users/\u001b[01;31m\u001b[K${name}\u001b[m\u001b[K/work`,
     "-Users-fixture-person-work",
+    `-isystem${local}\n[main] built`,
   ];
-  const commits = [...paths, `5${local}a`, `5${local}2`, `5${local.replace(".", "x")}`].map((text, i) =>
-    commit(String(i), text),
-  );
+  // The dashes of a folder's name count only between dashes. A long run of separators must not end the search.
+  const others = [`5${local}a`, `5${local}2`, `5${local.replace(".", "x")}`, `5${local.replace(".", "-")}`];
+  const long = ["-", "/"].map((sign) => `Users\u001b[K${sign.repeat(8 * 1024 * 1024)}`);
+  const commits = [...paths, ...others, ...long].map((text, i) => commit(String(i), text));
   const found = publishedChange({ commits, names: [], added: [] }, ticket, quiet, local);
   assert.deepEqual(
     found.privatePaths,
@@ -135,7 +137,9 @@ test("a colour code, a dot in the name or a mounted disk cannot hide another hom
   for (const title of [
     `\u001b[31m${home("home")}\u001b[0m`,
     ["", "home", "fixture.person"].join("/"),
-    ...["/mnt/c", "/var", "/Volumes/disk"].map((folder) => folder + home("home")),
+    ...["/mnt/c", "/var", "/Volumes/disk", "/Volumes/Test Disk"].map(
+      (folder) => folder + home(folder.startsWith("/V") ? "Users" : "home"),
+    ),
   ])
     assert.deepEqual(publishedChange({ commits: [], names: [], added: [] }, ticket, { ...quiet, title }).privatePaths, [
       { place: "title" },
