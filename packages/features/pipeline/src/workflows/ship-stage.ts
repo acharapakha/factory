@@ -184,12 +184,7 @@ export async function ship(
     }
 
     // The writer never saw the joined commit, so a new try on today's target branch is the way on.
-    if (
-      joinReviewed &&
-      verdict.variant === "owner_required" &&
-      verdict.reasons.includes("unfavourable") &&
-      patched("joined-review-objected")
-    )
+    if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
       return leaveUnsent(run, scope, "gate_failed", {
         result: "finding",
         findingId: verdict.assessmentRef,
