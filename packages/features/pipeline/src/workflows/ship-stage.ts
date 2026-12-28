@@ -55,7 +55,11 @@ import type { Approval, ShipPhase } from "./types.ts";
 const MAX_VOIDS = 3;
 /** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
 const MAX_APPROVALS = 20;
-/** Where older histories ended. A move of the target branch is no fault of the change, so its joins have no limit now. */
+/**
+ * How often an item joins its change with a target branch that moved, over all its passes through the stage. A move is no
+ * fault of the change, so this only keeps the history of one run within what the server takes.
+ */
+const MAX_JOINS = 50;
 const OLD_MAX_JOINS = 5;
 /**
  * How often storage is asked for the answer while the owner is waited for. The relay gives a signal up after a day, and
@@ -169,9 +173,10 @@ export async function ship(
       (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
       0,
     );
-    // So does each join. It follows a real move of the target branch, so it can't go round by itself.
+    // So does an approval whose commit was replaced by a join.
     const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
-    if (beyond >= 0 && (beyond >= state.joins || !patched("joins-without-limit"))) {
+    const replaced = state.usedApprovals.filter((used) => used.joined).length;
+    if (beyond >= 0 && (beyond >= replaced || !patched("fifty-joins"))) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
@@ -330,7 +335,8 @@ async function join(
   moved: Extract<GateExit, { result: "finding" }>,
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
-  const atLimit = run.state.joins >= OLD_MAX_JOINS && !patched("joins-without-limit");
+  const { joins } = run.state;
+  const atLimit = joins >= MAX_JOINS || (joins >= OLD_MAX_JOINS && !patched("fifty-joins"));
   if (!pushed && run.state.pushTried && patched("return-failed-checks")) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved || !patched("join-again-after-push"))
@@ -357,6 +363,15 @@ async function join(
   // Known before a revoked runtime can end this pass. The next one ships what is stored.
   const first = run.state.joinFirst;
   if (first && asked.answer.variant !== "refused") run.state.joinFirst = false;
+  // A withdrawal and a no have limits of their own.
+  const last = run.state.usedApprovals.at(-1);
+  if (
+    asked.answer.variant === "joined" &&
+    last &&
+    last.answer?.state !== "denied" &&
+    last.answer?.voidCause !== "revoked"
+  )
+    last.joined = true;
   if (pushed && asked.answer.variant === "joined") {
     await run.operationClosed();
     if (patched("join-after-return")) run.state.pushProved = true;

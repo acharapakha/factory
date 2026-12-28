@@ -154,7 +154,7 @@ describe("a target branch that moved", () => {
     });
   });
 
-  // Why: a branch moves with every other merge, and that is no fault of this change. A limit would lose approved work.
+  // Why: a branch moves with every other merge, and that is no fault of this change. A low limit would lose approved work.
   // Each join needs a new approval, so the limit of approvals must not end the item either.
   test("a change is joined and asked about as often as its target branch moves", async () => {
     const moves = 22;
@@ -167,12 +167,49 @@ describe("a target branch that moved", () => {
         joins.map(({ number }) => number),
         Array.from({ length: moves }, (_, i) => i + 1),
       );
+      const heads = (item.inputs("approval.request.v1") as { approvalScope: ApprovalScope }[]).map(
+        ({ approvalScope }) => approvalScope.steps[0]?.artifactRevision,
+      );
+      assert.equal(new Set(heads).size, moves + 1);
       assert.deepEqual(
         host.sent,
         ["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`),
       );
     });
   });
+
+  // Why: all joins of a pass are in one history, and the server ends a run whose history is too long without a reason.
+  test("a target branch that never rests ends the item after fifty joins", async () => {
+    const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
+    await lab.item(given, fakes, async (item) => {
+      await endsWith(item, "head_moved");
+      assert.equal(item.inputs("gate.joinBase.v1").length, 50);
+      assert.deepEqual(host.sent, []);
+    });
+  });
+
+  // Why: withdrawals must still end. Only a join that replaced what somebody was asked about may allow one more question.
+  for (const [found, asked] of [
+    ["gate", 20],
+    ["broker", 21],
+  ] as const)
+    test(`a join found by the ${found} allows ${asked} approvals`, async () => {
+      const { fakes } = restless(1, found);
+      await lab.item(given, fakes, async (item) => {
+        if (found === "broker") await approve(item, "appr-1");
+        for (let n = found === "broker" ? 2 : 1; n <= asked; n += 1) {
+          const { approval } = await item.until(
+            `approval ${n}`,
+            (s) => approvalPending(s) && s.usedApprovals.length === n,
+          );
+          assert.ok(approval);
+          const { approvalId, scopeDigest } = approval;
+          await item.resolveApproval("voided", { approvalId, scopeDigest, voidCause: "revoked" });
+        }
+        assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
+        assert.equal(item.inputs("approval.request.v1").length, asked);
+      });
+    });
 
   const previous = (item: Item) =>
     (item.inputs("gate.assess.v1") as { previousApprovalId?: string }[]).map((input) => input.previousApprovalId);

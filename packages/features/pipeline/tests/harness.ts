@@ -112,7 +112,7 @@ export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [] };
 
 /** The commit an operation key is of. */
 export const revisionOf = (operationKey: string) => {
-  const [, head, base] = /^op-key-(\d)(?:\.(\d))?$/.exec(operationKey) ?? [];
+  const [, head, base] = /^op-key-(\d)(?:\.(\d+))?$/.exec(operationKey) ?? [];
   return base === undefined ? (head ?? "9").repeat(40) : digest(["joined", operationKey]).slice(-40);
 };
 
