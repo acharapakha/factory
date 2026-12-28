@@ -355,17 +355,7 @@ const subjects: Record<string, Subject> = {
 
 const projectUnits = ["packages/features/projects", "apps/migrate"];
 const alsoProves: Record<string, string[]> = {
-  storage: [
-    "packages/features/ship",
-    "packages/platform/bus",
-    "packages/platform/temporal",
-    "packages/platform/otel",
-    "packages/connectors/stepup-local",
-    // The runner's spans, from the start of the runner to the worker that sends them.
-    "apps/runner/src/bindings/runner.ts",
-    "apps/runner/src/bindings/telemetry.ts",
-    "apps/runner/src/bindings/tracing.ts",
-  ],
+  storage: ["packages/features/ship", "packages/platform/bus", "packages/platform/temporal"],
   approvals: ["packages/features/human-desk", "packages/domain/policy"],
   items: ["packages/features/intake", "packages/features/scheduling"],
   setup: projectUnits,
@@ -373,12 +363,33 @@ const alsoProves: Record<string, string[]> = {
   sessions: ["packages/features/session", "packages/features/broker"],
 };
 
+/** What guards approvals, secrets, logins and merges. All proofs on a real database run for it, whoever names the file. */
+export const guards: readonly string[] = [
+  "apps/api",
+  "apps/proxy",
+  "apps/runner",
+  "packages/connectors/client-auth-file",
+  "packages/connectors/github",
+  "packages/connectors/secrets-file",
+  "packages/connectors/stepup-local",
+  "packages/domain/effects",
+  "packages/domain/policy",
+  "packages/features/broker",
+  "packages/features/gateway",
+  "packages/features/human-desk",
+  "packages/features/promotion",
+  "packages/features/session",
+  "packages/features/ship",
+  "packages/platform/otel",
+  "packages/platform/scan",
+];
+
 export function validateSubjects(globs = unique(Object.values(subjects).flatMap(({ globs }) => globs))) {
   const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1e8 }).split("\0");
   for (const glob of globs)
     if (!files.some((file) => matchesGlob(file, glob))) throw new Error(`No tracked file matches ${glob}`);
-  for (const unit of unique(Object.values(alsoProves).flat()))
-    if (!files.includes(unit) && !files.includes(`${unit}/CHARTER.md`)) throw new Error(`No charter for ${unit}`);
+  for (const unit of unique([...Object.values(alsoProves).flat(), ...guards]))
+    if (!files.includes(`${unit}/CHARTER.md`)) throw new Error(`No charter for ${unit}`);
 }
 
 /** Each job and entry with everything that it depends on, and what anything at all is known to use. */
@@ -496,7 +507,8 @@ export function select(event: string, changed: readonly string[]): Jobs {
         if (from !== undefined && path.startsWith("packages/testkit/src/")) return path;
         if (/^packages\/platform-db\/(src|schema)\//.test(path)) return path;
         if (entry.part === "items" && path.startsWith("packages/contracts/")) return path;
-        if (path.includes("/src/") && (units.has(unitOf(path) ?? "") || units.has(path))) return path;
+        if (path.includes("/src/") && guards.includes(unitOf(path) ?? "")) return path;
+        if (path.includes("/src/") && units.has(unitOf(path) ?? "")) return path;
       }
       if (
         entry["worker-dies"] === "during the join" &&

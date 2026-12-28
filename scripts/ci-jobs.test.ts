@@ -4,7 +4,7 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
+import { guards, type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
 const names = (jobs: Jobs) =>
   Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
@@ -153,7 +153,11 @@ test("the long jobs follow their subjects and proof files", () => {
     assert.notDeepEqual(found, everything, path);
     for (const job of jobs) assert.ok(found.includes(job), `${path} must run ${job}`);
   }
-  assert.deepEqual(chosen("packages/domain/policy/src/index.ts"), ["isolation approvals", representative]);
+  assert.deepEqual(chosen("packages/features/intake/src/activities/index.ts"), [
+    "isolation features",
+    "isolation items",
+    representative,
+  ]);
   assert.deepEqual(chosen("packages/contracts/src/words/en.json"), ["isolation items", representative]);
   assert.deepEqual(chosen("packages/platform-db/src/index.ts"), [
     ...everything.filter((job) => job.startsWith("isolation ")),
@@ -214,6 +218,29 @@ test("a new file that nothing names runs every job unless a job already covers i
   assert.deepEqual(seen(image), ["images", "container-runtime"]);
   assert.deepEqual(seen(own), []);
   assert.deepEqual(seen(terminal), [representative]);
+});
+
+// Why: a change to an approval, a secret, a login or a merge must not wait for main to find what it broke.
+test("every source file of a guard starts all proofs on a real database", () => {
+  const all = everything.filter((job) => job.startsWith("isolation "));
+  const sources = guards.map((unit) => globSync(`${unit}/src/**/*.ts`).filter((path) => !path.endsWith(".test.ts")));
+  for (const [index, files] of sources.entries()) assert.ok(files.length > 0, guards[index]);
+  for (const path of sources.flat())
+    assert.deepEqual(
+      chosen(path).filter((job) => job.startsWith("isolation ")),
+      all,
+      path,
+    );
+});
+
+// Why: the exception for two files must not hide a new test beside them, which the launcher's tests start by its name.
+test("a new test of the launcher starts the launcher's tests", (t) => {
+  const folder = copy(t);
+  const path = "deploy/local/test/jaeger-config.test.ts";
+  writeFileSync(join(folder, path), "");
+  const [found]: Jobs[] = inFolder(folder, "select", [path]);
+  assert.ok(names(found ?? {}).some((job) => job.startsWith("launcher-tests")));
+  assert.deepEqual(chosen("deploy/local/test/jaeger-expiry.yaml"), ["trace-storage"]);
 });
 
 // Why: a missing diff must fail a queued run. A push has no diff.
