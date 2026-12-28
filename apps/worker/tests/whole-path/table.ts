@@ -47,6 +47,8 @@ export const TABLE: readonly Line[] = [
   standIn("effect.dispatch.v1", item.dispatch),
   standIn("effect.probe.v1", item.probe),
   standIn("gate.recordAccepted.v1", item.recordAccepted),
+  offThePath("pipeline.startWait.v1"),
+  offThePath("pipeline.endWait.v1"),
   offThePath("gate.joinBase.v1"),
   offThePath("gate.returnCi.v1"),
   offThePath("effect.reconcile.v1"),

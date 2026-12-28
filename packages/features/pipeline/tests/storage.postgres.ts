@@ -7,6 +7,7 @@ import {
   type UntrustedReproduction,
   validateChangeSummary,
   validateItemId,
+  validateProjectId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -15,6 +16,7 @@ import {
   commitTurn,
   listStageTurns,
   type RelayTargets,
+  readAdmission,
   readStageOutputs,
   readTogether,
   readWork,
@@ -63,6 +65,8 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     store,
     request,
     record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
+    startWait: activities["pipeline.startWait.v1"],
+    endWait: activities["pipeline.endWait.v1"],
     take: activities["pipeline.takeTurn.v1"],
     advance: activities["pipeline.advanceDelegation.v1"],
     assess: activities["pipeline.assessStage.v1"],
@@ -160,6 +164,33 @@ test("stage entry queues a turn and only its claimant can repeat the grant", asy
   assert.equal((await listStageTurns(context, "delivery"))[0]?.held, true);
 });
 
+// A worker for another project must never give up a place or ask for one back.
+test("delivery waits belong to the worker's project", async (t) => {
+  const { request, startWait, endWait } = await setup(t);
+  const projectId = "other";
+  assert.ok(validateProjectId(projectId));
+  const stage = { projectId, itemId: request({}).itemId, traversalId: "pass" };
+  await assert.rejects(startWait({ ...stage, publication: null }), final("invalid_request"));
+  await assert.rejects(endWait(stage), final("invalid_request"));
+});
+
+// A lost answer must be safe to repeat, and a late poll cannot resume a different traversal.
+test("a delivery can wait for the target branch and recover its place", async (t) => {
+  const { projectId, record, request, startWait, endWait } = await setup(t);
+  const stage = { projectId, itemId: request({}).itemId, traversalId: "pass" };
+  await record({
+    causation: root,
+    enteredStage: { stageId: "publish", traversalId: stage.traversalId, turnKind: "delivery" },
+  });
+  assert.deepEqual(await startWait({ ...stage, publication: "absent" }), { variant: "refused", reason: "cannot_wait" });
+  const wait = { ...stage, publication: null };
+  assert.deepEqual(await startWait(wait), { variant: "waiting" });
+  assert.deepEqual(await startWait(wait), { variant: "waiting" });
+  assert.deepEqual(await endWait(stage), { status: "granted" });
+  assert.deepEqual(await endWait(stage), { status: "granted" });
+  await assert.rejects(endWait({ ...stage, traversalId: "earlier" }), final("stale_revision"));
+});
+
 const command = (commandId: string, operationName: string, target: string) => ({
   commandId,
   operationName,
@@ -169,6 +200,35 @@ const command = (commandId: string, operationName: string, target: string) => ({
   originalSchemaId: `urn:factory:work:${operationName}:1`,
   causation: { variant: "root" as const, correlationId: commandId },
   servingBuild: "test",
+});
+
+// Cleanup still needs the waiting ticket, and a full project must make it wait for its place.
+test("one ticket waits beside the ticket taking the only place", async (t) => {
+  const { context, projectId, openAsClient, record, request, startWait, endWait } = await setup(t);
+  const owner = await openAsClient();
+  const start = (itemId: string) =>
+    submitIntake(
+      owner,
+      command(`start-${itemId}`, "SubmitIntake", itemId),
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId: itemId,
+        ticket: { identifier: itemId, objective: { text: "Title", labels: clean } },
+        workType: "ticket-first",
+      },
+      () => ({ ok: true, value: { itemId } }),
+      () => assert.fail(),
+    );
+  const stage = { projectId, itemId: request({}).itemId, traversalId: "pass" };
+  assert.equal((await start(stage.itemId)).disposition, "applied");
+  await record({
+    causation: root,
+    enteredStage: { stageId: "publish", traversalId: stage.traversalId, turnKind: "delivery" },
+  });
+  assert.deepEqual(await startWait({ ...stage, publication: null }), { variant: "waiting" });
+  assert.equal((await start("item-2")).disposition, "applied");
+  assert.deepEqual((await readAdmission(context)).activeItemIds, [stage.itemId, "item-2"]);
+  assert.deepEqual(await endWait(stage), { status: "waiting" });
 });
 
 // Why: this decides which event ends a run. A stop taken for a cancel ends work that the owner only wanted to pause, and

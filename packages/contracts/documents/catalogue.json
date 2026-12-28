@@ -947,7 +947,7 @@
       "family": "intake",
       "name": "Admission",
       "major": 1,
-      "digest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "digest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
@@ -1309,6 +1309,18 @@
       "major": 1,
       "digest": "sha256:210de578c85009b30648c2402c87573ad88ac3eda4e611d097fabcdcbb63e421"
     },
+    "urn:factory:pipeline:EndWaitRequest:1": {
+      "family": "pipeline",
+      "name": "EndWaitRequest",
+      "major": 1,
+      "digest": "sha256:8ec48bd9adb67b66d4e1e037226ac4cc4216d717638b07d31bc359c5a5097c92"
+    },
+    "urn:factory:pipeline:EndWaitResult:1": {
+      "family": "pipeline",
+      "name": "EndWaitResult",
+      "major": 1,
+      "digest": "sha256:c2eb80a2ded5d65b69479595d3624983d66a120c3f8c33dfee3c8a70f1e389c0"
+    },
     "urn:factory:pipeline:ItemState:1": {
       "family": "pipeline",
       "name": "ItemState",
@@ -1398,6 +1410,18 @@
       "name": "StageTurnResult",
       "major": 1,
       "digest": "sha256:2b7b83d0ba5b374e723e184864b597c18773544b3c621e5c5a55c57ac50dbbbe"
+    },
+    "urn:factory:pipeline:StartWaitRequest:1": {
+      "family": "pipeline",
+      "name": "StartWaitRequest",
+      "major": 1,
+      "digest": "sha256:86ac04279b0685a0e12972bd3e76963ea4b772ca0bf223d882ad13b8505cd6f9"
+    },
+    "urn:factory:pipeline:StartWaitResult:1": {
+      "family": "pipeline",
+      "name": "StartWaitResult",
+      "major": 1,
+      "digest": "sha256:c77bc9e1559c0c9ef5c12ff99475dc57ab71b12abd9db60307ccaba57105272d"
     },
     "urn:factory:pipeline:SuccessorRequestedSignal:1": {
       "family": "pipeline",
@@ -4273,6 +4297,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.endWait.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:EndWaitRequest:1",
+      "inputDigest": "sha256:8ec48bd9adb67b66d4e1e037226ac4cc4216d717638b07d31bc359c5a5097c92",
+      "output": ["urn:factory:pipeline:EndWaitResult:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:EndWaitResult:1": "sha256:c2eb80a2ded5d65b69479595d3624983d66a120c3f8c33dfee3c8a70f1e389c0"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["DeliveryWaitEnded"],
+      "failures": ["invalid_request", "access_denied", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.humanStepClosed.v1",
       "kind": "signal",
       "owner": "pipeline",
@@ -4515,6 +4559,26 @@
       "authority": "workflowControl",
       "evidence": [],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.startWait.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StartWaitRequest:1",
+      "inputDigest": "sha256:86ac04279b0685a0e12972bd3e76963ea4b772ca0bf223d882ad13b8505cd6f9",
+      "output": ["urn:factory:pipeline:StartWaitResult:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:StartWaitResult:1": "sha256:c77bc9e1559c0c9ef5c12ff99475dc57ab71b12abd9db60307ccaba57105272d"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["DeliveryWaitStarted"],
+      "failures": ["invalid_request", "access_denied", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -6642,7 +6706,7 @@
       "resultSchemaId": "urn:factory:intake:Admission:1",
       "inputDigest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "resultDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "ForceReleaseLease",
@@ -6688,7 +6752,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:intake:Admission:1",
-      "outputDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "outputDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "GetApproval",
@@ -8007,7 +8071,7 @@
       "resultSchemaId": "urn:factory:intake:Admission:1",
       "inputDigest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+      "resultDigest": "sha256:c569eb9ac6294ea721ab359f47a6b924021363c734b80f8c4d78dec7f42321c3"
     },
     {
       "operationId": "StopWork",

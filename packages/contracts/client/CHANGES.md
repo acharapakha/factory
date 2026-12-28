@@ -2,6 +2,7 @@
 
 ## 1.2.0
 
+- The refusal `open_item` says that the other ticket is still open. It can be waiting without being at work.
 - A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
 

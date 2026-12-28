@@ -150,7 +150,7 @@
     "source_update_failed": "The repository could not be updated, so the work had no current state to start from.",
     "ticket_not_stored": "The text of the ticket could not be stored. Check the factory's file folder.",
     "start_not_delivered": "The start could not be delivered. Start the ticket again.",
-    "open_item": "Another ticket of this project is still at work. Wait for its end or cancel it.",
+    "open_item": "Another ticket of this project is still open. Wait for it to finish or cancel it.",
     "project_changed": "The project got another file while the ticket was read. Start the ticket again.",
     "project_not_ready": "Nothing started. Check the project file and wait for its worker and runner to be ready.",
     "profile_missing": "The release lacks the chosen profile. Check the program and run project setup again.",

@@ -145,6 +145,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     recordTransition: sequenced(((i) =>
       callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
     takeTurn: counted(((i) => callActivity("pipeline.takeTurn.v1", CONTROL, i)) as Activity<"pipeline.takeTurn.v1">),
+    startWait: counted(((i) => callActivity("pipeline.startWait.v1", CONTROL, i)) as Activity<"pipeline.startWait.v1">),
+    endWait: counted(((i) => callActivity("pipeline.endWait.v1", CONTROL, i)) as Activity<"pipeline.endWait.v1">),
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
