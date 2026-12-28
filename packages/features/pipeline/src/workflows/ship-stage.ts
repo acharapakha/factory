@@ -1,6 +1,6 @@
 // A ship stage's gate: the operation is planned for the current head, the owner approves exactly that, each step is
 // dispatched once under that approval and proved by a probe, the merge waits for CI, and the merged revision is
-// recorded as accepted. No other path returns `shipped`. The phases are the ship_stage machine's.
+// recorded as accepted and checked on its target branch. No other path returns `shipped`. The phases are the ship_stage machine's.
 
 import type {
   BaseJoinRequest,
@@ -28,6 +28,7 @@ import {
   effectIntent,
   type GateExit,
   gateDecision,
+  mainDecision,
   noteAnswer,
   reviewReturn,
   type ShipEvent,
@@ -50,6 +51,7 @@ import {
   POLICY_CHANGED,
 } from "./io.ts";
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
+import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
@@ -258,15 +260,69 @@ export async function ship(
           orNull(run.call.recordAccepted({ scope, operationKey, approvalId, mergeStepId })),
         );
         // A stored revision proves this ship only when it names the approval just used.
-        return accepted?.integrityDecisionRef === approvalId
-          ? leave(run, "acceptance_stored", { result: "shipped", revisionRef: accepted.revisionRef })
-          : leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+        if (accepted?.integrityDecisionRef !== approvalId)
+          return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+        const { revisionRef } = accepted;
+        if (!patched("verify-main")) return leave(run, "acceptance_stored", { result: "shipped", revisionRef });
+        return verifyMain(run, scope, revisionRef);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
     if (state.approval?.voidCause !== "revoked") voids += 1;
     move(run, "approval_lost", voids < MAX_VOIDS);
     if (voids >= MAX_VOIDS) return escalated("approval_voided_repeatedly", approvalId);
+  }
+}
+
+async function verifyMain(
+  run: ItemRun,
+  { projectId, itemId, traversalId }: StageScope,
+  revisionRef: Id,
+): Promise<GateExit> {
+  const failed = (reason: EndReason): GateExit => ({
+    result: "escalated",
+    findingId: revisionRef,
+    reason,
+    afterMerge: true,
+  });
+  move(run, "acceptance_stored_unverified");
+  const started = now();
+  const request = { projectId, itemId, traversalId, revisionRef };
+  let failedOnce: string | undefined;
+  for (;;) {
+    const answer = await run.finish(orNull(run.call.verifyMain(request)));
+    const decision = mainDecision(answer, now() - started, failedOnce);
+    switch (decision.next) {
+      case "verified":
+        return leave(run, "main_verified", { result: "shipped", revisionRef });
+      case "red":
+        return leave(run, "main_failed", failed(decision.reason));
+      case "repair": {
+        const reason = `main_red:${decision.check}` as const;
+        if (!patched("repair-merged-change")) return leave(run, "main_failed", failed(reason));
+        const start = await beginRepair(run, request, started);
+        if (start.next === "recheck") {
+          failedOnce = undefined;
+          continue;
+        }
+        if (start.next === "red") return leave(run, "main_failed", failed(reason));
+        move(run, "repair_started");
+        const { repairItemId } = start;
+        if (await waitForRepair(run, { ...request, repairItemId }))
+          return leave(run, "main_verified", { result: "shipped", revisionRef });
+        // Keep the entire repair ID within the reason's 128 characters.
+        return leave(
+          run,
+          "main_failed",
+          failed(`main_red:${decision.check.slice(0, 118 - repairItemId.length)}:${repairItemId}`),
+        );
+      }
+      case "unverified":
+        return leave(run, "main_wait_exhausted", failed("main_unverified"));
+      case "wait":
+        failedOnce = decision.failedOnce;
+        await run.settle(() => false, decision.ms);
+    }
   }
 }
 

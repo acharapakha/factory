@@ -11,12 +11,20 @@ import type {
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import {
   type CheckLogs,
+  type EvidenceRequest,
   type GitHubEvidence,
   type ObserveAttempts,
   type Reading,
   readEvidence,
 } from "./check-evidence.ts";
-import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
+import {
+  fetchHeadIncludesBase,
+  fetchMergeRule,
+  fetchRepoVisibility,
+  gatherLiveFacts,
+  type MergeRule,
+  type ReadSession,
+} from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
@@ -41,8 +49,9 @@ import {
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
-import { readWith } from "./pr-read.ts";
+import { readWith, sha } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
+import { commitParents } from "./probes.ts";
 import { pullOperations } from "./pulls.ts";
 import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
@@ -55,7 +64,7 @@ export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { CheckLogs, ObserveAttempts } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
-export { findGitHubRepository } from "./find.ts";
+export { findGitHubRepositories, findGitHubRepository } from "./find.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export { NON_FAST_FORWARD } from "./git.ts";
 export type { GitExec } from "./git-runner.ts";
@@ -132,10 +141,9 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
-  readCheckEvidence(
-    input: Parameters<CheckEvidenceReader["readCheckEvidence"]>[0],
-    observe?: ObserveAttempts,
-  ): Promise<GitHubEvidence>;
+  includesCommit(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
+  firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
+  readCheckEvidence(input: EvidenceRequest, observe?: ObserveAttempts): Promise<GitHubEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** The review threads of a pull request with all their comments, or an error. */
   listReviewThreads(repo: CodeHostRepo, number: number): Promise<CodeHostResult<readonly ReviewThread[]>>;
@@ -544,6 +552,23 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async includesCommit(repo, branch, base, head) {
+      if (!sha(base) || !sha(head)) return null;
+      const comparison = await readWith(openReadSession)(repo, async (session, repo) =>
+        ok(
+          await fetchHeadIncludesBase(session, { repo, branch, effectClass: "merge", headSha: head }, branch, {
+            state: "present",
+            sha: base,
+          }),
+        ),
+      );
+      return comparison.ok && comparison.value.status === "known" ? comparison.value.includesBase : null;
+    },
+    async firstParent(repo, revision) {
+      if (!sha(revision)) return null;
+      const parents = await readWith(openReadSession)(repo, (session) => commitParents(session, revision));
+      return parents.ok ? parents.value.firstParentSha : null;
+    },
     listReviewThreads: reviewThreadReader(openReadSession, instanceId),
     async readCheckEvidence(input, observe) {
       if (!logs) return { kind: "unavailable", reason: "log_withheld" };

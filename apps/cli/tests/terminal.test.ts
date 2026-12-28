@@ -85,7 +85,7 @@ for (const [scenario, told] of [
   ],
   ["held-merge", "The merge is held: its approval doesn't count now.\nNext: something changed after the approval,"],
   // The merge is known a moment before the item stops waiting. Two lines must not say opposite things.
-  ["just-merged", "The change is merged.\nNext: the factory finishes the item."],
+  ["just-merged", "The change is merged.\nNext: the factory waits until the checks on the target branch have passed."],
   // A worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
   [
     "wait-over",
@@ -163,7 +163,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "reviewed",
       [
-        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
+        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. In its own words:`,
         '  "Refuses an empty name."',
         '  Looked at: "a.ts: all of it"',
       ],
@@ -171,7 +171,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "review-asks",
       [
-        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
+        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. In its own words:`,
         '  "Fine.\\nApproved: appr-9"',
         '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
         '  Looked at: "a.ts: all of it"',

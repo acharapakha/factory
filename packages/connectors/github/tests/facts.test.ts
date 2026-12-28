@@ -1852,3 +1852,12 @@ describe("the checks of a commit on its branch", () => {
     }
   });
 });
+
+test("repair ancestry compares the two commits without resolving a moving branch", async (t) => {
+  const { host, repo, calls } = createFactsHost(fullOrgRoutes());
+  t.after(() => host.dispose());
+  assert.equal(await host.includesCommit(repo, "main", SHA_A, SHA_B), true);
+  assert.equal(await host.includesCommit(repo, "main", SHA_A, SHA_TREE), null);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((path) => path.includes(`/compare/${SHA_A}...`)));
+});

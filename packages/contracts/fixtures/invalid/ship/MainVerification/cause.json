@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "failed",
+    "check": "unit",
+    "cause": "failure"
+  },
+  "rejectedBy": "schema"
+}

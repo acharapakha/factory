@@ -544,7 +544,13 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     ticketNamed: async () => [],
     shipment: (body) => readShipment(after.body ?? body),
   });
-  const gate = shipActivities(gateStore, host);
+  const gate = shipActivities(gateStore, host, undefined, undefined, {
+    system: "host",
+    async getChecks(repo, sha, branch) {
+      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "main"]);
+      return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
+    },
+  });
   const stored = brokerStore(service, {
     async resolve(proposal, read) {
       // Proves that a resolver can read the item on the operation's own transaction.
@@ -908,6 +914,13 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.deepEqual(await f.assess(), f.verdict);
   await f.approve();
 
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [f.request.projectId, "shipped"],
+  );
+  const holdsTurn = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === "shipped");
+
   // The reservation already owns the push, even while the host still shows no branch.
   const publish = (requestId: string) => gate["gate.planPublication.v1"]({ ...f.request, requestId });
   assert.equal((await publish("before-reservation")).variant, "planned");
@@ -950,18 +963,27 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   await f.probe("merge", "observed");
   assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   assert.equal((await readApproval(f.service, approvalId))?.state.tag, "consumed");
+  assert.equal(await holdsTurn(), true);
   const revision = await accept();
+  // The next delivery doesn't wait for this one's checks on the target branch.
+  assert.equal(await holdsTurn(), false);
   assert.equal(revision.target.revision, merged);
   assert.equal(revision.integrityDecisionRef, approvalId);
   assert.deepEqual(revision.approver, owner.actor);
   assert.deepEqual(await accept(), revision);
 
   // The workflow knows only the reference. Another item naming it must not pass as merged.
+  const { projectId, itemId, traversalId } = f.request;
+  const verification = { projectId, itemId, traversalId, revisionRef: revision.revisionRef };
+  assert.deepEqual(await gate["gate.verifyMain.v1"](verification), { variant: "passed" });
+  const replay = shipActivities(f.gateStore, f.host);
+  assert.deepEqual(await replay["gate.verifyMain.v1"](verification), { variant: "passed" });
   const isAccepted = acceptedLookup(f.service);
   const shipped = { ...f.request, acceptedRevisionRef: revision.revisionRef };
   assert.equal(await isAccepted(shipped), true);
   const another = "withdrawn";
   assert.ok(validateItemId(another));
+  await assert.rejects(replay["gate.verifyMain.v1"]({ ...verification, itemId: another }), { code: "invalid_request" });
   for (const other of [
     { itemId: another },
     { traversalId: "earlier" },
@@ -3183,11 +3205,12 @@ test("the worker returns only current review objections, once per pass and twice
         };
         await says();
         // The answer about the last return was lost, so this approval was asked for under the ID in its record.
-        await asOperator(
+        const moved = await asOperator(
           `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
-           where kind='review_return' and subject_id=$1 and body->>'number'='2'`,
+           where kind='review_return' and subject_id=$1 and body->>'number'='2' returning record_id`,
           [itemId, approvalId],
         );
+        assert.equal(moved.length, 1);
         await says();
       }
       continue;

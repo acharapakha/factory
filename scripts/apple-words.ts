@@ -158,6 +158,7 @@ function situations(): Map<string, Case> {
     all.set(name, waiting);
     all.set(`${name}.until`, { ...waiting, waitUntil: SOON });
   };
+  all.set("mainRepair", { ...running, waitsFor: { kind: "main_repair", reason: "main_repair:unit" } });
   all.set("workflowMissing", { ...running, waitsFor: { kind: "workflow_missing" } });
   all.set("delivered.unproven", { status: "closed", endReason: "workflow_end_unproven", openApprovals: 0 });
   all.set("slot", { ...running, waitsFor: { kind: "run_slot" } });
@@ -169,6 +170,7 @@ function situations(): Map<string, Case> {
   all.set("waitOver", { ...running, waitUntil: OVER });
   all.set("merged", { ...running, merged: true });
   all.set("approval", { ...running, openApprovals: 1 });
+  all.set("approvalHeld", { ...running, waitsFor: { kind: "approval" } });
   all.set("approval.joined", {
     ...running,
     openApprovals: 1,

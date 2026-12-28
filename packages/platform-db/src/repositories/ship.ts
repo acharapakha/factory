@@ -4,7 +4,8 @@ import { type ChangeSummary, checkRules, validateChangeSummary, validateId } fro
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { TransactionError } from "../errors.ts";
-import { recordJoinTurn } from "../statements/items.ts";
+import { openOfItem } from "../statements/approvals.ts";
+import { pendingShipment, recordJoinTurn, releaseStageTurn, stageTurn } from "../statements/items.ts";
 import * as sql from "../statements/ship.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { insertChangeSummary } from "./assemblies.ts";
@@ -20,6 +21,7 @@ const JOIN_ATTEMPTS = 20;
  * commit. The first of two writers wins and both get its record. The caller compares when a difference matters.
  * `change` is the summary of a new commit of the item that the record is about. Either both are stored or none, and none
  * when the item changed after `build` read it. For a join, `build` may run again. Do the Git work before calling.
+ * With `turn`, a new record releases the traversal's delivery turn if its approvals and shipments are settled.
  */
 export async function keepShipRecord(
   ctx: ProjectContext,
@@ -28,6 +30,7 @@ export async function keepShipRecord(
   build: (read: Reads) => Promise<{
     body: unknown;
     subjectId?: string;
+    turn?: { itemId: string; traversalId: string };
     change?: { itemId: string; summary: ChangeSummary };
   }>,
 ): Promise<unknown> {
@@ -45,7 +48,7 @@ export async function keepShipRecord(
         if (item?.revision !== original.revision || item.status !== original.status)
           throw new TransactionError("conflict");
       }
-      const { body: built, subjectId, change } = await build(read);
+      const { body: built, subjectId, change, turn } = await build(read);
       const body = json(built);
       rejectNul(body);
       if (subjectId !== undefined && !validateId(subjectId)) invalid("ship record");
@@ -66,6 +69,16 @@ export async function keepShipRecord(
       await tx.query(sql.save, ctx.projectId, kind, id, subjectId ?? null, canonicalJson(body));
       if (kind === "joined" && subjectId) await tx.query(recordJoinTurn, id, subjectId);
       if (change) await insertChangeSummary(tx, ctx.projectId, change.itemId, change.summary);
+      if (turn) {
+        const { itemId, traversalId } = turn;
+        const [active] = await tx.query(stageTurn, itemId, traversalId);
+        if (
+          active?.kind === "delivery" &&
+          !(await tx.query(pendingShipment, itemId)).length &&
+          !(await tx.query(openOfItem, itemId)).length
+        )
+          await tx.query(releaseStageTurn, itemId, traversalId);
+      }
       return body;
     });
   for (let attempt = 1; ; attempt++) {

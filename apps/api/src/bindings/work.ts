@@ -100,13 +100,16 @@ interface Outside {
   readonly waitsForSlot: boolean;
   readonly turnUntil: Date | undefined;
   readonly workflowMissing: boolean;
+  readonly repair: string | undefined;
 }
 async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const kept = await read.keptDelivery(itemIds);
+  const repairs = await read.repairWaits(itemIds);
   return (itemId) => ({
     workflowMissing: missing.has(itemId),
+    repair: repairs.get(itemId),
     change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
     waitsForSlot: waiting.has(itemId),
     turnUntil: kept.get(itemId),
@@ -134,24 +137,26 @@ function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing, turnUntil }: Outside,
+  { change, waitsForSlot, workflowMissing, turnUntil, repair }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
   const waitsFor = workflowMissing
     ? { kind: "workflow_missing" }
     : !item || OVER.includes(item.status)
       ? undefined
-      : turnUntil
-        ? approvalWait(turnUntil)
-        : // The runs of a cancelled item are being stopped, so none of them waits to start.
-          item.status !== "stopping" && waitsForSlot
-          ? { kind: "run_slot" }
-          : wait && waitsNow(wait, item)
-            ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
-            : // A run that was stopped does nothing until a person lets it go on or ends the item.
-              item.status === "running" && runs.some(({ phase }) => phase === "stopped")
-              ? { kind: "resume" }
-              : undefined;
+      : repair
+        ? { kind: "main_repair", reason: repair }
+        : turnUntil
+          ? approvalWait(turnUntil)
+          : // The runs of a cancelled item are being stopped, so none of them waits to start.
+            item.status !== "stopping" && waitsForSlot
+            ? { kind: "run_slot" }
+            : wait && waitsNow(wait, item)
+              ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
+              : // A run that was stopped does nothing until a person lets it go on or ends the item.
+                item.status === "running" && runs.some(({ phase }) => phase === "stopped")
+                ? { kind: "resume" }
+                : undefined;
   return {
     projectId,
     itemId,

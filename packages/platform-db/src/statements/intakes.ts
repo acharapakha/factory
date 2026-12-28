@@ -1,4 +1,5 @@
 import {
+  type AcceptedRevision,
   type IntakeRecord,
   type ItemId,
   type ItemState,
@@ -15,6 +16,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
+import { mergedItems } from "./items.ts";
 import { retained, unsent } from "./work.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
@@ -166,11 +168,13 @@ export const openTries = declare<[], LatestTry>(
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
+// A merged item only waits for the target branch or its repair. It never needs its place again, so it has no mark.
 export const deliveryWaits = declare<[], { itemId: string; requestedAt: Date | null }>(
   "callback",
   `select item_id,requested_at from public.delivery_waits w
    join public.stage_turns using(project_id,item_id,traversal_id)
-   where active and waiting_at is not null`,
+   where active and waiting_at is not null
+   union all select item_id,null from ${mergedItems}`,
   ({ item_id: itemId, requested_at: requestedAt }) => {
     if (
       !validateId(itemId) ||
@@ -187,20 +191,82 @@ export const occupiedAgents = declare<[readonly string[]], number>(
   `select count(*) as occupied from (
      select item_id from public.stage_turns where active and kind='agent'
      union select id from unnest($1::varchar[]) as pending(id)
-     where not exists(select from public.stage_turns where active and kind='delivery' and item_id=pending.id)
+     where not exists(
+       select from public.stage_turns t left join public.items_projection i using(project_id,item_id)
+       where t.kind='delivery' and t.item_id=pending.id
+         and (t.active or t.traversal_id=i.route->-1->>'traversalId')
+     )
    ) agents`,
   ({ occupied }) => counter(occupied),
 );
 
+// The accepted record names an approval, not an item. Follow its assessment to the item's current route,
+// including when the item ended before it could record the stage evidence.
+const acceptance = `public.ship_records a join public.ship_records r on r.kind='accepted'
+      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
+      and r.record_id=r.body->>'revisionDigest'
+      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
+      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=p.project_id::text
+      and a.body#>>'{assessment,scope,itemId}'=p.item_id
+      and exists(select from jsonb_array_elements(p.route) e
+        where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}')`;
+
+/** An acceptance on the item's route. The caller still checks which traversal and revision it needs. */
+export const acceptedOnRoute = declare<
+  [string],
+  {
+    revisionRef: string;
+    traversalId: string;
+    target: AcceptedRevision["target"];
+  }
+>(
+  "callback",
+  `select proof.* from public.items_projection p cross join lateral
+   (select r.body revision,a.body->'assessment' assessment from ${acceptance}) proof
+   where p.item_id=$1`,
+  ({ revision, assessment }) => {
+    if (!validateAcceptedRevision(revision) || !validateGateAssessment(assessment) || !assessment.scope.traversalId)
+      throw new Error("Invalid acceptance");
+    return { revisionRef: revision.revisionRef, traversalId: assessment.scope.traversalId, target: revision.target };
+  },
+);
+
+export const repairWaits = declare<[string, readonly string[]], { itemId: string; reason: string }>(
+  "callback",
+  `select source_object_id,ticket->>'identifier' as identifier from public.intakes
+ where connector_id=$1 and source_object_id=any($2) and try_number=1`,
+  ({ source_object_id: itemId, identifier }) => {
+    if (!validateItemId(itemId) || !validateId(identifier) || !identifier.startsWith("repair:"))
+      throw new Error("Invalid repair");
+    return { itemId, reason: `main_${identifier}` };
+  },
+);
+
+export const originalStart = declare<[string, string], Record<string, unknown>>(
+  "callback",
+  `select o.preconditions->'start' as input from public.outbox o
+ join public.items_projection p on p.item_id=o.target_ref and p.project_id=o.project_id
+ where o.kind=1 and o.dedupe_key=$1 and o.target_ref=$2 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+ and p.status in ('running','paused')`,
+  ({ input }) => {
+    if (!input || typeof input !== "object") throw new Error("Invalid original start");
+    return { ...input };
+  },
+);
+
 // A closed dependency with no local history needs only the tracker's proof. For a local
-// predecessor, require confirmation for the latest try, never a previous one.
+// predecessor, require confirmation for the latest try, never a previous one. After a merge that ended without
+// a green target branch the factory never completes the ticket, so there the tracker's proof counts again.
 export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
   "callback",
-  `select from (select distinct on (source_object_id) intake_id from public.intakes
+  `select from (select distinct on (source_object_id) intake_id,project_id,item_id from public.intakes
      where connector_id=$1 and source_object_id=any($2) and try_number is not null
      order by source_object_id,try_number desc) latest
    where not exists(select from public.tracker_updates u
-     where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed') limit 1`,
+     where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed')
+   and not exists(select from public.items_projection p
+     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled')
+       and exists(select from ${acceptance})) limit 1`,
   () => true,
 );
 
@@ -267,8 +333,6 @@ interface TrackerFacts {
 }
 const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
 
-// The accepted record names an approval, not an item. Follow its assessment to the current route,
-// including when the item ended before it could record the stage evidence.
 export const trackerFacts = declare<[string | null], TrackerFacts>(
   "callback",
   `select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
@@ -282,14 +346,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       and o.state in ('complete','needs_owner','in_progress','compensating')
       and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}) unsettled_merge
   from public.intakes i left join public.items_projection p using(project_id,item_id)
-  left join lateral (select r.body revision,a.body->'assessment' assessment from public.ship_records a join public.ship_records r on r.kind='accepted'
-      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
-      and r.record_id=r.body->>'revisionDigest'
-      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
-      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=i.project_id::text
-      and a.body#>>'{assessment,scope,itemId}'=i.item_id
-      and exists(select from jsonb_array_elements(p.route) e
-        where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}') limit 1) proof on true
+  left join lateral (select r.body revision,a.body->'assessment' assessment from ${acceptance} limit 1) proof on true
   left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
   left join lateral (select desired,target_state_id from public.tracker_updates
     where item_id=i.item_id and state='confirmed' order by confirmation desc limit 1) c on true

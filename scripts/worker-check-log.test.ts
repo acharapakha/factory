@@ -3,7 +3,12 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { readCheckLog, workerGitHub } from "../apps/worker/src/bindings/check-log.ts";
+import {
+  type CheckLogHost,
+  readCheckLog,
+  readMainEvidence,
+  workerGitHub,
+} from "../apps/worker/src/bindings/check-log.ts";
 import type { Scanner } from "../packages/platform/scan/src/index.ts";
 
 const repo = { owner: "octo", name: "widget" };
@@ -103,6 +108,25 @@ function fixture(t: TestContext, scan: Scanner["scan"] = async () => ({ ok: true
   }
   return { file, read, repository, login };
 }
+
+test("merge evidence prefers new failures against the first parent and leaves the extract behind", async () => {
+  const failed = { ...entry, workflowId: 3, runId: 1, attempt: 1, jobId: 31 };
+  const passed = { ...failed, runId: 2, jobId: 32, suiteId: 12, checkRunId: 22, conclusion: "success" };
+  const host: CheckLogHost = {
+    async firstParent(target, revision) {
+      assert.deepEqual([target, revision], [repo, headSha]);
+      return baseSha;
+    },
+    async readCheckEvidence(input, observe) {
+      assert.deepEqual(input, { repo, headSha, baseSha, checks, preferNewFailure: true });
+      observe?.([failed], [passed]);
+      return { kind: "available", failed, passed, stepNumber: 2, extract: "log output" };
+    },
+  };
+  assert.deepEqual(await readMainEvidence(host, repo, checks), { kind: "available", head: [failed], base: [passed] });
+  host.firstParent = async () => null;
+  assert.equal(await readMainEvidence(host, repo, checks), null);
+});
 
 test("both readings must prove a check public, and even a public log is untrusted", async (t) => {
   const { read, repository } = fixture(t);

@@ -20,7 +20,7 @@ import {
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
 import type { ProjectContext } from "@acharapakha/factory-platform-db";
-import { programsMayApprove } from "./critical.ts";
+import { programsMayApprove, reviewMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
 export interface WorkerConfig {
@@ -42,6 +42,7 @@ export interface WorkerConfig {
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
+  readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
   readonly database: DatabasePlace;
@@ -88,6 +89,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     accountFile: folder("FACTORY_ACCOUNT_FILE"),
     criticalPaths: criticalPathsIn(env.FACTORY_CRITICAL_PATHS),
     passthrough: programsMayApprove(env, projectId),
+    reviewApproval: reviewMayApprove(env, projectId),
     helpers: env.FACTORY_HELPERS === "on",
     database: {
       host: setting("PGHOST"),

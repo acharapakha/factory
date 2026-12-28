@@ -9,10 +9,12 @@ import {
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
   validateApprovalEvidenceBundle,
+  validateCommandId,
   validateCriticalMark,
   validateDigest,
   validateGateAssessment,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Clock } from "@acharapakha/factory-contracts/kernel";
 import {
   listOpenApprovals,
@@ -23,6 +25,7 @@ import {
   StorageError,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
+import { reviewMay } from "../api/who-approves.ts";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
 export interface ApprovalRequestDeps {
@@ -31,6 +34,9 @@ export interface ApprovalRequestDeps {
   readonly actor: ActorRef;
   readonly servingBuild: string;
   readonly clock: Clock;
+  /** Set only where a passed review may approve. The paths are those that the project calls critical now. */
+  readonly reviewApproval?: { readonly criticalPaths: readonly string[] } | false;
+  readonly report?: (line: string) => void;
 }
 
 const NAME = "approval.request.v1";
@@ -68,6 +74,73 @@ async function earlierOnes(read: Pick<Reads, "shipRecords">, previous: string | 
   return passes;
 }
 
+/** A failed attempt must leave the item waiting for an answer, even when reporting fails too. */
+export async function answerFromReview(
+  { reviewApproval, report }: Pick<ApprovalRequestDeps, "reviewApproval" | "report">,
+  approvalId: string,
+  eligible: () => Promise<boolean>,
+  store: () => Promise<void>,
+) {
+  if (!reviewApproval) return;
+  try {
+    if (await eligible()) await store();
+  } catch {
+    try {
+      report?.(`Could not confirm an approval by review for ${approvalId}. Check the pending approvals.`);
+    } catch {
+      // Reporting must not end the ship stage either.
+    }
+  }
+}
+
+async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId, scopeDigest }: ApprovalRef) {
+  if (!deps.reviewApproval) return;
+  const mayApprove = reviewMay(deps.reviewApproval.criticalPaths);
+  return answerFromReview(
+    deps,
+    approvalId,
+    () =>
+      readTogether(ctx, async (read) => {
+        const stored = await read.approval(approvalId);
+        return stored?.state.tag === "pending" && (await mayApprove(read, stored)) !== null;
+      }),
+    async () => {
+      const commandId = digest(["approval", approvalId, "agent-review"]);
+      if (!validateCommandId(commandId)) throw new Error("Invalid review command ID");
+      const response = { approvalId, expectedDigest: scopeDigest, commandId, decision: "approve" } as const;
+      await recordApproval(
+        ctx,
+        {
+          workflowId: `approval/${approvalId}`,
+          effectSeq: 2,
+          operation: "approval.review",
+          input: response,
+        },
+        approvalPolicy,
+        async ({ area, labelCursor }) => {
+          const { answer, approver, stored } = await area.approveByReview(response, mayApprove);
+          if (!answer || !stored.bundle) throw new StorageRefusal("invalid_request", "missing evidence");
+          const fact = approvalFact({
+            approvalId,
+            itemId: stored.waiter.itemId,
+            scopeDigest,
+            state: "approved",
+            reviewRunId: answer.reviewRunId,
+            reviewRules: answer.rules,
+            actor: approver,
+            labels: stored.bundle.labels,
+            servingBuild: deps.servingBuild,
+            at: new Date(deps.clock.now()).toISOString(),
+            causation: { variant: "request", requestId: commandId, correlationId: commandId },
+            labelCursor: await labelCursor(),
+          });
+          return { result: approvalId, entries: [fact] };
+        },
+      );
+    },
+  );
+}
+
 async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest): Promise<ApprovalRef> {
   if (input.variant !== "open") return refuse("a step cannot be attached to an open approval");
   const { scope, approvalScope, authorizationRef, proposalRef } = input;
@@ -91,7 +164,10 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     const same =
       isDeepStrictEqual(stored.state.scope, approvalScope) &&
       isDeepStrictEqual(stored.waiter, { kind: "item", itemId });
-    return same ? { approvalId, scopeDigest, state: stored.state.tag } : refuse("the approval ID is taken");
+    if (!same) return refuse("the approval ID is taken");
+    const ref = { approvalId, scopeDigest, state: stored.state.tag };
+    if (ref.state === "pending") await tryReview(deps, ctx, ref);
+    return ref;
   }
   if (!review) return refuse("unknown assessment");
   const { assessment, bundle, bindingDigest } = review;
@@ -165,7 +241,10 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     if (error instanceof StorageError && error.final) return refuse(error.code);
     throw error;
   }
-  return { approvalId, scopeDigest, state: "pending" };
+  // The item already listens for the signal. Its answer can arrive before this request returns.
+  const ref = { approvalId, scopeDigest, state: "pending" } as const;
+  await tryReview(deps, ctx, ref);
+  return ref;
 }
 
 /** What the waiting item was told of its approval, or will be. An approval of another item is none of its own. */
