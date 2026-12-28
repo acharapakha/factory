@@ -56,6 +56,7 @@ import {
   installNewestBoard,
 } from "./board.ts";
 import { readBuild, sameBuild } from "./build.ts";
+import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
@@ -533,7 +534,10 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(Object.keys(project.profiles).length),
+      withinMs: startLimitMs(
+        Object.keys(project.profiles).length,
+        Object.values(project.profiles).filter(({ provider }) => provider === "agy").length,
+      ),
     }),
   };
 }
@@ -1230,7 +1234,9 @@ export async function startLogins(
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");
   }
-  return { token, ...(await boardLogin(home, env, login)) };
+  const board = await boardLogin(home, env, login);
+  await writeClientFile(home, `http://${LOOPBACK}:${addresses(env).api}`, login, writePrivate);
+  return { token, ...board };
 }
 
 /** What the running stack's database says of each project. Undefined if it can't be asked. */

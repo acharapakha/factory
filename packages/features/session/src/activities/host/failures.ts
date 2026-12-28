@@ -30,13 +30,19 @@ export function failed(error: unknown): ProvisionDisposition {
   };
 }
 export function lossOf(error: unknown, started: boolean): TurnLoss {
-  const reason = error instanceof RuntimeLoss || error instanceof Refusal ? error.message : "host_failure";
+  // Without a login the account is out of service like any other: the next profile works, and this one is tried again.
+  const loggedOut = error instanceof RuntimeLoss && ["login_missing", "login_refused"].includes(error.message);
+  const reason = loggedOut
+    ? "provider_unavailable"
+    : error instanceof RuntimeLoss || error instanceof Refusal
+      ? error.message
+      : "host_failure";
   return {
     kind: reason === "deadline" ? "timeout" : "runtime_error",
     errorClass:
-      error instanceof RuntimeLoss
+      error instanceof RuntimeLoss && !loggedOut
         ? error.classification
-        : ["deadline", "turn_lost", "stopped", "host_failure"].includes(reason)
+        : ["deadline", "turn_lost", "stopped", "host_failure", "provider_unavailable"].includes(reason)
           ? "transient"
           : "fatal",
     submissionPhase: started ? "unknown" : "before_input",

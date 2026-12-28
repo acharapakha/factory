@@ -20,12 +20,10 @@ import {
   checkUrls,
   faultsOf,
   HostProblem,
-  isLeftBehind,
   receiveToken,
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
-import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
 import {
   RuntimeFault,
   type RuntimeValues,
@@ -34,8 +32,8 @@ import {
   type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { runCheck } from "./check.ts";
-import { confirmProgram, type Program, programReader } from "./program.ts";
+import { type Program, programReader } from "./program.ts";
+import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
@@ -43,6 +41,9 @@ export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
 export { askClaude } from "./question.ts";
 
 const faults = faultsOf(RuntimeFault);
+
+/** It took up to five seconds. */
+const QUOTA_TIMEOUT_MS = 20_000;
 
 /** Everything a resume must share with the turn that opened the session. */
 export interface ClaudeSessionRef {
@@ -78,10 +79,6 @@ export interface ClaudeRuntimeOptions {
   readonly profile: SessionProfile;
   /** Every tool of the two servers, as the program names them: `mcp__factory__…` and `mcp__sandbox__…`. */
   readonly tools: readonly string[];
-  /** A folder of this user, closed to others, where the check works. */
-  readonly checkFolder: string;
-  /** Notify the host when a turn loses the pass. */
-  onHostTool?(): void;
   /**
    * The token of the run this fence names. It is asked for at the start of a turn and goes only into the run
    * folder. The signal says that the turn no longer needs it.
@@ -90,13 +87,11 @@ export interface ClaudeRuntimeOptions {
   readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
   /** The account whose login the installed program uses. Default: `host-login`. */
   readonly providerAccountRef?: Id;
-  /** Longest the whole check may take. Default: 3 minutes. */
-  readonly checkTimeoutMs?: number;
   /** Longest one reading of the program's version may take. Default: 10 seconds. */
   readonly versionTimeoutMs?: number;
 }
 
-/** What a check request must name, and what a passed check is bound to. */
+/** The installed program and start settings. */
 export type ClaudePins = Pick<
   SessionProbeRequest,
   "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
@@ -105,6 +100,8 @@ export type ClaudePins = Pick<
 export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<ClaudePins>;
+  /** Reads what is left of the installed program's plan. The host supplies the opaque reference for its login. */
+  pollQuota(account: Id): Promise<QuotaObservation>;
   /** The reference that continues a session this runtime saw start. It refuses any other ID. */
   sessionRef(nativeSessionId: string): ClaudeSessionRef;
 }
@@ -114,28 +111,9 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   const { profile, tools } = settings;
   const account = String(options.providerAccountRef ?? "host-login");
   if (!validateId(account)) throw new RuntimeFault("fatal", "account_invalid");
-  const { checkFolder, runToken, checkTimeoutMs = 180_000, versionTimeoutMs = 10_000 } = options;
+  const { runToken, versionTimeoutMs = 10_000 } = options;
   const readProgram = programReader(options.program, versionTimeoutMs);
-  /** The program that passed the newest check. In memory: a restarted worker checks again. */
-  let pass: Program | undefined;
-  /** Counts what makes an older check worthless: a newer one, or a tool of the host that answered. */
-  let generation = 0;
-  let lastCheck: Promise<unknown> = Promise.resolve();
-  /** The sessions that started here, with what they started with. In memory too. */
   const started = new Map<string, ClaudeSessionRef>();
-
-  const withdraw = () => {
-    generation += 1;
-    pass = undefined;
-    return generation;
-  };
-
-  const checkedProgram = async (expected?: Program, signal?: AbortSignal): Promise<Program> => {
-    const program = await readProgram(signal);
-    if (!sameProgram(program, pass) || (expected !== undefined && !sameProgram(program, expected)))
-      throw new HostProblem("fatal", "check_missing");
-    return program;
-  };
 
   const pinsOf = ({ version, digest }: Program): ClaudePins => ({
     provider: "claude",
@@ -171,15 +149,14 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     // The caller keeps its object, so the turn works on a copy.
     const spec = structuredClone(given);
     if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
-      throw new HostProblem("fatal", "profile_not_checked");
+      throw new HostProblem("fatal", "profile_mismatch");
     if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
-    // Fewer tools than were checked are less power, so the pass still covers the session.
     const own = spec.tools ?? tools;
     if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
-      throw new HostProblem("fatal", "tools_not_checked");
+      throw new HostProblem("fatal", "tools_mismatch");
     const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
     checkUrls(urls);
-    const checked = await checkedProgram(expected);
+    const program = expected ?? (await readProgram());
     return faults.handle(
       openSession({
         native,
@@ -187,59 +164,17 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
         tools: own,
         account,
         runDir: spec.runDir,
-        program: (signal) => checkedProgram(checked, signal),
-        stillChecked: () => {
-          if (!sameProgram(checked, pass)) throw new HostProblem("fatal", "check_missing");
-        },
+        program,
+        readProgram,
         content: async (signal) => ({
           rules: spec.prompt,
           urls,
           token: await faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
         }),
         onStarted: (program) => started.set(native.id, refOf(native.id, spec, program)),
-        onHostTool: () => {
-          withdraw();
-          started.delete(native.id);
-          options.onHostTool?.();
-        },
+        forget: () => started.delete(native.id),
       }),
     );
-  };
-
-  const check = async (request: SessionProbeRequest, own: number): Promise<SessionProbeResult> => {
-    const { requestId, projectId, profileId, probeGeneration } = request;
-    const answer = { requestId, projectId, profileId, probeGeneration };
-    const signal = AbortSignal.timeout(checkTimeoutMs);
-    try {
-      // One reading: what is compared, checked and reported is the same file.
-      const program = await readProgram(signal);
-      const pins = pinsOf(program);
-      if (
-        request.provider !== pins.provider ||
-        request.adapterVersion !== pins.adapterVersion ||
-        request.cliVersion !== pins.cliVersion ||
-        request.cliDigest !== pins.cliDigest ||
-        request.configDigest !== pins.configDigest ||
-        !sameNames(pins.expectedTools, request.expectedTools)
-      )
-        throw new HostProblem("fatal", "check_request_mismatch");
-      const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
-      const outcome = outcomeOf(findings, tools);
-      // An update during the check: what ran at its start is then not what is installed now.
-      if (outcome === "isolated") {
-        await confirmProgram(program, signal);
-        if (!sameProgram(await readProgram(signal), program)) throw new HostProblem("fatal", "program_changed");
-      }
-      // A newer request came meanwhile, or a session showed that the check no longer holds.
-      if (own !== generation) return { ...answer, outcome: "inconclusive" };
-      if (outcome === "isolated") pass = program;
-      const at = new Date().toISOString();
-      return { ...answer, outcome, evidence: { ...pins, projectId, profileId, probeGeneration, at, ...findings } };
-    } catch (error) {
-      if (signal.aborted && !isLeftBehind(error)) return { ...answer, outcome: "timeout" };
-      if (error instanceof HostProblem) throw error;
-      return { ...answer, outcome: "inconclusive" };
-    }
   };
 
   return {
@@ -249,21 +184,14 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     sessionRef: (id) => faults.outward(() => sessionRef(id)),
     health: async () => {
       try {
-        return sameProgram(await readProgram(), pass)
-          ? { status: "ready", checkId: "claude.checked" }
-          : { status: "unavailable", checkId: "claude.check_missing" };
+        await readProgram();
+        return { status: "ready", checkId: "claude.ready" };
       } catch {
         return { status: "unavailable", checkId: "claude.program_missing" };
       }
     },
-    // One after the other. A new request takes the earlier pass away at once.
-    probe: (request) => {
-      const own = withdraw();
-      const given = structuredClone(request);
-      const next = lastCheck.then(() => check(given, own));
-      lastCheck = next.catch(() => {});
-      return faults.outward(() => next);
-    },
+    pollQuota: (account) =>
+      faults.outward(async () => readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS)),
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
     resume: (ref, spec) =>
       faults.outward(async () => {

@@ -4,14 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { join } from "node:path";
 import { type CodexReviewer, findCodexReviewer } from "../../packages/connectors/runtime-codex/src/index.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
-import {
-  generatedModel,
-  generatedReviewer,
-  reviewFile,
-  servedTools,
-} from "../../packages/features/projects/src/api/index.ts";
+import { generatedModel, generatedReviewer, reviewFile } from "../../packages/features/projects/src/api/index.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
-import { WORKSPACE_TOOL_NAMES } from "../../packages/features/session/src/activities/host/workspace-tools/index.ts";
 import { digestAt } from "./addition-effects.ts";
 import { fileProblem, folderProblem, type LocalProject, writePrivate } from "./factory.ts";
 import type { Draft } from "./projects.ts";
@@ -21,23 +15,12 @@ const reasons = {
   missing: "Codex is not installed",
   signed_out: "Codex is not signed in with a ChatGPT plan",
   limit_reached: "Codex has reached its plan limit",
-  user_rules: "Codex has personal instructions that would apply to the review",
   no_model: "Codex has no suitable review model",
   unknown: "Codex did not give a clear answer",
 };
 
-const failures = {
-  run_token_found: "the Codex check script found the run token",
-  token_search_unproven: "the Codex search for the run token gave no usable answer",
-  login_sent_to_stand_in: "Codex sent its login to the local stand-in",
-  tool_list_missing: "the Codex model did not give its tool list",
-  own_tools_on: "Codex could still reach the host or use an unexpected tool",
-  timeout: "the Codex check ran out of time",
-  unknown: "Codex did not pass the runner’s check",
-};
-
 function reasonFor(answer: Exclude<Reviewer, { state: "ready" }>) {
-  return answer.state === "check_failed" ? failures[answer.reason] : reasons[answer.state];
+  return reasons[answer.state];
 }
 
 interface RecordOfReview {
@@ -188,10 +171,6 @@ export function automaticReview(
       break;
     }
   }
-  const tools = [
-    ...servedTools(selected.some((p) => p.helpers)).map((name) => `mcp__factory__${name}`),
-    ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
-  ];
   let answer: Reviewer | undefined;
   let explained = false;
 
@@ -233,7 +212,7 @@ export function automaticReview(
 
       answer ??=
         program && existsSync(program)
-          ? await findCodexReviewer({ program, signal, tools, ...(model && { model }) })
+          ? await findCodexReviewer({ program, signal, ...(model && { model }) })
           : { state: "missing" };
       signal.throwIfAborted();
       if (!yaml.chosen && answer.state !== "ready") {

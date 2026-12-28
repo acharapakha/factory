@@ -86,7 +86,7 @@ export interface HostSettings {
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
   readonly agyProgram?: string;
-  readonly claudeProgram?: string;
+  readonly claudeProgram?: string | undefined;
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
   /** Where the API answers this runner, and the file with the key for it. */
@@ -112,7 +112,7 @@ function allowedHosts(list: string): readonly string[] {
 }
 
 /** The installed Claude program. Another one is only for tests, which have to say so. */
-function claudeProgram(env: Readonly<Record<string, string | undefined>>): string {
+function claudeProgram(env: Readonly<Record<string, string | undefined>>) {
   const other = env.FACTORY_CLAUDE_PROGRAM?.trim();
   if (other) {
     if (env.FACTORY_TEST_STAND_INS !== "allowed")
@@ -122,7 +122,6 @@ function claudeProgram(env: Readonly<Record<string, string | undefined>>): strin
   }
   const folders = (env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
   const found = folders.map((folder) => join(folder, "claude")).find((path) => existsSync(path));
-  if (!found) throw new Error("The Claude program is not in PATH. Install it");
   return found;
 }
 
