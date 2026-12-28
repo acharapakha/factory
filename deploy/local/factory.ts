@@ -930,7 +930,7 @@ export function accountProblem(at: Places, required?: readonly string[]): string
 }
 
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
-function linearPlugin(home: string): string | undefined {
+export function linearPlugin(home: string): string | undefined {
   const plugins = join(home, ".claude/plugins");
   const found = ["synced/*/*/.mcp.json", "cache/*/*/*/.mcp.json"].flatMap((glob) => globSync(glob, { cwd: plugins }));
   return found
@@ -974,7 +974,7 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
-const installed = (env: NodeJS.ProcessEnv, name: string) =>
+export const installed = (env: NodeJS.ProcessEnv, name: string) =>
   (env.PATH ?? "")
     .split(":")
     .map((folder) => join(folder, name))

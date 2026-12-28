@@ -1,7 +1,7 @@
 // A chat asks for a second project while the factory runs: no file is edited, and nothing is started again.
 // Run with node --test scripts/projects.live.ts after building sandbox-base:local. It needs Docker and python3. The
 // request takes the real way: a chat's login, the agents' tool, the API, the queue, the lookup and the setup. Only
-// Claude, GitHub and Linear are stand-ins, where the factory calls them. PROJECTS_PART picks one of the three tests.
+// Claude, GitHub and Linear are stand-ins, where the factory calls them. PROJECTS_PART picks one of the four tests.
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -30,7 +30,7 @@ import {
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
-const parts = ["beside", "crash", "update"] as const;
+const parts = ["beside", "crash", "restore", "update"] as const;
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
 const chosen = process.env.PROJECTS_PART || undefined;
 assert.ok(chosen === undefined || parts.some((part) => part === chosen), `PROJECTS_PART names no part: ${chosen}`);
@@ -454,12 +454,11 @@ async function savedCopy({ user, at, env }: Machine) {
   };
 }
 
-// Why: the files of an added project and of its request were written by the factory, not by the owner. A backup, an
-// update or its end that forgets one of them loses the project, or leaves the factory closed for new ones.
-test("an added project outlives a restored backup, an ended update and an update", only("update"), async (t) => {
+/** A factory with an added project, where one ticket of each project is delivered. */
+async function withAddedProject(t: TestContext) {
   const home = await machine(t);
   const { at, said, env } = home;
-  let factory = await home.start();
+  const factory = await home.start();
   assert.ok(factory.runs, last(said));
   const [first = ""] = /^projectId: (.*)$/m.exec(readFileSync(join(at.home, "project.yaml"), "utf8"))?.slice(1) ?? [];
   const tool = await home.tool();
@@ -522,13 +521,28 @@ test("an added project outlives a restored backup, an ended update and an update
     assert.ok(!existsSync(hold), "the hold was left behind");
     assert.equal((await bothServed()).acceptsProjects, true);
   }
+  return { home, tool, second, update, stopForUpdate, bothServed, open };
+}
 
+/** Stops the factory as its owner does, and looks for a login in all that it said. */
+async function end(home: Awaited<ReturnType<typeof machine>>, factory: Awaited<ReturnType<typeof home.start>>) {
+  const { said } = home;
+  factory.child.kill("SIGINT");
+  assert.deepEqual(await factory.closed, [0, null], last(said));
+  assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
+}
+
+// Why: the files of an added project and of its request were written by the factory, not by the owner. A backup, an
+// update or its end that forgets one of them loses the project, or leaves the factory closed for new ones.
+test("an added project outlives a restored backup and an ended update", only("restore"), async (t) => {
+  const { home, tool, second, update, stopForUpdate, bothServed, open } = await withAddedProject(t);
+  const { said } = home;
   // The backup of an update is taken here, so it holds the closed admission, too.
   await stopForUpdate();
   const copy = await savedCopy(home);
   await copy.lose();
   await copy.restore();
-  factory = await home.start();
+  const factory = await home.start();
   assert.ok(factory.runs, last(said));
   assert.equal((await bothServed()).acceptsProjects, false);
   assert.match(factory.lines().join("\n"), /The update is not finished, so no project can be added\./);
@@ -538,9 +552,14 @@ test("an added project outlives a restored backup, an ended update and an update
   assert.match(await update("abort"), /Admission is open\./);
   await takesProjects(tool);
   await open();
+  await end(home, factory);
+});
 
+test("an added project outlives an update and takes work again", only("update"), async (t) => {
+  const { home, tool, second, stopForUpdate, open } = await withAddedProject(t);
+  const { said } = home;
   await stopForUpdate();
-  factory = await home.start("--after-update");
+  const factory = await home.start("--after-update");
   assert.ok(factory.runs, last(said));
   assert.match(factory.lines().join("\n"), /Admission is open\./);
   await takesProjects(tool);
@@ -559,7 +578,5 @@ test("an added project outlives a restored backup, an ended update and an update
     assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
     return status.waitingApprovals?.length ? true : undefined;
   });
-  factory.child.kill("SIGINT");
-  assert.deepEqual(await factory.closed, [0, null], last(said));
-  assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
+  await end(home, factory);
 });

@@ -467,7 +467,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             recommendations: "What to do",
             followUps: "Open questions",
           }),
-          ...(isPlanTitle(intake?.ticket.title) ? [PLAN_RULES] : []),
+          ...(isPlanTitle(intake?.ticket.title) ? PLAN_RULES : []),
         ].join("\n")
       : bug
         ? bugRules(stageId, rulesFor(itemId, role, workType, workspace))

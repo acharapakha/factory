@@ -1,7 +1,7 @@
 // The format and rules of a planned ticket list. The text is that of the research ticket in PLAN.md of the Linear agent
 // connector, and a test keeps the two equal.
 
-export const PLAN_RULES = `Plan the work as tickets that the factory can build. Your findings must hold exactly one block that starts with three backticks and \`json\`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, say first, before the block, what the plan leaves out.
+const FORMAT = `Plan the work as tickets that the factory can build. Your findings must hold exactly one block that starts with three backticks and \`json\`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, say first, before the block, what the plan leaves out.
 
 ### The fields
 
@@ -37,8 +37,9 @@ If two tickets name the same file, one must wait for the other, directly or thro
 - No command runs the whole test suite of a package. Name the test files.
 - Name every command that the repository's CI can refuse, such as lint and type checks. The lint comes last.
 - Give two tickets that change the same file an order with \`blockedBy\`.
+`;
 
-### An example
+const EXAMPLE = `### An example
 
 \`\`\`json
 {
@@ -74,6 +75,8 @@ If two tickets name the same file, one must wait for the other, directly or thro
   ]
 }
 \`\`\``;
+
+export const PLAN_RULES: readonly string[] = [FORMAT, EXAMPLE];
 
 export function isPlanTitle(title: string | undefined): boolean {
   return title?.startsWith("Plan:") === true;
