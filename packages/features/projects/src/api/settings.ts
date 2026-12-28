@@ -25,6 +25,7 @@ import {
   type LayerContribution,
   type PackDefaultsInput,
   resolve,
+  resolveQuestionChange,
   settingsApplyTransition,
   settingsRevisionTransition,
 } from "@acharapakha/factory-domain/settings";
@@ -50,7 +51,7 @@ import type {
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
 import { machineDefaults, usedProviders } from "../release.ts";
-import { fileIdentity, resolveSetup, type SetupInput, snapshotWorkflow } from "../store.ts";
+import { fileIdentity, resolveSetup, type SetupInput, setupLayers, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
 type Defaults = { image: string; dataRoot: string; pack: PackDefaultsInput };
@@ -87,8 +88,11 @@ export async function readProjectSetting(
   if (!stored?.snapshot) return { key, status: "cannot_reconstruct" };
   const { snapshot, ownerLayer } = stored;
   const current =
-    query.defaults && ownerLayer && (await reconstruct(project, instance, snapshot, ownerLayer, query.defaults));
-  if (!current)
+    query.defaults &&
+    ownerLayer &&
+    (await readInputs(project, instance, snapshot, ownerLayer, query.defaults, "explain"));
+  const resolved = current && resolveSetup(snapshot, current.defaults, current.layers);
+  if (!resolved)
     return {
       key,
       status: "cannot_reconstruct",
@@ -96,7 +100,6 @@ export async function readProjectSetting(
       provenance: snapshot.provenance[key],
     };
 
-  const { resolved } = current;
   // Built-in defaults come from this installation. Terminal changes have no setup activity at all.
   const label = (entry: LayerContribution) =>
     entry.layer === "defaults" ? { ...entry, layer: "installed_defaults" } : entry;
@@ -117,14 +120,15 @@ function template(key: SettingsKey): key is TemplateSettingsKey {
   return key.includes("{");
 }
 
-async function reconstruct(
+async function readInputs(
   ctx: ProjectContext,
   instance: ProjectContext,
   snapshot: SettingsSnapshotResult,
   owner: OwnerLayer,
   { image, dataRoot, pack }: Defaults,
-  latest = false,
+  operation: "explain" | "add_protected_path" | "allow_questions",
 ) {
+  const latest = operation !== "explain";
   const { projectId } = ctx;
   const { machineId } = snapshot.effectiveScope;
   const refs = snapshot.layerRevisionRefs;
@@ -140,6 +144,22 @@ async function reconstruct(
   if (!project) return;
   const machine =
     latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
+  const layers = setupLayers(snapshot, project, owner, machine);
+  if (!layers) return;
+  if (operation === "allow_questions") {
+    // The setup copy must match the immutable snapshot, even when today's defaults can't reproduce it.
+    const saved = await readTogether(ctx, (read) => read.settingsSnapshotByRef(snapshot.snapshotRef.id));
+    if (
+      !saved ||
+      saved.machineId !== machineId ||
+      String(saved.revision) !== snapshot.snapshotRef.revision ||
+      saved.snapshotHash !== snapshot.snapshotHash ||
+      saved.policyVersion !== snapshot.policyVersion ||
+      !isDeepStrictEqual(saved.values, snapshot.values) ||
+      !isDeepStrictEqual(saved.provenance, snapshot.provenance)
+    )
+      return;
+  }
   const used = usedProviders(project.values["project.bindings.{role}"], owner.values["user.model_profiles.{id}"]);
   const defaults = machineDefaults({ image, dataRoot, used }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
@@ -147,7 +167,7 @@ async function reconstruct(
     const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));
     if (id !== snapshot.snapshotRef.id) return;
   }
-  return resolveSetup(snapshot, defaults, project, owner, machine);
+  return { layers, defaults, project, machine };
 }
 
 async function history(ctx: ProjectContext, key: SettingsKey) {
@@ -207,17 +227,14 @@ export async function questionOffer(
   const { instance, project } = await ownerScopes(repositories, owner, projectId);
   const setup = await readProjectSetup(project);
   if (!setup?.snapshot || !setup.ownerLayer || !setup.snapshot.values[deny].includes(QUESTION_DENY)) return;
-  const current = await reconstruct(project, instance, setup.snapshot, setup.ownerLayer, defaults, true);
+  const current = await readInputs(project, instance, setup.snapshot, setup.ownerLayer, defaults, "allow_questions");
   const prior = current?.project.values[deny];
   if (!current || !prior?.includes(QUESTION_DENY) || !(await isProjectActive(project))) return;
   const release = await readRuntimeRelease(project);
   if (!release || release.revoked || !release.manifest.tools.some((tool) => tool.family === QUESTION_TOOL)) return;
   await checkFile(read, projectId, setup.digest);
   await checkOwner(instance, owner, setup.ownerLayer);
-  const { layers } = current;
-  const values = { ...layers.project.values, [deny]: prior.filter((entry) => entry !== QUESTION_DENY) };
-  const result = resolve({ ...current.defaults, layers: { ...layers, project: { ...layers.project, values } } });
-  if (result.ok && !result.value.values[deny].includes(QUESTION_DENY)) return current.project.revision;
+  if (resolveQuestionChange(setup.snapshot, current.layers, defaults.pack).ok) return current.project.revision;
 }
 
 type Directory = Pick<ReturnType<typeof openDirectory>, "inventory" | "commitChange">;
@@ -319,9 +336,18 @@ async function writeSetting(
   const setup = await readProjectSetup(project);
   if (!defaults || !setup?.snapshot || !setup.ownerLayer) throw new StorageRefusal("stale_revision");
   const stored = { ...setup, snapshot: setup.snapshot, ownerLayer: setup.ownerLayer };
-  const current = await reconstruct(project, instance, stored.snapshot, stored.ownerLayer, defaults, true);
+  const current = await readInputs(
+    project,
+    instance,
+    stored.snapshot,
+    stored.ownerLayer,
+    defaults,
+    request.operationName,
+  );
   if (!current) throw new StorageRefusal("stale_revision");
-  const { layers, resolved, machine, project: layer } = current;
+  const { layers, machine, project: layer } = current;
+  const resolved = questions ? stored.snapshot : resolveSetup(stored.snapshot, current.defaults, layers);
+  if (!resolved) throw new StorageRefusal("stale_revision");
   const guard = questions ? { instance, checkFile: () => checkFile(input.read, projectId, stored.digest) } : undefined;
   if (questions && guard) {
     if (layer.revision !== input.expectedRevision) throw new StorageRefusal("stale_revision");
@@ -347,12 +373,16 @@ async function writeSetting(
       : applyLayerPatch("project", layer.values, subject.patch);
   if (!patch.ok || !validateSettingsPatchForProject(patch.value)) throw new StorageRefusal("invalid_input");
   const next = { revision: layer.revision + 1, values: patch.value };
-  const proposed = resolve({ ...current.defaults, layers: { ...layers, project: next } });
-  if (!proposed.ok) throw new StorageRefusal("invalid_input");
+  const proposed = questions
+    ? resolveQuestionChange(stored.snapshot, layers, defaults.pack)
+    : resolve({ ...current.defaults, layers: { ...layers, project: next } });
+  if (!proposed.ok) {
+    if (proposed.error === "pack_denied") throw new QuestionRefusal("The released pack forbids questions.");
+    if (proposed.error === "user_denied") throw new ProvisionError("user_denied");
+    throw new StorageRefusal("invalid_input");
+  }
   const changes = diff(resolved, proposed.value);
   const key = questions ? deny : paths;
-  if (questions && proposed.value.values[deny].includes(QUESTION_DENY))
-    throw new QuestionRefusal("The released pack forbids questions.");
   const point = changes.find((c) => c.path.key === key)?.applyPoints[0];
   const draft = settingsRevisionTransition(
     { tag: "draft_patch" },
@@ -416,7 +446,7 @@ async function writeSetting(
     const committed = settingsRevisionTransition(verified.value.state, {
       type: "concurrency_checked",
       revisionMatches: locked.layer.revision === change.expectedRevision,
-      // Resolution checked the existing bindings. Neither command changes them.
+      // Setup checked the existing bindings. Neither command changes them.
       activeBindingsNonEmpty: true,
       nextRevision: next.revision,
     });

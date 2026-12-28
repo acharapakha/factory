@@ -73,6 +73,7 @@ import {
   recordSettingsLayer,
   reserveTurn,
   revokeRuntimeRelease,
+  stepUpStore,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
@@ -115,7 +116,12 @@ const command = `
   import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live, tracker, holds, rule, terminal } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease } = JSON.parse(process.argv[1]);
+  if (olderRelease) {
+    // Only this setup process has the earlier list of served tools.
+    const { SERVED_TOOLS } = await import("@acharapakha/factory-features/projects/api");
+    SERVED_TOOLS.splice(SERVED_TOOLS.indexOf("pipeline_ask"), 1);
+  }
   if (terminal) {
     process.stdin.isTTY = process.stdout.isTTY = true;
     process.stdin.setRawMode = () => {};
@@ -187,6 +193,7 @@ const command = `
     process.exitCode = 1;
   }`;
 interface Conditions {
+  olderRelease?: boolean;
   terminal?: boolean;
   fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
@@ -3253,6 +3260,13 @@ test("a list of skipped paths must fit in the stored answer even after JSON esca
 const questionDeny = "tool:pipeline_ask";
 const hardDeny = "policy.hard_deny";
 
+const resetCodes = (projectId: string) =>
+  within(
+    "00000000-0000-4000-8000-000000000000",
+    `delete from public.step_up_store where owner_id=(
+    select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
+  );
+
 // Stop setup between the layer and its snapshot, then repeat it with the same file.
 test("the source of an unserved deny survives an interrupted setup and an unchanged retry", async (t) => {
   const { projectId, file, run, write } = project("sources");
@@ -3282,6 +3296,64 @@ test("the source of an unserved deny survives an interrupted setup and an unchan
   assert.ok(Array.isArray(rows[0]?.added_entries) && rows[0].added_entries.includes("skill:extra_skill"));
 });
 
+test("questions survive a deferred update until a setup that no longer serves them", async (t) => {
+  const { projectId, file, run } = project("deferred");
+  await run({ olderRelease: true });
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const snapshot = async () => {
+    const stored = await readProjectSetup(context);
+    assert.ok(stored?.snapshot);
+    return stored.snapshot;
+  };
+  const { env: credentials, code } = confirmation();
+  const env = {
+    ...credentials,
+    FACTORY_PROJECT_FILE: file,
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"c".repeat(64)}`,
+  };
+  const offer = async () => (await setting(projectId, "explain", hardDeny, env)).questions;
+  assert.equal(await offer(), undefined);
+  await run();
+  const before = await snapshot();
+  assert.ok(before.values[hardDeny].includes(questionDeny));
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','busy','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  assert.match(await run({ env }), /FACTORY_SANDBOX_IMAGE=/);
+  assert.deepEqual(await snapshot(), before);
+  assert.match(await offer(), /allow-questions .* 1/);
+  await resetCodes(projectId);
+  const args = ["settings", "allow-questions", projectId, "1", "--command-id", "deferred"];
+  const pending = start(args, { env, terminal: true });
+  pending.child.stdin.end(`${code()}\n`);
+  const result = await pending.ended;
+  assert.ok(result.ok, result.output);
+  const after = await snapshot();
+  assert.deepEqual(after.values, {
+    ...before.values,
+    [hardDeny]: before.values[hardDeny].filter((entry) => entry !== questionDeny),
+  });
+  assert.equal(after.policyVersion, before.policyVersion);
+  assert.equal(await readTogether(context, (read) => read.questionsHeld("busy")), true);
+  await within(projectId, "update public.items_projection set status='closed'");
+  await run({ env });
+  const updated = await snapshot();
+  assert.deepEqual(updated.provenance, after.provenance);
+  assert.equal(updated.values["machine.providers.claude"].image, env.FACTORY_SANDBOX_IMAGE);
+  assert.deepEqual(updated.values[hardDeny], after.values[hardDeny]);
+  assert.deepEqual(updated.values["session.tools"], after.values["session.tools"]);
+  const replay = await start(args, { env }).ended;
+  assert.ok(replay.ok, replay.output);
+  assert.deepEqual(JSON.parse(replay.output).resultingRef, after.snapshotRef);
+  await run({ env, olderRelease: true });
+  assert.ok((await snapshot()).values[hardDeny].includes(questionDeny));
+  assert.equal(await offer(), undefined);
+});
+
 test("only the owner's confirmed removal releases questions, once, for later tickets", async (t) => {
   const { projectId, file, write, run } = project("questions");
   const named = () => write("policy.hard_deny:\n    - effect:git_push\n    - tool:pipeline_ask");
@@ -3306,6 +3378,7 @@ test("only the owner's confirmed removal releases questions, once, for later tic
   await run();
   await run();
   await refuse(/read/, args, { FACTORY_PROJECT_FILE: `${file}.missing` });
+  await refuse(/Set FACTORY_PROJECT_FILE to the project file in force/, args, { FACTORY_PROJECT_FILE: "" });
   await refuse(/revision/, [...args.slice(0, 3), "2"]);
   const origins = await inside(
     projectId,
@@ -3341,19 +3414,18 @@ test("only the owner's confirmed removal releases questions, once, for later tic
   const sourceFile = parseProjectFileWithLaunch(readFileSync(file, "utf8"), machineDefaults(defaults, pack));
   assert.ok(sourceFile.ok);
   const read = async () => ({ project: sourceFile.value.project, name: "questions.yaml" });
+  const changed = {
+    ...defaults,
+    pack: { common: { ...common, commonTools: [...common.commonTools, "new_tool"] }, presets },
+  };
+  assert.equal(await questionOffer(db, login.value, projectId, changed, read), 1);
   assert.equal(await questionOffer(db, login.value, projectId, defaults, read), undefined);
   const commandId = "pack";
   assert.ok(validateCommandId(commandId));
+  const input = { projectId, commandId, expectedRevision: 1 };
+  const noCode = async () => assert.fail("Asked for a code");
   await assert.rejects(
-    allowQuestions(
-      db,
-      directory,
-      login.value,
-      { projectId, commandId, expectedRevision: 1 },
-      defaults,
-      async () => assert.fail("Asked for a code"),
-      read,
-    ),
+    allowQuestions(db, directory, login.value, input, defaults, noCode, read),
     (error: unknown) => error instanceof QuestionRefusal && /pack forbids/.test(error.sentence),
   );
   const revision = await readSettingsLayer(ctx, { layer: "project", subjectId: projectId });
@@ -3383,13 +3455,29 @@ test("only the owner's confirmed removal releases questions, once, for later tic
   await refuse(/stepup enroll/, args, unenrolled);
   const offer = await setting(projectId, "explain", hardDeny, env);
   assert.match(offer.questions, /allow-questions .* 1/);
-  const resetCodes = () =>
-    within(
-      "00000000-0000-4000-8000-000000000000",
-      `delete from public.step_up_store where owner_id=(
-    select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
-    );
-  await resetCodes();
+  const devices = deviceLogins(logins, fileSecretStore);
+  const chat = (await devices.create("question-chat", undefined, undefined, true))();
+  await refuse(/not a delegated one/, args, { FACTORY_TOKEN: chat });
+  const grant = `update public.project_grants set grant_kind=$2 where target_project_id=$1 and principal_id=(
+    select principal_id from public.project_grants where target_project_id='00000000-0000-4000-8000-000000000000' and grant_kind=1)`;
+  await operator.query(grant, [projectId, 2]);
+  try {
+    await refuse(/login of its owner/);
+  } finally {
+    await operator.query(grant, [projectId, 1]);
+  }
+  const serviceLogin: ClientPrincipal = {
+    kind: "client",
+    actor: services.worker,
+    origin: "connector",
+    verifiedOwnerChannel: false,
+    sessionId: "service",
+    principalScopeId: "worker",
+    accountId: "worker",
+    clientId: "worker",
+  };
+  await assert.rejects(allowQuestions(db, directory, serviceLogin, input, changed, noCode, read), /not_owner/);
+
   const reviewing = async (words: string[], extra = {}) => {
     const pending = attempt(words, extra);
     t.after(() => pending.child.kill());
@@ -3403,6 +3491,32 @@ test("only the owner's confirmed removal releases questions, once, for later tic
     ]);
     return pending;
   };
+  const instance = await db.resolveScope(login.value, "_instance");
+  assert.ok(instance.ok);
+  const shared = instance.value;
+  // A correct code cannot confirm a challenge for another change or one that has expired.
+  for (const foreign of [true, false]) {
+    await resetCodes(projectId);
+    const fresh = confirmation();
+    const prompt = await reviewing(args, fresh.env);
+    await stepUpStore(shared).store.transact(({ pending }) => {
+      assert.equal(pending.size, 1);
+      for (const [id, challenge] of pending)
+        pending.set(
+          id,
+          foreign
+            ? { ...challenge, aggregateDigest: digest("another change") }
+            : { ...challenge, issuedAt: challenge.issuedAt - 300_000 },
+        );
+    });
+    prompt.child.stdin.end(`${fresh.code()}\n`);
+    const answer = await prompt.ended;
+    assert.ok(!answer.ok, answer.output);
+    assert.match(answer.output, foreign ? /incorrect or has already been used/ : /expired/);
+  }
+  assert.deepEqual(await readProjectSetup(ctx), before);
+  assert.deepEqual(await inside(projectId, "select from public.project_changes"), []);
+  await resetCodes(projectId);
   const wrong = attempt();
   wrong.child.stdin.end("recovery-code\n");
   assert.match((await wrong.ended).output, /six digits/);
@@ -3483,9 +3597,6 @@ test("only the owner's confirmed removal releases questions, once, for later tic
   await run();
   omit();
   await run();
-  const instance = await db.resolveScope(login.value, "_instance");
-  assert.ok(instance.ok);
-  const shared = instance.value;
   const source = { layer: "user", subjectId: login.value.actor.actorId } as const;
   const advance = async (deny: boolean) => {
     const current = await readSettingsLayer(shared, source);
@@ -3506,7 +3617,7 @@ test("only the owner's confirmed removal releases questions, once, for later tic
   await refuse(/older copy/, last);
   await run();
   const pinned = await readProjectSetup(ctx);
-  await resetCodes();
+  await resetCodes(projectId);
   const race = confirmation();
   const waiting = await reviewing(last, race.env);
   await advance(true);

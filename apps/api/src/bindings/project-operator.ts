@@ -140,7 +140,7 @@ export async function readProjectFile(path: string): Promise<string> {
 export function projectFileReader(env: Env) {
   return async () => {
     const file = env.FACTORY_PROJECT_FILE;
-    if (!file) return;
+    if (!file?.trim()) throw new SetupProblem("Set FACTORY_PROJECT_FILE to the project file in force.");
     try {
       const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
       const parsed = parseProjectFile(await readProjectFile(file), defaults);

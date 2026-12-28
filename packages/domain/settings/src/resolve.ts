@@ -559,6 +559,73 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
   return ok(deepFreeze({ values, provenance, contributions }));
 }
 
+type Snapshot = Pick<Resolved, "values" | "provenance">;
+
+/** Setup may have deferred a new installation. Only its denials apply to this change. */
+export function resolveQuestionChange(
+  snapshot: Snapshot,
+  { project, user }: { project: LayerInput<"project">; user: LayerInput<"user"> },
+  { common, presets }: PackDefaultsInput,
+): Result<Snapshot, "invalid_input" | "pack_denied" | "user_denied"> {
+  const deny = "policy.hard_deny";
+  const tools = "session.tools";
+  const { QUESTION_DENY, QUESTION_TOOL } = C;
+  const { values } = snapshot;
+  if (
+    !project.values[deny]?.includes(QUESTION_DENY) ||
+    !values[deny].includes(QUESTION_DENY) ||
+    values[tools].includes(QUESTION_TOOL)
+  )
+    return err("invalid_input");
+  if (user.values[deny]?.includes(QUESTION_DENY)) return err("user_denied");
+
+  // A union records its last contributor, not the source of each entry. Require a direct project
+  // contribution and check the installed floor and every applicable preset for a second denial.
+  const source = snapshot.provenance[deny];
+  const installed = collectUnique(presets, okPre, (p) => p.presetId);
+  if (
+    !installed ||
+    !C.validateCommonPackDefaults(common) ||
+    C.checkRules(common).length ||
+    MANDATORY_FLOOR_IDS.some((id) => !common.hardDenyFloor.includes(id) || !values[deny].includes(id))
+  )
+    return err("invalid_input");
+  if (source.layer !== "project" || source.presetOrigin !== undefined || common.hardDenyFloor.includes(QUESTION_DENY))
+    return err("pack_denied");
+  const widened = Object.values(values["policy.widen.{ruleId}"]).find((delta) => delta.targetKey === "policy.preset");
+  const selected = [
+    common.defaultPolicyPreset,
+    user.values["policy.preset"],
+    widened?.toValue ?? project.values["policy.preset"],
+  ];
+  for (const id of selected) {
+    if (!id) continue;
+    const preset = installed.get(id);
+    if (!preset) return err("invalid_input");
+    if (preset.extraHardDeny.includes(QUESTION_DENY)) return err("pack_denied");
+  }
+
+  // Even unchanged keys and individual map members now come from the next project revision.
+  const provenance = clonePlain(snapshot.provenance);
+  for (const key of ALL_KEYS) {
+    const entries = isTmpl(key) ? Object.values(provenance[key]) : [provenance[key]];
+    for (const entry of entries) {
+      if (entry.layer !== "project") continue;
+      if (entry.revision !== project.revision) return err("invalid_input");
+      entry.revision++;
+    }
+  }
+  const named = project.values[tools]?.includes(QUESTION_TOOL) || user.values[tools]?.includes(QUESTION_TOOL);
+  return ok({
+    values: {
+      ...values,
+      [deny]: values[deny].filter((entry) => entry !== QUESTION_DENY),
+      [tools]: named ? sortSet([...values[tools], QUESTION_TOOL]) : values[tools],
+    },
+    provenance,
+  });
+}
+
 function normVal<T>(k: Key, v: T): T {
   if (v === undefined) return v;
   const b: Record<string, unknown> = { [k]: clonePlain(v) };
@@ -601,7 +668,7 @@ function classify(
   };
 }
 
-export function diff(before: Resolved, after: Resolved): readonly KeyChange[] {
+export function diff(before: Pick<Resolved, "values">, after: Pick<Resolved, "values">): readonly KeyChange[] {
   const out: KeyChange[] = [];
   const push = (path: unknown, pv: unknown, nv: unknown, k: Key) => {
     if (!deepSame(pv, nv))
