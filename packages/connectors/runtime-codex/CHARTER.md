@@ -62,7 +62,7 @@ An exposed route ends the check with a failed verdict. Otherwise a named cause e
 
 The output doesn't tell whether a tool outside the two servers ran. A call of a name that the check saw refused is recorded as denied. Any other name, and any line that only a tool of the host makes, ends the turn with `host_tool_answered` and takes the pass back. The optional `onHostTool` callback notifies the host then.
 
-During an open turn, reasoning items yield `working` without their content. Warnings and provider retries give no activity.
+During an open turn, reasoning items yield `working` without their content. The program can think without printing one, and then nothing shows that it works. Warnings and provider retries give no activity.
 
 ## Tokens
 

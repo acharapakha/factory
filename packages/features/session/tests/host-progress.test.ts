@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openTurn } from "@acharapakha/factory-platform/host-program";
@@ -359,6 +360,8 @@ function repository(f: Watching, mode: string) {
     assert.ok(program && (!command.stdin || command.stdin instanceof Uint8Array));
     if (mode === "container lost" && args[0] === "apply") gone = true;
     if (gone) throw new Error(raw);
+    // Git can stop halfway, for example when the disk is full.
+    if (mode === "apply failed" && args[0] === "apply") writeFileSync(join(f.workspace, "new"), "half");
     const input = mode === "apply failed" && args[0] === "apply" ? Buffer.from("invalid patch") : command.stdin;
     const { stdout, stderr, status } = spawnSync(program, args, {
       cwd: f.workspace,
@@ -386,6 +389,7 @@ for (const mode of [
   "same revision",
   "different revision",
   "protected value",
+  "late finding",
   "binary",
   "multiline",
   "link",
@@ -403,13 +407,27 @@ for (const mode of [
     const binary = Buffer.from([0, 255, 0, 42]);
     const secret = "first line\nsecond line";
     const { output } = f.options;
-    f.options.output = (receipt) => ({ ...output(receipt), rotated: () => [Buffer.from(secret)] });
+    let taking = false;
+    let scans = 0;
+    const limit = new AbortController();
+    f.options.output = (receipt) => {
+      const sink = output(receipt);
+      const list = async () => {
+        // The second scan handles what the first one found in the kept work. The time limit passes meanwhile.
+        if (taking && ++scans === 2) {
+          limit.abort();
+          await setTimeout(20);
+        }
+        return sink.store.list();
+      };
+      return { ...sink, store: { ...sink.store, list }, rotated: () => [Buffer.from(secret)] };
+    };
     const host = await f.open();
     await host.ready();
     writeFileSync(path("file"), "commit\n");
     git(f.workspace, "commit", "-qam", "work");
     writeFileSync(path("file"), "commit\nedit\n");
-    writeFileSync(path("new"), mode === "protected value" ? email : "new file");
+    writeFileSync(path("new"), ["protected value", "late finding"].includes(mode) ? email : "new file");
     writeFileSync(path("binary"), mode === "binary" ? Buffer.concat([binary, Buffer.from(email)]) : binary);
     if (mode === "multiline") writeFileSync(path("new"), secret);
     if (mode === "link") symlinkSync(secret, path("link"));
@@ -425,8 +443,16 @@ for (const mode of [
         return new Promise<never>(() => {});
       };
     }
+    if (mode === "late finding") {
+      const { timeout } = AbortSignal;
+      t.mock.method(AbortSignal, "timeout", (ms: number) => {
+        if (ms !== 30_000) return timeout(ms);
+        taking = true;
+        return limit.signal;
+      });
+    }
     silence(f);
-    const exposed = ["protected value", "binary", "multiline", "link", "name"].includes(mode);
+    const exposed = ["protected value", "late finding", "binary", "multiline", "link", "name"].includes(mode);
     await lost(f, host, exposed ? "protected_value_shown" : "progress_silent");
     assert.ok(!existsSync(f.workspace));
     if (mode === "different revision") {

@@ -53,7 +53,7 @@ export function freshStarts(host: SessionHostOptions) {
     }
   }
 
-  async function collect(p: Prepared, revision: string, signal: AbortSignal) {
+  async function collect(p: Prepared, revision: string, signal: AbortSignal, found: (ends: Promise<unknown>) => void) {
     const result = await commandRunner(p.box).run(
       {
         argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision],
@@ -73,7 +73,7 @@ export function freshStarts(host: SessionHostOptions) {
     if (!Number.isSafeInteger(size) || size <= 0 || size >= body.length || body.at(-1) !== 0) return;
     const finding = await scan(p.output, body);
     if (finding) {
-      if (!signal.aborted) await withhold(p.output, body, finding);
+      if (!signal.aborted) found(withhold(p.output, body, finding));
       return;
     }
     // Don't retain the raw files with the patch.
@@ -88,7 +88,17 @@ export function freshStarts(host: SessionHostOptions) {
       const until = AbortSignal.any([stop, AbortSignal.timeout(limitMs)]);
       const cancelled = Promise.withResolvers<undefined>();
       using _listener = addAbortListener(until, () => cancelled.resolve(undefined));
-      const patch = await Promise.race([collect(p, revision, until), cancelled.promise]).catch(() => undefined);
+      let withheld: Promise<unknown> | undefined;
+      const work = collect(p, revision, until, (ends) => {
+        withheld = ends;
+      });
+      const patch = await Promise.race([work, cancelled.promise]).catch(() => undefined);
+      if (withheld) {
+        // The time limit must not hide what was found. Only a stop or the turn's deadline ends this wait.
+        const stopped = Promise.withResolvers<void>();
+        using _stop = addAbortListener(stop, () => stopped.resolve());
+        await Promise.race([withheld, stopped.promise]).catch(() => {});
+      }
       if (patch && !until.aborted) earlier.patch = patch;
       else if (!stop.aborted && !p.exposed.aborted) report("progress_capture_failed");
     }
@@ -112,23 +122,20 @@ export function freshStarts(host: SessionHostOptions) {
         )
         .catch(() => undefined);
     const result = await run(["git", "apply", "--whitespace=nowarn", "-"], patch);
-    const exited = result?.kind === "exited" && !result.outOfMemory;
-    if (exited && result.exitCode === 0) return true;
+    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
     report("progress_apply_failed");
-    // A refused provision exhausts recovery. Prove a clean start after a possibly partial apply.
-    if (!exited) {
-      const reset = await run([
-        "sh",
-        "-ec",
-        'git reset --quiet --hard "$1" && git clean -ffdxq && git status --porcelain --ignored',
-        "sh",
-        revision,
-      ]);
-      requireHost(
-        reset?.kind === "exited" && !reset.outOfMemory && reset.exitCode === 0 && !reset.output.dropped,
-        "progress_apply_failed",
-      );
-    }
+    // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
+    const reset = await run([
+      "sh",
+      "-ec",
+      'git reset --quiet --hard "$1" && git clean -ffdxq && git status --porcelain --ignored',
+      "sh",
+      revision,
+    ]);
+    requireHost(
+      reset?.kind === "exited" && !reset.outOfMemory && reset.exitCode === 0 && !reset.output.dropped,
+      "progress_apply_failed",
+    );
     return false;
   }
 
