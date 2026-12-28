@@ -134,6 +134,12 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   const response = await s.graphql({ query, variables });
   if (!response.ok) return response;
   const { body, status: code } = response.value;
+  if (record(body) && Array.isArray(body.errors)) {
+    const errors: unknown[] = body.errors;
+    const refused = (type: string) => errors.some((error) => record(error) && error.type === type);
+    if (refused("FORBIDDEN")) return fail({ kind: "permission_denied", reason: "GitHub refused queue access" });
+    if (refused("NOT_FOUND")) return fail({ kind: "not_found", resource: "pr", ref: String(prNumber) });
+  }
   if (code !== 200 || !record(body) || "errors" in body || !record(body.data) || !record(body.data.repository))
     return incomplete();
   const pr = body.data.repository.pullRequest;
@@ -195,7 +201,10 @@ export function queueOperations(open: OpenReadSession, writer: OpenWriter, now: 
         // Check membership before assessing the PR and again immediately before dispatch.
         for (;;) {
           const before = await look(s, req);
-          if (!before.ok) return unreadable();
+          if (!before.ok) {
+            const landed = "reason" in before.error && before.error.reason === QUEUE_MERGE_UNCONFIRMED;
+            return landed ? precondition(QUEUE_MERGE_UNCONFIRMED) : unreadable();
+          }
           const { current, enabled } = before.value;
           if (current.headSha !== expectedHeadSha || current.baseRef !== expectedBaseRef)
             return precondition(PR_CHANGED);

@@ -225,7 +225,9 @@ test("a merge that the pull request doesn't show yet is neither removed nor clos
     assert.partialDeepStrictEqual(await host.readQueue(target), {
       error: { kind: "unavailable", retryable: true, reason: "queue_merge_unconfirmed" },
     });
-    assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), { error: { notSent: true } });
+    assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), {
+      error: { reason: "queue_merge_unconfirmed", notSent: true },
+    });
     assert.equal((await host.dequeuePr(dequeue)).ok, false);
     assert.equal(writes.length, 0);
   }
@@ -254,9 +256,19 @@ test("incomplete or contradictory queue reads stay unknown", async () => {
     { isMergeQueueEnabled: null },
   ])
     assert.equal((await fixture(fields).host.readQueue(target)).ok, false);
-  const { host, replies } = fixture();
-  replies.read = () => Response.json({ data: null, errors: [{ type: "FORBIDDEN" }] });
-  assert.partialDeepStrictEqual(await host.readQueue(target), { error: { kind: "unavailable", retryable: true } });
+});
+
+// Why: a caller waits and looks again after a passing failure. A lasting refusal would keep it waiting forever.
+test("only a passing failure of a look may be tried again", async () => {
+  for (const [type, error] of [
+    ["FORBIDDEN", { kind: "permission_denied" }],
+    ["NOT_FOUND", { kind: "not_found", resource: "pr" }],
+    ["RATE_LIMITED", { kind: "unavailable", retryable: true }],
+  ] as const) {
+    const { host, replies } = fixture();
+    replies.read = () => Response.json({ data: null, errors: [{ type }] });
+    assert.partialDeepStrictEqual(await host.readQueue(target), { error });
+  }
 });
 
 // Why: GitHub's answer may leave the entry out. Then only another look tells.
