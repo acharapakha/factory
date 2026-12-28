@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { type Item, Lab, shipPlan, shippedType } from "./harness.ts";
@@ -50,11 +51,57 @@ describe("a change that is published first", () => {
       await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
       assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr"]);
       const published = turns(item);
+      // Storage isn't asked again about an approval that did its work, or a long wait would fill the history.
+      const asked = () =>
+        (item.inputs("approval.readAnswer.v1") as { approvalId: string }[]).filter((i) => i.approvalId === "publish-1");
+      const answered = asked().length;
+      await item.sleep("2 days");
+      assert.equal(asked().length, answered);
       await approve(item, "publish-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
       assert.equal(turns(item) - published, 1);
       assert.ok(published - before <= 1, "only the agent's turn");
+    });
+  });
+
+  // Why: a busy host says nothing about the change, and an owner can pause at any time. Neither may cost the ticket or
+  // bring back the one approval for everything.
+  test("a busy host and a pause during the planning only delay the publication and the merge", async () => {
+    const { host, fakes } = publishing();
+    const { "gate.planPublication.v1": publication, "gate.planShip.v1": merge } = fakes;
+    assert.ok(publication && merge);
+    let asked = 0;
+    let paused = false;
+    let item: Item | undefined;
+    const slow: Fakes = {
+      ...fakes,
+      "gate.planPublication.v1": async (request) => {
+        asked += 1;
+        if (asked === 1) throw ApplicationFailure.nonRetryable("busy", "host_unreadable");
+        if (asked === 3) {
+          await item?.command({ variant: "pause" });
+          paused = true;
+        }
+        return publication(request);
+      },
+      "gate.planShip.v1": async (request) => {
+        assert.ok(!paused, "nothing is planned for a paused item");
+        return merge(request);
+      },
+    };
+    await lab.item(given, slow, async (given) => {
+      item = given;
+      await given.called("gate.planPublication.v1");
+      await given.sleep("2 minutes");
+      await approve(given, "publish-1");
+      await given.until("paused", () => paused);
+      await given.sleep("2 minutes");
+      paused = false;
+      await given.command({ variant: "resume" });
+      await approve(given, "publish-1-next");
+      assert.equal((await given.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
     });
   });
 

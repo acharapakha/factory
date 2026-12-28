@@ -117,20 +117,28 @@ export async function ship(
     }
 
     // The pull request comes first. Only a later pass, which finds it open for this head, plans the merge.
-    const first = patched("publish-first")
-      ? await run.during(orNull(run.call.planPublication(stageRequest(run, scope))))
-      : null;
+    const publishFirst = patched("publish-first");
+    const first = publishFirst
+      ? await patiently(run, async () => {
+          const answer = await run.call.planPublication(stageRequest(run, scope));
+          return answer.variant === "planned" ? answer.plan : null;
+        })
+      : { answer: null };
+    // Storage plans nothing for a paused item.
+    if (publishFirst) await run.running();
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
     const { requestId } = request;
     // Older histories ended on the first failed read, without scheduling a timer.
     const handleReturns = patched("returned-change-refusals");
     const plan =
-      first?.variant === "planned"
-        ? { answer: first.plan }
-        : handleReturns
-          ? await patiently(run, () => run.call.planShip(request))
-          : await run.during(orFailure(run.call.planShip(request)));
+      "failure" in first
+        ? first
+        : first.answer
+          ? { answer: first.answer }
+          : handleReturns
+            ? await patiently(run, () => run.call.planShip(request))
+            : await run.during(orFailure(run.call.planShip(request)));
     if ("failure" in plan) {
       if (handleReturns && plan.failure === HOST_UNREADABLE)
         return leaveUnsent(run, scope, "plan_refused", escalated(HOST_UNREADABLE, requestId));
@@ -360,8 +368,9 @@ export async function recordedNo(run: ItemRun, scope: StageScope, onlyApprovalId
   const { projectId, itemId } = scope;
   const unanswered = () =>
     state.usedApprovals.filter(
-      ({ traversalId, answer, approvalId }) =>
+      ({ traversalId, answer, approvalId, published }) =>
         (onlyApprovalId === undefined || approvalId === onlyApprovalId) &&
+        !published &&
         traversalId === scope.traversalId &&
         (answer?.state === "pending" || answer?.state === "approved"),
     );

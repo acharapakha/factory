@@ -52,6 +52,7 @@ const ITEM = `
     returns: async () => history,
     shipRecord: async (_, id) => ({ body: history.find((entry) => entry.recordId === id).body }),
     shipRecords: async () => joins,
+    effect: async () => null,
     settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [".github/**"] } } }),
     settingsLayer: async () => null,
   };
@@ -231,6 +232,10 @@ for (const [name, script] of [
   const first = await joined();
   await publish(first);
   main = mains[1];
+  // A merge that the host turned away still holds up every other delivery, so its ticket ends.
+  read.effect = async () => ({ state: "in_progress" });
+  assert.equal((await resolver.join({ itemId: "item", traversalId: pass, number: 2 }, read)).reason, "base_moved_after_push");
+  read.effect = async () => ({ state: "planned" });
   const second = await joined();
   updates(second, first);
   assert.deepEqual(second.published.commits.map(c => c.message), ["First", "Join the updated target branch"]);

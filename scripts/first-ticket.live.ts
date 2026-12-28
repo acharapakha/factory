@@ -298,7 +298,7 @@ The factory ran none of the ticket's commands on this commit.
 
 No fixed file rule flagged this change.
 
-This change was made by the factory and approved there.`;
+This change was made by the factory.`;
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
   assert.ok(card.includes(`Pull request title: ${JSON.stringify(title)}\n`), card);
   assert.ok(card.includes(`Pull request text: ${JSON.stringify(words)}\n`), card);
