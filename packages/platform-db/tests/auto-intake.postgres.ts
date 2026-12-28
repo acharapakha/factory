@@ -228,7 +228,10 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
     ]);
   await attempts({ attempts: [{ request: { stepId: "merge" }, receipt: {} }] });
   assert.deepEqual(await again(), stays, "the host reported the merge after a probe");
-  await attempts({ attempts: [{ request: { stepId: "merge" } }] });
+  const seen = (variant: string) => ({ stepId: "merge", result: { variant, authoritative: true } });
+  await attempts({ attempts: [], observations: [seen("absent"), seen("present")] });
+  assert.deepEqual(await again(), stays, "a later look found the merge");
+  await attempts({ attempts: [{ request: { stepId: "merge" } }], observations: [seen("absent")] });
   const ended = (status: string, reason: string) =>
     asOwner("update public.items_projection set status=$1,end_reason=$2 where item_id='item-one-1'", [status, reason]);
   for (const reason of [
@@ -254,8 +257,9 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
 
   // The owner's cancel of the only run ends the item as failed.
   await asOwner(
-    `insert into public.outbox select (jsonb_populate_record(o,jsonb_build_object('dedupe_key','cancel',
-       'contract','urn:factory:pipeline:OwnerCommand:1','payload','{"variant":"cancel","runId":"run"}'::jsonb))).*
+    `insert into public.outbox select (jsonb_populate_record(o,jsonb_build_object('id',gen_random_uuid(),
+       'dedupe_key','cancel','contract','urn:factory:pipeline:OwnerCommand:1','delivery_outcome','applied',
+       'payload','{"variant":"cancel","runId":"run"}'::jsonb))).*
      from public.outbox o where dedupe_key=$1`,
     [intakeId],
   );

@@ -163,8 +163,8 @@ export const latestTry = declare<[string, string], LatestTry>(
   decodeTry,
 );
 /**
- * What rules out another try whatever end was recorded: a merge that may have reached the host (its answer can come after
- * a probe that found nothing), a cancel or a declined direction, and a turn refused for its cost.
+ * What rules out another try whatever end was recorded: a merge that may have reached the host (its answer or a later look
+ * can contradict a probe that found nothing), a cancelled run or a declined direction, and a turn refused for its cost.
  */
 export const ruledOut = declare<[string], boolean>(
   "callback",
@@ -173,10 +173,15 @@ export const ruledOut = declare<[string], boolean>(
    where o.proposal#>>'{scope,itemId}'=$1 and o.state<>'planned'
      and step->>'actionContract'='merge' and (${MAY_HAVE_APPLIED}
        or jsonb_path_exists(o.body,'$.attempts[*] ? (@.request.stepId==$id && exists(@.receipt))',
-         jsonb_build_object('id',step->'stepId')))
+         jsonb_build_object('id',step->'stepId'))
+       or (select seen->'result'->>'variant'<>'absent'
+         from jsonb_array_elements(o.body->'observations') with ordinality probes(seen,n)
+         where seen->>'stepId'=step->>'stepId'
+           and (seen->'result'->>'variant'<>'absent' or seen->'result'->'authoritative'='true'::jsonb)
+         order by n desc limit 1))
    union all select from public.research_directions where item_id=$1 and choice='decline'
    union all select from public.outbox where target_ref=$1 and contract='urn:factory:pipeline:OwnerCommand:1'
-     and payload->>'variant'='cancel'
+     and payload->>'variant'='cancel' and payload ? 'runId' and delivery_outcome='applied'
    union all select from public.turn_meter join public.runs using(project_id,run_id)
      where item_id=$1 and decision<>'allow' limit 1`,
   () => true,
