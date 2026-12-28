@@ -166,7 +166,9 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
 | `Docker must run on this machine …`                                                       | Choose a local engine with `docker context use`.                                     |
-| `There is no image sandbox-base:local`                                                    | Run `pnpm factory:up` to build it automatically.                                     |
+| `There is no image sandbox-base:local`                                                    | `images/build.sh sandbox-base`. A normal start does it by itself.                    |
+| `There is no image …@sha256:…`                                                            | Run the `docker pull` command in the line. A normal start does it by itself.         |
+| `Could not build …` or `Could not pull …`                                                 | The lines below it say why. Often it is the network or a full disk.                  |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
 | `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |

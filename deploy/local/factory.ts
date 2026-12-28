@@ -1296,7 +1296,8 @@ async function checkPrerequisites(
   const config = await settings();
   if (config === undefined)
     throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
-  const state = stackState(config, await compose(env, "ps", "--format", "json"), resume);
+  const stackNow = async () => stackState(config, await compose(env, "ps", "--format", "json"), resume);
+  const state = await stackNow();
   if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
   if (state === "unclear")
     throw new Error(
@@ -1311,6 +1312,11 @@ async function checkPrerequisites(
   // Only wait for an image once the owner has nothing else to put right.
   const result = looked ?? (await imageFor(env, imageMode));
   if (!result.image) throw new Error(`The factory can't start yet:\n  - ${result.problem}`);
+  // That took minutes. A stack that somebody started meanwhile isn't this start's own, and its stop must not end it.
+  if (result.fetched && (await stackNow()) !== state)
+    throw new Error(
+      "The local stack changed while the sandbox image was prepared. The image is there now: start again.",
+    );
   return { stack, state, ...found, machine: { ...found.machine, image: result.image }, config, settings };
 }
 
