@@ -839,6 +839,43 @@ describe("the ship stage", () => {
     });
   }
 
+  // Why: only the broker can remove a waiting change, even when the stage has finished waiting.
+  for (const end of ["void", "timeout", "unconfirmed"]) {
+    test(`a queued merge gets one final dispatch at ${end}`, async () => {
+      const { fakes } = codeHost(["green"]);
+      const dispatch = fakes["effect.dispatch.v1"];
+      assert.ok(dispatch);
+      const attempts: string[] = [];
+      const queued: Fakes = {
+        ...fakes,
+        "effect.dispatch.v1": async (request) => {
+          if (request.stepId !== "merge") return dispatch(request);
+          const { operationId, stepId, dispatchAttemptId } = request;
+          attempts.push(dispatchAttemptId);
+          if (attempts.length > 1 && end === "unconfirmed") throw ApplicationFailure.nonRetryable("offline", "offline");
+          const observationRefs: string[] = [];
+          return { operationId, stepId, receiptState: "proposed", recoveryRef: "in_merge_queue", observationRefs };
+        },
+      };
+      await lab.item({ stagePlans }, queued, async (item) => {
+        await approve(item, "appr-1");
+        await item.until("queued", awaitingCi);
+        if (end === "timeout") {
+          await item.command({ variant: "pause" });
+          await item.sleep("3 hours");
+          await item.command({ variant: "resume" });
+        } else await item.resolveApproval("voided", { voidCause: "revoked" });
+        const result = await item.result();
+        assert.equal(attempts.length, 2);
+        assert.notEqual(attempts[0], attempts[1]);
+        assert.equal(
+          result.lastEscalation,
+          end === "timeout" ? "in_merge_queue" : end === "void" ? "approval_lost_midway" : "dequeue_unconfirmed",
+        );
+      });
+    });
+  }
+
   // Why: a pause must hold the merge back even when CI turns green meanwhile. A resume lets it go on, but not past
   // the limit of the wait: by then nobody may expect a merge any more.
   for (const [length, end, sent] of [

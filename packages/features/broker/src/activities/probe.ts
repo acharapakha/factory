@@ -54,7 +54,7 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
       prNumber: required(op.verifiedPrNumber, "missing_pr_proof"),
       expectedHeadSha: headRevision,
       expectedBaseRef: baseBranch,
-      expectedBaseSha: baseRevision,
+      ...(!op.viaQueue && { expectedBaseSha: baseRevision }),
       expectedPrRepresentationDigest: mergeDigest(op.proposal, op.source, snapshot.rendered),
       mergeMethod,
     });
@@ -110,7 +110,7 @@ function matches(
       e.prNumber === op.verifiedPrNumber &&
       e.merged &&
       (!written || ("mergeCommitSha" in written && written.mergeCommitSha === e.mergeCommitSha)) &&
-      e.firstParentSha === baseRevision
+      (op.viaQueue === true || e.firstParentSha === baseRevision)
     );
   if (action === "update_pr") return e.probe === "pr_matches_digest" && e.prNumber === openPr;
   return e.probe === "pr_exists_matching";
@@ -477,6 +477,16 @@ async function checkDelivery(
     return "needs_owner";
 
   const { repo, branch, headRevision, baseBranch } = op.source;
+  if (op.queued) {
+    const queue = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
+    if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
+    if (queue.value.status === "waiting") {
+      // The item has ended, and the host would still merge its change. The next sweep looks again.
+      if (!joining) await deps.host.dequeuePr({ repo, prNumber, entryId: queue.value.entry.id }).catch(() => null);
+      return "pending";
+    }
+    if (queue.value.status === "merged") return "needs_owner";
+  }
   const read = await deps.host
     .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
     .catch(() => null);
@@ -597,7 +607,7 @@ function abandon(op: BrokerOperation, decisionRef: string) {
 }
 
 /**
- * Only for ended items. Never send or retry a write. The operator binding verifies the owner. The project's own store
+ * Only for ended items. Never send or retry a write, only take a change out of the merge queue. The operator binding verifies the owner. The project's own store
  * refuses an item that is still at work, and whoever passes another one has to do the same.
  */
 export function recoverShipment(
@@ -682,8 +692,9 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
   }
   const { unresolved } = partialState(op.plan.steps);
+  // A queued merge has no counted attempt to probe. Even an owner must check that it can no longer land.
   if (
-    !owner &&
+    (!owner || op.queued) &&
     (op.verifiedPrNumber || untouchedPr(op)) &&
     !unresolved.length &&
     (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")

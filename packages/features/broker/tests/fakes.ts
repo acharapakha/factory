@@ -268,6 +268,9 @@ export function fixture(existing = false, branch = defaultBranch) {
       },
     } as const;
   };
+  const noQueue = async (): Promise<never> => {
+    throw new Error("No merge queue");
+  };
   const host: BrokerHost = {
     manifest: () =>
       CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
@@ -351,6 +354,10 @@ export function fixture(existing = false, branch = defaultBranch) {
     },
     openPr: pr,
     updatePr: pr,
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: noQueue,
+    enqueuePr: noQueue,
+    dequeuePr: noQueue,
     mergePr: async (input) => {
       writes(input);
       return {

@@ -412,6 +412,8 @@ const OUTLINE_REASONS = new Set([
   "gate_not_assessed",
   "head_moved",
   "host_unreadable",
+  "in_merge_queue",
+  "dequeue_unconfirmed",
   "inputs_unbound",
   "invalid_brief",
   "invalid_bug_result",

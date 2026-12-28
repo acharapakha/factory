@@ -26,6 +26,7 @@ export function mergeGuard(req: MergePrRequest) {
   const { commitTitle, commitMessage, requiredChecksOnHead: checks } = req;
   if (
     req.mergeMethod === undefined ||
+    req.expectedBaseSha === undefined ||
     !validMerge(req) ||
     !Array.isArray(checks) ||
     !Array.from(checks).every((v) => typeof v === "string" && v.trim()) ||

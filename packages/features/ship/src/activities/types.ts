@@ -133,6 +133,7 @@ export interface MergeSnapshot {
     baseBranch: string;
     mergedRevision: string;
     firstParent: string;
+    queued?: true;
   };
   parent?: AcceptedRevision;
 }

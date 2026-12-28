@@ -96,8 +96,13 @@ A fact that can't be read says nothing about the target. The step is then `propo
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
 for those runs changes. The broker compares the full lists even if the card only had room for part of them.
-The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
-falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
+A push, a pull request write and a direct merge require the approved commit of the target branch. Once that branch
+is read to be elsewhere, or gone, the approval falls at once and the denied step says `base_moved`. Only a target
+branch that can't be read waits.
+When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
+to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
+The broker removes a waiting entry when the approval or the wait ends, and the sweep of ended items when the item was
+cancelled.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
 approval when the owner turned programs off, named another critical path or said something since. Before anything was

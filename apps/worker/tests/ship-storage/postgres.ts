@@ -140,6 +140,9 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
+  const noQueue = async (): Promise<never> => {
+    throw new Error("No merge queue");
+  };
   const host: BrokerDependencies["host"] = {
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
@@ -233,6 +236,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       }
       throw new Error("connection reset");
     },
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: noQueue,
+    enqueuePr: noQueue,
+    dequeuePr: noQueue,
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;

@@ -70,6 +70,7 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
       source,
       bindingDigest: bindingOf(source, steps),
       ...(kind === "merge" && source.openPr !== null && { verifiedPrNumber: source.openPr }),
+      ...(prior?.viaQueue !== undefined && { viaQueue: prior.viaQueue }),
       ...(prior?.redSince && { redSince: prior.redSince }),
       ...(prior?.failedChecks && { failedChecks: prior.failedChecks }),
       steps,

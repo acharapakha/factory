@@ -1236,3 +1236,15 @@ test("a clash names its files as far as they fit", () => {
   for (const reason of [many, clashReason(["\u00e4", "x".repeat(300)]), clashReason(["../\n:evil"])])
     assert.ok(validateId(reason), reason);
 });
+
+// Why: the queue can advance the branch but it cannot dispense with a real parent.
+test("a queued merge accepts another valid first parent", async () => {
+  const { merge, accept } = await completed();
+  merge.completion.queued = true;
+  for (const firstParent of ["bad", merged, undefined]) {
+    Object.assign(merge.completion, { firstParent });
+    await assert.rejects(accept(), { details: ["merge evidence"] });
+  }
+  merge.completion.firstParent = "9".repeat(40);
+  assert.equal((await accept()).target.revision, merged);
+});
