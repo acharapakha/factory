@@ -246,7 +246,7 @@ export async function recoverStageTurns(
     canAbandon?: CanAbandon;
     /** Keep across sweeps of one project so a blocked page cannot hide later runs. */
     progress?: { afterRunId?: string; reported: Set<string> };
-    clean(): Promise<boolean>;
+    clean(runIds: readonly RunId[]): Promise<boolean>;
     probe(operationId: string): Promise<void>;
     report(line: string): void;
     signal: AbortSignal;
@@ -288,7 +288,7 @@ export async function recoverStageTurns(
         if (!turn.needsHost) await tx.query(releaseStageTurn, itemId, traversalId);
         return turn.needsHost;
       });
-      if (!ready || options.signal.aborted || !(await options.clean())) continue;
+      if (!ready || options.signal.aborted || !(await options.clean(confirmed.inspected))) continue;
       await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
         if (!held || held.unfinished.length || held.approvals.length) return;

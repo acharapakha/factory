@@ -26,10 +26,11 @@ export function observeTurns(callback: (update: TurnObservation) => void | Promi
   });
 }
 
-/** Bound the worker's mailbox even when it stops reading. Reserve the last slot for timing. */
+/** Bound the worker's mailbox even when it stops reading. Reserve a final timing slot for each observed turn. */
 export function observations(worker: Worker) {
   const limit = 200;
   let pending = 0;
+  let reserved = 0;
   let open = true;
   worker.on("message", (answer: unknown) => {
     if (answer === "observed" && pending) pending--;
@@ -44,10 +45,23 @@ export function observations(worker: Worker) {
   worker.unref();
 
   return ({ logicalTurn, fence }: TurnExecution, role: TurnObservation["role"], tools: readonly string[]) => {
+    let observing = false;
+    let ended = false;
     const startedAtMs = Date.now();
     const mapper = turnObservation(tools, startedAtMs, performance.now());
     function send(update: Update & { output?: OutputUpdate }) {
-      if (!open || pending >= (update.timing ? limit : limit - 1)) return;
+      // The scan of live text can finish after the turn's last event. Its place is given back by then.
+      if (ended) return;
+      if (update.timing) {
+        ended = true;
+        if (observing) reserved--;
+      }
+      if (!open || pending + reserved >= limit) return;
+      if (!observing && !update.timing) {
+        if (pending + reserved + 2 > limit) return;
+        observing = true;
+        reserved++;
+      }
       try {
         worker.postMessage({ logicalTurn, fence, role, startedAtMs, ...update } satisfies TurnObservation);
         pending++;

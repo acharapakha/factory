@@ -425,7 +425,7 @@ test("a program that changed since the check or the release does not start, and 
 // Why: Docker lets the runner use one image. A crash before an update of the image would end every later start.
 test("what a crash left is removed also after the sandbox image was updated", async (t) => {
   const { again, host } = await run(t, '"finished"');
-  const left = join(host, "active.json");
+  const left = join(host, readdirSync(host).find((name) => name.startsWith("active-")) ?? assert.fail());
   const marker = JSON.parse(readFileSync(left, "utf8"));
   assert.equal(marker.folders, "made");
   writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));

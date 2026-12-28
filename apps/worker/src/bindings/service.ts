@@ -205,7 +205,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             signal,
             report,
             inspect: (target, deadline) => sink.inspect(target, { signal, deadline }),
-            clean: () => hostClean(root),
+            clean: (runIds) => hostClean(root, runIds),
             canAbandon,
             async probe(id) {
               if ((await recoverShipment(probes, id)) === "needs_owner")

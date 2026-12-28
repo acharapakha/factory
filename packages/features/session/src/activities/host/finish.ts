@@ -23,8 +23,9 @@ import { scan, withhold } from "./scan.ts";
 import { commandRunner } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
-const unsealed = (root: string, id: string) => join(root, "turns", `${id}.git`);
-export const keepMirror = (root: string, id: string) => rename(unsealed(root, id), mirrorPath(root, id));
+const unsealed = (scratch: string, id: string) => join(scratch, `${id}.git`);
+export const keepMirror = ({ host, scratch }: Prepared["resources"], id: string) =>
+  rename(unsealed(scratch, id), mirrorPath(host.root, id));
 
 /** Every text as it is, since JSON writes a quote or a line end differently. */
 function texts(value: unknown): string[] {
@@ -203,7 +204,7 @@ async function freeze(
       headRevision: revision,
       sourceBranch: "work",
       runPath: folders.workspace,
-      mirrorPath: unsealed(host.root, id),
+      mirrorPath: unsealed(resources.scratch, id),
       ...(scope && { scope }),
     },
   );
