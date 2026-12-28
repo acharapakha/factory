@@ -1,0 +1,232 @@
+// The owner's short command from a research report to tickets: who may run it, what it takes from the project file and
+// where it keeps the report.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
+import { linearAgentWorkSource } from "../../../packages/connectors/linear-agent/src/index.ts";
+import { agentOptions, FakeLinear, ORG, TEAM } from "../../../packages/connectors/linear-agent/tests/fake-agent.ts";
+import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { places } from "../factory.ts";
+import { type TicketsIo, ticketsCommand } from "../tickets.ts";
+
+const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+const OTHER_TEAM = "7ea00000-0000-4000-8000-000000000002";
+const ITEM = "item-1";
+const contract = (name: string) =>
+  JSON.parse(readFileSync(new URL(`../../../packages/contracts/fixtures/valid/work/${name}`, import.meta.url), "utf8"))
+    .value;
+
+const ticket = (key: string) => ({
+  key,
+  title: `Ticket ${key}`,
+  today: "Nothing.",
+  after: "Something.",
+  files: [`src/${key}.ts`],
+  checks: [{ text: "It works" }],
+  blockedBy: [],
+});
+
+function report(): string {
+  const answer = contract("ResearchResult/none.json");
+  const stored = contract("ResearchReport/example.json");
+  stored.body.findings = `\`\`\`json\n${JSON.stringify({ version: 1, tickets: [ticket("read")] })}\n\`\`\``;
+  answer.result = { variant: "report", resultDigest: `sha256:${"a".repeat(64)}`, report: stored, labels: {} };
+  return JSON.stringify(answer);
+}
+
+const EXAMPLE = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
+const projectFile = (teams: readonly string[]) =>
+  EXAMPLE.replace("<uuid>", PROJECT)
+    .replace("<a model name that the Claude program knows>", "claude-test")
+    .replace("<team ID>", teams.join(", "))
+    .replaceAll("<account that gh is logged in with>", "author")
+    .replace("<owner>:<repository>", "octo:repo")
+    .replace("<organization ID>:<organization name>", `${ORG.id}:${ORG.slug}`);
+
+async function home(t: TestContext, teams: readonly string[] = [TEAM]) {
+  const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-tickets-")));
+  t.after(() => rmSync(user, { recursive: true, force: true }));
+  const at = places(join(user, ".factory"));
+  for (const folder of [at.home, at.logins]) {
+    mkdirSync(folder, { mode: 0o700 });
+    chmodSync(folder, 0o700);
+  }
+  writeFileSync(join(at.home, "project.yaml"), projectFile(teams), { mode: 0o600 });
+  mkdirSync(join(user, "bin"));
+  writeFileSync(join(user, "bin/claude"), "");
+  const logins = deviceLogins(at.logins, fileSecretStore);
+  const env = {
+    HOME: user,
+    PATH: join(user, "bin"),
+    FACTORY_LINEAR_PLUGIN: "/plugin",
+    FACTORY_PORT: "9100",
+    FACTORY_TOKEN: (await logins.create("desk"))(),
+  };
+
+  const fake = new FakeLinear();
+  const reads: Parameters<NonNullable<TicketsIo["readResult"]>>[] = [];
+  const opened: NodeJS.ProcessEnv[] = [];
+  const run = async (argv: string[], io: TicketsIo = {}) => {
+    const lines: string[] = [];
+    const code = await ticketsCommand(argv, {
+      env,
+      places: at,
+      print: (line) => lines.push(line),
+      readResult: async (...args) => {
+        reads.push(args);
+        return { code: 0, stdout: report() };
+      },
+      open: (target, given) => {
+        opened.push(given);
+        return linearAgentWorkSource(agentOptions(fake, target));
+      },
+      ...io,
+    });
+    return { code, out: lines.join("\n") };
+  };
+  const digest = (out: string) => {
+    const found = /--seen (sha256:[0-9a-f]{64})$/.exec(out)?.[1];
+    assert.ok(found, out);
+    return found;
+  };
+  return { at, env, logins, fake, reads, opened, run, digest };
+}
+
+test("only the owner's own terminal login reaches the report", async (t) => {
+  const { env, logins, reads, run } = await home(t);
+  const chat = (await logins.create("chat", undefined, undefined, true))();
+  const program = (await logins.create("program", "helper"))();
+  for (const refused of [
+    { ...env, FACTORY_TOKEN: chat },
+    { ...env, FACTORY_TOKEN: program },
+    { ...env, FACTORY_TOKEN: "unknown" },
+    { ...env, FACTORY_TOKEN: "" },
+    { ...env, FACTORY_TOKEN_FILE: "" },
+  ]) {
+    assert.deepEqual(await run([ITEM], { env: refused }), {
+      code: 1,
+      out: "Set FACTORY_TOKEN to the owner's own terminal login.",
+    });
+  }
+  assert.equal(reads.length, 0);
+});
+
+test("wrong options end with one line and 2", async (t) => {
+  const { reads, run } = await home(t);
+  for (const argv of [[], ["a.b"], ["../x"], [ITEM, "more"], [ITEM, "--unknown"], [ITEM, "--seen"]]) {
+    const { code, out } = await run(argv);
+    assert.equal(code, 2, argv.join(" "));
+    assert.match(out, /^Use: pnpm factory:tickets [^\n]*$/);
+  }
+  assert.equal(reads.length, 0);
+});
+
+test("the list is shown, and only its digest creates it", async (t) => {
+  const { env, fake, reads, opened, run, digest } = await home(t);
+  const shown = await run([ITEM]);
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.out, /## read: Ticket read/);
+  assert.deepEqual(reads[0]?.slice(0, 2), [PROJECT, ITEM]);
+  assert.deepEqual(reads[0]?.[2], {
+    HOME: env.HOME,
+    PATH: env.PATH,
+    FACTORY_TOKEN: env.FACTORY_TOKEN,
+    FACTORY_API_URL: "http://127.0.0.1:9100",
+  });
+
+  const wrong = await run([ITEM, "--seen", `sha256:${"b".repeat(64)}`]);
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.out, /has changed since it was shown/);
+  assert.equal(opened.length, 0);
+  assert.equal(fake.mutations, 0);
+
+  const created = await run([ITEM, "--seen", digest(shown.out)]);
+  assert.equal(created.code, 0, created.out);
+  assert.equal(fake.issues.size, 1);
+  assert.deepEqual(opened, [
+    {
+      HOME: env.HOME,
+      PATH: env.PATH,
+      FACTORY_CLAUDE_PROGRAM: join(env.HOME, "bin/claude"),
+      FACTORY_LINEAR_PLUGIN: "/plugin",
+    },
+  ]);
+});
+
+test("with two teams one of them must be named", async (t) => {
+  const { run, digest, opened } = await home(t, [TEAM, OTHER_TEAM]);
+  const needed = { code: 1, out: `Name the team with --team: ${TEAM}, ${OTHER_TEAM}` };
+  assert.deepEqual(await run([ITEM]), needed);
+  assert.deepEqual(await run([ITEM, "--team", "7ea00000-0000-4000-8000-000000000003"]), needed);
+  const shown = await run([ITEM, "--team", OTHER_TEAM]);
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.out, new RegExp(`Team: ${OTHER_TEAM}`));
+  digest(shown.out);
+  assert.equal(opened.length, 0);
+});
+
+test("the preview names the project file's Linear project, and its digest covers it", async (t) => {
+  const { at, fake, opened, run, digest } = await home(t);
+  const without = await run([ITEM]);
+  assert.doesNotMatch(without.out, /^Project:/m);
+
+  const name = (project: string) =>
+    writeFileSync(join(at.home, "project.yaml"), `${projectFile([TEAM])}\nlinearProjectId: ${project}\n`);
+  name("linear-project");
+  const shown = await run([ITEM]);
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.out, /^Project: "linear-project"$/m);
+  assert.notEqual(digest(shown.out), digest(without.out));
+
+  name("other-project");
+  const stale = await run([ITEM, "--seen", digest(shown.out)]);
+  assert.equal(stale.code, 1);
+  assert.match(stale.out, /has changed since it was shown/);
+  assert.equal(opened.length, 0);
+  assert.equal(fake.mutations, 0);
+});
+
+test("a second call finds the saved report and its journal in the same place", async (t) => {
+  const { at, fake, run, digest } = await home(t);
+  const file = join(at.home, "plans", `${ITEM}.json`);
+  const seen = digest((await run([ITEM])).out);
+  const first = await run([ITEM, "--seen", seen]);
+  assert.equal(first.code, 0, first.out);
+  assert.equal(readFileSync(file, "utf8"), report());
+  assert.equal(statSync(join(at.home, "plans")).mode & 0o777, 0o700);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.ok(existsSync(`${file}.tickets.json`));
+
+  const written = fake.mutations;
+  assert.deepEqual(await run([ITEM, "--seen", seen]), first);
+  assert.equal(fake.mutations, written);
+});
+
+test("an item without a result is said to have none", async (t) => {
+  const { at, run } = await home(t);
+  const none = JSON.stringify(contract("ResearchResult/none.json"));
+  for (const answer of [
+    { code: 0, stdout: none },
+    { code: 1, stdout: report() },
+  ]) {
+    assert.deepEqual(await run([ITEM], { readResult: async () => answer }), {
+      code: 1,
+      out: "No result was found for this item.",
+    });
+  }
+  assert.ok(!existsSync(join(at.home, "plans")));
+});
