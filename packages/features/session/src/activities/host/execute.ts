@@ -104,7 +104,11 @@ export async function execute(
         : [
             "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
           ]),
-      ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
+      ...(content.skills.length > 0
+        ? [
+            `Read the SKILL.md in each of these folders before you start: ${content.skills.map((s) => `/etc/factory/skills/${s.skillId}`).join(", ")}.`,
+          ]
+        : []),
     ].join("\n"),
   };
   using observation = observe?.(
