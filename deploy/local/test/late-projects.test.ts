@@ -472,6 +472,22 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await next.stop();
   });
 
+  // Each project has its own worker, so both reviews can approve, and the owner must hear about both.
+  test("startup names every project where a passed review approves", async (t) => {
+    const { launch, projectFile } = await factory(t);
+    projectFile(2);
+    const up = await launch();
+    for (const project of [PROJECT, id(2)]) {
+      const notices = up
+        .text()
+        .split("\n")
+        .filter((line) => line.includes(project) && line.includes("reviewApproval: false"));
+      assert.equal(notices.length, 1, up.text());
+      assert.match(notices[0] ?? "", /passed review by another provider approves changes without you/);
+    }
+    await up.stop();
+  });
+
   // Why: the switch stands in the file of one project, and the API must learn which one, wherever it stands in the list.
   test("one project may let a program approve beside others, and two may not", async (t) => {
     const { root, launch, projectFile, putJson, claims, lines, readiness } = await factory(t);

@@ -26,6 +26,7 @@ import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState, ChangedFile, CriticalGateFacts } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { ChecksSummary, CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
+import type { MainStore } from "./verify-main.ts";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
 export interface ShipSource {
@@ -87,6 +88,7 @@ export interface ShipSnapshot {
     ticketNamed: readonly string[];
     takenBack: boolean | "unknown";
     sentBack: boolean;
+    unanswered?: readonly string[];
     /** The commands that the ticket names. For a joined change, as they ended before the join. */
     commands: CriticalGateFacts["commands"];
   } | null;
@@ -98,6 +100,8 @@ export interface ShipSnapshot {
 
 export type AssessmentFacts = GateFacts &
   Pick<ShipSnapshot, "ownerInput"> & {
+    /** Every file of the change that the project's own paths name. The mark shows only the first. */
+    projectPaths: string[];
     reviewedChange?: { traversalId: string; runId: string | null; headRevision: string; diffDigest: Digest };
   };
 
@@ -149,7 +153,7 @@ export interface FailedChecks {
   readonly publicVisibility: boolean;
 }
 
-export interface ShipStore {
+export interface ShipStore extends MainStore {
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */

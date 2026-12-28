@@ -142,3 +142,14 @@ export const continuation = declare<[string], { headRevision: string; journalId:
     return { headRevision: head, journalId: journal };
   },
 );
+
+// Cancelled questions and unposted proposals leave no choice open. Only IDs enter the approval mark.
+export const openQuestions = declare<[string], string>(
+  "callback",
+  `select a.ask_id from public.asks a join public.runs r using(project_id,run_id,assignment_id)
+   where r.item_id=$1 and a.open and a.message_id is not null order by a.ask_id`,
+  ({ ask_id }) => {
+    if (!C.validateId(ask_id)) throw new Error("Invalid question");
+    return ask_id;
+  },
+);

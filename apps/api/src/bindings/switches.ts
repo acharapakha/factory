@@ -1,5 +1,6 @@
-// The two switches of approving, as the service reads them at its start. Both come from the project file.
+// What decides who may approve, as the service reads it at its start. All of it comes from the project file.
 import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
+import { criticalPathsIn } from "@acharapakha/factory-features/projects/api";
 import { StartError } from "./database.ts";
 import { readApprovalCode } from "./step-up.ts";
 
@@ -26,7 +27,7 @@ export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): P
 }
 
 /**
- * The project in which a program with its own login may approve what no rule calls critical. None unless
+ * The project in which a program with its own login may approve what leaves the owner nothing to decide. None unless
  * `FACTORY_PASSTHROUGH` names one, because the switch stands in the file of one project. Together with a code it is
  * refused, because a line in a file would then replace the code.
  */
@@ -40,4 +41,16 @@ export function programsMayApprove(env: NodeJS.ProcessEnv, needsCode: boolean): 
       "Programs can't approve while each approval needs a code: passthrough needs approvalCode: false",
     );
   return setting;
+}
+
+/**
+ * The paths that the project of `FACTORY_PASSTHROUGH` calls critical now. The worker reads the same list. A program's
+ * answer is refused here when it leaves one out, because the worker would refuse to ship under it later.
+ */
+export function criticalPathsNow(env: NodeJS.ProcessEnv): readonly string[] {
+  try {
+    return criticalPathsIn(env.FACTORY_CRITICAL_PATHS);
+  } catch (error) {
+    throw new StartError(error instanceof Error ? error.message : String(error));
+  }
 }

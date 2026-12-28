@@ -20,6 +20,7 @@ import {
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
 import { contextActivities } from "@acharapakha/factory-features/context/activities";
 import {
+  type ApprovalRequestDeps,
   approvalActivities,
   closeItemApprovals,
   type StepOptions,
@@ -50,7 +51,8 @@ import {
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import type { CheckLogHost } from "./check-log.ts";
+import type { CodeHost } from "@acharapakha/factory-ports/code-host";
+import { type CheckLogHost, readMainEvidence, repairFailure } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
 import { reviewReturns } from "./review-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
@@ -71,7 +73,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
-  readonly host: BrokerDependencies["host"] & ObservationHost & CheckLogHost;
+  readonly host: BrokerDependencies["host"] & ObservationHost & CheckLogHost & Pick<CodeHost, "getChecks">;
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
@@ -128,6 +130,30 @@ function handlerOf<N extends ActivityName>(handlers: Handlers, name: N): readonl
   return run ? [{ name, run }] : [];
 }
 const listed = (handlers: Handlers) => activityNames.flatMap((name) => handlerOf(handlers, name));
+
+export function approvalDeps({
+  context,
+  service,
+  build,
+  reviewApproval = false,
+  criticalPaths,
+  report,
+}: Pick<
+  ControlOptions,
+  "context" | "service" | "build" | "reviewApproval" | "criticalPaths" | "report"
+>): ApprovalRequestDeps {
+  return {
+    async context(projectId) {
+      if (projectId !== context.projectId) throw new Error("This worker serves another project");
+      return context;
+    },
+    actor: service,
+    servingBuild: build,
+    clock,
+    reviewApproval: reviewApproval && { criticalPaths },
+    report,
+  };
+}
 
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
@@ -207,7 +233,15 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       }),
     ),
     ...listed(messagingActivities({ context, files })),
-    ...listed(intakeActivities({ context, producer: service, files, updateSource: options.updateSource })),
+    ...listed(
+      intakeActivities({
+        context,
+        producer: service,
+        files,
+        updateSource: options.updateSource,
+        readFailure: (target) => repairFailure(options, target),
+      }),
+    ),
     ...listed(
       pipelineActivities({
         joinLabels,
@@ -223,15 +257,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         writes,
       }),
     ),
-    ...approvalActivities({
-      async context(projectId) {
-        if (projectId !== context.projectId) throw new Error("This worker serves another project");
-        return context;
-      },
-      actor: service,
-      servingBuild: build,
-      clock,
-    }),
+    ...approvalActivities(approvalDeps(options)),
     ...listed(
       shipActivities(
         shipStore(context, {
@@ -247,6 +273,16 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         host,
         ciReturns(options, resolver.writer),
         reviewReturns(options, resolver.writer),
+        {
+          system: repository.connectorInstanceId,
+          getChecks: (...args) => host.getChecks(...args),
+          includesCommit: async (...args) => host.includesCommit?.(...args) ?? null,
+          async readEvidence(repo, checks) {
+            const expected = repository.place.repo;
+            if (repo.owner !== expected.owner || repo.name !== expected.name) return null;
+            return readMainEvidence(host, repo, checks);
+          },
+        },
       ),
     ),
     ...listed(
@@ -281,6 +317,8 @@ export const calledActivities: readonly ActivityName[] = [
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
   "gate.returnReview.v1",
+  "gate.verifyMain.v1",
+  "gate.verifyRepair.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
@@ -291,6 +329,7 @@ export const calledActivities: readonly ActivityName[] = [
   "humanDesk.withdrawWaiter.v1",
   "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
+  "intake.startRepair.v1",
   "lease.release.v1",
   "messaging.bindBatch.v1",
   "messaging.present.v1",

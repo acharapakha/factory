@@ -42,7 +42,7 @@ type Place = NonNullable<ReturnType<typeof githubRepository>>;
 type GitHub = ReturnType<typeof githubCodeHost>;
 /** What the worker needs of a code host. A test on this machine brings another one. */
 export type WorkerHost = BrokerDependencies["host"] &
-  Pick<CodeHost, "liveFacts"> &
+  Pick<CodeHost, "liveFacts" | "getChecks"> &
   Pick<GitHub, "mirrorRepository" | "prStatus" | "mergeRule"> &
   CheckLogHost;
 export interface Outside {
@@ -115,7 +115,7 @@ export async function sweepCompositions(
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
-  const { criticalPaths, passthrough, helpers } = config;
+  const { criticalPaths, passthrough, reviewApproval, helpers } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
   gone.promise.catch(() => {});
@@ -157,6 +157,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       service: actor,
       criticalPaths,
       passthrough,
+      reviewApproval,
       helpers,
       build: buildId,
       packs,

@@ -75,6 +75,7 @@ describe("the ship stage", () => {
         "effect.dispatch.v1",
         "effect.probe.v1",
         "gate.recordAccepted.v1",
+        "gate.verifyMain.v1",
       ]);
       const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
       const digests = ["push", "pr", "merge"].map((stepId) => stepDigest(stepId));
@@ -234,6 +235,46 @@ describe("the ship stage", () => {
       assert.equal(new Set(asks.map(({ dispatchAttemptId }) => dispatchAttemptId)).size, 6);
       assert.equal(item.inputs("approval.request.v1").length, 1);
       assert.equal((await item.state()).ciWaitUntil, null);
+    });
+  });
+
+  // Why: the ticket is finished and only a person can change what holds it. The two hours for CI must not end it, and
+  // the wait for CI begins anew when it goes on.
+  test("a merge that is held for its approval outlasts the wait for CI and then goes on", async () => {
+    const { host, fakes } = codeHost(["pending", "green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    const DAY = 24 * 60 * 60_000;
+    const asked: { readonly id: string; readonly at: number }[] = [];
+    let clock = async () => 0;
+    const holding: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId, dispatchAttemptId } = request;
+        // The first look finds CI at work, and the approval stops counting after it.
+        const later = stepId === "merge" && host.checks.length === 1 && asked.length < 30;
+        // The held attempt never sends. It only says that the hold is over.
+        const over = asked.some(({ id }) => id === dispatchAttemptId);
+        if (!later && over) return { operationId, stepId, receiptState: "proposed", observationRefs: [] };
+        if (!later) return dispatch(request);
+        asked.push({ id: dispatchAttemptId, at: await clock() });
+        return { operationId, stepId, receiptState: "proposed", recoveryRef: "approval_held", observationRefs: [] };
+      },
+    };
+    await lab.item({ stagePlans }, holding, async (item) => {
+      clock = () => item.now();
+      await approve(item, "appr-1");
+      await item.until("waiting for CI", (s) => awaitingCi(s) && s.ciWaitUntil !== null);
+      await item.sleep("1 minute");
+      await item.until("held", (s) => awaitingCi(s) && s.ciWaitUntil === null);
+      assert.equal((await item.result()).item.tag, "closed");
+      // It is one attempt, asked about every hour of the first day and then once a day, so that nothing piles up.
+      assert.equal(asked.length, 30);
+      assert.equal(new Set(asked.map(({ id }) => id)).size, 1);
+      const days = ((asked.at(-1)?.at ?? 0) - (asked[0]?.at ?? 0)) / DAY;
+      assert.equal(Math.round(days * 10) / 10, 6);
+      assert.deepEqual(host.sent, MERGED);
+      assert.equal(item.inputs("approval.request.v1").length, 1);
     });
   });
 

@@ -137,6 +137,15 @@ export class Store implements ShipStore {
     if (this.records.has(id)) assert.deepEqual(this.records.get(id), record);
     this.records.set(id, structuredClone(record));
   }
+  async readRepair() {
+    return "waiting" as const;
+  }
+  async readMain() {
+    return this.saved ? { scope: stage, target: this.saved.target, proof: null } : null;
+  }
+  async keepProof(_ref: string, body: unknown) {
+    return body;
+  }
   async readMerge() {
     return this.merge;
   }

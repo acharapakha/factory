@@ -23,7 +23,7 @@ import {
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
-import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   answerFoundPush,
@@ -46,7 +46,7 @@ import {
   readAutomaticReturn,
   recordAutomaticReturn,
 } from "@acharapakha/factory-features/human-desk/activities";
-import { approvalApi } from "@acharapakha/factory-features/human-desk/api";
+import { approvalApi, programApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
 import { trackerUpdates } from "@acharapakha/factory-features/intake/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
@@ -366,6 +366,8 @@ before(async () => {
       "item-spend-unknown",
       "item-objection",
       "item-favourable",
+      "item-outlives",
+      "item-first-line",
       "red",
       "returned",
       "twice",
@@ -553,7 +555,13 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     publication: readPublication,
     shipment: (body) => readShipment(after.body ?? body),
   });
-  const gate = shipActivities(gateStore, host);
+  const gate = shipActivities(gateStore, host, undefined, undefined, {
+    system: "host",
+    async getChecks(repo, sha, branch) {
+      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "main"]);
+      return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
+    },
+  });
   const stored = brokerStore(service, {
     async resolve(proposal, read) {
       // Proves that a resolver can read the item on the operation's own transaction.
@@ -965,6 +973,13 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.deepEqual(await f.assess(), f.verdict);
   await f.approve();
 
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [f.request.projectId, "shipped"],
+  );
+  const holdsTurn = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === "shipped");
+
   // The reservation already owns the push, even while the host still shows no branch.
   const publish = (requestId: string) => gate["gate.planPublication.v1"]({ ...f.request, requestId });
   assert.equal((await publish("before-reservation")).variant, "planned");
@@ -1007,18 +1022,27 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   await f.probe("merge", "observed");
   assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   assert.equal((await readApproval(f.service, approvalId))?.state.tag, "consumed");
+  assert.equal(await holdsTurn(), true);
   const revision = await accept();
+  // The next delivery doesn't wait for this one's checks on the target branch.
+  assert.equal(await holdsTurn(), false);
   assert.equal(revision.target.revision, merged);
   assert.equal(revision.integrityDecisionRef, approvalId);
   assert.deepEqual(revision.approver, owner.actor);
   assert.deepEqual(await accept(), revision);
 
   // The workflow knows only the reference. Another item naming it must not pass as merged.
+  const { projectId, itemId, traversalId } = f.request;
+  const verification = { projectId, itemId, traversalId, revisionRef: revision.revisionRef };
+  assert.deepEqual(await gate["gate.verifyMain.v1"](verification), { variant: "passed" });
+  const replay = shipActivities(f.gateStore, f.host);
+  assert.deepEqual(await replay["gate.verifyMain.v1"](verification), { variant: "passed" });
   const isAccepted = acceptedLookup(f.service);
   const shipped = { ...f.request, acceptedRevisionRef: revision.revisionRef };
   assert.equal(await isAccepted(shipped), true);
   const another = "withdrawn";
   assert.ok(validateItemId(another));
+  await assert.rejects(replay["gate.verifyMain.v1"]({ ...verification, itemId: another }), { code: "invalid_request" });
   for (const other of [
     { itemId: another },
     { traversalId: "earlier" },
@@ -2430,6 +2454,7 @@ function deskCallers(f: Awaited<ReturnType<typeof factory>>) {
         : f.db.resolveScope(principal, ref, owner.actor),
     owner: owner.actor,
     passthrough: () => true,
+    criticalPaths: () => [],
     approvalCode: () => false,
     stepUp: async () => null,
     servingBuild: "test",
@@ -2598,7 +2623,7 @@ for (const [name, reason] of [
     assert.equal(card.value.actions.length, 2);
     const delegated = await api.get(program, approval.id);
     assert.ok(delegated.ok);
-    assert.equal(delegated.value.actions.length, name === "favourable" ? 1 : 0);
+    assert.equal(delegated.value.actions.length, 1);
     const commandId = `decision-${name}`;
     assert.ok(validateCommandId(commandId));
     const decision = {
@@ -2606,8 +2631,13 @@ for (const [name, reason] of [
       schemaId: "urn:factory:human-desk:SubmitApprovalDecision:1",
       payload: { expectedDigest: card.value.scope.scopeDigest, decision: "approve" as const },
     };
+    // The offer of a decision isn't a clear review: without the rule's name, or with another one, it is refused.
     if (name !== "favourable")
-      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "access_denied" });
+      for (const checked of [undefined, ["stored_data"]]) {
+        const payload = { ...decision.payload, ...(checked && { checked }) };
+        const answer = await api.decide(program, approval.id, { ...decision, payload });
+        assert.deepEqual(answer, { ok: false, error: "access_denied" });
+      }
     // Neither a join within this pass nor a different pass can keep using the open approval.
     const joins = name === "favourable" || name === "objection" || name === "spend-limit";
     if (joins) {
@@ -2811,9 +2841,165 @@ for (const kind of ["sent-back", "rejected"] as const)
     ]);
     const next = await assess(there, aware.id, pass);
     assert.equal((await next.ask()).state, "pending");
-    assert.match(JSON.stringify(next.mark), /"rule":"taken_back"/);
+    // The request in between was never opened, so its assessment can't tell, and the one after must not claim to know.
+    assert.match(JSON.stringify(next.mark), /"rule":"earlier_answer_unknown"/);
+    assert.doesNotMatch(JSON.stringify(next.mark), /"rule":"taken_back"/);
     assert.match(JSON.stringify(next.mark), new RegExp(`steer_unresolved: ${remark}`));
   });
+
+/** An item at its ship step whose completed review of the head gave `reasons`, or none. */
+async function reviewed(
+  t: TestContext,
+  name: string,
+  reasons: readonly { code: string; text: string; paths: string[] }[],
+) {
+  const itemId = `item-${name}`;
+  const f = await factory(t, itemId);
+  const diffDigest = digestBytes(Buffer.from("diff"));
+  const { runId, logicalTurn } = await startRun(
+    { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
+    name,
+    {
+      reviews: head,
+      diffDigest,
+    },
+  );
+  const review = {
+    schemaVersion: 1,
+    headRevision: head,
+    diffDigest,
+    answer: reasons.length ? "ask_owner" : "approve",
+    summary: "Read.",
+    reasons,
+    lookedAt: [],
+  };
+  const answers = (value: object) =>
+    asOperator(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
+      where run_id=$1`,
+      [runId, Buffer.alloc(32), { review: value }],
+    );
+  await answers(review);
+  await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [runId, { tag: "completed" }]);
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+    itemId,
+    JSON.stringify([
+      { stageId: "review", traversalId: `traversal-${name}` },
+      { stageId: "ship", traversalId: "pass" },
+    ]),
+  ]);
+  const approval = await asking(f)(f.tip);
+  await approval.ask();
+  return { f, itemId, runId, logicalTurnSeq: logicalTurn.logicalTurnSeq, review, answers, approval, ...deskCallers(f) };
+}
+
+// Why: a finished ticket ended because the reviewer's program was withdrawn while the merge waited for its checks. The
+// review that the approval is bound to still stands then. Another answer to the same change doesn't.
+test("a program's approval outlives the runtime of its review, but not another answer", async (t) => {
+  const { f, runId, review, answers, approval, api, program } = await reviewed(t, "outlives", []);
+  const { projectId } = f.service;
+  const stored = async () => (await readApproval(f.service, approval.id)) ?? assert.fail();
+  const holds = async () => {
+    const given = await stored();
+    return readTogether(f.service, (read) => programApprovalHolds(read, given, []));
+  };
+  const actions = async () => {
+    const card = await api.get(program, approval.id);
+    return card.ok ? card.value.actions.length : card.error;
+  };
+  assert.deepEqual([await actions(), await holds()], [1, true]);
+  await asOperator("insert into public.runtime_releases values ($1,'outlived','outlived','{}','evidence',now())", [
+    projectId,
+  ]);
+  await asOperator(
+    `update public.session_assemblies set assembly=assembly || '{"runtimeManifestRef":"outlived"}' where run_id=$1`,
+    [runId],
+  );
+  await asOperator("insert into public.runtime_revocations values ($1,'outlived','unsafe',now())", [projectId]);
+  // Nobody can approve by such a review any more. What was approved by it before goes on.
+  assert.deepEqual([await actions(), await holds()], [0, true]);
+  await answers({ ...review, answer: "ask_owner", reasons: [{ code: "unsure", text: "Wrong.", paths: [] }] });
+  assert.equal(await holds(), false);
+});
+
+// Why: an older mark says only that the reviewer objected. The owner decides about publishing private text, so the first
+// line must say so. A question asks for an answer only while it is open.
+test("the card's first line names a private objection and only an open question", async (t) => {
+  const reasons = [{ code: "private_text", text: "A name.", paths: [] }];
+  const { f, itemId, runId, logicalTurnSeq, approval, api, person } = await reviewed(t, "first-line", reasons);
+  const { projectId } = f.service;
+  const text = async () => {
+    const card = await api.get(person, approval.id);
+    assert.ok(card.ok);
+    return card.value.consequences.approve;
+  };
+  const line = async () => (await text()).split("\n")[0] ?? "";
+  const REASONS: Record<string, string> = { open_question: "The agent is waiting for your answer." };
+  assert.match(await line(), /whether to publish private text/);
+  const mark = (...rules: string[]) => ({
+    hits: rules.map((rule) => ({ rule, reason: REASONS[rule] ?? "Look.", subjects: ["one"], subjectCount: 1 })),
+  });
+  const older = async (value: ReturnType<typeof mark>) => {
+    await asOperator("update public.ship_records set body=jsonb_set(body,'{mark}',$2) where subject_id=$1", [
+      approval.id,
+      JSON.stringify(value),
+    ]);
+    const { bundle, state } = (await readApproval(f.service, approval.id)) ?? assert.fail();
+    assert.ok(bundle);
+    const items = bundle.items.map((item) =>
+      item.ref.kind === "critical_mark" ? { ...item, digest: digest(value) } : item,
+    );
+    const evidence = { ...bundle, items };
+    // The approval covers this evidence, as if the gate of that time had made it.
+    const evidenceDigest = digest(JSON.parse(JSON.stringify(evidence)));
+    const { scopeDigest: _, ...before } = state.scope;
+    const steps = before.steps.map(({ stepScopeDigest: __, ...step }) => {
+      const covered = { ...step, evidenceDigest };
+      return { ...covered, stepScopeDigest: stepScopeDigest(covered) };
+    });
+    const scope = { ...before, evidenceDigest, steps };
+    await asOperator("update public.approvals set bundle=$2,scope=$3 where approval_id=$1", [
+      approval.id,
+      JSON.stringify(evidence),
+      JSON.stringify({ ...scope, scopeDigest: approvalScopeDigest(scope) }),
+    ]);
+  };
+  await older(mark("review_objection"));
+  assert.equal(await line(), "You decide whether to publish private text.");
+  await older(mark("review_objection", "taken_back", "open_question"));
+  const both = "You decide whether to reverse an earlier refusal or withdrawal and whether to publish private text.";
+  assert.equal(await line(), both);
+  await asOperator(
+    `insert into public.staged_messages values
+    ($1,'first-line',$2,1,'pipeline_ask',$3,'{"state":"posted","dispositionRef":"checkpoint"}')`,
+    [projectId, logicalTurnSeq, Buffer.alloc(32)],
+  );
+  await asOperator("insert into public.messages values ($1,'ask','first-line',$2,1,$3,1,'{}')", [
+    projectId,
+    logicalTurnSeq,
+    itemId,
+  ]);
+  await asOperator(
+    `insert into public.asks(project_id,ask_id,run_id,assignment_id,logical_turn_seq,publication_slot,proposal,
+    open,message_id,respondent_id,revision,opened_at,wait_until)
+    values ($1,'ask',$2,'first-line',$3,1,'{}',true,'ask','owner','v1',now(),now()+interval '1 day')`,
+    [projectId, runId, logicalTurnSeq],
+  );
+  assert.match(await line(), /open question in factory talk/);
+  assert.match(await text(), /owner open_question: The agent is waiting for your answer/);
+  await asOperator(
+    "update public.asks set open=false,cancel_reason='item_cancelled',proof_ref='cancel' where project_id=$1",
+    [projectId],
+  );
+  assert.equal(await line(), both);
+  assert.doesNotMatch(await text(), /waiting for your answer|factory talk/);
+  assert.match(await text(), /owner open_question: The agent had asked a question. It is closed now./);
+  // An older mark gave an unknown answer the rule of a known no. Its words tell the two apart.
+  REASONS.taken_back = "Nobody can tell whether you already said no to this change.";
+  await older(mark("review_objection", "taken_back"));
+  assert.match(await line(), /cannot tell if you refused this change before/);
+  assert.doesNotMatch(await text(), /taken_back/);
+});
 
 /** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */
 async function failedMerge(t: TestContext, itemId: string) {
@@ -3078,11 +3264,12 @@ test("the worker returns only current review objections, once per pass and twice
         };
         await says();
         // The answer about the last return was lost, so this approval was asked for under the ID in its record.
-        await asOperator(
+        const moved = await asOperator(
           `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
-           where kind='review_return' and subject_id=$1 and body->>'number'='2'`,
+           where kind='review_return' and subject_id=$1 and body->>'number'='2' returning record_id`,
           [itemId, approvalId],
         );
+        assert.equal(moved.length, 1);
         await says();
       }
       continue;
@@ -3383,6 +3570,7 @@ for (const automaticFirst of [true, false]) {
       resolve: async () => ({ ok: true, value: f.desk }),
       owner: owner.actor,
       passthrough: () => false,
+      criticalPaths: () => [],
       approvalCode: () => false,
       stepUp: async () => null,
       servingBuild: "test",

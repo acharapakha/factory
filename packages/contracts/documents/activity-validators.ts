@@ -79,6 +79,14 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:ship:ReviewReturnRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:ReviewReturn:1"], v),
   },
+  "gate.verifyMain.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:MainVerification:1"], v),
+  },
+  "gate.verifyRepair.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:RepairVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:RepairVerification:1"], v),
+  },
   "humanDesk.checkInQuestion.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:CheckInQuestionReceipt:1"], v),
@@ -127,6 +135,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "intake.prepareAdmission.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
+  },
+  "intake.startRepair.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:RepairStart:1"], v),
   },
   "knowledge.recordAdr.v1": {
     validateInput: (v) => contractErrors(["urn:factory:work:OutcomeInputs:1"], v),
