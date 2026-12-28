@@ -440,18 +440,23 @@ function readStatus(
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
     const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
-    const path = operations.includes("GetWorkPath") ? await client.getWorkPath(id, call).catch(() => null) : null;
     const deliveryOrder = operations.includes("GetDeliveryOrder")
       ? await client.getDeliveryOrder(call).catch(() => null)
       : null;
-    const readCosts = async () => {
+    const readExtras = async () => {
       if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
         ? await client.getProjectSpend(call).catch(() => null)
         : null;
-      return report ? statusCosts(report, id) : ["Cost unavailable."];
+      const path = operations.includes("GetWorkPath") ? await client.getWorkPath(id, call).catch(() => null) : null;
+      return [
+        ...(path?.earlierChange
+          ? ["Earlier try: It clashed with the target branch. This one goes on with its change if that can be applied."]
+          : []),
+        ...(report ? statusCosts(report, id) : ["Cost unavailable."]),
+      ];
     };
-    const costs = seen ? [] : await readCosts();
+    const costs = seen ? [] : await readExtras();
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
@@ -468,7 +473,6 @@ function readStatus(
       returns: [...returns.values()],
       usage,
       timing,
-      earlierChange: path?.earlierChange,
       deliveryOrder,
       approved: given,
     };
@@ -483,7 +487,6 @@ function readStatus(
       approvals,
       usage,
       timing,
-      earlierChange: path?.earlierChange,
       readable: operations.includes(READ_CHANGE),
       project: step ? scope.project : project,
     });
@@ -500,7 +503,7 @@ function readStatus(
         openQuestion !== true &&
         openQuestion !== null &&
         step === undefined,
-      complete: async () => answer(await readCosts()),
+      complete: async () => answer(await readExtras()),
     });
     return answer(costs);
   });

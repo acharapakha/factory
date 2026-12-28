@@ -562,11 +562,11 @@ for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
     if (mode === "clash") assert.match(file, /<<<<<<<.*theirs.*mine.*>>>>>>>/s);
     else assert.equal(file, used ? "mine\n" : "theirs\n");
     if (!used) assert.equal(git(f.workspace, "status", "--porcelain"), "");
+    if (mode === "clash") assert.match(git(f.workspace, "status", "--porcelain"), /^UU file$/m);
     await host.run(execution);
     const objective = f.inputs[0]?.objective.text ?? "";
     if (!used) assert.equal(objective, text.objective);
     else assert.match(objective, /tried before.*uncommitted changes/);
-    assert.equal(objective.includes('conflict markers: ["file"]'), mode === "clash");
   });
 
 for (const reason of ["stopped", "deadline"] as const)

@@ -19071,7 +19071,8 @@ const schema175 = {
     projectId: { $ref: "urn:factory:common:ProjectId:1" },
     itemId: { $ref: "urn:factory:common:ItemId:1" },
     earlierChange: {
-      description: "This try was given the finished change of the one before, which clashed with the target branch.",
+      description:
+        "This try was started with the finished change of the one before, which clashed with the target branch. If the change could not be applied, the try began from the target branch alone.",
       const: true,
     },
     passes: {

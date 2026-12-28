@@ -34,11 +34,9 @@ while read -r -d '' oldmode mode old oid status; do
   fi
 done`;
 
-// Conflicts count as laid down, so name their files. Any other failure writes nothing to keep.
-const merge = `exec 2>/dev/null
-git apply --3way --whitespace=nowarn - >/dev/null && exit
-files=$(git diff --name-only --diff-filter=U | head -n 50)
-[ -n "$files" ] && printf %s "$files"`;
+// Files with conflict markers count as laid down. The agent has to join them.
+const merge = `git apply --3way --whitespace=nowarn - && exit
+[ -n "$(git diff --name-only --diff-filter=U)" ]`;
 
 interface Earlier {
   projectId: string;
@@ -118,7 +116,6 @@ export function freshStarts(host: SessionHostOptions) {
     if (held.size > 8 && oldest !== undefined) held.delete(oldest);
   }
 
-  /** What the command said, or nothing if it failed. The workspace is clean then. */
   async function apply(
     writer: Sandbox,
     revision: string,
@@ -129,13 +126,12 @@ export function freshStarts(host: SessionHostOptions) {
     const run = (argv: string[], stdin?: Uint8Array) =>
       runner
         .run(
-          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 8192, tail: 0 } },
+          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 0, tail: 0 } },
           AbortSignal.timeout(limitMs),
         )
         .catch(() => undefined);
     const result = await run(argv, patch);
-    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0)
-      return Buffer.from(result.output.head).toString();
+    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
     report("progress_apply_failed");
     // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
     const reset = await run([
@@ -149,18 +145,14 @@ export function freshStarts(host: SessionHostOptions) {
       reset?.kind === "exited" && !reset.outOfMemory && reset.exitCode === 0 && !reset.output.dropped,
       "progress_apply_failed",
     );
-    return undefined;
+    return false;
   }
 
   /** Lays the finished change of the ticket's try before over today's target branch. */
   async function goOn(writer: Sandbox, revision: string, diffDigest: Digest) {
     const patch = await host.reproduction?.read(diffDigest);
-    const clashes = patch && (await apply(writer, revision, patch, ["sh", "-c", merge]));
-    if (clashes === undefined) return;
-    const note =
-      "This ticket was tried before. The change was finished, but it clashed with the target branch, which had moved. It is in /workspace as uncommitted changes. Check it against the ticket and commit what is good.";
-    if (!clashes) return note;
-    return `${note} Keep what both sides meant in these files, which hold conflict markers: ${JSON.stringify(clashes.split("\n"))}`;
+    if (!patch || !(await apply(writer, revision, patch, ["sh", "-c", merge]))) return;
+    return "This ticket was tried before. The change was finished, but it clashed with the target branch, which had moved. It is in /workspace as uncommitted changes. Files that `git status` shows as unmerged hold conflict markers: keep what both sides meant. Check the change against the ticket and commit what is good.";
   }
 
   async function take(receipt: AssemblyReceipt, revision: string | undefined, writer: Sandbox | undefined) {
@@ -177,7 +169,7 @@ export function freshStarts(host: SessionHostOptions) {
     const why = earlier.reason === "progress_silent" ? "showed no activity" : "repeated the same failing call";
     let note = `The earlier attempt was stopped because it ${why}.`;
     if (writer && revision) {
-      if (!earlier.patch || (earlier.patch.length && (await apply(writer, revision, earlier.patch)) === undefined))
+      if (!earlier.patch || (earlier.patch.length && !(await apply(writer, revision, earlier.patch))))
         return `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`;
       if (earlier.patch.length) note += " Its work is in /workspace as uncommitted changes.";
     }

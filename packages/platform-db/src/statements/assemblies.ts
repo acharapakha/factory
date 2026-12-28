@@ -71,7 +71,7 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
-/** Gives a row if a run of the item was given the change of the ticket's try before. */
+/** Gives a row if a run of the item was started with the change of the ticket's try before. */
 export const earlierChange = declare<[string], true>(
   "callback",
   `select true from public.runs r join public.assembly_results a using(project_id,run_id)

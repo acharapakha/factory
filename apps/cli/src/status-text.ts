@@ -44,8 +44,6 @@ interface Facts {
   readonly usage: Usage | null;
   /** Unset in a list, and null when it can't be read. */
   readonly timing?: Timing | null;
-  /** Whether this try was given the finished change of the one before. Unset in a list. */
-  readonly earlierChange?: boolean | undefined;
   /** Whether the server also gives the exact change of an approval. */
   readonly readable: boolean;
   readonly project: string | undefined;
@@ -187,9 +185,6 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...(facts.timing ? timingLines(facts.timing) : []),
-    ...(facts.earlierChange
-      ? ["Earlier try: It clashed with the target branch. This one was given its finished change."]
-      : []),
     ...pullRequestLines(progress, end),
     ...(cancel && !offer ? [`Request cancellation: ${cancel}`] : []),
     `Item: ${work.itemId}`,

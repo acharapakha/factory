@@ -292,6 +292,8 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
   const third = await again();
   assert.equal(third.variant, "applied");
   assert.equal(third.resultingRef.id, "item-one-3");
+  // Only the try directly before counts, not the clash of the first one.
+  assert.partialDeepStrictEqual(await before("item-one-3"), { itemId: "item-one-2", status: null });
   await ends(3, "scan_failed");
   assert.deepEqual(await again(), {
     ...refused("earlier_try"),
