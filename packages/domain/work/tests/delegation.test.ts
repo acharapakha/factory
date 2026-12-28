@@ -249,3 +249,124 @@ test("stopping drains the run, keeps unsafe ends visible and respects a proven m
     assert.equal(step(unsafe, drained).tag, "failed");
   }
 });
+
+function split(parts: ReturnType<typeof part>[], width = 2) {
+  const state = step(step(initial, request(parts)), { type: "decide", width });
+  assert.equal(state.tag, "helping");
+  return state;
+}
+
+test("part two can finish before part one, but the writer waits for both", () => {
+  const helping = split([part("a"), part("b")]);
+  const second = { ...report, head: { headRevision: "second" } };
+  const first = { ...report, head: { headRevision: "first" } };
+  const waiting = step(helping, { ...end(1), end: second });
+  assert.equal(waiting.tag, "helping");
+  assert.deepEqual(waiting.schedule?.parts, ["running", second]);
+  assert.deepEqual(waiting.ends, []);
+  assert.equal(delegationTransition(waiting, { type: "result", round: 1, head }).ok, false);
+  const closing = step(waiting, { ...end(0), end: first });
+  assert.equal(closing.tag, "closing");
+  assert.deepEqual(closing.ends, [first, second]);
+  assert.deepEqual(closing.head, head);
+  const reverse = step(step(helping, { ...end(0), end: first }), { ...end(1), end: second });
+  assert.deepEqual(reverse, closing);
+});
+
+test("a freed place goes immediately to the first ready part, even while a sibling runs", () => {
+  const helping = split([part("a"), part("b"), part("c", 1), part("d")]);
+  assert.deepEqual(helping.schedule?.starts, [0, 1]);
+  assert.deepEqual(helping.schedule?.parts, ["running", "running", "blocked", "ready"]);
+  const next = step(helping, end(1));
+  assert.equal(next.tag, "helping");
+  assert.deepEqual(next.schedule?.starts, [2]);
+  assert.deepEqual(next.schedule?.parts, ["running", report, "running", "ready"]);
+  const last = step(next, end(2));
+  assert.equal(last.tag, "helping");
+  assert.deepEqual(last.schedule?.starts, [3]);
+});
+
+test("all prerequisites must succeed, even when the last listed one finishes first", () => {
+  const helping = split([part("a"), part("b"), part("c", 0, 1)]);
+  const waiting = step(helping, end(1));
+  assert.equal(waiting.tag, "helping");
+  assert.deepEqual(waiting.schedule?.starts, []);
+  assert.equal(delegationTransition(waiting, end(2)).ok, false);
+  const next = step(waiting, end(0));
+  assert.equal(next.tag, "helping");
+  assert.deepEqual(next.schedule?.starts, [2]);
+});
+
+test("an unsuccessful end skips indirect dependants across a running part", () => {
+  const helping = split([part("a"), part("b"), part("c", 0), part("d", 1, 2)]);
+  const skipped = { outcome: "skipped" };
+  for (const outcome of ["failed", "cancelled", "time_up", "out_of_scope"] as const) {
+    const next = step(helping, { ...end(0), end: { outcome } });
+    assert.equal(next.tag, "helping");
+    assert.deepEqual(next.schedule?.parts, [{ outcome }, "running", skipped, skipped]);
+    assert.equal(delegationTransition(next, end(3)).ok, false);
+    const closing = step(next, end(1));
+    assert.equal(closing.tag, "closing");
+    assert.deepEqual(closing.ends, [{ outcome }, report, skipped, skipped]);
+  }
+});
+
+test("only running parts in this round can end, exactly once", () => {
+  const helping = split([part("a"), part("b"), part("c"), part("d", 1)]);
+  for (const e of [end(1, 0), end(-1), end(1.5), end(2), end(3), end(4)])
+    assert.equal(delegationTransition(helping, e).ok, false);
+  const next = step(helping, end(1));
+  assert.equal(delegationTransition(next, end(1)).ok, false);
+  assert.equal(delegationTransition(next, { ...end(1), end: { outcome: "failed" } }).ok, false);
+});
+
+test("the width must be a positive safe integer", () => {
+  const pending = step(initial, request());
+  for (const width of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(delegationTransition(pending, { type: "decide", width }).ok, false);
+});
+
+test("width one follows the original order for every dependency graph through four parts", () => {
+  for (let count = 1; count <= 4; count++) {
+    const edges = (count * (count - 1)) / 2;
+    for (let graph = 0; graph < 2 ** edges; graph++) {
+      let bit = 0;
+      const parts = Array.from({ length: count }, (_, i) => {
+        const dependencies = [];
+        for (let j = 0; j < i; j++) if (graph & (1 << bit++)) dependencies.push(j);
+        return part(String(i), ...dependencies);
+      });
+      const ordered = admit(request(parts));
+      const indexed = split(parts, 1);
+      for (let failures = 0; failures < 2 ** count; failures++) {
+        let legacy: DelegationState = ordered;
+        let current: DelegationState = indexed;
+        const outcomes: string[] = [];
+        for (const [i, p] of parts.entries()) {
+          if (p.dependsOn.some((j) => outcomes[j] !== "done")) {
+            outcomes.push("skipped");
+            continue;
+          }
+          assert.equal(legacy.tag, "helping");
+          assert.equal(legacy.ends.length, i);
+          assert.equal(current.tag, "helping");
+          assert.deepEqual(current.schedule?.starts, [i]);
+          const result =
+            failures & (1 << i) ? { outcome: "failed" as const } : { ...report, head: { headRevision: String(i) } };
+          outcomes.push(result.outcome);
+          const event = { ...end(i), end: result };
+          legacy = step(legacy, event);
+          current = step(current, event);
+          assert.ok(current.tag === "helping" || current.tag === "closing");
+          const { schedule, ...prefix } = current;
+          assert.deepEqual(prefix, legacy);
+        }
+        assert.equal(current.tag, "closing");
+        assert.deepEqual(
+          current.ends.map((e) => e.outcome),
+          outcomes,
+        );
+      }
+    }
+  }
+});
