@@ -78,6 +78,17 @@ test("an updated program without a probe withdraws its report", async (t) => {
   assert.deepEqual(withdrawn, ["profile"]);
 });
 
+// Why: another login wouldn't help here, and trying again would only repeat the refusal.
+test("a login with an API key ends the turn for good and says so", async (t) => {
+  const { f, host } = await direct(t);
+  f.state.turn = async function* () {
+    yield { type: "error", errorClass: "auth", detail: "account_kind_unsupported" };
+  };
+  await host.ready();
+  await assert.rejects(host.run(execution), lost("account_kind_unsupported"));
+  assert.match(f.advice[0] ?? "", /API key/);
+});
+
 test("a login refused during work tells the owner how to sign in", async (t) => {
   const { f, host } = await direct(t);
   f.state.turn = async function* () {

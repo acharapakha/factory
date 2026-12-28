@@ -37,8 +37,12 @@ const AGY: Record<CheckCause, string> = {
 
 const own = (what: string) =>
   `Antigravity runs ${what} in every session, and no setting stops that. So the factory doesn't start it. Remove them from \`~/.gemini/config\` or the agy profile from the project file, then start again.`;
-/** Causes that only Antigravity has. */
-const AGY_CAUSES = new Map([
+/** Causes that only one provider has. */
+const OWN_CAUSES = new Map([
+  [
+    "account_kind_unsupported",
+    "Claude uses an API key, which bills each token. The factory works only on a plan. Remove the key, then start again.",
+  ],
   ["user_hooks_present", own("your hooks")],
   ["user_tool_servers_present", own("your tool servers")],
   ["user_plugins_present", own("the hooks and tool servers of your plugins")],
@@ -57,7 +61,6 @@ const AGY_CAUSES = new Map([
 const CAUSES = new Map<string, CheckCause>([
   ["login_missing", "not_logged_in"],
   ["login_refused", "not_logged_in"],
-  ["account_kind_unsupported", "not_logged_in"],
   ["provider_limit", "plan_limit"],
   ["program_missing", "program_unusable"],
   ["program_path_invalid", "program_unusable"],
@@ -76,7 +79,7 @@ export function reportCause(
 ) {
   const next = provider === "agy" ? AGY : provider === "codex" ? CODEX : CLAUDE;
   const code = error instanceof RuntimeFault ? error.reason : typeof error === "string" ? error : undefined;
-  const found = provider === "agy" && code ? AGY_CAUSES.get(code) : undefined;
+  const found = code ? OWN_CAUSES.get(code) : undefined;
   if (code && found) return report(code, found);
   const known = (code && CAUSES.get(code)) || cause;
   if (!known) return;
