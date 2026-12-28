@@ -1,0 +1,197 @@
+// One change that goes back to its writer while the target branch moves, with the worker's own resolver and real commits.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+/** The worker's resolver over the records of one item. The checks and the runs of the item are stood in for. */
+const ITEM = `
+  import assert from "node:assert/strict";
+  import { cpSync } from "node:fs";
+  import { join } from "node:path";
+  import { digest } from "@acharapakha/factory-contracts/digest";
+  import { repositoryPath } from "@acharapakha/factory-features/projects/api";
+  import { shipping } from "./src/bindings/shipping.ts";
+  const { root, source, began, mains, works } = JSON.parse(process.env.GIVEN);
+  const ids = { projectId: "project", itemId: "item", assignmentId: "writer" };
+  const repo = { owner: "org", name: "repo" };
+  const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+  const type = { definition: { typeId: "work", mergePolicy: "ship_gate", edges: [
+    { from: "ship", onOutcome: "sent_back", to: { variant: "stage", stageId: "work" } }] } };
+  let main, head, pass;
+  const resolver = shipping({
+    projectId: ids.projectId, dataRoot: root, writes: () => true, workTypes: [type], criticalPaths: [], report: () => {},
+    files: { put: async () => ({ ok: true }) }, scanner: { scan: async (bytes) => ({ ok: true, value: Buffer.from(bytes).includes("main only") ? ["foreign"] : [] }) },
+    updateSource: async () => ({ ok: true, value: { baseRevision: main } }),
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
+  });
+  for (const work of works) cpSync(source, join(root, ids.projectId, "host", "of-" + work + ".git"), { recursive: true });
+  cpSync(source, repositoryPath(root, ids.projectId, "repo"), { recursive: true });
+  const [joins, history, summaries] = [[], [], new Map(works.map((id) => [id, { baseRevision: began, headRevision: id, labels }]))];
+  const read = {
+    item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: "w" }, { stageId: "ship", traversalId: pass }] }),
+    intake: async () => ({
+      repository: "repo", baseRevision: began, record: { sourceObject: { sourceObjectId: "id" } },
+      ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
+    }),
+    stageFinal: async () => null, delegation: async () => null, earlierLabels: async () => [], ownerInput: async () => [],
+    earlierPass: async () => "w",
+    traversalRuns: async () => [{ runId: head, phase: "completed", assignmentId: "writer", headRevision: head }],
+    runResult: async (id) => "of-" + id,
+    changeSummary: async (_, id) => summaries.get(id),
+    returns: async () => history,
+    shipRecord: async (_, id) => ({ body: history.find((entry) => entry.recordId === id).body }),
+    shipRecords: async () => joins,
+    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [".github/**"] } } }),
+    settingsLayer: async () => null,
+  };
+  const scope = () => ({ ...ids, traversalId: pass });
+  const resolves = () => resolver.resolve({ scope: scope() }, read);
+`;
+
+/** Joins, returns and corrects the change as the workflow asks for it. */
+const STEPS = `
+  /** Joins as storage would, and gives what ships afterwards. */
+  async function joined(pushed) {
+    const request = { itemId: "item", traversalId: pass, number: joins.length + 1, ...(pushed && { pushed: {} }) };
+    const made = await (await resolver.join(request, read))(pushed);
+    if (made.variant !== "joined") return made;
+    const { headRevision, baseRevision } = made.summary;
+    summaries.set(headRevision, made.summary);
+    joins.push({ request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
+    // Neither what the owner reads nor what is scanned names a file that only main changed.
+    assert.deepEqual(made.summary.files.map(({ path }) => path), ["ours"]);
+    const input = await resolves();
+    assert.equal(input.headRevision, headRevision);
+    assert.equal((await resolver.source(scope(), read)).expectedOldRevision, input.expectedOldRevision);
+    return input;
+  }
+  const proofOf = (input) => ({
+    headRevision: input.headRevision, prNumber: 7, representationDigest: digest(input.headRevision),
+  });
+  /** A red check sent this commit back, and the writer corrected its own one. */
+  async function returned(input) {
+    const facts = await resolver.facts({ scope: scope() }, input, read);
+    assert.equal(facts.mayReturn, true);
+    const recordId = "red-" + history.length;
+    const entry = { kind: "automatic_return", number: history.length + 1, approvalId: recordId, recordId };
+    const { baseRevision } = input;
+    history.push({ ...entry, body: { ...ids, ...entry, ...proofOf(input), baseRevision, repo, branch: "factory/item", baseBranch: "main" } });
+  }
+  async function corrects(next) {
+    const start = await resolver.earlier({ ...ids, traversalId: "w" }, read);
+    assert.deepEqual(start, { headRevision: head, journalId: "of-" + head });
+    head = next;
+    pass = "ship-" + next;
+  }
+  const updates = (input, last) => {
+    assert.partialDeepStrictEqual(input, {
+      expectedOldRevision: last.headRevision, openPr: 7,
+      ...(last.baseRevision !== main && { previousBaseSha: last.baseRevision }),
+      expectedPreviousRepresentationDigest: digest(last.headRevision), baseRevision: main,
+    });
+    assert.equal(input.title, "First");
+    assert.doesNotMatch(input.body, /Join the updated/);
+  };
+`;
+
+// Why: main moves several times an hour, so most changes are joined before they are pushed. Each correction has to go on
+// top of what was pushed, hold only the agent's own work, and correct the very lines that were pushed.
+for (const [name, script] of [
+  [
+    "a joined change",
+    `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const first = await joined();
+  assert.equal(first.expectedOldRevision, null);
+  await returned(first);
+  await corrects(works[1]);
+  main = mains[1];
+  const second = await joined();
+  updates(second, first);
+  assert.deepEqual(second.published.commits.map(({ message }) => message), ["First", "Second"]);
+  const facts = await resolver.facts({ scope: scope() }, second, read, first);
+  assert.deepEqual(facts.critical.afterRed, { headRevision: first.headRevision, paths: ["ours"] });
+  assert.deepEqual(facts.critical.files.map(({ path }) => path), ["ours"]);
+  // Main moves once more after the new push.
+  main = mains[2];
+  const third = await joined({ ...proofOf(second), baseSha: second.baseRevision });
+  updates(third, second);
+  assert.deepEqual(third.published.commits.map(({ message }) => message), ["First", "Second", "Join the updated target branch"]);
+  await returned(third);
+  await corrects(works[2]);
+  updates(await joined(), third);
+`,
+  ],
+  [
+    "a change joined after its push",
+    `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const pushed = { headRevision: head, baseRevision: began };
+  const first = await joined({ ...proofOf(pushed), baseSha: began });
+  updates(first, pushed);
+  // The owner sends it back before it is pushed. Main is back where it was, and the pushed join still has to be followed.
+  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+  await corrects(works[1]);
+  main = began;
+  const second = await joined();
+  updates(second, pushed);
+  await returned(second);
+  await corrects(works[2]);
+  main = mains[1];
+  updates(await joined(), second);
+`,
+  ],
+  [
+    "a change that nobody joined",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  const first = { headRevision: head, baseRevision: began };
+  await returned(first);
+  await corrects(works[1]);
+  assert.deepEqual(await joined(), { variant: "unmoved" });
+  assert.equal((await resolves()).expectedOldRevision, first.headRevision);
+  main = mains[0];
+  updates(await joined(), first);
+  // The correction and main can't both have their way.
+  joins.length = 0;
+  main = mains[3];
+  assert.equal((await joined()).reason, "base_clash:ours");
+`,
+  ],
+] as const)
+  test(`the correction of ${name} updates its pull request and holds only the agent's work`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), "factory-rounds-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, "source");
+    mkdirSync(source);
+    const run = (input: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+        cwd: source,
+        env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+        encoding: "utf8",
+        input,
+      }).trim();
+    run("", "init", "--bare", "--template=", "-q");
+    const make = (subject: string, ours: string, theirs: string, parent?: string) => {
+      const blob = (text: string) => run(text, "hash-object", "-w", "--stdin");
+      const github = run(`100644 blob ${blob(theirs)}\tmain.yml\n`, "mktree");
+      const tree = run(`040000 tree ${github}\t.github\n100644 blob ${blob(ours)}\tours\n`, "mktree");
+      return run("", "commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
+    };
+    const began = make("Began", "0", "nothing");
+    const chain = (subjects: readonly string[], side: (i: number) => readonly [string, string]) => {
+      const ids: string[] = [];
+      for (const [i, subject] of subjects.entries()) ids.push(make(subject, ...side(i + 1), ids.at(-1) ?? began));
+      return ids;
+    };
+    const works = chain(["First", "Second", "Third"], (i) => [`${i}`, "nothing"]);
+    const mains = chain(["Main 1", "Main 2", "Main 3"], (i) => ["0", `main only ${i}`]);
+    mains.push(make("Main clash", "other", "main only 3", mains.at(-1)));
+    execFileSync(process.execPath, ["--input-type=module", "-"], {
+      cwd: new URL("../", import.meta.url),
+      env: { ...process.env, GIVEN: JSON.stringify({ root, source, began, mains, works }) },
+      input: [ITEM, STEPS, script].join("\n"),
+    });
+  });

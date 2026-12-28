@@ -219,7 +219,8 @@ describe("replacing a run within its role binding", () => {
       async (item) => {
         await approve(item, "appr-1");
         const held = await item.until("approval for the correction", (s) => s.approval?.approvalId === "appr-1-next");
-        assert.equal(held.joins, 0);
+        // Only the look at the target branch before the correction is planned.
+        assert.equal(held.joins, 1);
         assert.equal(held.replacements, 2);
         assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr"]);
         await approve(item, "appr-1-next");

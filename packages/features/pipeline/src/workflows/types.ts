@@ -152,6 +152,10 @@ export interface WorkItemState extends ItemConfig {
   helpers?: number;
   /** A push may have left the factory, even if a probe later proved it absent. */
   pushTried: boolean;
+  /** Storage has the proof of the last push that was tried, so a later pass can go on top of it. */
+  pushProved?: boolean;
+  /** This pass corrects a pushed change. It is joined with the target branch before it is planned. */
+  joinFirst?: boolean;
   /** While the merge waits for CI: when that wait ends for good. */
   ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */

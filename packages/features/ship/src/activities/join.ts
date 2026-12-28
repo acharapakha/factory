@@ -60,9 +60,9 @@ export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "num
   recordId([itemId, "join", number]);
 
 /** Only this feature writes these, so a body that differs is damaged. */
-function joinedIn(body: unknown, traversalId: string): JoinedChange | null {
+function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
   if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
-  if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) return null;
+  if (body.result.variant !== "joined" || (traversalId && body.request.traversalId !== traversalId)) return null;
   const { joined, request } = body;
   const { number } = request;
   if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
@@ -106,10 +106,22 @@ export async function lastJoin(
   return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
 }
 
-/** A join after a push spends the item's allowance across all traversals. */
-export async function joinedAfterPush(read: Reads, itemId: string) {
+/** Every commit that a join of the item made, over all its passes. */
+export async function joinsOf(read: Pick<Reads, "shipRecords">, itemId: string): Promise<JoinedChange[]> {
+  return (await read.shipRecords("joined", itemId)).flatMap((body) => joinedIn(body) ?? []);
+}
+
+/**
+ * Whether a join after a push rules this one out. The item has one of those, over all its passes. Any other join is only
+ * ruled out in the same pass: a later one ships a corrected change.
+ */
+export async function joinSpent(read: Reads, { itemId, traversalId, pushed }: BaseJoinRequest) {
   return (await read.shipRecords("joined", itemId)).some(
-    (body) => record(body) && record(body.request) && body.request.pushed !== undefined,
+    (body) =>
+      record(body) &&
+      record(body.request) &&
+      body.request.pushed !== undefined &&
+      (pushed !== undefined || body.request.traversalId === traversalId),
   );
 }
 

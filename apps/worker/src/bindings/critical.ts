@@ -36,14 +36,24 @@ interface Change {
 /** What the rules for critical changes look at. `paths` are those that the project file calls critical. */
 export async function criticalFacts(
   { mirrorPath, baseRevision, headRevision, ownSources }: Change,
-  paths: readonly string[],
-  firstFailedHead: string | undefined,
+  criticalPaths: readonly string[],
+  firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
 ) {
   const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
   if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-  const facts = { files: files.value, paths, ownSources };
-  if (firstFailedHead === undefined) return facts;
-  const compared = await changedFiles({ mirrorPath, baseSha: firstFailedHead, headSha: headRevision }, () => false);
-  if (!compared.ok) throw new host_unreadable("The changes since the failed check can't be read now");
-  return { ...facts, afterRed: { headRevision: firstFailedHead, paths: compared.value.map(({ path }) => path) } };
+  const facts = { files: files.value, paths: criticalPaths, ownSources };
+  if (!firstFailed) return facts;
+  const changed = async (baseSha: string, headSha: string) => {
+    const compared = await changedFiles({ mirrorPath, baseSha, headSha }, () => false);
+    if (!compared.ok) throw new host_unreadable("The changes since the failed check can't be read now");
+    return compared.value.map(({ path }) => path);
+  };
+  let paths = await changed(firstFailed.headRevision, headRevision);
+  if (firstFailed.baseRevision !== baseRevision) {
+    // What the target branch got meanwhile is nobody's correction. A file of the change that both touched stays named.
+    const before = await changed(firstFailed.baseRevision, firstFailed.headRevision);
+    const own = new Set([...before, ...files.value.map(({ path }) => path)]);
+    paths = paths.filter((path) => own.has(path));
+  }
+  return { ...facts, afterRed: { headRevision: firstFailed.headRevision, paths } };
 }

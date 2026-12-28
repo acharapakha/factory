@@ -178,9 +178,9 @@ export async function openObjects(execute: Command, objects: string, sha: string
 
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
 export async function publishedTexts(
-  range: PublishedRange & { joinedPush?: boolean },
+  range: PublishedRange & { joins?: readonly string[] },
 ): Promise<CodeHostResult<PublishedTexts>> {
-  const { mirrorPath, baseSha, headSha, joinedPush } = range;
+  const { mirrorPath, baseSha, headSha, joins } = range;
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha) || baseSha.length !== headSha.length)
     return invalid("range");
   if (!isAbsolute(mirrorPath) || mirrorPath.includes("\0")) return invalid("mirrorPath");
@@ -190,35 +190,49 @@ export async function publishedTexts(
   try {
     return await runner.run(async (execute) => {
       const { run, whole } = await openObjects(execute, objects, headSha);
-      const range = ["--reverse", "--topo-order", `${baseSha}..${headSha}`, "--"];
-      const ids = (await whole(["rev-list", ...range])).toString("latin1").split("\n").slice(0, -1);
-      if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
+      const listed = await whole([
+        "rev-list",
+        "--parents",
+        "--reverse",
+        "--topo-order",
+        `${baseSha}..${headSha}`,
+        "--",
+      ]);
+      const commits = listed.toString("latin1").split("\n").slice(0, -1);
+      const lines = commits.map((line) => line.split(" "));
+      if (!lines.flat().every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
+      const ids = lines.flatMap(([id]) => id ?? []);
       // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
       const stored = await whole(["cat-file", "--batch"], ids.map((id) => `${id}\n`).join(""));
-      const log = (options: string[], commits: string[]) => [
-        "log",
-        "--format=",
-        ...options,
-        ...PLAIN,
-        "--diff-merges=first-parent",
-        ...commits,
-      ];
-      // Comparing a join with its first parent would show main's work. So its earlier commits are read one by one, which
-      // also finds what a later one removed, and the join as the whole change against main.
-      const compare = (options: string[]) =>
-        joinedPush
+      // Comparing a join with its first parent, the pushed change, would show main's work. So it is compared with the
+      // target branch, its second parent, and every other commit with its first one. That also finds what a later
+      // commit removed.
+      const joined = lines.flatMap(([id, , target]) => (id && target && joins?.includes(id) ? [[target, id]] : []));
+      const own = ids.filter((id) => !joined.some(([, join]) => join === id));
+      const compare = (options: string[]) => [
+        ...(own.length
           ? [
-              log(options, ["--reverse", "--topo-order", `${baseSha}..${headSha}^1`, "--"]),
-              ["diff", ...options, ...PLAIN, baseSha, headSha, "--"],
+              [
+                "log",
+                "--no-walk=unsorted",
+                "--format=",
+                ...options,
+                ...PLAIN,
+                "--diff-merges=first-parent",
+                ...own,
+                "--",
+              ],
             ]
-          : [log(options, range)];
+          : []),
+        ...joined.map((pair) => ["diff", ...options, ...PLAIN, ...pair, "--"]),
+      ];
       const names = await Promise.all(compare(["-z", "--name-only"]).map((args) => whole(args)));
-      const lines = addedLines();
-      for (const patch of compare(["--patch", "--text", "--unified=0", "--no-prefix"])) await run(patch, lines.read);
+      const added = addedLines();
+      for (const patch of compare(["--patch", "--text", "--unified=0", "--no-prefix"])) await run(patch, added.read);
       return ok({
         commits: commitsOf(stored, ids),
         names: [...new Set(Buffer.concat(names).toString("latin1").split("\0").filter(Boolean).map(utf8))],
-        added: lines.end(),
+        added: added.end(),
       });
     });
   } catch {
