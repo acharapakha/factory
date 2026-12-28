@@ -96,14 +96,13 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   return { ...f, launch, start, file, account, folder, record, original, first, install, parsed, unchanged };
 }
 
-test("keep other providers and a known address, and reject a malformed replacement", () => {
+test("keep other providers and a known address, and treat an unusable address as none", () => {
   const before = "agy: another@example.invalid\ncodex: prior@example.invalid\nclaude: primary@example.invalid\n";
   assert.ok(reviewAccounts(before).next === before);
   assert.ok(reviewAccounts(before, address).next === before.replace("prior@example.invalid", address));
-  assert.throws(
-    () => reviewAccounts(before, `${address}\n`),
-    (error) => !String(error).includes(address),
-  );
+  assert.ok(reviewAccounts(before, `${address}\n`).next === before);
+  const alone = "primary@example.invalid\n";
+  assert.deepEqual(reviewAccounts(alone, "not an address"), reviewAccounts(alone));
 });
 
 test("even empty profiles are a choice, but an empty role chain is not", () => {

@@ -30,6 +30,8 @@ test("only a plan can review, with the first visible model that can run closed",
   assert.deepEqual(await read(), { ...ready, address });
   fake.set({ account: { ...account, email: null }, frame: { id: 3, result: null } });
   assert.deepEqual(await read(), ready);
+  fake.set({ account: { type: "chatgpt" } });
+  assert.deepEqual(await read(), ready);
   for (const other of [null, { type: "apiKey" }, { type: "gcp" }, { type: "amazonBedrock" }]) {
     fake.set({ account: other });
     assert.deepEqual(await read(), { state: "signed_out" });
