@@ -10,6 +10,7 @@ import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
+import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 function git(cwd: string, ...args: string[]) {
   return gitInput(cwd, "", ...args);
@@ -705,3 +706,137 @@ test("existing link blobs share one batch read", async (t) => {
   assert.equal(singles, 1); // The new blob was already read for scanning.
   assert.equal(batches, 1);
 });
+
+// Why: a finished turn can survive a stopped Git, but a host that keeps failing must give up without a secret incident.
+for (const stops of [1, Infinity]) {
+  test(`a turn tries the check at most three times when fsck stops ${stops === 1 ? "once" : "every time"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+    const request = input(commit({ file: "a" }));
+    const calls = interruptGit(t, "fsck", stops);
+    const reports: string[] = [];
+    const result = await session.checkPush(host, request, (code) => reports.push(code));
+    assert.deepEqual(reports, stops === 1 ? [] : ["untrusted_fetch:fsck"]);
+    assert.equal(calls(), stops === 1 ? 2 : 3);
+    if (stops === 1) assert.ok(result.ok);
+    else assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
+    assert.equal(existsSync(request.mirrorPath), result.ok);
+    assert.equal(staged.length, result.ok ? 1 : 0);
+    assert.deepEqual([quarantined, incidents], [[], []]);
+  });
+}
+
+// Why: a slow scanner or a busy disk must not cost a finished turn. Content that no try could scan is still withheld, once.
+for (const failing of ["scan", "stage"] as const) {
+  for (const stops of [1, Infinity]) {
+    test(`a turn tries again when ${failing} fails ${stops === 1 ? "once" : "every time"}`, async (t) => {
+      const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+      const request = input(commit({ file: "unseen marker" }));
+      let calls = 0;
+      const fails = () => ++calls <= stops;
+      const flaky: session.PushHost = {
+        ...host,
+        ...(failing === "scan" && {
+          scanner: { scan: async () => (fails() ? err({ kind: "timeout", limitMs: 1 }) : ok([])) },
+        }),
+        ...(failing === "stage" && {
+          stage: async (summary, bytes) => {
+            if (fails()) throw new Error("private location");
+            await host.stage(summary, bytes);
+          },
+        }),
+      };
+      const result = await session.checkPush(flaky, request);
+      if (stops === 1) assert.ok(result.ok);
+      else {
+        assert.deepEqual(result, err({ kind: `${failing}_failed` }));
+        assert.equal(calls, 3);
+      }
+      assert.equal(existsSync(request.mirrorPath), result.ok);
+      assert.equal(staged.length, result.ok ? 1 : 0);
+      const withheld = failing === "scan" && !result.ok;
+      if (withheld) assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
+      assert.deepEqual([quarantined.length, incidents], withheld ? [1, ["scan_failed"]] : [0, []]);
+    });
+  }
+}
+
+// Why: a later interruption elsewhere says nothing about content that the first scan did not get through.
+for (const kills of [1, 2]) {
+  test(`content of an unfinished scan is ${kills === 1 ? "released by a later scan" : "withheld when Git stops the later tries"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents } = fixture(t);
+    const request = input(commit({ file: "unseen marker" }));
+    let scans = 0;
+    const scanner: session.PushHost["scanner"] = {
+      scan: async () => {
+        if (++scans > 1) return ok([]);
+        interruptGit(t, "fsck", kills);
+        return err({ kind: "timeout", limitMs: 1 });
+      },
+    };
+    const reports: string[] = [];
+    const result = await session.checkPush({ ...host, scanner }, request, (code) => reports.push(code));
+    if (kills === 1) {
+      assert.ok(result.ok);
+      assert.deepEqual([reports, quarantined, incidents], [[], [], []]);
+      return;
+    }
+    assert.deepEqual(result, err({ kind: "scan_failed" }));
+    assert.deepEqual([reports, incidents], [["untrusted_fetch:fsck"], ["scan_failed"]]);
+    assert.equal(quarantined.length, 1);
+    assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
+  });
+}
+
+// Why: a later scan decides by itself. What it finds is refused at once, and what it cleared is not withheld later.
+for (const found of [true, false]) {
+  test(`after an unfinished scan ${found ? "a finding refuses at once" : "clean content that can't be stored isn't withheld"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+    let scans = 0;
+    const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+    const flaky: session.PushHost = {
+      ...host,
+      scanner: {
+        scan: async () => {
+          if (++scans === 1) return err({ kind: "engine-failed", exitCode: 2, signal: null });
+          return ok(found ? [{ ...finding, scanDigest: "0".repeat(64) }] : []);
+        },
+      },
+      stage: async () => {
+        throw new Error("private location");
+      },
+    };
+    const result = await session.checkPush(flaky, input(commit({ file: "a" })));
+    assert.deepEqual(result, err({ kind: found ? "secret_detected" : "stage_failed" }));
+    if (found) assert.equal(scans, 2);
+    assert.deepEqual([quarantined.length, incidents], found ? [1, ["secret_detected"]] : [0, []]);
+    assert.deepEqual(staged, []);
+  });
+}
+
+// Why: the next try needs the folder of the last one. Without it the turn would end, and name the wrong step.
+for (const failures of [1, 2]) {
+  test(`a folder that stays ${failures === 1 ? "once is removed before the next try" : "ends the tries at the step that stopped"}`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const calls = interruptGit(t, "fsck");
+    failRemovals(t, failures);
+    const reports: string[] = [];
+    const result = await session.checkPush(host, input(commit({ file: "a" })), (code) => reports.push(code));
+    assert.equal(result.ok, failures === 1);
+    assert.equal(calls(), failures === 1 ? 2 : 1);
+    assert.deepEqual(reports, failures === 1 ? [] : ["untrusted_fetch:fsck"]);
+  });
+}
+
+// Why: the time that is kept for sealing a turn must not go to more tries of a turn that was stopped.
+for (const late of [false, true]) {
+  test(`a turn stopped ${late ? "while its folder is removed" : "during a try"} begins no further one`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const calls = interruptGit(t, "fsck");
+    const stop = new AbortController();
+    if (late) failRemovals(t, 1, "", () => stop.abort());
+    else stop.abort();
+    const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, stop.signal);
+    assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
+    assert.equal(calls(), 1);
+  });
+}
