@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { ItemId } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
 import { Lab, SHIP } from "./harness.ts";
 
@@ -49,6 +50,28 @@ test("a cancel leaves the repair running without another poll", async () => {
     assert.equal(result.lastEscalation, "cancelled_after_merge");
     assert.equal(item.inputs(poll).length, 1);
   });
+});
+test("a lost start answer is recovered by asking for the same repair again", async () => {
+  let stored: typeof started | undefined;
+  await lab.item(
+    { stagePlans },
+    {
+      [verify]: async () => red,
+      [start]: async () => {
+        if (stored) return stored;
+        stored = started;
+        throw ApplicationFailure.nonRetryable("lost answer");
+      },
+      [poll]: async () => ({ variant: "repaired" }),
+    },
+    async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      const [request] = item.inputs(verify);
+      assert.deepEqual(item.inputs(start), [request, request]);
+      assert.partialDeepStrictEqual(item.inputs(poll)[0], { repairItemId });
+    },
+  );
 });
 test("a refusal after draining leaves the original merged and red", async () => {
   let starts = 0;

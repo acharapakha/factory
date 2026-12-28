@@ -330,7 +330,8 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
     if (answer.cause === "caused_here") return { next: "repair", check: answer.check } as const;
     if (answer.cause === "broken_before") return mainRed("main_red_before:", answer.check);
     if (answer.cause === "maybe_chance") failedOnce = answer.check;
-    else if (answer.cause !== "unknown" || failedOnce === undefined) return mainRed("main_red:", answer.check);
+    else if (answer.cause !== "unknown" || failedOnce === undefined || elapsedMs >= CI_WAIT.maxMs)
+      return mainRed("main_red:", answer.check);
   }
   // An inconclusive poll cannot erase a known failure.
   if (failedOnce !== undefined) {
@@ -345,10 +346,10 @@ export function mainDecision(answer: MainVerification | null, elapsedMs: number,
 
 export function repairStartDecision(answer: RepairStart | null, elapsedMs: number) {
   if (answer?.variant === "started") return { next: "poll", repairItemId: answer.repairItemId } as const;
-  if (answer?.reason === "evidence_changed" && elapsedMs < CI_WAIT.maxMs) return { next: "recheck" } as const;
-  if (answer?.reason === "draining" && elapsedMs < CI_WAIT.maxMs)
-    return { next: "retry", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
-  return { next: "red" } as const;
+  if (elapsedMs >= CI_WAIT.maxMs || answer?.reason === "ineligible") return { next: "red" } as const;
+  if (answer?.reason === "evidence_changed") return { next: "recheck" } as const;
+  // Intake can recover a stored repair even if the first answer was lost.
+  return { next: "retry", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
 }
 
 const HOUR = 60 * 60_000;
@@ -357,7 +358,8 @@ export const REPAIR_LIMIT = 7 * 24 * HOUR;
 export function repairDecision(answer: RepairVerification | null, elapsedMs: number) {
   if (elapsedMs >= REPAIR_LIMIT || answer?.variant === "failed") return { next: "red" } as const;
   if (answer?.variant === "repaired") return { next: "verified" } as const;
-  return { next: "wait", ms: Math.min(elapsedMs < HOUR ? 60_000 : 15 * 60_000, REPAIR_LIMIT - elapsedMs) } as const;
+  const interval = elapsedMs < HOUR ? 60_000 : elapsedMs < 24 * HOUR ? 15 * 60_000 : HOUR;
+  return { next: "wait", ms: Math.min(interval, REPAIR_LIMIT - elapsedMs) } as const;
 }
 
 /** Where an event with a condition leads. The conditions are `may_ask_again` and `may_join`. */
