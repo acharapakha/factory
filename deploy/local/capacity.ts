@@ -6,14 +6,22 @@ export interface DockerRoom {
 }
 
 export function capacity({ memory, processors }: DockerRoom, projects: readonly string[]) {
-  // Keep 2 GiB for the stack, proxy and helpers. An agent peaked at 1.8 GiB with tests running.
+  // Keep 2 GiB for the stack, proxy and helpers. With tests running one agent peaked at 2 GiB, and six
+  // together at 3.4 GiB.
   const byMemory = Math.max(0, Math.floor((memory - 2 * GiB) / (2 * GiB)));
-  const byProcessors = Math.floor(processors / 2);
-  // Of Docker's usual 30 networks, keep nine for each of the local and test stacks.
-  const total = Math.min(byMemory, byProcessors, 12);
+  // An agent mostly waits for its model. Six busy ones, some of them running tests, used 0.8
+  // processors each on average.
+  const byProcessors = processors;
+  // Docker has room for about 30 networks. Its own bridge takes one, the local stack nine and each agent one.
+  // Six stay free for test stacks, which take one each, and for what an interrupted run left behind.
+  const byNetworks = 30 - 1 - 9 - 6;
+  const total = Math.min(byMemory, byProcessors, byNetworks);
   const limit = total === byMemory ? "memory" : total === byProcessors ? "processors" : "networks";
-  const extra = Math.max(0, total - projects.length * 2);
-  const places = new Map(projects.map((id, index) => [id, index === 0 ? 2 + extra : 2]));
+  // The projects after the first share a quarter, but each gets at least two. The first gets the rest, at least two.
+  const others = projects.length - 1;
+  const share = Math.max(2, Math.floor(total / 4 / Math.max(1, others)));
+  const first = Math.max(2, total - others * share);
+  const places = new Map(projects.map((id, index) => [id, index === 0 ? first : share]));
   return { total, limit, places };
 }
 
