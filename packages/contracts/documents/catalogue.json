@@ -2773,6 +2773,12 @@
       "major": 1,
       "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
     },
+    "urn:factory:ship:PublicationPlan:1": {
+      "family": "ship",
+      "name": "PublicationPlan",
+      "major": 1,
+      "digest": "sha256:cca36cc20462c015ca942ea12f9fbf3fab88e13a3557f4022fe2871ce46441de"
+    },
     "urn:factory:ship:RecordAcceptedInput:1": {
       "family": "ship",
       "name": "RecordAcceptedInput",
