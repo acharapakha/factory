@@ -337,7 +337,6 @@ async function readAgain(
   const planned = step(op, stepId);
   // The host refuses a merge that an earlier call did after all.
   if (hasMerged(op, planned, current)) return receipt(op, stepId).attempts > 1 ? { landed: true } : {};
-  if (current.live && baseMoved(current.live, op.source.baseRevision)) return { moved: true };
   return afterRefusal(op, planned, current, error.reason);
 }
 

@@ -25,6 +25,126 @@ function mergeOnly() {
 
 const pull = { variant: "known", connectorInstanceId: "connector", repo: { owner: "org", name: "repo" }, number: 7 };
 
+const advanced = "5".repeat(40);
+
+function moveBase({ remote }: ReturnType<typeof fixture>) {
+  remote.facts.base_ref = { status: "known", state: "present", sha: advanced };
+  remote.facts.headIncludesBase = {
+    status: "known",
+    headSha: head,
+    baseSha: advanced,
+    baseBranch: "main",
+    includesBase: false,
+  };
+}
+
+async function moveAfterPush(f: ReturnType<typeof fixture>) {
+  await f.ready();
+  await f.send("push");
+  moveBase(f);
+}
+
+async function finishPublication(f: ReturnType<typeof fixture>) {
+  const request = f.request("pr");
+  const answer = await f.dispatch(request);
+  assert.equal(answer.receiptState, "observed");
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.sends.length, 2);
+  const proof = await f.probe("pr");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  assert.equal(f.store.op.plan.tag, "complete");
+  assert.equal(broker.readPublication(f.store.op)?.baseRevision, base);
+}
+
+// Why: the push needs the approved base, but once verified it must be possible to publish that exact head.
+test("a moved target stops the publication push but lets a verified push open its pull request", async () => {
+  const before = publication();
+  await before.ready();
+  moveBase(before);
+  assert.partialDeepStrictEqual(await before.dispatch(before.request("push")), {
+    receiptState: "denied",
+    recoveryRef: "base_moved",
+  });
+  assert.equal(before.sends.length, 0);
+
+  const after = publication();
+  await moveAfterPush(after);
+  await finishPublication(after);
+});
+
+// Why: only a publication leaves the merge to a separate approval.
+test("a moved target stops a three-step update but lets a publication update at the approved base", async () => {
+  const ship = fixture(true);
+  await moveAfterPush(ship);
+  assert.partialDeepStrictEqual(await ship.dispatch(ship.request("pr")), {
+    receiptState: "denied",
+    recoveryRef: "base_moved",
+  });
+  assert.equal(ship.sends.length, 1);
+
+  const f = publication(true);
+  await moveAfterPush(f);
+  await finishPublication(f);
+});
+
+// Why: the host may have refreshed the pull request already. Only the same reading proves its new base.
+test("a publication accepts the live pull request base and refuses an unrelated one", async () => {
+  const other = publication(true);
+  await moveAfterPush(other);
+  other.remote.prBase = old;
+  assert.equal((await other.dispatch(other.request("pr"))).receiptState, "denied");
+  assert.equal(other.sends.length, 1);
+
+  const f = publication(true);
+  f.store.source.previousBaseSha = old;
+  await moveAfterPush(f);
+  f.remote.prBase = old;
+  assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
+  f.remote.prBase = advanced;
+  await finishPublication(f);
+});
+
+// Why: a new workflow on the target can add a job without changing the audience or the runner.
+test("a publication after a move can start the approved jobs only", async () => {
+  const job = {
+    source: "base",
+    workflowPath: "build",
+    jobId: "build",
+    event: "pull_request_target",
+    runsOn: ["linux"],
+  } as const;
+  for (const added of [true, false]) {
+    const f = publication();
+    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
+    await moveAfterPush(f);
+    if (added) {
+      f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job, { ...job, jobId: "deploy" }] };
+      assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+      assert.equal(f.store.grant?.state.tag, "voided");
+      assert.equal(f.sends.length, 1);
+    } else await finishPublication(f);
+  }
+});
+
+// Why: a move during the connector's last read cannot turn a temporary failure into a final refusal.
+test("a publication waits when the connector cannot read the pull request and the target moves", async () => {
+  const f = publication(true);
+  await f.ready();
+  await f.send("push");
+  const { updatePr } = f.host;
+  f.host.updatePr = async () => {
+    moveBase(f);
+    return { ok: false, error: { kind: "precondition_failed", reason: "host_unreadable", expected: "a", actual: "b" } };
+  };
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "proposed",
+    recoveryRef: "host_unreadable",
+  });
+  assert.equal(f.sends.length, 1);
+  f.host.updatePr = updatePr;
+  await finishPublication(f);
+});
+
 test("opening or updating a pull request completes publication only after both proofs", async () => {
   for (const existing of [false, true]) {
     const f = publication(existing);
@@ -228,10 +348,17 @@ test("a join can close a released merge after the base moves, but never a public
       f.store.waitsUntil = new Date(f.time.value).toISOString();
       assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
       f.store.waitsUntil = null;
-    } else await f.send("push");
-    f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+      moveBase(f);
+    } else {
+      await f.send("push");
+      f.remote.draft = true;
+    }
     const request = f.request(merging ? "merge" : "pr");
-    assert.equal((await f.dispatch(request)).recoveryRef, "base_moved");
+    assert.partialDeepStrictEqual(await f.dispatch(request), {
+      receiptState: "denied",
+      recoveryRef: merging ? "base_moved" : "approval_outdated",
+    });
+    f.remote.draft = false;
     const { projectId, itemId, traversalId } = request.scope;
     assert.ok(itemId && traversalId && request.approval);
     const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };

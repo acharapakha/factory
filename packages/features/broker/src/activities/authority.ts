@@ -26,7 +26,7 @@ import {
   missingCheck,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
-import { redUntil } from "../stored-operation.ts";
+import { operationKind, redUntil } from "../stored-operation.ts";
 import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
@@ -127,6 +127,21 @@ function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_sta
 export const hasMerged = (op: BrokerOperation, planned: Snapshot, { live }: Snapshot) =>
   live !== null && mergedBefore(op, planned, live) === true;
 
+/** A publication leaves joining a newer target to the next plan. A missing branch is still a refusal. */
+function movedPublicationBase(op: BrokerOperation, { action, live }: Snapshot) {
+  const base = live?.base_ref;
+  if (
+    (action === "open_pr" || action === "update_pr") &&
+    base?.status === "known" &&
+    base.state === "present" &&
+    base.sha !== op.source.baseRevision &&
+    operationKind(op.proposal) === "publication" &&
+    receipt(op, "push").tag === "verified"
+  )
+    return base.sha;
+  return undefined;
+}
+
 /** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
 function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
@@ -139,6 +154,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
+  const movedBase = movedPublicationBase(op, current);
   const pull = (): boolean | null => {
     if (action === "git_push" && source.openPr === null) return true;
     if (pr_state.status === "unknown") return null;
@@ -157,6 +173,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
       pr.headRef === source.branch &&
       pr.baseRef === source.baseBranch &&
       (pr.baseSha === source.baseRevision ||
+        (movedBase !== undefined && pr.baseSha === movedBase) ||
         (source.previousBaseSha !== undefined && pr.baseSha === source.previousBaseSha)) &&
       pr.representationDigest === text &&
       (laggingHead(current) ? null : pr.headSha === head) &&
@@ -167,8 +184,14 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
     isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
     repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
     ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
-    live.base_ref.status === "known" ? !baseMoved(live, source.baseRevision) : null,
-    headIncludesBase.status === "known" ? facts.headIncludesBase === true : null,
+    live.base_ref.status === "known" ? movedBase !== undefined || !baseMoved(live, source.baseRevision) : null,
+    headIncludesBase.status === "known"
+      ? facts.headIncludesBase === true ||
+        (movedBase !== undefined &&
+          headIncludesBase.baseSha === movedBase &&
+          headIncludesBase.baseBranch === source.baseBranch &&
+          headIncludesBase.headSha === head)
+      : null,
     pull(),
     sameJobs(planned, live),
   ];
@@ -260,9 +283,11 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
  * and audience as a wait. The host's refusal by itself says nothing about the checks.
  */
 export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
-  if (targetChanged(op, planned, current)) return {};
+  const refusal = current.live && baseMoved(current.live, op.source.baseRevision) ? { moved: true } : {};
+  if (refusal.moved && movedPublicationBase(op, current) === undefined) return refusal;
+  if (targetChanged(op, planned, current)) return refusal;
   if (unread(current, planned, op.source)) return { awaited: HOST_UNREADABLE };
-  if (Object.values(changes(op, planned, current)).includes(false)) return {};
+  if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };
   if (failedChecks(current)) return { failed: current };
