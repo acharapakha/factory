@@ -139,8 +139,11 @@ export function changeFile(
   const working = generated && lead ? project.profiles[lead] : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
-  // A profile that stays the same keeps its name, also when an earlier name is free again.
-  const own = !other && lead && ownName(project.projectId, lead) ? lead : ownProfile(project.projectId, taken);
+  // A profile that stays the same keeps its name, also when an earlier one is free again. A new reviewer needs a free one.
+  const own =
+    !other && type === "ticket_without_validation" && lead && ownName(project.projectId, lead)
+      ? lead
+      : ownProfile(project.projectId, taken);
   if (other || type !== project.workType) {
     if (!working) return err({ code: "custom_profiles" });
     doc.set("workType", type);
