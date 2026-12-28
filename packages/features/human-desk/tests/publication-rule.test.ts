@@ -10,6 +10,7 @@ const publish = ["git_push", "open_pr"];
 
 for (const [name, actions, rules, allowed] of [
   ["open", publish, [], true],
+  ["old source without a path search", publish, [], false],
   ["update despite merge concerns", ["git_push", "update_pr"], ["sent_back", "owner_answer", "open_finding"], true],
   ["outside effect", publish, ["outside_effect"], false],
   ["withdrawal carried by the mark", publish, ["taken_back"], false],
@@ -27,16 +28,19 @@ for (const [name, actions, rules, allowed] of [
 ] as const) {
   test(`publication rule reads the stored scope and evidence for ${name}`, async () => {
     const mark = { hits: rules.map((rule) => ({ rule, reason: "Check.", subjects: ["change"], subjectCount: 1 })) };
+    const published = { ticketNamed: [], ...(name !== "old source without a path search" && { privatePaths: [] }) };
     const read = {
+      effect: async () => ({ bindingDigest: digest("binding"), body: { source: { published } } }),
       shipRecords: async () => [{ mark: name === "unreadable mark" ? {} : mark }],
       openQuestions: async () => (name === "later question" ? ["question"] : []),
     } as unknown as Reads;
     const sensitive = name === "sensitive";
     const stored = {
+      bindingDigest: digest("binding"),
       waiter: { kind: "item", itemId: "item" },
       state: {
         ...(name === "revoked after approval" ? { tag: "voided", cause: "revoked" } : { tag: "pending" }),
-        scope: { kind: "gate", approvalId: "gate", steps: actions.map((action) => ({ action })) },
+        scope: { kind: "gate", approvalId: "gate", steps: actions.map((action) => ({ action, operationKey: "op" })) },
       },
       bundle:
         name === "missing bundle"
@@ -143,6 +147,8 @@ test("only publication tries the rule and a failure waits for a repeat instead o
     for (const actions of [["git_push", "merge"], ["merge"], [...plan, "merge"], ["open_pr", "git_push"]])
       assert.deepEqual(await request(actions), ["review"], actions.join(", "));
     read.shipRecords = async () => [{ mark }];
+    stored.bindingDigest = digest("binding");
+    read.effect = async () => ({ bindingDigest: stored.bindingDigest, body: { source: { published: { privatePaths: [] } } } });
     assert.deepEqual(await request(plan), ["approval.publication", "reported"]);
     assert.deepEqual(await request(plan), ["approval.publication", "reported"]);
   `);

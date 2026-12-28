@@ -181,7 +181,13 @@ function noteFailed(op: BrokerOperation, { action, live, facts }: Snapshot) {
 /** The change as it is now, or null when it can't be read just now. That says nothing about the change. */
 async function resolveNow(tx: BrokerTransaction, op: BrokerOperation) {
   try {
-    return await tx.resolve(op.proposal, op.source);
+    const fresh = await tx.resolve(op.proposal, op.source);
+    // Compare exactly the fields the approval covered. Never change the stored source or its digest.
+    if (op.source.published && op.source.published.privatePaths === undefined && fresh.published) {
+      const { privatePaths: _, ...published } = fresh.published;
+      return { ...fresh, published };
+    }
+    return fresh;
   } catch (error) {
     if (error instanceof host_unreadable) return null;
     throw error;

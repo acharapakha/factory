@@ -527,3 +527,14 @@ test("only the final red check on the published change proves a failed merge", a
   const repo = { ...op.source.repo, name: "other" };
   assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, repo } }, key), null);
 });
+
+test("an older approval still binds its original source when dispatch adds the path search", async () => {
+  const f = publication();
+  const published = { commits: [{ id: head, message: "Change" }], ticketNamed: [] };
+  f.store.source.published = published;
+  await f.ready();
+  f.store.source.published = { ...published, privatePaths: [] };
+  await f.send("push");
+  assert.deepEqual(f.store.op.source.published, published);
+  assert.equal(broker.readShipment(f.store.op).privatePaths, null);
+});

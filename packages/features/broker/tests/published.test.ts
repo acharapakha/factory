@@ -19,6 +19,7 @@ test("each published place that names the ticket by code or address is listed on
   };
   assert.deepEqual(publishedChange(texts, ticket, quiet), {
     commits: texts.commits,
+    privatePaths: [],
     ticketNamed: [
       { place: "commit message", name: "a" },
       { place: "commit message", name: "c" },
@@ -57,4 +58,51 @@ test("a longer number or word is not the ticket's code", () => {
   const text = "EX-123 HEX-12 EX-1 EX 12 EX-12b";
   const texts = { commits: [commit("a", text)], names: [text], added: [{ path: "a", text }] };
   assert.deepEqual(publishedChange(texts, ticket, quiet).ticketNamed, []);
+});
+
+const home = (root: string, separator = "/", name = "fixture-person") => ["", root, name, "notes"].join(separator);
+
+test("private path findings identify the place without repeating the path", () => {
+  const hidden = home("Users", "%2f");
+  const texts = {
+    commits: [
+      commit("a", `See ${home("home", "\\/")}`),
+      { ...commit("b", "Change"), declared: { encoding: "other", text: `D:${home("Users", "%5C")}` } },
+    ],
+    names: [hidden],
+    added: [
+      { path: "notes", text: `at ${home("Users", "//")}` },
+      { path: hidden, text: `C:${home("USERS", "\\\\", "agent person")}` },
+    ],
+  };
+  const rendered = { title: home("Users"), body: home("home"), branch: `X:${home("Users", "\\")}` };
+  const result = publishedChange(texts, ticket, rendered);
+  assert.deepEqual(result.privatePaths, [
+    { place: "title" },
+    { place: "text" },
+    { place: "branch" },
+    { place: "commit message", name: "a" },
+    { place: "commit message", name: "b" },
+    { place: "file name" },
+    { place: "file", name: "notes" },
+    { place: "file" },
+  ]);
+  const both = publishedChange({ ...texts, names: [`${hidden}-${ticket.identifier}`] }, ticket, rendered);
+  assert.equal(both.ticketNamed[0]?.name, "[withheld]");
+});
+
+test("web addresses, relative paths and stand-ins are clear after a search", () => {
+  const text = [
+    `https://example.org${home("home")}`,
+    `.${home("Users")}`,
+    `src${home("home")}`,
+    ...["a", "agent", "other", "sandbox", "some", "task", "x", "node", "runner", "ubuntu", "user"].map((name) =>
+      home("home", "/", name),
+    ),
+    `C:${home("Users", "\\", "agent")}`,
+  ].join(" ");
+  assert.deepEqual(
+    publishedChange({ commits: [], names: [], added: [{ path: "a", text }] }, ticket, quiet).privatePaths,
+    [],
+  );
 });

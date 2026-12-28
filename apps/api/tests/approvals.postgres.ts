@@ -398,9 +398,10 @@ async function open(
     name: string,
     later = false,
     requiredChecks = ["test"],
-    published: { commits: object[]; ticketNamed: object[] } | null = {
+    published: { commits: object[]; ticketNamed: object[]; privatePaths?: object[] } | null = {
       commits: [{ id: revision, message: "Fix the retry\n\nChecks now: passed" }],
       ticketNamed: [],
+      privatePaths: [],
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
     marked?: { mark: object; covered: ReturnType<typeof digest>; old?: boolean },
