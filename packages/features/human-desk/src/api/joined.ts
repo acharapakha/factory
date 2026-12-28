@@ -1,9 +1,12 @@
 // Whether the change behind an approval was joined with a target branch that moved, as the ship stage stored it.
+import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
 export interface Joined {
   readonly previousBase: string;
   readonly baseRevision: string;
+  /** How the commands that the ticket names ended on the agent's own commit, before any join. */
+  readonly checks: ChangeSummary["checks"];
 }
 
 type Node = Readonly<Record<string, unknown>>;
@@ -11,7 +14,7 @@ const isNode = (value: unknown): value is Node => typeof value === "object" && v
 
 /** Null when this commit is the agent's own. The owner must learn of a join, so a record nobody can read counts. */
 export async function joinedOf(
-  read: Pick<Reads, "shipRecords">,
+  read: Pick<Reads, "shipRecords" | "changeSummary">,
   itemId: string | undefined,
   headRevision: string,
   traversalId: string | undefined,
@@ -27,10 +30,11 @@ export async function joinedOf(
   }
   if (!latest) return null;
   if (latest.head !== headRevision) return "stale";
-  const { previousBase, baseRevision } = isNode(latest.joined) ? latest.joined : {};
-  return typeof previousBase === "string" && typeof baseRevision === "string"
-    ? { previousBase, baseRevision }
-    : "unreadable";
+  const { previousBase, baseRevision, from } = isNode(latest.joined) ? latest.joined : {};
+  if (typeof previousBase !== "string" || typeof baseRevision !== "string") return "unreadable";
+  // Missing results must not block the approval. The card then says that none of the commands was run.
+  const before = typeof from === "string" ? await read.changeSummary(itemId, from) : undefined;
+  return { previousBase, baseRevision, checks: before?.checks };
 }
 
 export const joinLines = (

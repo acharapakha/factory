@@ -72,3 +72,19 @@ test("every command is written by the given quoting", () => {
     "  NOT FINISHED (time limit): <3>",
   ]);
 });
+
+// Why: whoever approves a joined change must not take results from before the join for results on this commit.
+test("results from before a join say so, and without results the line stays the same", () => {
+  const checks = [
+    { command: "a", end: passed },
+    { command: "b", end: failed },
+  ];
+  assert.deepEqual(checkLines(checks, quoted, true), [
+    "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+    '  passed: "a"',
+    '  FAILED with exit code 1: "b"',
+  ]);
+  const none = ["The factory ran none of the ticket's commands on this commit."];
+  assert.deepEqual(checkLines(undefined, quoted, true), none);
+  assert.deepEqual(checkLines([], quoted, true), none);
+});

@@ -15,6 +15,7 @@ import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ApprovalStepScope,
+  type ChangeSummary,
   type ClientPrincipal,
   type ItemId,
   type ProjectId,
@@ -328,7 +329,15 @@ async function open(
       head = revision,
       after,
       workflows,
-    }: { workflows?: Record<string, object>; mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
+      checks,
+    }: {
+      workflows?: Record<string, object>;
+      mayReturn?: boolean;
+      item?: string;
+      head?: string;
+      after?: string;
+      checks?: ChangeSummary["checks"];
+    } = {},
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${of}-${run}`;
@@ -357,6 +366,7 @@ async function open(
       diffDigest,
       commitCount: 1,
       labels,
+      ...(checks && { checks }),
     };
     await admin.query("insert into public.change_summaries values ($1,$2,$3,$4,$5)", [
       p1,
@@ -937,13 +947,26 @@ test("the card of a joined change says why it is asked again and names both stat
     return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
   };
   const result = { variant: "joined", headRevision: revision, baseRevision: base };
-  const card = await cardOf("joined", result, { previousBase, baseRevision: base });
+  // The agent's own commit has a change summary with the results, and no approval.
+  const from = "8".repeat(40);
+  await ask("before-join", true, undefined, undefined, undefined, undefined, {
+    item: "joined",
+    head: from,
+    checks: [{ command: "pnpm test", end: { variant: "exited", exitCode: 0 } }],
+  });
+  const card = await cardOf("joined", result, { previousBase, baseRevision: base, from });
   assert.deepEqual(card.slice(0, 3), [
     'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
     `  before: ${previousBase}`,
     `  now:    ${base}`,
   ]);
   assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
+  const heading = card.indexOf(
+    "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+  );
+  assert.notEqual(heading, -1);
+  assert.equal(card[heading + 1], '  passed: "pnpm test"');
+  assert.ok(!card.some((line) => line.startsWith("The factory ran none")));
   // The earlier commit is stale. A damaged record hides what the owner must know.
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
   assert.match(other.join("\n"), /has since been joined/);

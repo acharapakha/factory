@@ -110,6 +110,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["Checks now: ….", "Checks now: failed.", "box"],
   ["The factory ran none of the ticket's commands on this commit.", "", "box"],
   ["The factory ran the ticket's own commands on this commit, in the agent's sandbox:", "", "box"],
+  [
+    "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+    "",
+    "box",
+  ],
   ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
   ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
   ["  NOT FINISHED (…): …", '  NOT FINISHED (time limit): "pnpm test"', "box"],
