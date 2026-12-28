@@ -286,6 +286,13 @@ test("a freed place goes immediately to the first ready part, even while a sibli
   assert.deepEqual(last.schedule?.starts, [3]);
 });
 
+test("the width alone limits the starts, at the beginning and after one end", () => {
+  assert.deepEqual(split([part("a"), part("b"), part("c"), part("d")], 3).schedule?.starts, [0, 1, 2]);
+  const freed = step(split([part("a"), part("b", 0), part("c", 0)]), end(0));
+  assert.equal(freed.tag, "helping");
+  assert.deepEqual(freed.schedule?.starts, [1, 2]);
+});
+
 test("all prerequisites must succeed, even when the last listed one finishes first", () => {
   const helping = split([part("a"), part("b"), part("c", 0, 1)]);
   const waiting = step(helping, end(1));
