@@ -38,14 +38,7 @@ import {
   taskTransition,
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
-import {
-  ApplicationFailure,
-  condition,
-  ParentClosePolicy,
-  patched,
-  uuid4,
-  WorkflowIdReusePolicy,
-} from "@temporalio/workflow";
+import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
 import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
@@ -515,7 +508,7 @@ export class ItemRun {
         if (cancelled) this.givenUp ??= "unfinishable";
         // Several children can close before the next start. Each waiting task reserves one replacement.
         const waiting = this.taskStates().filter((t) => t.tag === "waiting_quota").length;
-        if (cancelled || this.state.replacements + waiting < MAX_REPLACEMENTS || !patched("limit-replacements")) {
+        if (cancelled || this.state.replacements + waiting < MAX_REPLACEMENTS) {
           await this.task(assignmentId, { type: "binding_exhausted" });
           if (this.state.stoppedRuns.includes(runId)) await this.#holdReplacement();
           return;
@@ -833,7 +826,7 @@ export class ItemRun {
   // Owner commands
 
   async #holdReplacement(cause?: Cause): Promise<boolean> {
-    if (this.state.item.tag !== "running" || !patched("pause-held-replacement")) return false;
+    if (this.state.item.tag !== "running") return false;
     await this.item({ type: "human_pause" }, cause);
     this.#pausedForReplacement = true;
     return true;
@@ -890,7 +883,7 @@ export class ItemRun {
         }
       }
       // Store before signalling. An earlier resume must not undo a stop, nor an earlier cancel a resume.
-      if (command.variant === "resume" || (command.variant === "stop" && patched("stop-raises-revision")))
+      if (command.variant === "resume" || command.variant === "stop")
         await this.#record(state.item, { commandKey: command.commandKey });
       return this.commandRun(command.runId, command.variant, cause);
     }
@@ -905,7 +898,7 @@ export class ItemRun {
         if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
         state.runsStopped = false;
         this.#pausedForReplacement = false;
-        if (this.#holdsReplacement() && patched("pause-held-replacement"))
+        if (this.#holdsReplacement())
           state.stoppedRuns = state.stoppedRuns.filter((id) => state.runs[id] !== undefined);
         return this.item({ type: "human_resume" }, cause);
       case "cancel": {
@@ -957,7 +950,6 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
     ...SPEND,
     "quota_retries_exhausted",
     "quota_reset_too_far",
-    "quota_unreadable",
   ].some((type) => {
     const said: unknown = endedBy(error, type)?.details?.[1];
     return typeof said === "object" && said !== null && "safe" in said && said.safe === true;

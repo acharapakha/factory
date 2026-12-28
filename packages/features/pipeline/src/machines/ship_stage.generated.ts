@@ -47,7 +47,6 @@ export const SHIP_STAGE_EVENTS = [
   "wait_exhausted",
   "ci_failed",
   "denial_stands",
-  "acceptance_stored",
   "acceptance_missing",
   "acceptance_stored_unverified",
   "repair_started",
@@ -111,7 +110,6 @@ export type ShipStageTransitionId =
   | "reassessing.ci_failed.finding"
   | "reassessing.target_moved.finding"
   | "reassessing.denial_stands.escalated"
-  | "recording.acceptance_stored.shipped"
   | "recording.acceptance_missing.escalated"
   | "recording.acceptance_stored_unverified.verifying_main"
   | "verifying_main.main_verified.shipped"
@@ -292,9 +290,6 @@ export function shipStageStep(
       }
       return null;
     case "recording":
-      if (type === "acceptance_stored") {
-        return { id: "recording.acceptance_stored.shipped", to: "shipped" };
-      }
       if (type === "acceptance_missing") {
         return { id: "recording.acceptance_missing.escalated", to: "escalated" };
       }
