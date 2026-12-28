@@ -2,7 +2,7 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs, { chmodSync, fstatSync, mkdtempSync, realpathSync, rmSync, type Stats } from "node:fs";
-import { createServer, type Socket } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isatty } from "node:tty";
@@ -218,6 +218,20 @@ function running(pid: number) {
   }
 }
 
+// tmux binds its socket before it listens on it, so the file alone does not say that a client can connect.
+async function listens(path: string, signal: AbortSignal) {
+  const socket = connect(path);
+  try {
+    await once(socket, "connect", { signal });
+    return true;
+  } catch (error) {
+    if (["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  } finally {
+    socket.destroy();
+  }
+}
+
 // A foreground server gives us a child we can wait for even if its socket is replaced.
 function startServer(dir: string, path: string, failed: () => void) {
   const child = spawn("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
@@ -231,13 +245,16 @@ function startServer(dir: string, path: string, failed: () => void) {
   let renderer: number | undefined;
 
   async function startPane(folder: Stats, signal: AbortSignal, listening: () => void) {
-    let socket = fs.lstatSync(path, { throwIfNoEntry: false });
-    while (!socket) {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new Error("tmux failed");
-      await delay(10, undefined, { signal });
-      socket = fs.lstatSync(path, { throwIfNoEntry: false });
+    let storage: Storage | undefined;
+    while (!storage) {
+      const socket = fs.lstatSync(path, { throwIfNoEntry: false });
+      const found = socket && { dir, path, folder, socket };
+      if (found && (await listens(path, signal))) storage = found;
+      else {
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new Error("tmux failed");
+        await delay(10, undefined, { signal });
+      }
     }
-    const storage: Storage = { dir, path, folder, socket };
     if (!safe(storage)) throw new Error("bad socket");
     listening();
     const identity = "#{pid} #{pane_pid}";

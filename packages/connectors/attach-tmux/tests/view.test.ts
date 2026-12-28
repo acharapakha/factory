@@ -742,6 +742,24 @@ function serverThrough(t: TestContext, script: string) {
   t.after(() => unsubscribe("child_process", spawned));
 }
 
+// Why: tmux binds its socket and only then listens on it. On a busy machine a client can come in between.
+test("a server that listens late still gets its session", async (t) => {
+  const { start } = fixture(t);
+  serverThrough(
+    t,
+    `
+import os, socket, sys, time
+os.umask(0o177)
+early = socket.socket(socket.AF_UNIX)
+early.bind(sys.argv[-1])
+time.sleep(0.2)
+os.umask(0o022)
+os.execvp(sys.argv[1], sys.argv[1:])
+`,
+  );
+  await start();
+});
+
 // Why: one common reason leaves nothing to look for when a view does not start, and an error's own text can hold a path.
 test("a view that does not start says which step failed", async (t) => {
   const reason = (text: string) => JSON.stringify({ kind: "unavailable", reason: `viewer is unavailable: ${text}` });
