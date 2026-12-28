@@ -236,6 +236,10 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         shipStore(context, {
           ...resolver,
           shipment: readShipment,
+          async ticketNamed(proposal, read) {
+            const { published } = await resolver.resolve(proposal, read);
+            return published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? null;
+          },
           closeForJoin: (input) => closeForJoin(broker, input),
         }),
         host,
@@ -269,6 +273,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",

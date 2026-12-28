@@ -1,0 +1,8 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "holder": { "variant": "none" },
+    "next": { "variant": "undecided", "itemIds": ["item-2"] }
+  },
+  "rejectedBy": "schema"
+}

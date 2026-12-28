@@ -149,10 +149,20 @@ interface Request {
 type PartEnd =
   | { readonly outcome: "done"; readonly head?: Head; readonly reportRef: Id }
   | { readonly outcome: "failed" | "time_up" | "out_of_scope" | "cancelled"; readonly reportRef?: Id };
+type Terminal = PartEnd | { readonly outcome: "skipped" };
+type Part = "blocked" | "ready" | "running" | Terminal;
+interface Schedule {
+  readonly width: number;
+  readonly parts: readonly Part[];
+  /** Newly assigned indices on this transition, already counted as running. */
+  readonly starts: readonly number[];
+}
 type Round = Counts &
   Request & {
     readonly decision: Extract<Decision, { reason: "accepted" }>;
-    readonly ends: readonly (PartEnd | { readonly outcome: "skipped" })[];
+    /** Contiguous prefix for ordered callers. Indexed callers read schedule.parts. */
+    readonly ends: readonly Terminal[];
+    readonly schedule?: Schedule;
   };
 const stops = [
   "needs_split",
@@ -177,7 +187,8 @@ export type DelegationState =
 // and checks ancestry and paths before supplying a head. An uncertain end always sends stop.
 export type DelegationEvent =
   | EachType<"request", Request & { readonly round: number; readonly facts: Admission }>
-  | EachType<"decide">
+  /** Supply a width to track indexed starts. Omit it for the original ordered state. */
+  | EachType<"decide", { readonly width?: number }>
   | EachType<"part_ended", { readonly round: number; readonly index: number; readonly end: PartEnd }>
   | EachType<"result", { readonly round: number; readonly head: Head }>
   | EachType<"stop", Stop>
@@ -185,11 +196,51 @@ export type DelegationEvent =
 
 type Event<T> = Extract<DelegationEvent, { type: T }>;
 
-function advance(s: Round, end: PartEnd) {
-  const ends: Round["ends"][number][] = [...s.ends, end];
-  while (s.plan.parts[ends.length]?.dependsOn?.some((i) => ends[i]?.outcome !== "done"))
-    ends.push({ outcome: "skipped" });
-  return { ...s, ends, head: end.outcome === "done" && end.head ? end.head : s.head };
+function terminal(part: Part | undefined): part is Terminal {
+  return typeof part === "object";
+}
+
+function scheduleParts(plan: Plan, width: number, previous: readonly Part[]): Schedule {
+  const parts: Part[] = [];
+  const starts: number[] = [];
+  let available = width - previous.filter((part) => part === "running").length;
+  // Admission only allows dependencies on earlier indices, so skips propagate in one pass.
+  for (const [index, { dependsOn = [] }] of plan.parts.entries()) {
+    const current = previous[index];
+    if (current === "running" || terminal(current)) {
+      parts.push(current);
+      continue;
+    }
+    const dependencies = dependsOn.map((i) => parts[i]);
+    if (dependencies.some((part) => terminal(part) && part.outcome !== "done")) parts.push({ outcome: "skipped" });
+    else if (!dependencies.every(terminal)) parts.push("blocked");
+    else if (available <= 0) parts.push("ready");
+    else {
+      starts.push(index);
+      parts.push("running");
+      available--;
+    }
+  }
+  return { width, parts, starts };
+}
+
+function afterEnd(s: Round, { index, end }: Event<"part_ended">) {
+  const parts = [...(s.schedule?.parts ?? s.ends)];
+  parts[index] = end;
+  return scheduleParts(s.plan, s.schedule?.width ?? 1, parts);
+}
+
+function advance(s: Round, e: Event<"part_ended">): Round {
+  const next = afterEnd(s, e);
+  const ends: Terminal[] = [];
+  for (const part of next.parts) {
+    if (!terminal(part)) break;
+    ends.push(part);
+  }
+  // Indexed parts build on their dependencies even at width one. The caller combines their heads later.
+  if (s.schedule) return { ...s, ends, schedule: next };
+  const head = e.end.outcome === "done" && e.end.head ? e.end.head : s.head;
+  return { ...s, ends, head };
 }
 
 function part(s: DelegationState, e: DelegationEvent, last: boolean) {
@@ -197,14 +248,20 @@ function part(s: DelegationState, e: DelegationEvent, last: boolean) {
     s.tag === "helping" &&
     e.type === "part_ended" &&
     e.round === s.round &&
-    e.index === s.ends.length &&
-    (advance(s, e.end).ends.length === s.plan.parts.length) === last
+    validCount(e.index) &&
+    e.index < s.plan.parts.length &&
+    (s.schedule ? s.schedule.parts[e.index] === "running" : e.index === s.ends.length) &&
+    afterEnd(s, e).parts.every(terminal) === last
   );
 }
 
 const guards: Record<DelegationGuard, (s: DelegationState, e: DelegationEvent) => boolean> = {
   current_writer: (s, e) => "round" in e && e.round === s.round,
-  allowed: (s) => s.tag === "admitting" && s.decision.reason === "accepted",
+  allowed: (s, e) =>
+    s.tag === "admitting" &&
+    s.decision.reason === "accepted" &&
+    e.type === "decide" &&
+    (e.width === undefined || (validCount(e.width) && e.width > 0)),
   refused: (s) => s.tag === "admitting" && s.decision.reason !== "accepted",
   more_parts: (s, e) => part(s, e, false),
   last_part: (s, e) => part(s, e, true),
@@ -228,7 +285,7 @@ function stop({ helpers, round }: Counts, { cause }: Stop) {
 const build: Builders<DelegationState, DelegationEvent, never, DelegationTransitionId> = {
   "writing.request.admitting": request,
   "closing.request.admitting": request,
-  "admitting.decide.helping": (s) => {
+  "admitting.decide.helping": (s, { width }) => {
     if (s.decision.reason !== "accepted") throw new Error("expected an accepted request");
     return {
       state: {
@@ -238,6 +295,7 @@ const build: Builders<DelegationState, DelegationEvent, never, DelegationTransit
         helpers: s.helpers + s.plan.parts.length,
         round: s.round + 1,
         ends: [],
+        ...(width !== undefined && { schedule: scheduleParts(s.plan, width, []) }),
       },
       effects: [],
     };
@@ -246,8 +304,8 @@ const build: Builders<DelegationState, DelegationEvent, never, DelegationTransit
     if (s.decision.reason === "accepted") throw new Error("expected a refusal");
     return { state: { ...s, tag: "alone", decision: s.decision, round: s.round + 1 }, effects: [] };
   },
-  "helping.part_ended.helping": (s, e) => ({ state: { ...advance(s, e.end), tag: "helping" }, effects: [] }),
-  "helping.part_ended.closing": (s, e) => ({ state: { ...advance(s, e.end), tag: "closing" }, effects: [] }),
+  "helping.part_ended.helping": (s, e) => ({ state: { ...advance(s, e), tag: "helping" }, effects: [] }),
+  "helping.part_ended.closing": (s, e) => ({ state: { ...advance(s, e), tag: "closing" }, effects: [] }),
   "writing.result.finished": finish,
   "closing.result.finished": finish,
   "alone.result.finished": finish,

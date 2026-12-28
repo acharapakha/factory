@@ -1,6 +1,6 @@
-import { validateItemId, validateSubmitSteer } from "@acharapakha/factory-contracts";
+import { validateAnswerAsk, validateItemId, validateSubmitSteer } from "@acharapakha/factory-contracts";
 import { writerConversation } from "@acharapakha/factory-features/human-desk/api";
-import { postRemark, StorageRefusal, writerTalk } from "@acharapakha/factory-platform-db";
+import { answerAsk, postRemark, StorageRefusal, writerTalk } from "@acharapakha/factory-platform-db";
 import {
   commandRequest,
   openForOwner,
@@ -29,6 +29,25 @@ export function talkBindings(db: Repositories, build: string): readonly Binding[
       }
     };
   return [
+    [
+      "AnswerAsk",
+      async (caller, input, { projectId, id }, _stepUp, check) => {
+        if (!validateItemId(id)) return;
+        const context = await openForOwner(db, caller, projectId);
+        if (!context) return;
+        const command = readCommand(input);
+        const { payload } = command;
+        if (!validateAnswerAsk(payload) || payload.askId !== payload.replyTo || payload.choice.variant !== "option")
+          throw new OperationProblem("invalid_request");
+        await check?.();
+        return storeCommand(
+          answerAsk(
+            context,
+            commandRequest("AnswerAsk", id, command, { ...payload, choice: { ...payload.choice } }, build),
+          ),
+        );
+      },
+    ],
     ["GetWriterTalk", read(writerTalk)],
     ["GetWriterConversation", read(writerConversation)],
     [

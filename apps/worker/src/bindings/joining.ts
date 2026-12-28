@@ -34,6 +34,8 @@ export interface FinishedChange {
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
+  /** Whether this pass has joined the change already. */
+  readonly joined?: boolean;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
   /** The last push of an earlier pass, which the joined commit goes on top of. */
@@ -124,8 +126,8 @@ export async function joinChange(
   const updated = await updateSource();
   if (!updated.ok) return { variant: "refused", reason: "join_failed" };
   const revision = updated.value.baseRevision;
-  // A change that lacks what an earlier join added has to be joined wherever the branch is now.
-  if (revision === change.latestBase && !change.onto?.path) return { variant: "unmoved" };
+  // A correction lacks what an earlier pass's join added, so its first join is made wherever the branch is now.
+  if (revision === change.latestBase && (change.joined || !change.onto?.path)) return { variant: "unmoved" };
 
   await mkdir(folder, { recursive: true, mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     // Node's message names the folder, and the activity's failure is stored.

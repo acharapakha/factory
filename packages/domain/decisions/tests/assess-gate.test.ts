@@ -143,6 +143,22 @@ test("O6 reports open and disputed steers and ignores satisfied or superseded st
   assert.deepEqual(o6?.evidenceRefs, ["ev-steers", "cit-2", "cit-3"]);
 });
 
+// Why: a published change is judged while its checks still run, and whoever merges waits for them.
+test("before_merge accepts deferred CI and expects the branch at the head", () => {
+  const at = (branchHead: string) =>
+    decisions.assessGate(
+      cleanFacts({
+        ci: { status: "deferred" },
+        branch: { status: "observed", branchHead, expectation: { kind: "before_merge" }, headIncludesBase: true },
+      }),
+    );
+  const published = at(HEAD_REV);
+  assert.deepEqual([published.verdict, published.ci], ["owner_required", "deferred"]);
+  assert.ok(!published.findings.some((f) => f.rule === "O7"));
+  const moved = at(OTHER_REV);
+  assert.equal(moved.verdict === "failed" && moved.reasonCode, "head_moved");
+});
+
 // Why: explicit missing or running evidence, observed branch without headIncludesBase, and deferred CI outside before_push must escalate via O7.
 test("O7 reports explicit missing/running evidence, absent headIncludesBase, and deferred CI outside before_push", () => {
   const beforePush = decisions.assessGate(

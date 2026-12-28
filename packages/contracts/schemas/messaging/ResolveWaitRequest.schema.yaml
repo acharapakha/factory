@@ -5,7 +5,8 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Read or resolve a wait against committed facts. Cancel requires a stored authorization or
-  failed admission. The question message ID is the ask's identity.
+  failed admission. The question message ID is the ask's identity. An observation's notAfter moves the
+  end of an owner's wait to an earlier instant, never to a later one.
 type: object
 additionalProperties: false
 required: [projectId, itemId, assignmentId, questionMessageId, operation]
@@ -23,6 +24,7 @@ properties:
         required: [variant]
         properties:
           variant: { const: observe }
+          notAfter: { $ref: "urn:factory:common:Instant:1" }
       - type: object
         additionalProperties: false
         required: [variant]
