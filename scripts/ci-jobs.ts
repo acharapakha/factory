@@ -163,24 +163,35 @@ function graph(gone: readonly string[] = []) {
     return made;
   }
 
-  const helpers = new Map<string, { paths: string[]; imports: string[]; always: boolean; follow: boolean }>();
+  const helpers = new Map<
+    string,
+    { paths: string[]; imports: string[]; always: boolean; follow: boolean; starts: boolean }
+  >();
   function helper(path: string) {
     const known = helpers.get(path);
     if (known) return known;
     const text = textOf(path).replace(/\b(?:import|export)\s+type\s+[^;]+;/g, "");
     const body = text.replace(imports, "");
     const paths = named(body, dirname(path), true, "reader");
-    // A program passed to Node as text imports from its working directory.
-    if (/["'](?:--eval|-e)["']/.test(text)) {
-      const inline = (text.match(/`[^`]*`|'[^'\n]*'|"[^"\n]*"/g) ?? []).flatMap(
+    // A program passed to Node as text, as an argument or on stdin, imports from its working directory.
+    if (/["'](?:--eval|-e|-)["']|--eval '/.test(text)) {
+      const inline = (text.match(/`[^`]*`|--eval '[^']*'|'[^'\n]*'|"[^"\n]*"/g) ?? []).flatMap(
         (literal) => literal.match(imports) ?? [],
       );
       for (const cwd of [packageOf(path) ?? ".", ...paths.filter((file) => folders.has(file))])
         paths.push(...named(inline.join("\n"), cwd, true));
     }
+    const starts = /\b(?:spawn|fork|execFile)(?:Sync)?\(/.test(body);
+    // A program can be named from the folder that it is started in.
+    const programs = starts
+      ? [...body.matchAll(/["']([\w-][\w./-]*\.[mc]?[jt]s)["']/g)].map(([, name = ""]) => name)
+      : [];
+    for (const cwd of paths.filter((file) => folders.has(file)))
+      for (const name of programs) if (files.has(join(cwd, name))) paths.push(join(cwd, name));
     const root = /(?<!cwd: )new URL\(\s*["'`](\.\.\/){3,}/.test(body);
     const made = {
       paths,
+      starts,
       imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
       follow: root || isTest(path) || path.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(path),
       // A root alone says nothing about which files the helper reads.
@@ -193,9 +204,9 @@ function graph(gone: readonly string[] = []) {
     return made;
   }
 
-  // Follow test helpers for their reads. Only a started program also depends on its imports.
+  // Follow test helpers for their reads. Only a started program also depends on its imports, and on what it starts itself.
   const present = new Set(tracked());
-  const code = (file: string) => /\.[mc]?[jt]s$/.test(file) && present.has(file);
+  const code = (file: string) => /\.(?:[mc]?[jt]s|sh)$/.test(file) && present.has(file);
   function readsOutside(test: string): Reads {
     const owner = packageOf(test);
     const found = new Set<string>();
@@ -208,6 +219,7 @@ function graph(gone: readonly string[] = []) {
       const info = helper(file);
       if (info.follow) next.add(file);
       for (const imported of info.imports) include(imported);
+      if (info.starts) for (const started of info.paths) if (code(started)) include(started);
     }
     for (const path of next) {
       const info = helper(path);

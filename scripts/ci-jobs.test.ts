@@ -73,6 +73,14 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/connectors/github/src/facts.ts", "apps/api/tests/auto-start.test.ts"],
     ["packages/features/gateway/src/api/tools.ts", "apps/cli/tests/terminal.live.ts"],
     ["packages/packs/pack-ticket/work-types/ticket.yaml", "packages/features/pipeline/tests/work-item.test.ts"],
+    // The CLI starts a viewer, which loads the connector.
+    ["packages/connectors/attach-tmux/src/index.ts", "apps/cli/tests/attach.test.ts"],
+    // It starts "src/main.ts" in the folder of the API.
+    ["packages/features/projects/src/api/index.ts", "apps/cli/tests/project-request.test.ts"],
+    // It writes its program to the input of Node.
+    ["packages/connectors/github/src/index.ts", "apps/worker/tests/corrected-change.test.ts"],
+    // A shell script holds the program.
+    ["packages/domain/policy/src/index.ts", "apps/api/tests/stand-in/approvals.test.ts"],
     // It loads the packs through a function that finds them from the root of the repository.
     ["packages/packs/pack-ticket/work-types/ticket-with-review.yaml", "apps/worker/tests/shipped-commit.test.ts"],
     ["packages/contracts/documents/mcp-catalogue.v1.json", "apps/worker/tests/shipped-commit.test.ts"],
