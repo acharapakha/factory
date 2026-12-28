@@ -76,7 +76,7 @@ export async function leanLook(
     const size = sizeOf(await diff("--numstat", "-z", ...range, ...GENERATED, ...TESTS));
     const change = await diff(...range, ...GENERATED);
     // The texts as they are, since JSON writes a quote or a line end differently.
-    if (!(await clean(`${ticket}\n${change}`))) throw new Error("withheld");
+    if (!(await clean([ticket, ...size.parts, change].join("\n")))) throw new Error("withheld");
     const text = `The change and its ticket:\n${JSON.stringify({ size, ticket, diff: change })}`;
     const points = pointsOf((await ask({ rules: RULES, text }, LIMIT_MS, signal)) ?? "");
     if (!points) return undefined;
