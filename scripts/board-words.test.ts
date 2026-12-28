@@ -74,6 +74,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["  … …: …", "  check stored_data: A revert does not bring the data back.", "text"],
   ["    …", '    "db/2.sql"', "text"],
   ["    and … more", "    and 3 more", "text"],
+  ["The published change contains a private path.", "", "box"],
+  ["This would publish a private path.", "", "box"],
+  ["  … …", '  file "notes"', "box"],
+  ["  …", "  file name", "box"],
+  ["This change was not searched for private paths.", "", "box"],
   ["It would also:", "", "text"],
   [
     "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
