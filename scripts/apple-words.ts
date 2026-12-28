@@ -158,6 +158,7 @@ function situations(): Map<string, Case> {
     all.set(name, waiting);
     all.set(`${name}.until`, { ...waiting, waitUntil: SOON });
   };
+  all.set("mainRepair", { ...running, waitsFor: { kind: "main_repair", reason: "main_repair:unit" } });
   all.set("workflowMissing", { ...running, waitsFor: { kind: "workflow_missing" } });
   all.set("delivered.unproven", { status: "closed", endReason: "workflow_end_unproven", openApprovals: 0 });
   all.set("reviewAfterJoin", {

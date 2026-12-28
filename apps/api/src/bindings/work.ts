@@ -98,12 +98,15 @@ interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
+  readonly repair: string | undefined;
 }
 async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
+  const repairs = await read.repairWaits(itemIds);
   return (itemId) => ({
     workflowMissing: missing.has(itemId),
+    repair: repairs.get(itemId),
     change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
     waitsForSlot: waiting.has(itemId),
   });
@@ -130,7 +133,7 @@ function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing }: Outside,
+  { change, waitsForSlot, workflowMissing, repair }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
   // Returning to review trims the ship and review visits, leaving a gap after the same writer.
@@ -147,17 +150,19 @@ function progressOf(
     ? { kind: "workflow_missing" }
     : !item || OVER.includes(item.status)
       ? undefined
-      : // The runs of a cancelled item are being stopped, so none of them waits to start.
-        item.status !== "stopping" && waitsForSlot
-        ? { kind: "run_slot" }
-        : wait && waitsNow(wait, item)
-          ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
-          : // A run that was stopped does nothing until a person lets it go on or ends the item.
-            item.status === "running" && runs.some(({ phase }) => phase === "stopped")
-            ? { kind: "resume" }
-            : reviewingJoin
-              ? { kind: "review_after_join" }
-              : undefined;
+      : repair
+        ? { kind: "main_repair", reason: repair }
+        : // The runs of a cancelled item are being stopped, so none of them waits to start.
+          item.status !== "stopping" && waitsForSlot
+          ? { kind: "run_slot" }
+          : wait && waitsNow(wait, item)
+            ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
+            : // A run that was stopped does nothing until a person lets it go on or ends the item.
+              item.status === "running" && runs.some(({ phase }) => phase === "stopped")
+              ? { kind: "resume" }
+              : reviewingJoin
+                ? { kind: "review_after_join" }
+                : undefined;
   return {
     projectId,
     itemId,

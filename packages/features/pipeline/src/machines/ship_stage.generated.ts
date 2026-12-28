@@ -9,6 +9,8 @@ export const SHIP_STAGE_STATES = [
   "awaiting_ci",
   "reassessing",
   "recording",
+  "verifying_main",
+  "waiting_repair",
   "shipped",
   "finding",
   "escalated",
@@ -46,6 +48,11 @@ export const SHIP_STAGE_EVENTS = [
   "denial_stands",
   "acceptance_stored",
   "acceptance_missing",
+  "acceptance_stored_unverified",
+  "repair_started",
+  "main_verified",
+  "main_failed",
+  "main_wait_exhausted",
 ] as const;
 export const SHIP_STAGE_GUARDS = [
   "may_join",
@@ -104,7 +111,14 @@ export type ShipStageTransitionId =
   | "reassessing.target_moved.finding"
   | "reassessing.denial_stands.escalated"
   | "recording.acceptance_stored.shipped"
-  | "recording.acceptance_missing.escalated";
+  | "recording.acceptance_missing.escalated"
+  | "recording.acceptance_stored_unverified.verifying_main"
+  | "verifying_main.main_verified.shipped"
+  | "verifying_main.main_failed.escalated"
+  | "verifying_main.main_wait_exhausted.escalated"
+  | "verifying_main.repair_started.waiting_repair"
+  | "waiting_repair.main_verified.shipped"
+  | "waiting_repair.main_failed.escalated";
 
 export const SHIP_STAGE_INITIAL = "planning" satisfies ShipStageTag;
 
@@ -280,6 +294,31 @@ export function shipStageStep(
       }
       if (type === "acceptance_missing") {
         return { id: "recording.acceptance_missing.escalated", to: "escalated" };
+      }
+      if (type === "acceptance_stored_unverified") {
+        return { id: "recording.acceptance_stored_unverified.verifying_main", to: "verifying_main" };
+      }
+      return null;
+    case "verifying_main":
+      if (type === "main_verified") {
+        return { id: "verifying_main.main_verified.shipped", to: "shipped" };
+      }
+      if (type === "main_failed") {
+        return { id: "verifying_main.main_failed.escalated", to: "escalated" };
+      }
+      if (type === "main_wait_exhausted") {
+        return { id: "verifying_main.main_wait_exhausted.escalated", to: "escalated" };
+      }
+      if (type === "repair_started") {
+        return { id: "verifying_main.repair_started.waiting_repair", to: "waiting_repair" };
+      }
+      return null;
+    case "waiting_repair":
+      if (type === "main_verified") {
+        return { id: "waiting_repair.main_verified.shipped", to: "shipped" };
+      }
+      if (type === "main_failed") {
+        return { id: "waiting_repair.main_failed.escalated", to: "escalated" };
       }
       return null;
     default:

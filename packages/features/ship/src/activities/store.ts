@@ -21,6 +21,7 @@ import { joinWriter } from "@acharapakha/factory-domain/policy";
 import {
   keepShipRecord,
   type ProjectContext,
+  REPAIR_SOURCE,
   type Reads,
   readTogether,
   StorageError,
@@ -272,6 +273,38 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       if (outcome.variant === "joined" && outcome.mirror !== kept) await outcome.discard();
       return joinedBefore(stored, input);
     },
+    async readMain(input) {
+      if (input.projectId !== context.projectId) return null;
+      return readTogether(context, async (read) => {
+        const accepted = await acceptedFor(read, input.revisionRef);
+        if (!accepted) return null;
+        return { ...accepted, proof: await read.shipRecord("verified", input.revisionRef) };
+      });
+    },
+    async readRepair({ projectId, itemId, repairItemId }) {
+      if (projectId !== context.projectId) return "failed";
+      return readTogether(context, async (read) => {
+        const row = await read.repairIntake(repairItemId);
+        if (
+          !row ||
+          row.record.sourceObject.connectorInstanceId !== REPAIR_SOURCE ||
+          row.record.sourceObject.sourceObjectId !== itemId ||
+          row.record.disposition === "dismissed" ||
+          row.undelivered ||
+          row.status === "failed" ||
+          row.status === "cancelled"
+        )
+          return "failed" as const;
+        if (row.status !== "delivered" && row.status !== "closed") return "waiting" as const;
+        const [accepted] = await read.acceptedOnRoute(repairItemId);
+        if (!accepted) return "failed" as const;
+        const proof = await read.shipRecord("verified", accepted.revisionRef);
+        return proof ? { target: accepted.target, proof: proof.body } : ("failed" as const);
+      });
+    },
+    keepProof(ref, body) {
+      return keepShipRecord(context, "verified", ref, async () => ({ body }));
+    },
     async plan(input, build) {
       own("gate.planShip.v1", input.projectId);
       const stored = await final(
@@ -396,11 +429,13 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     },
     async recordAccepted(input, revision) {
       own("gate.recordAccepted.v1", input.scope.projectId);
+      const { itemId, traversalId } = input.scope;
       const stored = await final(
         "gate.recordAccepted.v1",
         keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({
           body: revision,
           subjectId: revision.revisionRef,
+          ...(itemId && traversalId && { turn: { itemId, traversalId } }),
         })),
       );
       return accepted(stored);
@@ -418,12 +453,25 @@ export function acceptedLookup(context: ProjectContext) {
   ): Promise<boolean> => {
     if (input.projectId !== context.projectId) return false;
     return readTogether(context, async (read) => {
-      const [revision] = await read.shipRecords("accepted", input.acceptedRevisionRef);
-      if (!validateAcceptedRevision(revision)) return false;
-      const [assessed] = await read.shipRecords("assessment", revision.integrityDecisionRef);
-      if (!record(assessed) || !validateGateAssessment(assessed.assessment)) return false;
-      const { itemId, traversalId } = assessed.assessment.scope;
-      return itemId === input.itemId && traversalId === input.traversalId;
+      const found = await acceptedFor(read, input.acceptedRevisionRef);
+      return (
+        found?.scope.itemId === input.itemId &&
+        found.scope.traversalId === input.traversalId &&
+        found.scope.projectId === input.projectId
+      );
     });
   };
+}
+
+async function acceptedFor(read: Reads, ref: string) {
+  const [revision] = await read.shipRecords("accepted", ref);
+  if (!validateAcceptedRevision(revision) || revision.revisionRef !== ref) return null;
+  const [assessed] = await read.shipRecords("assessment", revision.integrityDecisionRef);
+  if (
+    !record(assessed) ||
+    !validateGateAssessment(assessed.assessment) ||
+    assessed.assessment.approvalId !== revision.integrityDecisionRef
+  )
+    return null;
+  return { scope: assessed.assessment.scope, target: revision.target };
 }

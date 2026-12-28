@@ -30,13 +30,13 @@ import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/b
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
+import { readBuild } from "../build.ts";
 import {
   accountProblem,
   type Machine,
   places,
   plan,
   prepare,
-  readBuild,
   readProject,
   readStack,
   stackState,

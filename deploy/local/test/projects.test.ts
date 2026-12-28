@@ -115,6 +115,7 @@ test("the API gets only its own secrets while project setup keeps the operator l
     FACTORY_TRACKER_STATUS: "[]",
     FACTORY_APPROVAL_CODE: "false",
     FACTORY_PASSTHROUGH: "false",
+    FACTORY_CRITICAL_PATHS: "[]",
     FACTORY_SCANNER: "/scanner",
     FACTORY_CLAUDE_PROGRAM: "/program",
     FACTORY_LINEAR_PLUGIN: "/plugin",

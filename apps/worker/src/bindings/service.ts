@@ -42,7 +42,7 @@ type Place = NonNullable<ReturnType<typeof githubRepository>>;
 type GitHub = ReturnType<typeof githubCodeHost>;
 /** What the worker needs of a code host. A test on this machine brings another one. */
 export type WorkerHost = BrokerDependencies["host"] &
-  Pick<CodeHost, "liveFacts"> &
+  Pick<CodeHost, "liveFacts" | "getChecks"> &
   Pick<GitHub, "mirrorRepository"> &
   CheckLogHost;
 export interface Outside {

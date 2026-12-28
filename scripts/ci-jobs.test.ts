@@ -227,6 +227,14 @@ test("the long jobs follow their subjects and proof files", () => {
   assert.deepEqual(chosen(".github/dependabot.yml", "deploy/local/README.md"), ["launcher-tests"]);
 });
 
+// Why: a test that names a whole folder led to the text first, and hid the test that reads it.
+test("a text starts the job of the proof that names it, also behind another reader of its folder", (t) => {
+  const folder = copy(t);
+  writeFileSync(join(folder, "deploy/local/test/a-folder.test.ts"), 'cpSync("deploy/local", target);');
+  const [jobs]: Jobs[] = inFolder(folder, "select", ["deploy/local/README.md"]);
+  assert.deepEqual(names(jobs ?? {}), ["launcher-tests"]);
+});
+
 // Why: a proof that no job starts would be left out without a word.
 test("each proof of the helpers has a job", () => {
   const script = readFileSync("scripts/first-ticket-helpers.live.ts", "utf8");

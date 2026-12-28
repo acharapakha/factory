@@ -24,6 +24,7 @@ import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState, ChangedFile, CriticalGateFacts } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
+import type { MainStore } from "./verify-main.ts";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
 export interface ShipSource {
@@ -143,7 +144,7 @@ export interface MergeSnapshot {
 
 export type GateInputs = Omit<ShipSnapshot, "operation" | "steps">;
 
-export interface ShipStore {
+export interface ShipStore extends MainStore {
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */
