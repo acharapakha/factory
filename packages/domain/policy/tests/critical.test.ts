@@ -99,6 +99,21 @@ test("a package is critical when it gets something new to publish", () => {
   assert.deepEqual(rules([changed(path, at("1"), at("2", { private: true }))]), []);
 });
 
+// Why: `"test": "true"` lets the ticket's own commands and the checks of the repository pass without testing anything.
+test("a change of what a package's commands run is critical", () => {
+  const path = "lib/package.json";
+  const old = { private: true, scripts: { test: "node --test" }, packageManager: "pnpm@1.0.0" };
+  const hit = [["package_commands", path]];
+  const now = (more: object) => rules([changed(path, json(old), json({ ...old, ...more }))]);
+  assert.deepEqual(now({ scripts: { test: "true" } }), hit);
+  assert.deepEqual(now({ scripts: { ...old.scripts, pretest: "exit" } }), hit);
+  assert.deepEqual(now({ scripts: undefined }), hit);
+  assert.deepEqual(now({ packageManager: "pnpm@2.0.0" }), hit);
+  assert.deepEqual(rules([removed(path, json(old))]), hit);
+  assert.deepEqual(now({ dependencies: { a: "1" } }), []);
+  assert.deepEqual(rules([added(path, json(old)), removed("old/package.json", json({ private: true }))]), []);
+});
+
 // Why: what a workflow does with a secret or a write token happens outside, before anybody can revert it. Any change to
 // such a job can use that, also one that only removes a condition.
 test("a workflow is critical when a job that can act outside changes in any way", () => {
@@ -247,6 +262,8 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/platform-db/src/statements/project-active.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
+    "packages/features/session/src/activities/named-commands.ts",
+    "packages/features/session/src/activities/host/named-checks.ts",
     "packages/platform-db/src/repositories/reads.ts",
     "packages/platform-db/src/statements/remarks.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
@@ -255,6 +272,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/connectors/github/src/changed-files.ts",
     "apps/worker/src/bindings/critical.ts",
     "apps/cli/src/critical.ts",
+    "apps/cli/src/ticket-commands.ts",
   ]) {
     assert.deepEqual(rules([changed(file, "a", "b")]), [["mode_guard", file]]);
     // A file that moved would leave its entry here without effect.
@@ -276,7 +294,9 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/platform-db/src/repositories/approvals.ts", 6],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
-    ["packages/platform-db/src/statements/assemblies.ts", 2],
+    ["packages/platform-db/src/statements/assemblies.ts", 4],
+    ["packages/platform-db/src/repositories/assemblies.ts", 2],
+    ["packages/features/session/src/activities/journal.ts", 1],
     ["packages/platform-db/src/repositories/activity.ts", 5],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],

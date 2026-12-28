@@ -123,6 +123,14 @@ function releases({ change, before, after }: ChangedFile): boolean {
   return value === undefined || (now !== undefined && now !== release(parsed(before)));
 }
 
+/** What the package's commands run, and with which program. */
+function commandsOf(text: string | undefined): string {
+  const value = parsed(text);
+  return JSON.stringify(isObject(value) ? [value.scripts, value.packageManager] : [null, null]);
+}
+const changesCommands = ({ change, before, after }: ChangedFile) =>
+  change !== "added" && commandsOf(before) !== commandsOf(after);
+
 interface Rule {
   readonly rule: string;
   readonly reason: string;
@@ -144,6 +152,11 @@ const RULES: readonly Rule[] = [
     rule: "published_package",
     reason: "It gives a package a new name or version to publish. A published version can't be taken back.",
     find: (files) => pathsOf(among(files, PACKAGES).filter(releases)),
+  },
+  {
+    rule: "package_commands",
+    reason: "It changes the commands of a package, so the ticket's commands and the checks could pass without testing.",
+    find: (files) => pathsOf(among(files, PACKAGES).filter(changesCommands)),
   },
   {
     rule: "outside_effect",

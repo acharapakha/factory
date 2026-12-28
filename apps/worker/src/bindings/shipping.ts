@@ -30,7 +30,7 @@ import {
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { approverStillCounts, criticalFacts } from "./critical.ts";
+import { approverStillCounts, criticalFacts, touchesCritical } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
@@ -529,16 +529,18 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId }, approval }, _decision, read) {
+    async access({ scope: { itemId, traversalId }, approval }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
-      // A program may have approved before the gate counted received remarks and answers.
+      // A program may have approved before the gate counted received remarks and answers, or before a path was critical.
       const programAllowed =
         passthrough &&
         given?.approver?.via !== undefined &&
         itemId !== undefined &&
-        (await read.ownerInput(itemId)).length === 0;
+        (await read.ownerInput(itemId)).length === 0 &&
+        (criticalPaths.length === 0 ||
+          !touchesCritical((await changeOf(itemId, traversalId, read))?.summary, criticalPaths));
       return {
         identity: "valid",
         access: "allow",

@@ -37,6 +37,7 @@ const GUARDED = [
   "apps/api/src/bindings/switches.ts",
   "apps/worker/src/bindings/critical.ts",
   "apps/cli/src/critical.ts",
+  "apps/cli/src/ticket-commands.ts",
   "scripts/critical-changes.ts",
   "scripts/isolation.ts",
 ];
@@ -69,7 +70,9 @@ const WATCHED = new Map([
     ["approveWithoutOwner", "chatOf", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
-  ["packages/platform-db/src/statements/assemblies.ts", ["lastReview", "selectedRun"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
+  ["packages/platform-db/src/repositories/assemblies.ts", ["checks", "insertChangeSummary"]],
+  ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
@@ -158,14 +161,13 @@ export const decidesWithin = (path: string): boolean => WATCHED.has(path);
 const NOTES = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 /** Not a comment, and no sentence for a reader: what a message says decides nothing. */
 const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(part) ? '""' : part);
+/** A statement's SQL and decoder both decide what counts, even when neither repeats its name. */
+const WHOLE = new Set(["insertSummary", "lastReview", "selectedRun", "summary"]);
 /** The pieces of code that have the name, without layout, in a fixed order. */
 function piecesWith(name: string, text = ""): string {
   const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");
   const named = new RegExp(`\\b${name}\\b`);
-  // A statement's SQL and decoder both decide what counts, even when neither repeats its name.
-  const pieces = code
-    .split(name === "lastReview" || name === "selectedRun" ? /\bexport / : /[;,{}]/)
-    .map((piece) => piece.trim());
+  const pieces = code.split(WHOLE.has(name) ? /\bexport / : /[;,{}]/).map((piece) => piece.trim());
   return JSON.stringify(pieces.filter((piece) => named.test(piece)).sort());
 }
 const decisionsTouched = ({ path, before, after }: ChangedFile) =>

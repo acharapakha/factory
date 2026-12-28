@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON, LABELS, JOIN_PUSHED]) {
+  for (const check of [CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -274,13 +274,14 @@ const RETURNED_WRITER = `
   import { shipping } from "./src/bindings/shipping.ts";
   const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
   const { repo, itemId, assignmentId, projectId } = proof;
-  const resolver = shipping({
+  const options = {
     files: { put: async () => ({ ok:true }) },
     scanner: { scan: async () => ({ ok:true, value:[] }) },
     updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
     projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
-  });
+  };
+  const resolver = shipping(options);
   const scope = { itemId, traversalId: "ship" };
   const writer = { itemId, assignmentId, traversalId: "work" };
   const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
@@ -310,6 +311,30 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
+const PATHS_ADDED = `
+  read.approval = async () => ({ approver });
+  read.item = async () => ({ status: "running", route: [writer, scope] });
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  let approver;
+  let summary = { files: [{ path: "infra/main.tf" }, { path: "src/a.ts" }], truncated: false };
+  read.changeSummary = async (_, headRevision) => summary && { baseRevision: base, headRevision, ...summary };
+  const eligible = async (criticalPaths, via = "helper") => {
+    approver = { kind: "human", ...(via && { via }) };
+    const { access } = shipping({ ...options, criticalPaths, passthrough: true });
+    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+  };
+  assert.equal(await eligible([]), true);
+  assert.equal(await eligible(["docs/**"]), true);
+  assert.equal(await eligible(["infra/**"]), false);
+  assert.equal(await eligible(["infra/**"], null), true);
+  summary = { ...summary, truncated: true };
+  assert.equal(await eligible(["docs/**"]), false);
+  summary = undefined;
+  assert.equal(await eligible(["docs/**"]), false);
+  assert.equal(await eligible(["docs/**"], null), true);
 `;
 
 // Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
@@ -457,7 +482,7 @@ test("the worker rechecks owner input when a program's approval is used", () => 
       "--eval",
       `
     import { shipping } from "./src/bindings/shipping.ts";
-    const { access } = shipping({ repository: { place: {} }, passthrough: true });
+    const { access } = shipping({ repository: { place: {} }, criticalPaths: [], passthrough: true });
     const eligible = async (approver, itemId, entries) => {
       const read = {
         approval: async () => ({ approver }),

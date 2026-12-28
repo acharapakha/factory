@@ -2,7 +2,7 @@ import { changedFiles } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
 import { namedCommands } from "@acharapakha/factory-features/session/activities";
-import { contentMatters } from "@acharapakha/factory-features/ship/activities";
+import { contentMatters, matchProtected } from "@acharapakha/factory-features/ship/activities";
 
 /**
  * A program's approval counts only while the owner lets programs approve. Any other one is checked when it is given.
@@ -10,6 +10,15 @@ import { contentMatters } from "@acharapakha/factory-features/ship/activities";
  */
 export const approverStillCounts = (approver: ActorRef | null | undefined, passthrough: boolean): boolean =>
   approver != null && (passthrough || approver.via === undefined);
+
+/** Whether the project's own paths name a file of this change. One whose files aren't all known counts as named. */
+export const touchesCritical = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]): boolean =>
+  !summary ||
+  summary.truncated ||
+  matchProtected(
+    summary.files.map(({ path }) => path),
+    criticalPaths,
+  ).length > 0;
 
 /** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
 export function programsMayApprove(
