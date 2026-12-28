@@ -138,9 +138,16 @@ test("a colour code, a dot in the name or a mounted disk cannot hide another hom
   for (const title of [
     `\u001b[31m${home("home")}\u001b[0m`,
     ["", "home", "fixture.person"].join("/"),
-    ...["/mnt/c", "/var", "/Volumes/disk", "/Volumes/Test Disk", "-I/Volumes/disk"].flatMap((folder) =>
-      ["home", "Users"].map((root) => folder + home(root)),
-    ),
+    ...[
+      "/mnt/c",
+      "/var",
+      "/Volumes/disk",
+      "/Volumes/Test Disk",
+      "-I/Volumes/disk",
+      "/System/Volumes/Data",
+      "/mnt/backup",
+      "/media/person/disk",
+    ].flatMap((folder) => ["home", "Users"].map((root) => folder + home(root))),
   ])
     assert.deepEqual(publishedChange({ commits: [], names: [], added: [] }, ticket, { ...quiet, title }).privatePaths, [
       { place: "title" },

@@ -82,8 +82,10 @@ const separated = (text: string) => text.replace(/%(?:25)?(?:2f|5c)|\\/gi, "/").
 // UTF-16, a home with quotes, tags or line breaks inside it, and unusual spellings of other people's homes.
 // Author names aren't searched.
 function hasHome(text: string, own: RegExp | undefined) {
-  if (own?.test(separated(text)) || own?.test(separated(text.replace(colour, "")))) return true;
-  const plain = separated(text.replace(colour, " "));
+  const bare = text.replace(colour, "");
+  const raw = separated(text);
+  if (own?.test(raw) || (bare !== text && own?.test(separated(bare)))) return true;
+  const plain = bare === text ? raw : separated(text.replace(colour, " "));
   if (!/\/(?:Users|home)\//i.test(plain)) return false;
   for (const [, name = ""] of plain.matchAll(
     /(?<![\p{L}\p{N}])(?:[A-Z]:|\/Volumes\/[^/\r\n]{1,100})\/(?:Users|home)\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
@@ -92,7 +94,7 @@ function hasHome(text: string, own: RegExp | undefined) {
   }
   for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
     const name =
-      /^(?:-[A-Za-z])?(?:\/mnt\/[a-z]|\/var|\/Volumes\/[^/]+)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
+      /^(?:-[A-Za-z])?(?:\/(?:mnt|media|Volumes)(?:\/[^/]+){1,2}|\/var|\/System\/Volumes\/Data)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
         path,
       )?.[1];
     if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
