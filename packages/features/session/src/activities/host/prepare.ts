@@ -6,7 +6,7 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
-import { attemptPath, isHostProvider, Resources } from "./cleanup.ts";
+import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
 import type { freshStarts } from "./fresh-start.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
@@ -41,7 +41,7 @@ export async function prepare(
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
-  requireHost(projectId === host.projectId && isHostProvider(receipt.provider), "provider_unsupported");
+  requireHost(projectId === host.projectId, "receipt_mismatch");
   account(host.accountKind);
   requireHost(
     Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
