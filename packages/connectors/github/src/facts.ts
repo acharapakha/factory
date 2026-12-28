@@ -901,6 +901,7 @@ export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, b
   let requiredApprovals: number | CodeHostUnknownFact = 0;
   let requiresCodeOwnerReview: Requirement = false;
   let requiresConversationResolution: Requirement = false;
+  let teamReview = false;
 
   function addReviews(review: Reviews | CodeHostUnknownFact, limit = Number.MAX_SAFE_INTEGER) {
     const missing = "reason" in review ? review : invalid;
@@ -931,6 +932,8 @@ export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, b
       } else if (rule.type === "merge_queue") requiresMergeQueue = true;
       else if (rule.type === "pull_request") {
         const params = record(rule.parameters) ? rule.parameters : {};
+        const teams = params.required_reviewers ?? [];
+        teamReview ||= !Array.isArray(teams) || teams.some((team) => !record(team) || team.minimum_approvals !== 0);
         addReviews({
           count: params.required_approving_review_count,
           owners: params.require_code_owner_review,
@@ -941,6 +944,8 @@ export async function fetchMergeRule(session: ReadSession, repo: CodeHostRepo, b
   }
   // Classic protection can ask for at most six approvals.
   addReviews(classic, 6);
+  // A team can have to approve some files while the count for all is zero. Whether it is asked depends on the change.
+  if (teamReview && requiredApprovals === 0) requiredApprovals = unknownFact("not_requested");
   if (requiresMergeQueue !== true && (requiresMergeQueue !== false || !withoutClassic(source)))
     requiresMergeQueue = await liveQueue(session, repo, branch);
   return { ...checks, requiresMergeQueue, requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution };

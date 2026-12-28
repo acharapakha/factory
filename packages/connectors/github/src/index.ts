@@ -41,6 +41,7 @@ import {
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
+import { readWith } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { pullOperations } from "./pulls.ts";
 import { queueOperations } from "./queue.ts";
@@ -591,10 +592,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
     },
     prStatus: prStatusReader(openReadSession),
-    async mergeRule(repo, branch) {
-      const session = await openReadSession(repo);
-      return session.ok ? ok(await fetchMergeRule(session.value, repo, branch)) : session;
-    },
+    mergeRule: (repo, branch) =>
+      readWith(openReadSession)(repo, async (session, target) => ok(await fetchMergeRule(session, target, branch))),
     dispose,
     async verifyWebhook(input) {
       const event = await verifyWebhook(auth, input);
