@@ -101,8 +101,8 @@ is read to be elsewhere, or gone, the approval falls at once and the denied step
 branch that can't be read waits.
 When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
 to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
-The broker removes a waiting entry when the approval or the wait ends, and the sweep of ended items when the item was
-cancelled.
+The broker removes a waiting entry when it denies or holds the merge. The sweep of ended items removes it when the item
+ended first, for example after a cancel, a withdrawn approval or the end of the wait.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
 approval when the owner turned programs off, named another critical path or said something since. Before anything was

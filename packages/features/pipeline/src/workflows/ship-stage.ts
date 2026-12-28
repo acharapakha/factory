@@ -45,7 +45,6 @@ import {
   APPROVAL_WITHDRAWN,
   BASE_MOVED,
   HOST_UNREADABLE,
-  IN_MERGE_QUEUE,
   NOTHING_TO_SHIP,
   orFailure,
   orNull,
@@ -593,8 +592,16 @@ async function dispatchAll(
     const digest = authority.digestOf(stepId);
     const step = proposal.steps.find((step) => step.stepId === stepId);
     const targetRef = step?.targetRef;
-    if (digest === undefined || targetRef === undefined) return lost();
-    const dispatch = (dispatchAttemptId: Id) =>
+    if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
+    const until = deadline?.stepId === stepId ? deadline.at : undefined;
+    if (until !== undefined && now() >= until) {
+      return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
+    }
+    // Stored again after a call that never left: the broker reads there until when it may send.
+    if (until !== undefined) await run.waitsForCi(until);
+    // Not `during`: a cancel must not leave between the dispatch and what is known of it.
+    const dispatchAttemptId = held?.attemptId ?? uuid4();
+    const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
         operationKey,
@@ -602,24 +609,8 @@ async function dispatchAll(
         scope,
         dispatchAttemptId,
         approval: { approvalId, stepScopeDigest: digest },
-      });
-    const until = deadline?.stepId === stepId ? deadline.at : undefined;
-    const revoked = state.approval?.state !== "approved";
-    if (revoked || (until !== undefined && now() >= until)) {
-      // Only the new queue answer can schedule this last dispatch. Earlier histories never took this path.
-      if (stepId === mergeStepId && awaited === IN_MERGE_QUEUE) {
-        const last = await orNull(dispatch(uuid4()));
-        if (last?.operationId !== operationId || last.stepId !== stepId)
-          return leave(run, "operation_stopped", escalated("dequeue_unconfirmed", approvalId));
-      }
-      if (revoked) return lost();
-      return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
-    }
-    // Stored again after a call that never left: the broker reads there until when it may send.
-    if (until !== undefined) await run.waitsForCi(until);
-    // Not `during`: a cancel must not leave between the dispatch and what is known of it.
-    const dispatchAttemptId = held?.attemptId ?? uuid4();
-    const dispatched = await orFailure(dispatch(dispatchAttemptId));
+      }),
+    );
     const answer = "answer" in dispatched ? dispatched.answer : null;
     // A broker refusal or wait before the first push sent nothing. Remember every possible send before probing.
     if (
@@ -636,11 +627,10 @@ async function dispatchAll(
     }
     const receipt = answer.receiptState;
     if (receipt === "proposed") {
-      // The step waits for checks, the host or the merge queue.
+      // Nothing was sent: CI has not finished, or the host could not be read. The step is asked for again.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
-      awaited = answer.recoveryRef;
-      if (awaited === APPROVAL_HELD) {
+      if (answer.recoveryRef === APPROVAL_HELD) {
         // No time ends this one: the change is good, and what holds it can be undone. The wait for CI begins again after it.
         deadline = undefined;
         await run.waitsForCi(null);
@@ -652,6 +642,7 @@ async function dispatchAll(
         continue;
       }
       held = undefined;
+      awaited = answer.recoveryRef;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
       await run.waitsForCi(at);

@@ -477,16 +477,6 @@ async function checkDelivery(
     return "needs_owner";
 
   const { repo, branch, headRevision, baseBranch } = op.source;
-  if (op.queued) {
-    const queue = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
-    if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
-    if (queue.value.status === "waiting") {
-      // The item has ended, and the host would still merge its change. The next sweep looks again.
-      if (!joining) await deps.host.dequeuePr({ repo, prNumber, entryId: queue.value.entry.id }).catch(() => null);
-      return "pending";
-    }
-    if (queue.value.status === "merged") return "needs_owner";
-  }
   const read = await deps.host
     .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
     .catch(() => null);
@@ -622,6 +612,17 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
   const op = required(tx.operation, "unknown_operation");
   const owner = tx.verifiedOwner;
   const decisionRef = randomUUID();
+  const merge = op.steps.find((s) => s.action === "merge");
+  // The item has ended, and the host would still merge a change that waits in its queue. The next sweep looks again.
+  if (op.viaQueue && op.verifiedPrNumber && merge && receipt(op, merge.facts.stepId).tag !== "verified") {
+    const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
+    const queue = await deps.host.readQueue(target).catch(() => null);
+    if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
+    if (queue.value.status === "waiting") {
+      await deps.host.dequeuePr({ ...target, entryId: queue.value.entry.id }).catch(() => null);
+      return "pending";
+    }
+  }
   // Recheck released writes for late arrivals. Later edits cannot undo a verified step.
   const probes = [];
   for (const { stepKey, receipt: state } of op.plan.steps) {
@@ -692,9 +693,8 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
   }
   const { unresolved } = partialState(op.plan.steps);
-  // A queued merge has no counted attempt to probe. Even an owner must check that it can no longer land.
   if (
-    (!owner || op.queued) &&
+    !owner &&
     (op.verifiedPrNumber || untouchedPr(op)) &&
     !unresolved.length &&
     (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")

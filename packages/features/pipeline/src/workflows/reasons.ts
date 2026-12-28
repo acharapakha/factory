@@ -70,7 +70,6 @@ const REASONS = [
   "ci_only_skipped",
   "host_unreadable",
   "in_merge_queue",
-  "dequeue_unconfirmed",
   // Stages and routes.
   "runtime_revoked",
   "no_change_summary",

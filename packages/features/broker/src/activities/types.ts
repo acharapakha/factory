@@ -216,6 +216,7 @@ export interface BrokerOperation {
   approvalId?: string;
   /** Only a known requirement chooses the queue. Keep that choice across dispatches. */
   viaQueue?: boolean;
+  /** It was seen in the queue, so a removal is an answer to this operation and not to an earlier one. */
   queued?: true;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
   redSince?: string;

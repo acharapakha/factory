@@ -17,6 +17,7 @@ import {
   host_unreadable,
   PR_CHANGED,
   PR_NOT_OPEN,
+  unknownForNow,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { matchesPlan } from "../stored-operation.ts";
@@ -102,7 +103,7 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
     if (!op.viaQueue) return () => deps.host.mergePr({ ...input, expectedBaseSha: baseRevision, mergeMethod });
     return async () => {
       const read = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
-      if (!read?.ok) return op.queued ? IN_MERGE_QUEUE : HOST_UNREADABLE;
+      if (!read?.ok) return HOST_UNREADABLE;
       const queue = read.value;
       if (queue.status === "waiting" || queue.status === "merged") return IN_MERGE_QUEUE;
       if (op.queued && queue.status === "removed")
@@ -247,8 +248,10 @@ async function reserve(
   if (!key) return refuse("approval_not_usable");
   if (planned.action === "merge" && op.viaQueue === undefined) {
     const rule = await deps.host.mergeRule(op.source.repo, op.source.baseBranch).catch(() => null);
-    if (!rule || (!rule.ok && unreadForNow(rule, []))) return wait(attempt, HOST_UNREADABLE);
-    op.viaQueue = rule.ok && rule.value.requiresMergeQueue === true;
+    const needed = rule?.ok ? rule.value.requiresMergeQueue : false;
+    if (!rule || (rule.ok ? typeof needed === "object" && unknownForNow(needed) : unreadForNow(rule, [])))
+      return wait(attempt, HOST_UNREADABLE);
+    op.viaQueue = needed === true;
   }
   const resolved = await resolveNow(tx, op);
   const { mirror = null, ...source } = resolved ?? {};
@@ -270,11 +273,6 @@ async function reserve(
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
   const current = attempt.snapshot;
   const merged = current !== undefined && hasMerged(op, planned, current);
-  // A queued step can time out before it reaches the reservation, even when the host can't be read.
-  if (op.queued && !merged) {
-    const until = await tx.waitsUntil(request.scope);
-    if (until !== null && deps.clock.now() >= Date.parse(until)) return wait(attempt, CI_PENDING);
-  }
   if (resolved && !current) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
@@ -291,7 +289,7 @@ async function reserve(
     invalidate(grant, "policy_tightened");
     return refuse("no_approver", APPROVAL_WITHDRAWN);
   }
-  if (!readable && !(onlyApprover && stops)) return wait(attempt, op.queued ? IN_MERGE_QUEUE : HOST_UNREADABLE);
+  if (!readable && !(onlyApprover && stops)) return wait(attempt, HOST_UNREADABLE);
   // A merge that is seen to be done is adopted by a new attempt, too, whatever its checks say now.
   if (prior && (merged || !stops)) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
@@ -302,8 +300,7 @@ async function reserve(
     onlyApprover ? { ...access, approverEligible: true } : access,
     current ?? planned,
   );
-  if (reason && current && reason === awaitedChecks(op, current))
-    return wait(attempt, op.queued ? IN_MERGE_QUEUE : reason);
+  if (reason && current && reason === awaitedChecks(op, current)) return wait(attempt, reason);
   if (reason) {
     const live = current?.live;
     const moved =
@@ -445,24 +442,17 @@ async function dequeue(deps: BrokerDependencies, op: BrokerOperation) {
 
 export async function dispatch(deps: BrokerDependencies, request: StepDispatchRequest): Promise<StepDisposition> {
   const { operationId, stepId } = request;
-  const { reserved, queued } = await deps.store.transaction(operationId, async (tx) => {
+  const { reserved, queue } = await deps.store.transaction(operationId, async (tx) => {
     const reserved = await reserve(deps, tx, request);
     const op = operation(tx, request);
-    const queued =
-      op.queued &&
+    const own =
       op.approvalId === request.approval?.approvalId &&
-      op.attempts.at(-1)?.request.dispatchAttemptId === request.dispatchAttemptId &&
-      step(op, stepId).action === "merge"
-        ? op
-        : null;
-    return { reserved, queued };
+      op.attempts.at(-1)?.request.dispatchAttemptId === request.dispatchAttemptId;
+    return { reserved, queue: op.viaQueue && own && step(op, stepId).action === "merge" ? op : null };
   });
+  /** After a no, the item can go on with other work or wait for its approver. The sweep covers one that ends. */
   const stop = async (reply: StepDisposition) => {
-    if (
-      queued &&
-      (reply.receiptState === "denied" || (reply.receiptState === "proposed" && reply.recoveryRef !== IN_MERGE_QUEUE))
-    )
-      await dequeue(deps, queued);
+    if (queue && (reply.receiptState === "denied" || reply.recoveryRef === APPROVAL_HELD)) await dequeue(deps, queue);
     return reply;
   };
   if (!("send" in reserved)) return stop(reserved);

@@ -80,7 +80,7 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
 
 /** What the ship gate needs from a stored operation, read from the broker's private body. */
 export function readShipment(body: unknown) {
-  const { attempts, observations, plan, source, proposal, approvalId, queued } = decode(body);
+  const { attempts, observations, plan, source, proposal, approvalId, viaQueue } = decode(body);
   const mergeStep = proposal.steps.find((s) => s.actionContract === "merge");
   const proved = (stepId: string) => plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag === "verified";
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
@@ -103,7 +103,7 @@ export function readShipment(body: unknown) {
             baseBranch: source.baseBranch,
             mergedRevision: merge.mergeCommitSha,
             firstParent: merge.firstParentSha,
-            ...(queued && { queued }),
+            ...(viaQueue && { queued: true as const }),
           }
         : null,
   };

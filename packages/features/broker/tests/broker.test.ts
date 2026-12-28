@@ -1668,28 +1668,28 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
 }
 
 // Why: the host can merge on its own until it confirms removal. A failed cleanup must retry.
-for (const stop of ["withdrawal", "timeout"]) {
-  test(`a queued merge leaves the queue on ${stop}`, async () => {
-    const f = await atQueue();
-    await f.ask();
-    const grant = f.store.grant;
-    assert.ok(grant);
-    if (stop === "withdrawal") grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
-    else f.store.waitsUntil = new Date(f.time.value).toISOString();
-    const request = f.request("merge");
-    const remove = f.host.dequeuePr;
-    f.host.dequeuePr = async () => {
-      throw new Error("offline");
-    };
-    await assert.rejects(f.dispatch(request));
-    f.host.dequeuePr = remove;
-    assert.equal((await f.dispatch(request)).receiptState, stop === "withdrawal" ? "denied" : "proposed");
-    assert.deepEqual(f.calls, ["main", head, "entry"]);
-  });
-}
+test("a queued merge leaves the queue when its approval is gone", async () => {
+  const f = await atQueue();
+  await f.ask();
+  const grant = f.store.grant;
+  assert.ok(grant);
+  grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
+  const request = f.request("merge");
+  const remove = f.host.dequeuePr;
+  f.host.dequeuePr = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(f.dispatch(request));
+  f.host.dequeuePr = remove;
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  assert.deepEqual(f.calls, ["main", head, "entry"]);
+});
 
-// Why: an enqueue can succeed before the reply is lost, and the host merges on its own. When the item is cancelled,
-// the sweep must take the change out before it gives the operation up.
+const sweep = (f: Awaited<ReturnType<typeof atQueue>>) =>
+  recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId);
+
+// Why: an enqueue can succeed before the reply is lost, and the host merges on its own. When the item ends first, by
+// a cancel, a withdrawal or the time limit, only the sweep can still take the change out.
 test("a queued merge survives a lost answer, and the sweep of an ended item removes it", async () => {
   const f = await atQueue();
   const put = f.host.enqueuePr;
@@ -1700,12 +1700,31 @@ test("a queued merge survives a lost answer, and the sweep of an ended item remo
   assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
   assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
   assert.deepEqual(f.calls, ["main", head]);
-  const recover = () => recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId);
-  assert.equal(await recover(), "pending");
+  assert.equal(await sweep(f), "pending");
   assert.deepEqual(f.calls, ["main", head, "entry"]);
-  assert.equal(await recover(), "settled");
+  assert.equal(await sweep(f), "settled");
   // A repeated sweep must keep the same answer after the place has been given back.
-  assert.equal(await recover(), "settled");
+  assert.equal(await sweep(f), "settled");
+});
+
+// Why: a worker that stops leaves an unclear dispatch. The probe then proves only that nothing was merged yet, and the
+// change still waits in the queue.
+test("the sweep removes a queued merge also after an unclear dispatch was probed", async () => {
+  const f = await atQueue();
+  await f.ask();
+  const { readQueue } = f.host;
+  f.host.readQueue = async (target) => {
+    f.store.failCommit = true;
+    return readQueue(target);
+  };
+  const request = f.request("merge");
+  await assert.rejects(f.dispatch(request));
+  f.host.readQueue = readQueue;
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
+  f.time.value += 3_600_000;
+  await f.probe("merge", "reconciling");
+  assert.equal(await sweep(f), "pending");
+  assert.ok(f.calls.includes("entry"));
 });
 
 // Why: a broken target makes every change on it red. Once it is repaired, only a join shows whether the change is good.
@@ -1722,8 +1741,8 @@ test("without a required queue CI still leads to one direct merge", async () => 
   const f = await atMerge();
   let reads = 0;
   f.host.mergeRule = async () => {
-    if (reads++ === 0) throw new Error("offline");
-    return { ok: true, value: { requiresMergeQueue: false } };
+    const requiresMergeQueue = reads++ === 0 && ({ status: "unknown", reason: "upstream_error" } as const);
+    return { ok: true, value: { requiresMergeQueue } };
   };
   const ask = () => f.dispatch(f.request("merge"));
   assert.partialDeepStrictEqual(await ask(), { receiptState: "proposed", recoveryRef: "host_unreadable" });
