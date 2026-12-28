@@ -306,15 +306,76 @@ async function open(
   const service = await db.resolveScope(gate, p1);
   assert.ok(service.ok);
   const ctx = service.value;
-  const [activity, answers] = approvalActivities({
-    async context(projectId) {
+  const deps = {
+    async context(projectId: string) {
       assert.equal(projectId, p1);
       return ctx;
     },
     actor: gate,
     servingBuild: "build",
     clock: { now: () => Date.now() as Instant },
-  });
+  };
+  const [activity, answers] = approvalActivities(deps);
+  const [reviewActivity] = approvalActivities({ ...deps, reviewApproval: true });
+
+  async function reviewRun(
+    { id, itemId, diffDigest }: { id: string; itemId: string; diffDigest: ReturnType<typeof digest> },
+    said: string,
+    withWriter = false,
+  ) {
+    const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
+    // A run is assembled only for the manifest of its item.
+    await asOwner("update public.items_projection set manifest_id='manifest' where project_id=$1 and item_id=$2", [
+      p1,
+      itemId,
+    ]);
+    if (withWriter) await startRun({ projectId: p1, context: ctx, asOwner }, id, { writing: base, provider: "first" });
+    const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${id}`, {
+      item: id,
+      provider: "second",
+      reviews: revision,
+      diffDigest,
+    });
+    const reasons = said === "approve" ? [] : [{ code: "unsure", text: "Look at it.", paths: [] }];
+    const review = {
+      headRevision: revision,
+      diffDigest,
+      summary: "Read.",
+      reasons,
+      lookedAt: ["all"],
+    };
+    const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
+    await asOwner(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
+         where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+      [p1, runId, Buffer.alloc(32), JSON.stringify(checkpoint), logicalTurn.logicalTurnSeq],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      p1,
+      runId,
+    ]);
+    await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      p1,
+      itemId,
+      JSON.stringify([
+        { stageId: "implement", traversalId: `traversal-${id}` },
+        { stageId: "review", traversalId: `traversal-review-${id}` },
+        { stageId: "ship", traversalId: `pass-${id}` },
+      ]),
+    ]);
+    return {
+      variant: "other" as const,
+      digest: digest({ schemaVersion: 1, answer: said, ...review }),
+      ref: {
+        projectId: p1,
+        kind: "agent_review",
+        id: runId,
+        schemaId: "urn:factory:session:ReviewAnswer:1",
+        labels,
+        provenanceRef: `traversal-review-${id}`,
+      },
+    };
+  }
 
   /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent, unless it comes later. */
   async function ask(
@@ -331,6 +392,7 @@ async function open(
     change?: Uint8Array,
     /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
     {
+      reviewed = false,
       mayReturn = false,
       item: of = name,
       head = revision,
@@ -339,6 +401,7 @@ async function open(
       checks,
     }: {
       workflows?: Record<string, object>;
+      reviewed?: boolean;
       mayReturn?: boolean;
       item?: string;
       head?: string;
@@ -515,6 +578,7 @@ async function open(
       operationKey,
       items: [
         item("diff", summary.diffRef, diffDigest),
+        ...(reviewed ? [await reviewRun({ id, itemId, diffDigest }, "approve", true)] : []),
         item("gate_assessment", `review-${id}`, digest(["review", id])),
         ...(marked ? [item("critical_mark", `mark-${id}`, marked.covered)] : []),
       ],
@@ -710,6 +774,8 @@ async function open(
     seen,
     output,
     activity,
+    reviewActivity,
+    reviewRun,
     answers,
     terminal,
     files,
@@ -1269,10 +1335,81 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
   }
 });
 
+// The request may return after its answer. The approval, fact and signal must still be one decision.
+test("an independent review approves once and records why, also for critical checks", async (t) => {
+  const { admin, ctx, ask, as, reviewActivity, signals } = await open(t, { approvalCode: false });
+  for (const mark of [none, lost]) {
+    const critical = mark.hits.length > 0;
+    const asked = await ask(
+      `review-yes-${critical}`,
+      true,
+      undefined,
+      undefined,
+      { mark, covered: digest(mark) },
+      undefined,
+      { reviewed: true },
+    );
+    const { approvalId, scopeDigest, input } = asked;
+    if (critical) await asked.request(); // Retry after a worker stopped between opening and answering.
+    assert.deepEqual(await reviewActivity.run(input), { approvalId, scopeDigest, state: "pending" });
+    const stored = await readApproval(ctx, approvalId);
+    const actor = { ...gate, via: "agent-review" };
+    assert.deepEqual(stored?.approver, actor);
+    assert.equal(stored?.state.tag, "approved");
+    assert.deepEqual(await reviewActivity.run(input), { approvalId, scopeDigest, state: "approved" });
+    const { rows } = await admin.query(
+      `select l.body->>'statement' as said, r.record->'producer' as producer, l.xmin::text as tx
+       from public.ledger_entries l join public.provenance_records r on r.project_id=l.project_id and r.provenance_id=l.id
+       where l.project_id=$1 and l.body->>'factType'='approval.approved' and l.body->>'subjectId'=$2`,
+      [p1, approvalId],
+    );
+    assert.equal(rows.length, 1);
+    const [fact] = rows;
+    assert.ok(fact);
+    assert.deepEqual(fact.producer, actor);
+    const why = critical ? ", which these rules call critical: stored_data" : " and no rule calls the change critical";
+    assert.equal(
+      fact.said,
+      `Approval ${approvalId} approved for ${scopeDigest}, without the owner, because the review run run-review-${asked.id} approved this exact version${why}`,
+    );
+    assert.deepEqual(await signals(asked), [
+      {
+        contract: "urn:factory:pipeline:PipelineApprovalResolved:1",
+        payload: { projectId: p1, approvalId, scopeDigest, state: "approved" },
+        tx: fact.tx,
+      },
+    ]);
+    const card = await as("owner").getApproval(approvalId);
+    assert.match(card.title, /Approved without you by agent-review/);
+    assert.match(card.consequences.approve, /independent review approved this exact version/);
+  }
+});
+
+// A worker retry must respect a stop or a cancellation since the approval opened.
+test("a suspended project and an ended item leave a review unanswered", async (t) => {
+  const { admin, ask, reviewActivity, state, signals } = await open(t, { approvalCode: false });
+  for (const ended of [true, false]) {
+    const asked = await ask(`review-stop-${ended}`, false, undefined, undefined, harmless, undefined, {
+      reviewed: true,
+    });
+    if (ended)
+      await admin.query("update public.items_projection set status='cancelled' where project_id=$1 and item_id=$2", [
+        p1,
+        asked.itemId,
+      ]);
+    else await admin.query("update public.projects set lifecycle=3 where id=$1", [p1]);
+    try {
+      assert.equal((await reviewActivity.run(asked.input)).state, "pending");
+      assert.deepEqual([await state(asked), await signals(asked)], ["pending", []]);
+    } finally {
+      if (!ended) await admin.query("update public.projects set lifecycle=2 where id=$1", [p1]);
+    }
+  }
+});
+
 // Why: a mark from an assessment that never bound the review cannot authorize a program, even after a good answer.
 test("a review cannot be attached to an earlier approval", async (t) => {
-  const { admin, as, ask, ctx, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
-  const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
+  const { as, ask, reviewRun, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
   for (const said of ["approve", "ask_owner", "nothing"])
     for (const [rule, marked] of [
       ["harmless", harmless],
@@ -1280,42 +1417,7 @@ test("a review cannot be attached to an earlier approval", async (t) => {
     ] as const) {
       // The approval is asked for after the review, as in a real item. So its opening could already count the answer.
       const asked = await ask(`${said.replace("_", "-")}-${rule}`, true, ["test"], undefined, marked);
-      // A run is assembled only for the manifest of its item.
-      await asOwner("update public.items_projection set manifest_id='manifest' where project_id=$1 and item_id=$2", [
-        p1,
-        asked.itemId,
-      ]);
-      const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${asked.id}`, {
-        item: asked.id,
-        reviews: revision,
-        diffDigest: asked.diffDigest,
-      });
-      const reasons = said === "approve" ? [] : [{ code: "unsure", text: "Look at it.", paths: [] }];
-      const review = {
-        headRevision: revision,
-        diffDigest: asked.diffDigest,
-        summary: "Read.",
-        reasons,
-        lookedAt: ["all"],
-      };
-      const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
-      await asOwner(
-        `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
-         where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
-        [p1, runId, Buffer.alloc(32), JSON.stringify(checkpoint), logicalTurn.logicalTurnSeq],
-      );
-      await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
-        p1,
-        runId,
-      ]);
-      await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
-        p1,
-        asked.itemId,
-        JSON.stringify([
-          { stageId: "review", traversalId: `traversal-review-${asked.id}` },
-          { stageId: "ship", traversalId: "pass" },
-        ]),
-      ]);
+      await reviewRun(asked, said);
       const shown = (await as("owner").getWorkReview(asked.itemId)).review;
       assert.deepEqual(
         shown.variant === "answered" ? [shown.answer, shown.headRevision] : shown.variant,
@@ -1523,15 +1625,16 @@ test("a program's approval and send-back are judged again under the lock", async
 });
 
 // Why: an older assessment could miss even a received remark. Have the input arrive after the initial read.
-for (const mode of ["opening", "ordinary", "checked"])
+for (const mode of ["opening", "ordinary", "checked", "review"])
   test(`owner input stops a stale ${mode} decision under its lock`, async (t) => {
-    const { admin, as, ask, challenge, ctx, db, decide, state } = await open(t, {
+    const { admin, as, ask, challenge, ctx, db, decide, state, reviewActivity } = await open(t, {
       approvalCode: false,
       passthrough: p1,
     });
     const opening = mode === "opening";
     const marked = mode === "checked" ? { mark: lost, covered: digest(lost) } : harmless;
-    const asked = await ask(`old-${mode}`, opening, ["test"], undefined, marked);
+    const reviewed = mode === "review";
+    const asked = await ask(`old-${mode}`, opening, ["test"], undefined, marked, undefined, { reviewed });
     const { itemId, approvalId, id } = asked;
     const owner = await db.resolveScope(people.owner ?? assert.fail(), p1);
     assert.ok(owner.ok);
@@ -1540,16 +1643,30 @@ for (const mode of ["opening", "ordinary", "checked"])
       p1,
       itemId,
     ]);
-    const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, id, { writing: base });
+    // Keep a writer addressable in the last traversal so the remark can land while the review waits.
+    const route = reviewed && (await readTogether(ctx, async (read) => (await read.item(itemId))?.route));
+    const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `live-${id}`, {
+      writing: base,
+      item: id,
+      traversal: `pass-${id}`,
+    });
+    if (route)
+      await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+        p1,
+        itemId,
+        JSON.stringify(route),
+      ]);
     await admin.query("begin");
     if (opening) await admin.query("select from public.items_projection where item_id=$1 for no key update", [itemId]);
     else await admin.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
-    const result = opening
-      ? assert.rejects(Promise.resolve(asked.request()), { code: "invalid_request", details: ["late_answer"] })
-      : assert.rejects(
-          decide(asked, { token: "program", ...(mode === "checked" && { checked: ["stored_data"] }) }),
-          refused("access_denied"),
-        );
+    const result = reviewed
+      ? reviewActivity.run(asked.input)
+      : opening
+        ? assert.rejects(Promise.resolve(asked.request()), { code: "invalid_request", details: ["late_answer"] })
+        : assert.rejects(
+            decide(asked, { token: "program", ...(mode === "checked" && { checked: ["stored_data"] }) }),
+            refused("access_denied"),
+          );
     const until = Date.now() + 5000;
     while (
       !(await admin.query("select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))"))
@@ -1578,6 +1695,7 @@ for (const mode of ["opening", "ordinary", "checked"])
     }
     await admin.query("commit");
     await result;
+    if (reviewed) assert.equal(await state(asked), "pending");
     if (opening) {
       assert.equal(await state(asked), undefined);
       return;

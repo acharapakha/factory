@@ -19,6 +19,7 @@ import {
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
 import { contextActivities } from "@acharapakha/factory-features/context/activities";
 import {
+  type ApprovalRequestDeps,
   approvalActivities,
   closeItemApprovals,
   type StepOptions,
@@ -127,6 +128,26 @@ function handlerOf<N extends ActivityName>(handlers: Handlers, name: N): readonl
 }
 const listed = (handlers: Handlers) => activityNames.flatMap((name) => handlerOf(handlers, name));
 
+export function approvalDeps({
+  context,
+  service,
+  build,
+  reviewApproval = false,
+  report,
+}: Pick<ControlOptions, "context" | "service" | "build" | "reviewApproval" | "report">): ApprovalRequestDeps {
+  return {
+    async context(projectId) {
+      if (projectId !== context.projectId) throw new Error("This worker serves another project");
+      return context;
+    },
+    actor: service,
+    servingBuild: build,
+    clock,
+    reviewApproval,
+    report,
+  };
+}
+
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
@@ -221,15 +242,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         writes,
       }),
     ),
-    ...approvalActivities({
-      async context(projectId) {
-        if (projectId !== context.projectId) throw new Error("This worker serves another project");
-        return context;
-      },
-      actor: service,
-      servingBuild: build,
-      clock,
-    }),
+    ...approvalActivities(approvalDeps(options)),
     ...listed(
       shipActivities(
         shipStore(context, {

@@ -340,7 +340,7 @@ export function draftProjectFile(
     criticalPaths: launch.criticalPaths.filter(general),
     allowedHosts: [],
     passthrough: false,
-    reviewApproval: false,
+    reviewApproval: launch.reviewApproval,
     settings,
   });
   const parsed = parseProjectFile(text, defaults);

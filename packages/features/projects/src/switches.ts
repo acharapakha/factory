@@ -8,10 +8,10 @@ export function passthroughOf(input: unknown): boolean | undefined {
   return typeof passthrough === "boolean" ? passthrough : undefined;
 }
 
-/** Whether a review may approve what no rule calls critical. Undefined when it isn't true or false. */
+/** Whether a review may approve when the owner has no decision left. Undefined when it isn't true or false. */
 export function reviewApprovalOf(input: unknown): boolean | undefined {
   if (!mapping(input)) return undefined;
-  const { reviewApproval = false } = input;
+  const { reviewApproval = input.approvalCode === false } = input;
   return typeof reviewApproval === "boolean" ? reviewApproval : undefined;
 }
 
@@ -22,7 +22,7 @@ export function helpersOf(input: unknown): boolean | undefined {
   return typeof helpers === "boolean" ? helpers : undefined;
 }
 
-/** The paths whose change always waits for the owner. Undefined when the value is no list of patterns. */
+/** The paths the project calls critical. Undefined when the value is no list of patterns. */
 export function criticalPathsOf(input: unknown): string[] | undefined {
   if (!mapping(input)) return undefined;
   const { criticalPaths = [] } = input;

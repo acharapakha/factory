@@ -1,11 +1,10 @@
-// Who may answer an approval, and which one. Besides the owner that is a program with a login of its own, if the owner
-// lets programs approve, and only when every required check has been acknowledged.
+// Who may answer an approval, and which one. Programs and independent reviews have separate grants.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
 import { type CriticalHit, checkedRules, criticalKind } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
-import { markOf } from "./mark.ts";
+import { agentReview, markOf } from "./mark.ts";
 
 export type Role = "owner" | "program";
 
@@ -61,6 +60,26 @@ export async function programApprovalHolds(read: Reads, stored: StoredApproval, 
   return subjectCount > subjects.length
     ? named.length <= subjectCount && subjects.every((path) => named.includes(path))
     : named.every((path) => subjects.includes(path));
+}
+
+/** Scheduling may allow the same provider. Only the attempts that actually ran establish independence. */
+export async function reviewMay(read: Reads, stored: StoredApproval) {
+  if ((await agentReview(read, stored)) !== "approve") return null;
+  const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
+  if (!reviewRunId) return null;
+  const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
+  const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
+  const provider = reviewers[0]?.provider;
+  if (!provider || reviewers.some((attempt) => attempt.provider !== provider)) return null;
+  // A null stageId is an earlier pass. We can't tell it was a review, so it counts as a writer's attempt.
+  const writers = attempts.filter(({ stageId }) => stageId !== "review");
+  if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
+  const hits = await programHits(read, stored);
+  return hits && { reviewRunId, rules: [...new Set(hits.map(({ rule }) => rule))] };
+}
+
+export async function reviewApprovalHolds(read: Reads, stored: StoredApproval, named: readonly string[]) {
+  return (await reviewMay(read, stored)) !== null && programApprovalHolds(read, stored, named);
 }
 
 /** Run before command admission and again under the approval lock. Never infer the list from the mark. */

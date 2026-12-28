@@ -34,7 +34,12 @@ import { type ProjectId, validateProjectId } from "../../packages/contracts/src/
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
-import { criticalPathsOf, helpersOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
+import {
+  criticalPathsOf,
+  helpersOf,
+  passthroughOf,
+  reviewApprovalOf,
+} from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
@@ -151,10 +156,11 @@ export interface Project {
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
-  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  /** Paths the project calls critical, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
+  readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
 }
@@ -472,6 +478,7 @@ function programs(
         ...temporal([project]),
         ...same,
         ...mode(project),
+        FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
         FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -626,6 +633,12 @@ export function readProject(at: Places): Project | string[] {
   if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   const passthrough = passthroughOf(input);
   if (passthrough === undefined) return [`${file} must say passthrough: true or passthrough: false.`];
+  const reviewApproval = reviewApprovalOf(input);
+  if (reviewApproval === undefined) return [`${file} must say reviewApproval: true or reviewApproval: false.`];
+  if (reviewApproval && code === "true")
+    return [
+      `${file} says reviewApproval: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
+    ];
   const helpers = helpersOf(input);
   if (helpers === undefined) return [`${file} must say helpers: true or helpers: false.`];
   if (passthrough && code === "true")
@@ -659,6 +672,7 @@ export function readProject(at: Places): Project | string[] {
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
+    reviewApproval,
     helpers,
   };
 }

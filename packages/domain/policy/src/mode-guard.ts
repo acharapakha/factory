@@ -71,16 +71,23 @@ const WATCHED = new Map([
   ],
   [
     "packages/features/human-desk/src/activities/approval.ts",
-    ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval"],
+    ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval", "reviewMay", "tryReview"],
   ],
+  ["packages/features/human-desk/src/api/index.ts", ["reviewApprovalHolds", "reviewMay"]],
   ["packages/features/human-desk/src/api/card.ts", ["decision", "ownerLine", "programs"]],
   ["packages/domain/decisions/src/bind-facts.ts", ["review", "reviewReasons"]],
   ["packages/platform-db/src/statements/ship.ts", ["returns"]],
+  ["packages/platform-db/src/statements/runs.ts", ["attemptRows", "decodeAttempt", "itemAttempts", "itemAttemptUsage"]],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
     [
+      "approveAs",
       "approveByReview",
+      "itemEnded",
+      "via",
+      "onBehalfOf",
+      "rules",
       "approveWithoutOwner",
       "chatOf",
       "mayApprove",
@@ -111,7 +118,7 @@ const WATCHED = new Map([
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   [
     "packages/features/projects/src/api/index.ts",
-    ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
+    ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval", "reviewApprovalOf"],
   ],
   ["apps/cli/src/terminal-commands.ts", ["checked", "criticalRefusal", "refusal"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
@@ -137,17 +144,23 @@ const WATCHED = new Map([
       "passthrough",
       "programAllowed",
       "programApprovalHolds",
+      "byReview",
+      "reviewApprovalHolds",
       "reviewApproval",
     ],
   ],
-  ["apps/worker/src/bindings/activities.ts", ["reviewApproval"]],
+  ["apps/worker/src/bindings/activities.ts", ["approvalDeps", "reviewApproval"]],
   ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough", "reviewApproval"]],
-  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove", "reviewApproval"]],
+  [
+    "apps/worker/src/bindings/worker.ts",
+    ["criticalPaths", "passthrough", "programsMayApprove", "reviewApproval", "reviewMayApprove"],
+  ],
   [
     "deploy/local/launch.ts",
     [
       "FACTORY_BOOT_ID",
       "FACTORY_READINESS_FILE",
+      "reviewApproval",
       "approvalCode",
       "compatible",
       "passthrough",
@@ -184,8 +197,22 @@ const WATCHED = new Map([
   [
     "deploy/local/factory.ts",
     [
-      ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "FACTORY_PROJECTS"],
-      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
+      ...[
+        "FACTORY_APPROVAL_CODE",
+        "FACTORY_CRITICAL_PATHS",
+        "FACTORY_PASSTHROUGH",
+        "FACTORY_PROJECTS",
+        "FACTORY_REVIEW_APPROVAL",
+      ],
+      ...[
+        "approvalCode",
+        "criticalPaths",
+        "criticalPathsOf",
+        "passthrough",
+        "passthroughOf",
+        "reviewApproval",
+        "reviewApprovalOf",
+      ],
     ],
   ],
 ]);
@@ -197,7 +224,16 @@ const NOTES = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\
 /** Not a comment, and no sentence for a reader: what a message says decides nothing. */
 const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(part) ? '""' : part);
 /** A statement's SQL and decoder both decide what counts, even when neither repeats its name. */
-const WHOLE = new Set(["insertSummary", "lastReview", "selectedRun", "summary"]);
+const WHOLE = new Set([
+  "attemptRows",
+  "decodeAttempt",
+  "itemAttempts",
+  "itemAttemptUsage",
+  "insertSummary",
+  "lastReview",
+  "selectedRun",
+  "summary",
+]);
 /** The pieces of code that have the name, without layout, in a fixed order. */
 function piecesWith(name: string, text = ""): string {
   const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");

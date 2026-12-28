@@ -72,7 +72,7 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
-**Approvals.** A work item that reached its ship step asks the owner. The owner reads what would be pushed and merged and answers once, with a fresh code. The item hears the answer from the same transaction that stores it.
+**Approvals.** A work item at its ship step asks for approval of the exact change. The owner can answer, or the project can allow a program or an independent review to approve. The item hears the answer from the same transaction that stores it.
 
 **Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 
@@ -87,7 +87,7 @@ delivery and the closing transaction, including late reports and waiter notifica
 
 - **Owns:** the request, the card, the inbox page, the challenge and decision commands, and which stored refusal becomes which answer.
 - **Uses:** the approval and challenge machines of domain-policy, the step-up port for the owner's answers, and storage for the transaction that joins decision, receipt, fact and signal.
-- **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who may approve, and says whether that person wants a code and whether programs may approve.
+- **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who may approve, and says whether that person wants a code and whether programs or reviews may approve.
 - **Holds:** an item has at most one open approval. The request for the next one closes the one before in the same transaction. It is refused unless the gate's assessments show that the stored one came before it, and when the owner said no after the assessment, since the card would not show that.
 - **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), taking an approval back once a step was sent, and a notice after five wrong codes.
 
@@ -113,7 +113,9 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 ### Approvals
 
-- `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state. An item has one open request: one that a revoked runtime left behind is closed when the stage asks again. When the owner said no meanwhile and the assessment doesn't know it, or the no was to the same pass through the ship stage, nothing opens and the request is refused.
+- `approvalActivities({ context, actor, servingBuild, clock, reviewApproval?, report? })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state. An item has one open request: one that a revoked runtime left behind is closed when the stage asks again. When the owner said no meanwhile and the assessment doesn't know it, or the no was to the same pass through the ship stage, nothing opens and the request is refused.
+- With `reviewApproval` on (off if omitted by the worker), `answerFromReview` tries once the request exists, including a pending repeat. A failure is reported and the request stays open. The activity returns the state it found or opened even when the signal arrives first.
+- `reviewMay` in `src/api/who-approves.ts` requires a completed yes on this pass, commit and diff. All attempts of the review run must share one provider different from every writer, including helpers and earlier passes. The same mark and history checks as for programs reserve the owner's decisions. The review may approve any remaining checks. The desk verifies this under lock and records the review run and the rules that made the change critical. At dispatch, `reviewApprovalHolds` repeats the test and checks current project paths.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
 - The same function implements `approval.readAnswer.v1`: the stored answer to an approval of the item, in the words of its signal, or `none`.
 - `readAutomaticReturn(context, request)` from `./activities` finds the first answer for that traversal before any log read. When no finding qualifies, `declineAutomaticReturn(context, request, reason)` commits the refusal under that same identity so a late delivery gets the same answer. After storing the scanned finding, call `recordAutomaticReturn(context, request, finding, verify)`. The verifier checks the denied merge on the locked operation. Success voids the approval with `digest_changed` and spends one of the same two returns as the owner.

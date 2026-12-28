@@ -18,7 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
-import { checkLines, programApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
+import { checkLines, programApprovalHolds, reviewApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -57,6 +57,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
+  readonly reviewApproval?: boolean;
 }
 
 /**
@@ -127,6 +128,7 @@ export function shipping({
   writes,
   criticalPaths,
   passthrough,
+  reviewApproval = false,
   accountEmails,
   ...joining
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
@@ -609,13 +611,15 @@ export function shipping({
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
-      // A program answered for the reasons of its card. What the owner said or named critical since then isn't among them.
+      // A client may call itself agent-review. Only the worker's service can answer for the review.
+      const byReview = given?.approver?.kind === "service" && given.approver.via === "agent-review";
       let programAllowed = false;
-      if (passthrough && given?.approver?.via !== undefined && itemId !== undefined) {
+      if ((byReview ? reviewApproval : passthrough) && given?.approver?.via !== undefined && itemId !== undefined) {
         const named = criticalPaths.length
           ? criticalNames((await changeOf(itemId, traversalId, read))?.summary, criticalPaths)
           : [];
-        programAllowed = named !== null && (await programApprovalHolds(read, given, named));
+        const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
+        programAllowed = named !== null && (await holds(read, given, named));
       }
       return {
         identity: "valid",

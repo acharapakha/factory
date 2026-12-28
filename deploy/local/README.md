@@ -53,7 +53,7 @@ If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODE
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
-You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
+You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
 ### More than one project
 
@@ -91,7 +91,7 @@ After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start 
 
 ## If you want a code for each approval
 
-You approve a merge with a plain yes. That is what the line `approvalCode: false` in the example says. Every program that has your login can then approve, too. An agent of the factory can't.
+You approve a merge with a plain yes. That is what the line `approvalCode: false` in the example says. Every program that has your login can then approve, too. An independent review can approve as described below.
 
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
@@ -128,6 +128,16 @@ criticalPaths: ["infra/**", "src/billing/**"]
 
 For a pull request that the factory didn't make, `node scripts/critical-changes.ts <base> <head>` applies the same rules to two commits. Run it from a checkout of the target branch. Exit code 0 means not critical, 1 critical, and 2 unknown.
 
+### Approval by a second agent
+
+With `approvalCode: false`, **a passed review approves the finished change without you**. This is on even without a `reviewApproval` line. It applies only to tickets with a review (`ticket_with_review`). Each project can use it independently of the others and of `passthrough`. A project added through the API copies the first project's choice.
+
+The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card names `agent-review`. The repository's checks still have to pass.
+
+A doubt, a failed or missing review, a change joined with its target branch after review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
+
+To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval for work that hasn't been sent no longer counts. Start that ticket again. A project that requires a code always has review approval off.
+
 ### Let a program approve the rest
 
 With `passthrough: true` in the file of a project an agent of yours can approve merges while you are away, critical ones too. This includes changes to the rules for approvals themselves. It counts for this project alone, also when others run beside it, and only one project may have it. It counts only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
@@ -151,7 +161,7 @@ When the target branch moved, the factory joins it with the change, and the join
 - To end the mode, write `passthrough: false` and start again. What a program approved and what was not sent yet no longer counts. The work on such a ticket then stops, and you start it again.
 - `withdraw <approval>` takes an approval back as long as no step under it was sent or may have been. A push whose answer got lost counts as sent. The factory asks again, and then only you can approve. Later, `cancel <item>` ends the work.
 
-A change to a protected file, such as a workflow, no longer ends the work on a ticket: it is named to whoever approves. A link that has such a name or leads to such a file is still refused. If every change must wait for you, leave `passthrough` at `false`.
+A change to a protected file, such as a workflow, no longer ends the work on a ticket: it is named to whoever approves. A link that has such a name or leads to such a file is still refused. If every change must wait for you, set both `passthrough` and `reviewApproval` to `false`.
 
 ## When something is missing
 
@@ -291,7 +301,7 @@ export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If every failed check reports `failure`, the item waits up to five minutes for a new run. Other failures, including cancellations and timeouts, allow up to 30 minutes. Both count from the first failed result. `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+`status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Every merge needs a recorded approval. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If every failed check reports `failure`, the item waits up to five minutes for a new run. Other failures, including cancellations and timeouts, allow up to 30 minutes. Both count from the first failed result. `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ### How many tickets and agents work at once
 

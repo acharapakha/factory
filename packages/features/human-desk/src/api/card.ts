@@ -145,7 +145,7 @@ const REVIEW = {
   none: "No second agent checked this change.",
   missing: "No valid review of this change is available.",
   ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
-  approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
+  approve: "A second agent reviewed this change and raised no objection.",
 } as const;
 
 /** As the wire counts them. */
@@ -315,7 +315,10 @@ async function build(read: Reads, stored: StoredApproval, programs: boolean): Pr
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
     ...(!mark.mark && (await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
   ];
-  const decision = ownerLine(mark, live, programs, programs && (await programOffer(read, stored)));
+  const decision =
+    stored.approver?.kind === "service" && stored.approver.via === "agent-review"
+      ? "The independent review approved this exact version without you."
+      : ownerLine(mark, live, programs, programs && (await programOffer(read, stored)));
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
