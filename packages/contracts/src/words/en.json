@@ -241,6 +241,7 @@
       "waitOver": "The time to wait for the checks or for the code host was over at {time}. Nothing newer is recorded.",
       "shippingWait": "Shipping: waiting for the checks or for the code host.",
       "merged": "The change is merged.",
+      "joined": "The joined change needs a new approval. It keeps its turn until {time}.",
       "approval": "The change is ready and waits for an approval.",
       "noStage": "The work is running. Its present step is unknown.",
       "ship": "The factory is preparing or shipping the change.",

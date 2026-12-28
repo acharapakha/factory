@@ -79,7 +79,10 @@ export async function takeStageTurn(
       stale("STALE_TRAVERSAL");
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
-    if (turn.kind === "delivery") await tx.query(sql.clearLapsedDelivery);
+    if (turn.kind === "delivery") {
+      if ((await tx.query(sql.takeJoinedTurn, itemId, traversalId, claimId))[0]) return "granted";
+      await tx.query(sql.clearLapsedDelivery);
+    }
     const queue = await tx.query(sql.stageTurns, turn.kind, true);
     if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
     if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
@@ -277,6 +280,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       endReason,
       request.ciWaitUntil ?? null,
     );
+    if (active && toState !== "running") await tx.query(sql.interruptJoin, itemId);
     if (enter) {
       if (active && (await tx.query(sql.pendingShipment, itemId)).length) stale("SHIPMENT_PENDING");
       const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];

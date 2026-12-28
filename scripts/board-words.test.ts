@@ -213,6 +213,7 @@ test("the clients recognise every kind of wait that the factory gives", () => {
   const words: Readonly<Record<string, string>> = {
     workflow_missing: reasonText("workflow_missing"),
     run_slot: "Waiting for a free run slot.",
+    approval: "The change is ready and waits for an approval.",
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
     code_host: "Waiting for the code host, which can't be read at the moment.",

@@ -50,7 +50,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
   commit is sent, the next join keeps that proof. The store checks that the operation of the unsent commit is
   still planned before making the join and again when storing it. The app makes the commit after the reads.
   The store keeps the first result per number, with the summary of the
-  joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
+  joined commit. When the item already holds a delivery turn under its approval, storage transfers that turn
+  to the join in the same write, before or after a push. Replaying a join leaves its deadline alone.
+  A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
   The pipeline numbers the joins over the whole item, and a pass uses only its own.
   A joined commit is a new change. Whatever was said of the earlier commit, by its own tests, a

@@ -2,9 +2,11 @@ import { type ChangeSummary, checkRules, validateChangeSummary, validateId } fro
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { TransactionError } from "../errors.ts";
+import { recordJoinTurn } from "../statements/items.ts";
 import * as sql from "../statements/ship.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { insertChangeSummary } from "./assemblies.ts";
+import { labelCursor } from "./evidence.ts";
 import { type Reads, reads } from "./reads.ts";
 import { invalid } from "./refusal.ts";
 import { json } from "./runs.ts";
@@ -38,8 +40,10 @@ export async function keepShipRecord(
       if (change && (!validateChangeSummary(change.summary) || checkRules(change.summary).length))
         invalid("change summary");
       // `build` read the item without a lock, and it can have ended since. Then nothing new may be stored for it.
+      if (kind === "joined") await labelCursor(tx);
       if (change) await tx.query(sql.holdItem, change.itemId);
       await tx.query(sql.save, ctx.projectId, kind, id, subjectId ?? null, canonicalJson(body));
+      if (kind === "joined" && subjectId) await tx.query(recordJoinTurn, id, subjectId);
       if (change) await insertChangeSummary(tx, ctx.projectId, change.itemId, change.summary);
       return body;
     });

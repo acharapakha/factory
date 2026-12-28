@@ -72,7 +72,7 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
-**Approvals.** A work item that reached its ship step asks the owner. The owner reads what would be pushed and merged and answers once, with a fresh code. The item hears the answer from the same transaction that stores it.
+**Approvals.** A work item that reached its ship step asks the owner. The owner reads what would be pushed and merged and answers once, with a fresh code. The item hears the answer from the same transaction that stores it. A joined commit needs its own approval even when storage has kept the item's delivery turn. The turn can expire while the card stays open.
 
 **Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 

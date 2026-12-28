@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
-import { changeText, failureText, projectLook, projectText } from "../src/words/index.ts";
+import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
+import { validateWorkProgress, validateWorkStatus } from "../generated/index.ts";
+import { changeText, failureText, projectLook, projectText, statusSentence } from "../src/words/index.ts";
 
 // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
 test("an unknown reason is shown as it is, also one that every object knows", () => {
@@ -44,4 +46,22 @@ test("each known state and refusal of a project has a sentence of its own, also 
     );
   }
   assert.equal(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size, 9);
+});
+
+// Why: an open card can outlast the turn shown on a board that hasn't refreshed yet.
+test("a joined change shows its delivery deadline only while it keeps the turn", () => {
+  const work = waiting.value;
+  assert.ok(validateWorkStatus(work));
+  const until = "2026-01-02T03:19:05.000Z";
+  const progress = {
+    projectId: work.projectId,
+    itemId: work.itemId,
+    pullRequest: { variant: "none" },
+    waitsFor: { kind: "approval", reason: `turn_until:${until}` },
+  };
+  assert.ok(validateWorkProgress(progress));
+  const facts = { work, progress, reason: {}, openApprovals: 1 };
+  const at = Date.parse(until);
+  assert.match(statusSentence(facts, at - 1).now, /keeps its turn until 2026-01-02 03:19 UTC/);
+  assert.deepEqual(statusSentence(facts, at), statusSentence({ ...facts, progress: {} }, at));
 });

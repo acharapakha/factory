@@ -59,6 +59,14 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
+    case "approval": {
+      const prefix = "turn_until:";
+      const end = reason?.startsWith(prefix) ? reason.slice(prefix.length) : "";
+      return {
+        now: Date.parse(end) > at ? fill(now.joined, { time: minute(end) }) : now.approval,
+        next: next.approval,
+      };
+    }
     case "run_slot":
       return { now: now.slot, next: fill(next.slot, { nobody }) };
     case "checks": {
