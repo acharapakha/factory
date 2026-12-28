@@ -21,7 +21,13 @@ interface Observed {
   readonly applied: number;
 }
 
-export async function terminalServer(t: TestContext, scenario = "pending", report?: object | null, loginRoot?: string) {
+export async function terminalServer(
+  t: TestContext,
+  scenario = "pending",
+  report?: object | null,
+  loginRoot?: string,
+  timing?: object | "lost" | null,
+) {
   const child = spawn(
     process.execPath,
     [
@@ -32,6 +38,7 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     import { clientAuth } from "./src/bindings/logins.ts";
     import { chatOf, principal } from "./tests/fixtures/client-sessions.ts";
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
+    import { answerTiming } from "../cli/tests/timing-answer.ts";
     const scenario = process.env.SCENARIO;
     const talk = scenario.startsWith("talk-");
     const { options, bindings, observed } = terminalFixture(talk ? "agent-at-work" : scenario);
@@ -83,6 +90,7 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
       costReads++;
       return JSON.parse(process.env.REPORT) ?? undefined;
     }]);
+    answerTiming(bindings, () => server.closeAllConnections());
     // The router gives out a conversation, and a ticket to a chat, only after a scan.
     const checks = { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } };
     const authenticate = process.env.FACTORY_LOGIN_ROOT ? clientAuth : (token) =>
@@ -103,7 +111,13 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { ...compiled, SCENARIO: scenario, REPORT: JSON.stringify(report), FACTORY_LOGIN_ROOT: loginRoot },
+      env: {
+        ...compiled,
+        SCENARIO: scenario,
+        REPORT: JSON.stringify(report),
+        TIMING: JSON.stringify(timing),
+        FACTORY_LOGIN_ROOT: loginRoot,
+      },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
@@ -139,8 +153,13 @@ export async function factoryEnvironment(t: TestContext, baseUrl: string) {
 }
 
 /** The terminal program and a server in the given scenario. */
-export async function setup(t: TestContext, scenario?: string, report?: object | null) {
-  const server = await terminalServer(t, scenario, report);
+export async function setup(
+  t: TestContext,
+  scenario?: string,
+  report?: object | null,
+  timing?: object | "lost" | null,
+) {
+  const server = await terminalServer(t, scenario, report, undefined, timing);
   const env = await factoryEnvironment(t, server.baseUrl);
   const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   const run = (args: string[], answers?: string[]) =>

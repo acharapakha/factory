@@ -18,6 +18,7 @@ import { type Progress, type Reason, type Usage, workText } from "./status-text.
 import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
 import { itemOfTicket } from "./ticket-item.ts";
+import type { Timing } from "./timing-text.ts";
 import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -27,6 +28,15 @@ type Commands = ReturnType<typeof createCommands>;
 async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
   try {
     return await client.getSpend(itemId, "own", call);
+  } catch {
+    return null;
+  }
+}
+
+/** Where the item's time went. Like its use, it is left out when it can't be read. */
+async function timingOf(client: Client, itemId: string, call: Parameters<Client["getWorkTiming"]>[1]) {
+  try {
+    return await client.getWorkTiming(itemId, call);
   } catch {
     return null;
   }
@@ -405,6 +415,7 @@ function readStatus(
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
+    const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
     const readCosts = async () => {
       if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
@@ -428,6 +439,7 @@ function readStatus(
       waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
       returns: [...returns.values()],
       usage,
+      timing,
       approved: given,
     };
     const told = workText({
@@ -440,6 +452,7 @@ function readStatus(
       reviewReason,
       approvals,
       usage,
+      timing,
       readable: operations.includes(READ_CHANGE),
       project: step ? scope.project : project,
     });

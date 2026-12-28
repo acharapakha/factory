@@ -318,3 +318,7 @@ One scan runs at a time beside the turn, with five seconds for each message and 
 ## State
 
 The host follows the session preparation machine and the credential probe machine. The active bearer and runtime handles live in memory. The private root holds an attempt marker, a cleanup plan while resources exist, atomically replaced turn journals and verified mirrors. The host keeps one bounded buffer per call. The caller owns the verified mirror on success and keeps it stable through push. On denial the host attempts to remove the private mirror. Temporal history carries the run state, effect sequence, check-in counters and pending signals across turns.
+
+### Item time
+
+`./api` exports `workTiming(context, itemId)` for the owner, from one snapshot, and `divideTiming`, which divides an item's elapsed time among its stored intervals and turn samples without counting any millisecond twice.

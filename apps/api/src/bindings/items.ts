@@ -24,6 +24,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
+import { timingBindings } from "./timing.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
 import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
@@ -118,6 +119,7 @@ export async function openItems(
     ...talkBindings(db, servingBuild),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
     ...spendBindings(db),
+    ...timingBindings(db),
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
