@@ -259,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
+  for (const check of [PRIVACY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -277,6 +277,7 @@ const RETURNED_WRITER = `
   const options = {
     files: { put: async () => ({ ok:true }) },
     scanner: { scan: async () => ({ ok:true, value:[] }) },
+    accountEmails: async () => ["reader@example.org"],
     updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
     projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
@@ -311,6 +312,44 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// A command can come from the private ticket alone. Scan its original text and the complete proposal.
+const PRIVACY = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    { command: "pnpm run private", end },
+    { command: "pnpm test READER%40example.org", end: { ...end, exitCode: 1 } },
+    { command: "pnpm run lint", end },
+  ];
+  const files = [];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks, files });
+  let blocked = "pnpm run private";
+  options.scanner.scan = async bytes => ({ ok: true, value: bytes.toString() === blocked ? ["found"] : [] });
+  const { title, body } = await resolves();
+  assert.doesNotMatch(body, /private|READER/);
+  assert.match(body, /one command, not shown: passed/);
+  assert.match(body, /one command, not shown: FAILED with exit code 1/);
+  assert.ok(body.includes("passed: \`pnpm run lint\`"));
+  checks.shift();
+  const clean = await resolves();
+  for (blocked of [title, clean.body]) await assert.rejects(resolves(), /withheld/);
+  blocked = "";
+  files.push({ path: "Reader@example.org", additions: 1, deletions: 0 });
+  await assert.rejects(resolves(), /withheld/);
+`;
+
+// Passing commands can fill the description before the last check gets a line.
+const ORDER = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    ...Array.from({ length: 10 }, (_, n) => ({ command: "pnpm test " + n + "x".repeat(950), end })),
+    { command: "pnpm lint", end: { ...end, exitCode: 1 } },
+    { command: "pnpm build", end: { variant: "not_finished", reason: "time_limit" } },
+  ];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  assert.match(body, /FAILED.*pnpm lint.*NOT FINISHED.*pnpm build.*passed:.*and [0-9]+ more/s);
 `;
 
 // A returned change gets new evidence. Only a review of this pass and this diff can speak for it.

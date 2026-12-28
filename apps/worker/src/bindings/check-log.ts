@@ -24,18 +24,21 @@ export function workerGitHub(
   return githubCodeHost({ ...options, checkLogs: checkLogs(scanner, accountFile, providers) });
 }
 
-/** Read the private file anew for each log. The connector withholds the extract if either callback fails. */
+/** Both public pull requests and check logs need the current addresses of every provider. */
+export async function accountEmails(accountFile: string, providers: readonly string[]) {
+  const info = await lstat(accountFile);
+  if (!info.isFile() || info.size > 4096) throw new Error("Invalid account file");
+  const file = await fileSecretStore({ root: dirname(accountFile) }).get(basename(accountFile));
+  if (!file.ok) throw new Error("Account file unavailable");
+  const accounts = parseAccountEmails(Buffer.from(file.value.reveal()).toString("latin1"), providers);
+  if (!accounts.ok) throw new Error("Invalid account file");
+  return accounts.value;
+}
+
 function checkLogs(scanner: Scanner, accountFile: string, providers: readonly string[]): CheckLogs {
-  const store = fileSecretStore({ root: dirname(accountFile) });
   return {
     async protectedValues() {
-      const info = await lstat(accountFile);
-      if (!info.isFile() || info.size > 4096) throw new Error("Invalid account file");
-      const file = await store.get(basename(accountFile));
-      if (!file.ok) throw new Error("Account file unavailable");
-      const accounts = parseAccountEmails(Buffer.from(file.value.reveal()).toString("latin1"), providers);
-      if (!accounts.ok) throw new Error("Invalid account file");
-      return accounts.value.map((email) => ({ email }));
+      return (await accountEmails(accountFile, providers)).map((email) => ({ email }));
     },
     async clean(bytes, signal) {
       const result = await scanner.scan(bytes, signal);

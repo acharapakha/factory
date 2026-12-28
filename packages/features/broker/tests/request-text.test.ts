@@ -20,17 +20,44 @@ test("the first subject names the change and the final body explains it", () => 
       body: summary("A blank line was stored.\n> We now refuse empty names."),
     },
   );
-  const joined = "First\n\nOld explanation.\n\nCorrected\n\nThe final explanation.";
-  assert.equal(
-    pullRequestText([{ id: "a", message: joined }], { joined: true }).body,
-    summary("The final explanation."),
-  );
   assert.equal(said("Add a limit").body, summary("Add a limit"));
   assert.equal(said("Fix\n\nSee /home/agent/private").body, summary("[private path withheld]"));
 });
 
 test("titles keep visible signs beside the issue number and name without making references", () => {
   assert.equal(said("Read issue #12 with @team").title, "Read issue ＃12 with ＠team");
+});
+
+test("repository paths and web addresses stay readable, including in file names", () => {
+  const subject = "Fix src/users/auth.ts and app/home/page.tsx";
+  const { title, body } = pullRequestText([{ id: "a", message: `${subject}\n\nSee https://example.org/users/list` }], {
+    files: [{ path: "tests/users/auth.ts", status: "added", additions: 1, deletions: 0, binary: false }],
+  });
+  assert.equal(title, subject);
+  assert.match(body, /See `https:\/\/example.org\/users\/list`/);
+  assert.ok(body.includes("- `tests/users/auth.ts` +1 -0"));
+});
+
+test("escaped and encoded home paths are private too", () => {
+  for (const root of ["%2fUsers%2F", "%2Fhome%2f", "file:///home/", "\\/home\\/", "C:\\Users\\", "~/"]) {
+    assert.equal(said(`See ${root}agent`).body, summary("[private path withheld]"));
+  }
+});
+
+test("emoji shortcodes stay text in titles and summaries", () => {
+  const { title, body } = said("Keep :octocat: :+1: :heavy_check_mark: 🚀");
+  assert.equal(title, "Keep : octocat: : +1: : heavy_check_mark: 🚀");
+  assert.equal(body, summary("Keep `:octocat:` `:+1:` `:heavy_check_mark:` 🚀"));
+});
+
+test("the title cannot link a commit even at the length limit", () => {
+  const id = "0123456789abcdef0123456789abcdef01234567";
+  assert.doesNotMatch(said(`1234567 ${"x".repeat(81)} abcdef01suffix`).title, /[0-9a-f]{7}/i);
+  for (const start of ["See ", "See ".padEnd(90, " ")]) {
+    const { title } = said(`${start}abcdef0 ${id}`);
+    assert.doesNotMatch(title, /[0-9a-f]{7}/i);
+    assert.ok(title.length <= 100 && title.startsWith(`${start}abcdef`));
+  }
 });
 
 test("ordinary punctuation and the writer's code spans leave the surrounding prose readable", () => {

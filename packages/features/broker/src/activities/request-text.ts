@@ -38,7 +38,9 @@ function startOf(text: string, { characters, room }: typeof TITLE, cost: (sign: 
 }
 function titleOf(subject: string) {
   if (startOf(subject, TITLE, grown) === subject) return subject;
-  return `${startOf(subject, { characters: TITLE.characters - 1, room: TITLE.room - 1 }, grown)}\u2026`;
+  const start = startOf(subject, { characters: TITLE.characters - 1, room: TITLE.room - 1 }, grown);
+  // Cutting a word can leave what looks like a commit ID.
+  return `${start.replace(/\b([0-9a-f]{6})[0-9a-f]+$/i, "$1")}\u2026`;
 }
 
 /** Without invisible or broken signs, and without the start of a hidden comment: by such a one the connector finds its own work. */
@@ -50,7 +52,6 @@ const plain = (message: string) =>
     .trim();
 
 interface Facts {
-  joined?: boolean;
   files?: ChangeSummary["files"];
   checks?: (quote: (text: string) => string) => string[];
   review?: keyof typeof REVIEW;
@@ -66,7 +67,8 @@ const REVIEW = {
 const WITHHELD = "[private path withheld]";
 function publicLine(text: string) {
   const line = plain(text).replace(/[\n\t]/g, " ");
-  return /(?:[\\/](?:Users|home)[\\/]|~[\\/])/i.test(line) ? WITHHELD : line;
+  const paths = line.replace(/\\+\/|%2f|%5c|\\+/gi, "/");
+  return /(?<![\p{L}\p{N}_./-])\/+(?:Users|home)\/|(?<![\p{L}\p{N}_.-])~\//iu.test(paths) ? WITHHELD : line;
 }
 
 // A single line, with a delimiter longer than every run inside it. Padding separates adjacent backticks.
@@ -81,7 +83,7 @@ function code(text: string) {
 
 // Only the quote and a single bullet are ours. Guard the start again inside a bullet.
 const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[|\[x\])$/i;
-const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|(?<!\w)_|_(?!\w)/;
+const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|:[\w+-]+:|(?<!\w)_|_(?!\w)/;
 const LINK = /:\/\/|www\.\S|\.[\p{L}\p{N}]|\bgh-\d|\b[0-9a-f]{7,}\b/iu;
 
 function prose(line: string) {
@@ -108,12 +110,11 @@ export function pullRequestText(commits: PublishedChange["commits"], facts: Fact
     subject
       .replace(/@(?=\S)/g, "＠")
       .replace(/#(?=\S)/g, "＃")
-      .replace(/gh-(?=\d)|www\.(?=\S)|:(?=\/\/)/gi, "$& "),
+      .replace(/gh-(?=\d)|www\.(?=\S)|:(?=\/\/|[\w+-]+:)/gi, "$& ")
+      .replace(/\b[0-9a-f]{7,}\b/gi, (id) => id.replace(/.{6}(?=.)/g, "$& ")),
   );
   const last = messages.at(-1) ?? NO_SUBJECT;
-  // A join folds the original messages into one, separated by blank lines. Writers give one paragraph.
-  const body = last.slice(last.indexOf("\n") + 1);
-  const summary = facts.joined ? (body.split("\n\n").at(-1) ?? body) : body;
+  const summary = last.slice(last.indexOf("\n") + 1);
   const lines = summary.trim().split("\n", SUMMARY.lines + 1);
   const words = lines.slice(0, SUMMARY.lines).map(publicLine).join("\n");
   const shown = startOf(words, SUMMARY, inSummary);

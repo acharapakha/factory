@@ -30,6 +30,7 @@ import {
   lastJoin,
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
+import { scanExact } from "@acharapakha/factory-platform/scan";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts, touchesCritical } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
@@ -38,6 +39,7 @@ type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
 
 export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner" | "updateSource" | "report"> {
   readonly projectId: ProjectId;
+  readonly accountEmails: () => Promise<readonly string[]>;
   readonly machineId: string;
   readonly dataRoot: string;
   /** The project's one repository, as its setup names it. */
@@ -117,6 +119,7 @@ export function shipping({
   writes,
   criticalPaths,
   passthrough,
+  accountEmails,
   ...joining
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
@@ -184,8 +187,8 @@ export function shipping({
     }
     return null;
   }
-  type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>> &
-    Pick<JoinedChange, "pushed"> & { readonly joined?: true };
+  type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+  type Change = Finished & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -305,7 +308,7 @@ export function shipping({
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
     return withEarlierLabels(
-      { ...finished, summary, headRevision, baseRevision, mirrorPath, joined: true, ...(pushed && { pushed }) },
+      { ...finished, summary, headRevision, baseRevision, mirrorPath, joined: finished, ...(pushed && { pushed }) },
       from,
       read,
     );
@@ -330,17 +333,62 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // The gate assesses the proposal later. Only a completed review of this pass and this diff can speak for it.
-  async function reviewOf({ item, itemId, headRevision, summary }: Change, read: Reads) {
+  // A join keeps the warning about the writer's commit, never its approval.
+  async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
     const run = await read.review(itemId);
-    return run?.traversalId === stage.traversalId &&
-      run.phase === "completed" &&
-      run.answer?.headRevision === headRevision &&
-      run.answer.diffDigest === summary.diffDigest
+    if (
+      run?.traversalId !== stage.traversalId ||
+      run.phase !== "completed" ||
+      run.answer?.headRevision !== run.headRevision
+    )
+      return "missing" as const;
+    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
+  }
+
+  async function description(change: Change, read: Reads, texts: Awaited<ReturnType<typeof rangeOf>>) {
+    // A join can fold several messages into one. Only the writer's mirror still has their boundaries.
+    const writer = change.joined ? await rangeOf(change.joined, [], null, "effect.propose.v1") : texts;
+    const values = (await accountEmails()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
+    async function clean(text: string) {
+      const bytes = Buffer.from(text);
+      const exact = scanExact(bytes, values);
+      const secrets = await joining.scanner.scan(bytes);
+      return exact.ok && !exact.value.length && secrets.ok && !secrets.value.length;
+    }
+
+    const checks = change.checks ?? [];
+    // Keep failures and unfinished commands ahead of successes when the evidence has to be shortened.
+    const passed = ({ end }: (typeof checks)[number]) => Number(end.variant === "exited" && end.exitCode === 0);
+    const ordered = checks.toSorted((a, b) => passed(a) - passed(b));
+    const hidden = new Set<string>();
+    for (const { command } of ordered) if (!(await clean(command))) hidden.add(command);
+    const text = pullRequestText(writer.commits, {
+      files: change.summary.files,
+      checks: (quote) => {
+        const lines = checkLines(ordered, (command) => (hidden.has(command) ? "" : quote(command)), !!change.joined);
+        for (const [index, { command, end }] of ordered.entries()) {
+          if (!hidden.has(command)) continue;
+          const result =
+            end.variant === "not_finished"
+              ? "NOT FINISHED"
+              : end.exitCode === 0
+                ? "passed"
+                : `FAILED with exit code ${end.exitCode}`;
+          lines[index + 1] = `one command, not shown: ${result}`;
+        }
+        return lines;
+      },
+      review: await reviewOf(change, read),
+      critical: await criticalFacts(change, criticalPaths, undefined),
+    });
+    if (!(await clean(text.title)) || !(await clean(text.body)))
+      throw new StorageRefusal("invalid_request", "pull request text withheld");
+    return text;
   }
 
   async function settingsNow(read: Reads) {
@@ -519,18 +567,7 @@ export function shipping({
         target.expectedOldRevision,
         recorded ? "effect.dispatch.v1" : "effect.propose.v1",
       );
-      // The factory's merge message is part of the approval, but not the description of the change.
-      const factorys = new Set(joins.flatMap((join) => (join.pushed ? [join.headRevision] : [])));
-      const messages = texts.commits.filter(({ id }) => !factorys.has(id));
-      const { title, body } =
-        recorded ??
-        pullRequestText(messages, {
-          joined: !!change.joined,
-          files: summary.files,
-          checks: (quote) => checkLines(change.checks, quote, change.joined),
-          review: await reviewOf(change, read),
-          critical: await criticalFacts(change, criticalPaths, undefined),
-        });
+      const { title, body } = recorded ?? (await description(change, read, texts));
       const branch = branchOf(change.itemId);
       return {
         repo,
