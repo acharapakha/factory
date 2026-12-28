@@ -138,6 +138,8 @@ export const saveAdmissionPolicy = declare<[string, string, number, number, bool
 
 interface LatestTry extends Intake {
   readonly status: ItemState | null;
+  /** Why the item ended, as a code. */
+  readonly endReason: string | null;
   /** The relay knows the start never arrived. */
   readonly undelivered: boolean;
 }
@@ -146,19 +148,29 @@ const undelivered = (alias: "i" | "newer") => `exists(select from public.outbox 
   and o.target_ref=${alias}.item_id and o.dedupe_key=${alias}.intake_id and o.state=3
   and ${unsent})`;
 export const UNDELIVERED = undelivered("i");
-const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,${UNDELIVERED} as undelivered
+const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,p.end_reason,${UNDELIVERED} as undelivered
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
  where i.try_number is not null and`;
 function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
-  const { status, undelivered } = row;
-  if ((status !== null && !validateItemState(status)) || typeof undelivered !== "boolean")
+  const { status, end_reason: endReason, undelivered } = row;
+  if ((status !== null && !validateItemState(status)) || !optional(endReason) || typeof undelivered !== "boolean")
     throw new Error("Invalid stored intake");
-  return { ...decode(row), status, undelivered };
+  return { ...decode(row), status, endReason, undelivered };
 }
 export const latestTry = declare<[string, string], LatestTry>(
   "callback",
   `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   decodeTry,
+);
+/** Whether a merge of the item may have reached the host, or the owner declined its direction, however it ended. */
+export const mergedOrDeclined = declare<[string], boolean>(
+  "callback",
+  `select from public.operations o cross join lateral jsonb_array_elements(o.proposal->'steps') step
+   left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
+   where o.proposal#>>'{scope,itemId}'=$1 and o.state<>'planned'
+     and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}
+   union all select from public.research_directions where item_id=$1 and choice='decline' limit 1`,
+  () => true,
 );
 /** Every try of the project that may still be at work. */
 export const openTries = declare<[], LatestTry>(

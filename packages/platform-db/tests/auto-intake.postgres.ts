@@ -91,8 +91,8 @@ async function setup(t: TestContext) {
     },
   });
   const build = (id: string) => (n: number) => ({ ok: true, value: { itemId: `item-${id}-${n}` } }) as const;
-  const automatic = (id = "one", blockerIds: string[] = [], setup = setupDigest) => ({
-    source: { ...source(id), setupDigest: setup },
+  const automatic = (id = "one", blockerIds: string[] = [], setup = setupDigest, trackerVersion = 0) => ({
+    source: { ...source(id), setupDigest: setup, trackerVersion },
     build: build(id),
     ready: () => true,
     blockerIds,
@@ -182,9 +182,101 @@ test("two automatic callers make one dispatch and even a dismissed first try can
   assert.deepEqual(b, { ...refused("earlier_try"), itemId: "item-one-1", intakeId });
   assert.deepEqual(await asOwner("select dedupe_key from public.outbox"), [{ dedupe_key: intakeId }]);
   assert.deepEqual(await auto("two"), refused("agent_busy"));
-  await recordAdmission(context, intakeId, { variant: "dismissed", reason: "source_update_failed" });
+  await recordAdmission(context, intakeId, { variant: "dismissed", reason: "start_withdrawn" });
   assert.deepEqual(await auto(), b);
   assert.equal((await auto("two")).variant, "applied");
+});
+
+// Why: a failure must not need a person, and what a person decided or may already be on main must not be done again.
+test("a failed ticket starts again by itself, at most twice, and only if nothing speaks against it", async (t) => {
+  const { enable, race, auto, asOwner, context, projectId } = await setup(t);
+  await enable();
+  const again = () => auto("one", [], setupDigest, 1);
+  const first = await auto();
+  assert.equal(first.variant, "applied");
+  const intakeId = first.resultingRef.provenanceRef;
+  const stays = { ...refused("earlier_try"), itemId: "item-one-1", intakeId };
+  await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+  const ends = (n: number, reason: string) =>
+    asOwner(
+      `insert into public.items_projection values
+       ($1,$2,$3,'failed',0,'{"variant":"stable"}',null,'[]',4,'end',$4)`,
+      [projectId, `item-one-${n}`, workType, reason],
+    );
+  await ends(1, "base_clash:package.json");
+
+  await asOwner(
+    `insert into public.operations values
+     ($1,'ship','ship','digest',$2,'complete','digest','{}')`,
+    [
+      projectId,
+      JSON.stringify({ scope: { itemId: "item-one-1" }, steps: [{ stepId: "merge", actionContract: "merge" }] }),
+    ],
+  );
+  const step = (receipt: object) =>
+    asOwner(
+      `insert into public.steps values ($1,'ship','merge',0,'{}',$2)
+       on conflict (project_id,operation_id,step_id) do update set receipt=excluded.receipt`,
+      [projectId, JSON.stringify(receipt)],
+    );
+  await step({ tag: "verified", applied: "applied" });
+  assert.deepEqual(await again(), stays, "the change is merged");
+  await step({ tag: "denied", applied: "not_applied" });
+  const ended = (status: string, reason: string) =>
+    asOwner("update public.items_projection set status=$1,end_reason=$2 where item_id='item-one-1'", [status, reason]);
+  for (const reason of [
+    "rejected",
+    "runtime_revoked:rejected",
+    "direction_declined",
+    "workflow_gone",
+    "workflow_gone_while_shipping:ship",
+    "workflow_end_unproven",
+    "protected_value_shown",
+    "spend_limit",
+    "spend_unknown",
+  ]) {
+    await ended("failed", reason);
+    assert.deepEqual(await again(), stays, reason);
+  }
+  for (const status of ["cancelled", "closed", "running"]) {
+    await ended(status, "end");
+    assert.deepEqual(await again(), stays, status);
+  }
+  await ended("failed", "base_clash:package.json");
+
+  await asOwner(
+    `insert into public.tracker_updates values
+     ($1,'item-one-1',$2,'unstarted','started','todo','confirmed',null,1,1)`,
+    [projectId, intakeId],
+  );
+  assert.deepEqual(await auto(), refused("ticket_changed"), "the ticket was read before the factory's own change");
+  const [a, b] = await race(again, again);
+  assert.equal(a.variant, "applied");
+  assert.equal(a.resultingRef.id, "item-one-2");
+  assert.equal(b.variant === "refused" && b.reason, "earlier_try");
+
+  await recordAdmission(context, a.resultingRef.provenanceRef, {
+    variant: "dismissed",
+    reason: "source_update_failed",
+  });
+  const third = await again();
+  assert.equal(third.variant === "applied" && third.resultingRef.id, "item-one-3");
+  await ends(3, "scan_failed");
+  assert.equal((await again()).variant, "refused");
+
+  const other = await auto("two");
+  assert.equal(other.variant, "applied");
+  await asOwner(
+    `insert into public.items_projection values
+     ($1,'item-two-1',$2,'failed',0,'{"variant":"stable"}',null,'[]',4,'end','workflow_failed')`,
+    [projectId, workType],
+  );
+  await asOwner(
+    `insert into public.research_directions
+     select project_id,'item-two-1','last','result','decline',command_key from public.command_receipts limit 1`,
+  );
+  const declined = await auto("two");
+  assert.equal(declined.variant === "refused" && declined.reason, "earlier_try");
 });
 
 for (const first of ["owner", "automatic"]) {
