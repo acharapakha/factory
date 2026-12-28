@@ -56,7 +56,7 @@ export async function execute(
     name === "checkpoint" ? !content.review && content.delegation?.variant !== "helper" : !readsOnly,
   );
   const writes = resources.plan.workspace === "isolated_clone";
-  const runDir = join(host.root, "turns", randomUUID());
+  const runDir = join(resources.scratch, randomUUID());
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
     assignment: receipt.assignmentId,

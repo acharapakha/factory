@@ -1,15 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -37,6 +27,18 @@ import {
   teardown,
   turn,
 } from "./host-fixture.ts";
+
+const firstOperation = hash(
+  JSON.stringify([
+    scope.projectId,
+    scope.runId,
+    scope.assignmentId,
+    execution.fence.attemptId,
+    execution.fence.generation,
+  ]),
+).slice(7);
+const firstMarker = (root: string) => join(root, `active-${firstOperation}.json`);
+const firstScratch = (root: string) => join(root, `turns-${firstOperation}`);
 
 function lost(reason: string) {
   return (error: unknown) =>
@@ -263,7 +265,7 @@ test("a host with an unfinished reproduction is not clean", async (t) => {
 // A stop can commit while the host checks the program, before recovery can see the marker.
 test("a fenced launch cannot start a sandbox after the host was judged clean", async (t) => {
   const f = fixtureHost(t);
-  f.options.binding = async () => (existsSync(join(f.root, "active.json")) ? "attempt_superseded" : "unbound");
+  f.options.binding = async () => (existsSync(firstMarker(f.root)) ? "attempt_superseded" : "unbound");
   const a = await f.open();
   const result = await a.calls["session.provision.v1"](f.receipt);
   assert.equal(result.variant === "provision_failed" && result.failingCheck, "attempt_superseded");
@@ -493,7 +495,7 @@ test("a folder left by start blocks teardown and recovery even after restart", a
   await assert.rejects(host.end(), { type: "cleanup_failed" });
   await assert.rejects(f.open(), { type: "host_recovery_failed" });
   assert.equal(f.errors.at(-1), "run_folder_left_behind");
-  rmSync(join(f.root, "active.json"));
+  rmSync(firstMarker(f.root));
   assert.equal((await host.end()).disposition, "absent");
 });
 
@@ -503,7 +505,7 @@ test("a failed version cleanup stays pending until the owner can clear a saved m
   const host = await f.open();
   await host.ready();
   f.state.pinsFault = new RuntimeFault("fatal", "process_left_behind");
-  const marker = join(f.root, "active.json");
+  const marker = firstMarker(f.root);
   chmodSync(f.root, 0o500);
   try {
     assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
@@ -541,7 +543,7 @@ test("the owner can clear what a short command left during a turn", async (t) =>
   await host.ready();
   await assert.rejects(host.run(execution), lost("process_left_behind"));
   await assert.rejects(f.open(), { type: "host_recovery_failed" });
-  rmSync(join(f.root, "active.json"));
+  rmSync(firstMarker(f.root));
   assert.equal((await host.end()).disposition, "absent");
 });
 
@@ -659,7 +661,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   assert.deepEqual(f.released, [raw, raw]);
   assert.deepEqual(f.sandboxes[0]?.env, {});
   assert.deepEqual(f.steps.slice(-5), ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
-  assert.ok(!existsSync(join(f.root, "turns")));
+  assert.ok(!existsSync(firstScratch(f.root)));
   for (const secret of [f.state.token, email, raw, f.root])
     assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
   assert.equal((await a.end()).disposition, "absent");
@@ -1160,9 +1162,9 @@ test("restart removes stale folders and never guesses a token", async (t) => {
       networks: [{ ...item, id: "old-network", kind: "sandbox-network" }],
     },
   });
-  writeFileSync(join(f.root, "turns", "old"), "orphan");
+  writeFileSync(join(firstScratch(f.root), "old"), "orphan");
   const b = await f.open();
-  assert.ok(!readdirSync(f.root).includes("turns"));
+  assert.ok(!existsSync(firstScratch(f.root)));
   assert.ok(f.steps.includes("remove-old") && f.steps.includes("network"));
   await assert.rejects(b.run(execution), lost("turn_lost"));
   assert.equal((await b.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
@@ -1374,7 +1376,7 @@ test("a completed turn keeps its result when the clean-up fails", async (t) => {
   await assert.rejects(a.end(), { type: "cleanup_failed" });
   f.options.containers.removeNetwork = removeNetwork;
   assert.equal((await a.end()).disposition, "absent");
-  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.ok(!existsSync(firstMarker(f.root)));
 });
 
 // A failure after the seal must leave both the launch and the stored result intact.
@@ -1430,7 +1432,7 @@ test("a stalled cleanup warns without letting the next session through", { timeo
   await setImmediate();
   assert.deepEqual(f.errors, ["cleanup_pending"]);
   assert.match(f.advice[0] ?? "", /workspace/);
-  assert.ok(existsSync(join(f.root, "active.json")));
+  assert.ok(existsSync(firstMarker(f.root)));
   assert.equal(f.steps.filter((step) => step === "sandbox").length, 1);
   resume.resolve();
   await Promise.all([ending, next]);
@@ -1458,10 +1460,10 @@ test("a failed program close blocks the next session until it succeeds", async (
   Object.assign(f.receipt, lookup.fence);
   const refused = await host.calls["session.provision.v1"](f.receipt);
   assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
-  assert.ok(existsSync(join(f.root, "active.json")));
+  assert.ok(existsSync(firstMarker(f.root)));
 
   // Losing the marker cannot reopen the slot while this worker still owns a handle.
-  rmSync(join(f.root, "active.json"));
+  rmSync(firstMarker(f.root));
   f.errors.length = 0;
   await assert.rejects(host.end(), { type: "cleanup_failed" });
   assert.deepEqual(f.errors, ["cleanup_marker_missing", "handle_close_failed"]);
@@ -1475,7 +1477,7 @@ test("a failed program close blocks the next session until it succeeds", async (
 // Marker removal can fail even though all handles are closed.
 test("a missing marker with no open handles confirms absence", async (t) => {
   const f = fixtureHost(t);
-  const marker = join(f.root, "active.json");
+  const marker = firstMarker(f.root);
   const { listManaged, removeNetwork } = f.options.containers;
   f.options.containers.removeNetwork = async () => {
     throw new Error("busy");
@@ -1530,7 +1532,7 @@ for (const during of [true, false])
   test(`failed preparation recovers ${during ? "during workspace removal" : "after a later cleanup failure"}`, async (t) => {
     const f = fixtureHost(t);
     const host = await f.open();
-    const turns = join(f.root, "turns");
+    const turns = firstScratch(f.root);
     f.options.containers.createSandbox = async () => err({ kind: "unavailable", reason: "busy" });
     const removed = Promise.withResolvers<void>();
     f.options.workspace.remove = async () => {
@@ -1578,7 +1580,12 @@ test("a worker killed while it emptied the folders can clean up again", async (t
   const f = fixtureHost(t);
   const a = await f.open();
   await a.ready();
-  const item = { name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  const item = {
+    name: "old",
+    projectId: scope.projectId,
+    labels: { "factory.run_id": scope.runId, "factory.assignment_id": scope.assignmentId },
+    createdAtMs: 0,
+  };
   const operationId = f.sandboxes[0]?.operationId ?? "";
   f.options.containers.listManaged = async () =>
     ok({
@@ -1695,7 +1702,12 @@ function engine(f: ReturnType<typeof fixtureHost>) {
   const { containers } = f.options;
   const live = { network: "", container: "" };
   const { createNetwork, removeNetwork, createSandbox, remove } = containers;
-  const item = { name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  const item = {
+    name: "old",
+    projectId: scope.projectId,
+    labels: { "factory.run_id": scope.runId, "factory.assignment_id": scope.assignmentId },
+    createdAtMs: 0,
+  };
   Object.assign(containers, {
     createNetwork: async (spec) => {
       if (live.network) return err({ kind: "conflict", resource: "network", name: "network" });
@@ -1740,7 +1752,7 @@ test("losing the marker after failed removal still requires the whole inventory 
   } finally {
     chmodSync(f.root, 0o700);
   }
-  rmSync(join(f.root, "active.json"));
+  rmSync(firstMarker(f.root));
   await assert.rejects(host.end(), { type: "cleanup_failed" });
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [] });
   f.options.containers.remove = remove;
@@ -1769,7 +1781,7 @@ test("a failed emptying can be repeated", async (t) => {
   assert.equal((await a.end()).disposition, "absent");
   assert.deepEqual(f.steps, ["empty", "remove-empty", "network", "workspace"]);
   assert.deepEqual(live, { network: "", container: "" });
-  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.ok(!existsSync(firstMarker(f.root)));
 });
 
 // A worker can die while the disk still says that recovery must mount these folders.
@@ -1831,7 +1843,7 @@ test("a restarted worker empties the folders without the run's container and net
   f.steps.length = 0;
   await f.open();
   assert.deepEqual(f.steps, ["workspace"]);
-  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.ok(!existsSync(firstMarker(f.root)));
   assert.deepEqual(f.errors, []);
   await a.end();
 });
@@ -1845,7 +1857,7 @@ test("a repository with allowed hosts needs a proxy before anything is made", as
   const result = await a.calls["session.provision.v1"](f.receipt);
   assert.equal(result.variant === "provision_failed" && result.failingCheck, "proxy_missing");
   assert.deepEqual([f.steps, f.errors], [[], []]);
-  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.ok(!existsSync(firstMarker(f.root)));
 });
 
 // The workflow repeats a provision that a killed worker didn't answer. Before a token exists, that is a fresh start.
