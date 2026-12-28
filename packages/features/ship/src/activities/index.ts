@@ -14,6 +14,7 @@ export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export { matchPlan, planMerge, planPublication, stepProblem } from "./plan.ts";
+export { type QueueApproval, type QueueObservation, queueProof } from "./queue-proof.ts";
 export type { CiReturns } from "./return-ci.ts";
 export type { ReviewReturns } from "./return-review.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";

@@ -13,6 +13,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { installedPool } from "../statements/capacity.ts";
 import * as sql from "../statements/intakes.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
@@ -92,9 +93,10 @@ export async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
   return (await tx.query(sql.admissionPolicy))[0] ?? { mode: "manual", maxOpen: 1, revision: 0, draining: false };
 }
 
-/** The session host of a project has as many places. */
-export const MAX_AGENTS = 2;
-export const agentLimit = (maxOpen: number) => Math.min(maxOpen, MAX_AGENTS);
+export async function agentLimit(tx: Tx, maxOpen: number) {
+  const installed = (await tx.query(installedPool))[0]?.totalSlots ?? 2;
+  return { installed, limit: Math.min(maxOpen, installed) };
+}
 
 type Active = Awaited<ReturnType<typeof activeTries>>;
 
@@ -115,7 +117,8 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);
   const [occupied] = await tx.query(sql.occupiedAgents, pending);
   if (occupied === undefined) throw new Error("Missing agent count");
-  return Math.max(0, agentLimit(maxOpen) - occupied);
+  const { limit } = await agentLimit(tx, maxOpen);
+  return Math.max(0, limit - occupied);
 }
 
 /** A hint before asking the tracker. Each start checks again under the project and label locks. */
@@ -164,7 +167,7 @@ export async function changeAdmission(ctx: ProjectContext, request: CommandReque
     } else invalid("Invalid admission change");
     if (current.mode !== mode || current.maxOpen !== maxOpen || current.draining !== draining) {
       // Serialize changes to the agent limit with grants across all profiles.
-      if (agentLimit(current.maxOpen) !== agentLimit(maxOpen)) await labelCursor(tx);
+      if (current.maxOpen !== maxOpen) await labelCursor(tx);
       revision++;
       await tx.query(sql.saveAdmissionPolicy, ctx.projectId, mode, maxOpen, revision, draining);
     }

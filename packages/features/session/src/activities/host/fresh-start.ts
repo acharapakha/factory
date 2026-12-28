@@ -1,0 +1,163 @@
+import { addAbortListener } from "node:events";
+import type { AssemblyReceipt } from "@acharapakha/factory-contracts";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import type { SessionHostOptions } from "./bindings.ts";
+import type { Prepared } from "./prepare.ts";
+import { requireHost } from "./private.ts";
+import { scan, withhold } from "./scan.ts";
+import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+
+const limitMs = 30_000;
+const maxBytes = EXACT_LIMITS.maxInputBytes;
+
+// Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
+const capture = String.raw`exec 2>/dev/null
+dir=$(mktemp -d /tmp/index.XXXXXXXX)
+trap 'rm -rf "$dir"' EXIT
+export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+workspace_git read-tree HEAD
+workspace_git add -A
+# Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
+workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
+  head -c ${maxBytes + 1} > "$dir/patch"
+wc -c < "$dir/patch"
+cat "$dir/patch"
+# Send literal paths and the new index blobs, even for links.
+workspace_git diff --cached --raw --no-abbrev --no-renames -z "$1" -- |
+while read -r -d '' oldmode mode old oid status; do
+  IFS= read -r -d '' path
+  printf '%s\0' "$path"
+  if [ "$status" != D ]; then
+    workspace_git cat-file blob "$oid"
+    printf '\0'
+  fi
+done`;
+
+interface Earlier {
+  projectId: string;
+  assignmentId: string;
+  revision: string | undefined;
+  reason: "progress_silent" | "progress_loop";
+  patch?: Uint8Array;
+}
+
+export function freshStarts(host: SessionHostOptions) {
+  const held = new Map<string, Earlier>();
+
+  function report(code: string) {
+    try {
+      host.report(code);
+    } catch {
+      // A diagnostic must not prevent a fresh start.
+    }
+  }
+
+  async function collect(p: Prepared, revision: string, signal: AbortSignal, found: (ends: Promise<unknown>) => void) {
+    const result = await commandRunner(p.box).run(
+      {
+        argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision],
+        workdir: "/workspace",
+        limitMs,
+        keep: { head: maxBytes, tail: 0 },
+      },
+      signal,
+    );
+    if (result.kind !== "exited" || result.exitCode !== 0 || result.outOfMemory || result.output.dropped) return;
+    const bytes = result.output.head;
+    const header = bytes.indexOf(10);
+    if (header < 0 || signal.aborted) return;
+    const size = Number(Buffer.from(bytes.subarray(0, header)).toString());
+    const body = bytes.subarray(header + 1);
+    if (size === 0 && !body.length) return Buffer.alloc(0);
+    if (!Number.isSafeInteger(size) || size <= 0 || size >= body.length || body.at(-1) !== 0) return;
+    const finding = await scan(p.output, body);
+    if (finding) {
+      if (!signal.aborted) found(withhold(p.output, body, finding));
+      return;
+    }
+    // Don't retain the raw files with the patch.
+    return Buffer.from(body.subarray(0, size));
+  }
+
+  async function captureWork(p: Prepared, reason: Earlier["reason"], stop: AbortSignal) {
+    const { projectId, assignmentId } = p.receipt;
+    const revision = p.revision;
+    const earlier: Earlier = { projectId, assignmentId, revision, reason };
+    if (revision && p.content.writer && p.resources.plan.workspace === "isolated_clone") {
+      const until = AbortSignal.any([stop, AbortSignal.timeout(limitMs)]);
+      const cancelled = Promise.withResolvers<undefined>();
+      using _listener = addAbortListener(until, () => cancelled.resolve(undefined));
+      let withheld: Promise<unknown> | undefined;
+      const work = collect(p, revision, until, (ends) => {
+        withheld = ends;
+      });
+      const patch = await Promise.race([work, cancelled.promise]).catch(() => undefined);
+      if (withheld) {
+        // The time limit must not hide what was found. Only a stop or the turn's deadline ends this wait.
+        const stopped = Promise.withResolvers<void>();
+        using _stop = addAbortListener(stop, () => stopped.resolve());
+        await Promise.race([withheld, stopped.promise]).catch(() => {});
+      }
+      if (patch && !until.aborted) earlier.patch = patch;
+      else if (!stop.aborted && !p.exposed.aborted) report("progress_capture_failed");
+    }
+    return earlier;
+  }
+
+  function keep(runId: string, earlier: Earlier) {
+    held.set(runId, earlier);
+    // A cancelled run may never return for its patch.
+    const oldest = held.keys().next().value;
+    if (held.size > 8 && oldest !== undefined) held.delete(oldest);
+  }
+
+  async function apply(writer: Sandbox, revision: string, patch: Uint8Array) {
+    const runner = commandRunner(writer);
+    const run = (argv: string[], stdin?: Uint8Array) =>
+      runner
+        .run(
+          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 0, tail: 0 } },
+          AbortSignal.timeout(limitMs),
+        )
+        .catch(() => undefined);
+    const result = await run(["git", "apply", "--whitespace=nowarn", "-"], patch);
+    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
+    report("progress_apply_failed");
+    // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
+    const reset = await run([
+      "sh",
+      "-ec",
+      'git reset --quiet --hard "$1" && git clean -ffdxq && git status --porcelain --ignored',
+      "sh",
+      revision,
+    ]);
+    requireHost(
+      reset?.kind === "exited" && !reset.outOfMemory && reset.exitCode === 0 && !reset.output.dropped,
+      "progress_apply_failed",
+    );
+    return false;
+  }
+
+  async function take(receipt: AssemblyReceipt, revision: string | undefined, writer: Sandbox | undefined) {
+    const { runId, projectId, assignmentId } = receipt;
+    const earlier = held.get(runId);
+    held.delete(runId);
+    if (
+      !earlier ||
+      earlier.projectId !== projectId ||
+      earlier.assignmentId !== assignmentId ||
+      earlier.revision !== revision
+    )
+      return;
+    const why = earlier.reason === "progress_silent" ? "showed no activity" : "repeated the same failing call";
+    let note = `The earlier attempt was stopped because it ${why}.`;
+    if (writer && revision) {
+      if (!earlier.patch || (earlier.patch.length && !(await apply(writer, revision, earlier.patch))))
+        return `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`;
+      if (earlier.patch.length) note += " Its work is in /workspace as uncommitted changes.";
+    }
+    return `${note} Check the work, go on from there and take a different step.`;
+  }
+  return { captureWork, keep, take };
+}
