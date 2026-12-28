@@ -17,6 +17,8 @@ import {
   host_unreadable,
   PR_CHANGED,
   PR_NOT_OPEN,
+  unknownForNow,
+  unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { matchesPlan } from "../stored-operation.ts";
 import {
@@ -30,6 +32,7 @@ import {
   covers,
   failedChecks,
   hasMerged,
+  IN_MERGE_QUEUE,
   invalidate,
   noteFailure,
   reservation,
@@ -51,7 +54,9 @@ import type {
   WriteReceipt,
 } from "./types.ts";
 
-type Send = () => Promise<CodeHostResult<WriteReceipt | null>>;
+type Send = () => Promise<
+  CodeHostResult<WriteReceipt | null> | typeof IN_MERGE_QUEUE | typeof HOST_UNREADABLE | typeof BASE_MOVED | "removed"
+>;
 
 function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
   const {
@@ -88,17 +93,26 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
   if (snapshot.action === "merge") {
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
     const expectedPrRepresentationDigest = mergeDigest(op.proposal, op.source, snapshot.rendered);
-    return () =>
-      deps.host.mergePr({
-        repo,
-        prNumber,
-        expectedHeadSha: headRevision,
-        expectedBaseRef: baseBranch,
-        expectedBaseSha: baseRevision,
-        expectedPrRepresentationDigest,
-        mergeMethod,
-        requiredChecksOnHead: requiredChecks,
-      });
+    const input = {
+      repo,
+      prNumber,
+      expectedHeadSha: headRevision,
+      expectedBaseRef: baseBranch,
+      expectedPrRepresentationDigest,
+      requiredChecksOnHead: requiredChecks,
+    };
+    if (!op.viaQueue) return () => deps.host.mergePr({ ...input, expectedBaseSha: baseRevision, mergeMethod });
+    return async () => {
+      const read = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
+      if (!read?.ok) return HOST_UNREADABLE;
+      const queue = read.value;
+      if (queue.status === "waiting" || queue.status === "merged") return IN_MERGE_QUEUE;
+      if (op.queued && queue.status === "removed")
+        return queue.reason === "failed_checks" || queue.reason === "merge_conflict" ? BASE_MOVED : "removed";
+      // An unclear reply can hide a successful enqueue. The next dispatch looks before trying again.
+      const put = await deps.host.enqueuePr(input).catch(() => null);
+      return !put || put.ok || !REJECTIONS.has(put.error.kind) ? IN_MERGE_QUEUE : put;
+    };
   }
   const { title, body, digest } = required(snapshot.rendered, "missing_render");
   const pr = {
@@ -243,6 +257,13 @@ async function reserve(
     throw new Refusal("dependencies_not_verified");
   const planned = step(op, stepId);
   if (!key) return refuse("approval_not_usable");
+  if (planned.action === "merge" && op.viaQueue === undefined) {
+    const rule = await deps.host.mergeRule(op.source.repo, op.source.baseBranch).catch(() => null);
+    const needed = rule?.ok ? rule.value.requiresMergeQueue : false;
+    if (!rule || (rule.ok ? typeof needed === "object" && unknownForNow(needed) : unreadForNow(rule, [])))
+      return wait(attempt, HOST_UNREADABLE);
+    op.viaQueue = needed === true;
+  }
   const resolved = await resolveNow(tx, op);
   const { mirror = null, ...source } = resolved ?? {};
   const problem = resolved && sourceProblem(deps, resolved);
@@ -262,12 +283,12 @@ async function reserve(
   }
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
   const current = attempt.snapshot;
+  const merged = current !== undefined && hasMerged(op, planned, current);
   if (resolved && !current) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
-  const readable = current && (!unread(current, planned, op.source) || targetChanged(op, planned, current));
-  const merged = current !== undefined && hasMerged(op, planned, current);
+  const readable = current && (!unread(current, planned, op) || targetChanged(op, planned, current));
   const access = merged ? forDone(grant) : await tx.access(request, (current ?? planned).decision);
   const { identity, access: right, revocationClear, approverEligible } = access;
   const onlyApprover = identity === "valid" && right === "allow" && revocationClear && !approverEligible;
@@ -297,7 +318,11 @@ async function reserve(
   if (reason && current && reason === (awaitedChecks(op, current) ?? target)) return wait(attempt, reason);
   if (reason) {
     const live = current?.live;
-    const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
+    const moved =
+      reason === "final_check_reassessment_required" &&
+      live &&
+      (!op.viaQueue || current.facts.checks?.status === "red") &&
+      baseMoved(live, op.source.baseRevision);
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
     if (failed) op.approvalId = key.approvalId;
@@ -418,10 +443,33 @@ function recordedAttempt(op: BrokerOperation, request: StepDispatchRequest) {
   );
 }
 
+/** A released reservation cannot stop GitHub. Repeat the read and removal even on replay of the same answer. */
+async function dequeue(deps: BrokerDependencies, op: BrokerOperation) {
+  const target = { repo: op.source.repo, prNumber: required(op.verifiedPrNumber, "missing_pr_proof") };
+  const read = await deps.host.readQueue(target);
+  if (!read.ok) throw new Error("Cannot verify the merge queue");
+  if (read.value.status !== "waiting") return;
+  const removed = await deps.host.dequeuePr({ ...target, entryId: read.value.entry.id });
+  if (!removed.ok || removed.value.status === "waiting")
+    throw new Error("Cannot remove the pull request from the merge queue");
+}
+
 export async function dispatch(deps: BrokerDependencies, request: StepDispatchRequest): Promise<StepDisposition> {
   const { operationId, stepId } = request;
-  const reserved = await deps.store.transaction(operationId, (tx) => reserve(deps, tx, request));
-  if (!("send" in reserved)) return reserved;
+  const { reserved, queue } = await deps.store.transaction(operationId, async (tx) => {
+    const reserved = await reserve(deps, tx, request);
+    const op = operation(tx, request);
+    const own =
+      op.approvalId === request.approval?.approvalId &&
+      op.attempts.at(-1)?.request.dispatchAttemptId === request.dispatchAttemptId;
+    return { reserved, queue: op.viaQueue && own && step(op, stepId).action === "merge" ? op : null };
+  });
+  /** After a no, the item can go on with other work or wait for its approver. The sweep covers one that ends. */
+  const stop = async (reply: StepDisposition) => {
+    if (queue && (reply.receiptState === "denied" || reply.recoveryRef === APPROVAL_HELD)) await dequeue(deps, queue);
+    return reply;
+  };
+  if (!("send" in reserved)) return stop(reserved);
   const { send, startedAt, merged } = reserved;
   let until: string | null = null;
   const isOver = () => until !== null && deps.clock.now() >= Date.parse(until);
@@ -447,9 +495,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     }
     return null;
   });
-  if (stopped) return stopped;
+  if (stopped) return stop(stopped);
 
-  let result: CodeHostResult<WriteReceipt | null> | undefined;
+  let result: Awaited<ReturnType<Send>> | undefined;
   // A sender that was held up must not act once its absence may count as proof.
   const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS || isOver();
   try {
@@ -461,8 +509,19 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const op = operation(tx, request);
     const attempt = recordedAttempt(op, request);
     // A success is kept even when a probe came first: a write that was answered is never repeated.
-    if (result?.ok && result.value !== null) attempt.receipt = result.value;
+    if (typeof result !== "string" && result?.ok && result.value !== null) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
+    if (typeof result === "string") {
+      const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
+      release(op, attempt, grant, null);
+      if (result === HOST_UNREADABLE) return wait(attempt, result);
+      if (result === IN_MERGE_QUEUE) {
+        op.queued = true;
+        return wait(attempt, result);
+      }
+      if (result === BASE_MOVED) invalidate(grant, "target_changed");
+      return rejectWrite(op, attempt, "removed", result === BASE_MOVED ? result : undefined);
+    }
     /** Only a probe can tell what became of the call. */
     const unclear = (reason: string) => {
       attempt.reason = reason;
