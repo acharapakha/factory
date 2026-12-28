@@ -4,6 +4,7 @@ import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
+import { ticketCommands } from "./ticket-commands.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
 
@@ -15,11 +16,23 @@ export function ticketBody(answer: Extract<Preview["answer"], { variant: "ticket
   ];
 }
 
+function commandLines(commands: string[]): string[] {
+  if (!commands.length)
+    return [
+      "The factory will run no command of this ticket. It takes commands in backticks in a checkbox (- [ ]) that start with pnpm or node --test.",
+    ];
+  return [
+    "The factory will run these commands of the ticket on the finished commit:",
+    ...commands.map((command) => `  ${quoted(command)}`),
+  ];
+}
+
 function lines({ projectId, key, answer }: Preview): string[] {
   if (answer.variant === "refusal") return [ticketPreviewRefusal(answer.reason)];
   return [
     `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
     ...ticketBody(answer),
+    ...commandLines(ticketCommands(answer.description)),
     `Digest: ${answer.revision}`,
   ];
 }
@@ -37,7 +50,8 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
-        return { status: "ok", data: preview, text: lines(preview).join("\n") };
+        const data = { ...preview, commands: ticketCommands(preview.answer.description) };
+        return { status: "ok", data, text: lines(preview).join("\n") };
       });
       if (outcome.status !== "refused" || outcome.code !== "quarantined") return outcome;
       const sentence =
