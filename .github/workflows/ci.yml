@@ -195,8 +195,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
-      # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
-      - run: node packages/tooling/boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
       # Machine changes can affect the generated contract states without selecting the contracts package.

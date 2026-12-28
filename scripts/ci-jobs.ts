@@ -600,6 +600,12 @@ const READERS = [
   "packages/contracts/tests/cli.test.ts",
   "packages/contracts/tests/work-status.test.ts",
 ];
+/**
+ * The boundary tool can read the whole repository, and the job boundaries lets it do so in every pull request. Its tests
+ * give it folders that they make themselves. Outside their package they read only these.
+ */
+const BOUNDARY_TESTS = "packages/tooling/boundaries/tests/";
+const boundaryReads = new Set(["packages/contracts", "packages/platform-db/schema/tables.schema.json"]);
 const crossPackage = new Map<string, Map<string, Reads>>();
 export function readers(event: string, changed: readonly string[]): string[] {
   if (!scoped(event) || changed.some(globalChange)) return [];
@@ -616,7 +622,11 @@ export function readers(event: string, changed: readonly string[]): string[] {
       // The CLI's own tests include this one. It starts the API from its files.
       if (!packageOf(path) || path.includes("/fixtures/")) continue;
       if (!path.endsWith(".test.ts") && path !== "apps/cli/tests/terminal.live.ts") continue;
-      const reads = READERS.includes(path) ? "all" : all.readsOutside(path);
+      const reads = READERS.includes(path)
+        ? "all"
+        : path.startsWith(BOUNDARY_TESTS)
+          ? boundaryReads
+          : all.readsOutside(path);
       if (reads === "all" || reads.size) found.set(path, reads);
     }
     crossPackage.set(key, found);
