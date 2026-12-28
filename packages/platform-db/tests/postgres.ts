@@ -6021,13 +6021,13 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
         { ...prepared, completion: { ...prepared.completion, turnOutcome } },
         channelRules,
       ),
-      /unsupported/,
+      /Invalid wait, spawn or approval request/,
     );
-  for (const unsupported of [{ wait: {} }, { spawn: {} }, { ask: {} }]) {
-    const proposals = publication.proposals.map((p) => ({ ...p, ...unsupported }));
+  for (const smuggled of [{ wait: {} }, { spawn: {} }, { ask: {} }]) {
+    const proposals = publication.proposals.map((p) => ({ ...p, ...smuggled }));
     await assert.rejects(
       session.commitTurn(ctx, command, { ...prepared, publication: { ...publication, proposals } }, channelRules),
-      /unsupported/,
+      /Invalid wait, spawn or approval request/,
     );
   }
   await assert.rejects(commit({ ...command, evidenceIds: ["absent"] }), /Missing evidence/);

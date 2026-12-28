@@ -703,6 +703,8 @@ operations:
         project_required,
         attempt_superseded,
         unroutable,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true

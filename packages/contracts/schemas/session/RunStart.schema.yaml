@@ -7,7 +7,8 @@ description: >-
   request against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and
   session IDs deterministically in workflow history. A native resume keeps the original session ID.
   This contract does not authorize native transfer across runs. Such a transfer requires a verified
-  predecessor link. Without one, use fresh failover.
+  predecessor link. Without one, use fresh failover. In a stage with a time limit, askUntil is when an
+  open question to the owner has to end, so that time is left to use the answer.
 type: object
 additionalProperties: false
 required: [projectId, itemId, traversalId, assignmentId, runId, roleMode, purpose, stageRuntime]
@@ -23,6 +24,7 @@ properties:
   roleMode: { type: string, enum: [default, code, web] }
   purpose: { type: string, enum: [standard, released_question, check_in_validator] }
   stageRuntime: { $ref: "urn:factory:releases:StageRuntime:1" }
+  askUntil: { $ref: "urn:factory:common:Instant:1" }
   predecessor:
     type: object
     additionalProperties: false

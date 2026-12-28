@@ -28,10 +28,11 @@ const channelRules = {
  * checkpoint ID covers the seal, so a commit with any other completion than the prepared one is another command.
  */
 function commandFor({ record, completion }: Sealed, fence: TurnCommit["fence"]): TurnCommit {
-  if (completion.turnOutcome === "waiting_for" || completion.turnOutcome === "approval_requested")
-    refuse("invalid_request", "A turn that waits for an answer or an approval can't be committed yet");
-  if (completion.stagedRequests.length > 1)
-    refuse("invalid_request", "A turn that posts messages or asks can't be committed yet");
+  if (completion.turnOutcome === "approval_requested")
+    refuse("invalid_request", "A turn that waits for an approval can't be committed yet");
+  if (completion.turnOutcome === "waiting_for" && !completion.stagedRequests.length)
+    refuse("invalid_request", "Waiting requires a staged question");
+  if (completion.stagedRequests.length > 1) refuse("invalid_request", "Only one staged request can be committed");
   const { logicalTurn, batchId, journalId, digest: seal } = record;
   const { projectId, assignmentId, logicalTurnSeq } = logicalTurn;
   return {
@@ -61,9 +62,10 @@ export async function prepareCommit({ context, files }: ControlOptions, request:
   if (!isDeepStrictEqual(sealed.record.fence, writer) || (adopted && adopted !== digest(json(sealed.completion))))
     refuse("attempt_superseded", "The journal is not the one that this attempt holds");
   if (sealed.completion.stagedRequests.length) {
-    const { delegation } = await db.readMailbox(context, { logicalTurn, fence });
-    if (!delegation || !isDeepStrictEqual(sealed.completion.stagedRequests, [delegation]))
-      refuse("invalid_request", "A turn that posts messages or asks can't be committed yet");
+    const { delegation, question } = await db.readMailbox(context, { logicalTurn, fence });
+    const expected = sealed.completion.turnOutcome === "waiting_for" ? question : delegation;
+    if (!expected || !isDeepStrictEqual(sealed.completion.stagedRequests, [expected]))
+      refuse("invalid_request", "Staged request does not match the turn");
   }
   const command = commandFor(sealed, fence);
   return command;

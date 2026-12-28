@@ -26,7 +26,7 @@ Messaging owns mailbox custody across attempts and logical turns, and what a tur
 ## Boundary
 
 The session checkpoint alone may also update staged requests and deliveries and publish messages.
-The `asks` table links each question to one staged request. Only a posted message makes the question visible to its respondent. An answer links to a citation in `owner_remarks` and uses its turn binding. The spawn table remains reserved. Staging and publishing questions and spawns are still refused.
+The `asks` table links each question to one staged request. Only a posted message makes the question visible to its respondent. An answer links to a citation in `owner_remarks` and uses its turn binding. The spawn table remains reserved and spawns are still refused.
 Intake stores the ticket text. A return from shipping names either a citation of the sender’s words or a finding for the writing assignment. Messaging only reads them.
 
 ## Interface
@@ -39,9 +39,9 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   The content goes to the project's file store first and is then registered with the labels of everything it was made from. The digest, ordered membership and owner citations are bound together. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. The owner's words keep their own labels. The call refuses missing or empty ticket text or findings, missing owner notes and repeated passes without a stored reason.
 - `messaging.present.v1` checks the recipient, refuses sensitive content other than the output of a check that sent the change back, and raises the run's labels in the transaction that records presentation. The host checks that record and gets the same digest and ordered IDs.
 - `messaging.scanMailbox.v1` returns interrupted deliveries to pending with `possibly_seen` and lists pending IDs for this run. Only a checkpoint acknowledges the deliveries it consumed.
-- `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
+- `messaging.resolveWait.v1` reads or ends the wait of an owner question. An open question comes back with its end time. An observation can name an earlier end, which the owner then sees, never a later one. Once that has passed, the call records the timeout with the option the writer recommended. Repeats return the recorded end. `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
 
-A direct owner remark is quoted in the next objective of the addressed writer. An answer pairs the posted question with the label of the selected option. Conversation citations, facts citing them and turn content stay out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery. After a provider switch, the replacement writer on the same assignment and traversal receives pending remarks. The conversation keeps the original addressee.
+A direct owner remark is quoted in the next objective of the addressed writer. An answer pairs the posted question with the label of the selected option. After a timeout the next objective quotes the question and the writer's own recommendation as untrusted data, never as the owner's words, until a turn commits. Conversation citations, facts citing them and turn content stay out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery. After a provider switch, the replacement writer on the same assignment and traversal receives pending remarks. The conversation keeps the original addressee.
 
 A final refusal is not retried. A database or file store outage is.
 

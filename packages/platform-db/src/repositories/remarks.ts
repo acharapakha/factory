@@ -1,5 +1,6 @@
 import {
   type ItemId,
+  validateAnswerAsk,
   validateCommandId,
   validateItemId,
   validateSubmitSteer,
@@ -9,12 +10,16 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/remarks.ts";
 import { shareFence } from "../statements/runs.ts";
+import { clock } from "../statements/step-up.ts";
+import { lockAsk, questions, selectOption } from "../statements/talk.ts";
+import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { appendQuote, checkedQuote } from "./citing.ts";
 import { labelCursor } from "./evidence.ts";
-import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { enqueueIntent } from "./outbox.ts";
+import { type CommandRequest, type Disposed, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
-import { fitsRemark, readConversation, thread } from "./talk.ts";
+import { addressedTo, fitsRemark, readConversation, thread } from "./talk.ts";
 
 export async function writerTalk(ctx: ProjectContext, itemId: ItemId): Promise<WriterTalk | undefined> {
   const talk = await readConversation(ctx, itemId);
@@ -51,7 +56,7 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
     text,
     target: { runId },
   } = payload;
-  const { projectId } = ctx;
+
   return disposeCommand(ctx, request, async (tx, id) => {
     await tx.query(shareFence, runId);
     const cursor = await labelCursor(tx);
@@ -61,7 +66,7 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
         variant: "declined",
         decline: { code: "attempt_superseded", recovery: { variant: "ref", recoveryRef: "writer_finished" } },
       };
-    const prior = await thread(tx, itemId, actor.actorId);
+    const prior = await thread(tx, itemId, actor);
     if (preconditions.expectedRevision !== prior.revision)
       return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
     if (!fitsRemark(prior, text))
@@ -69,49 +74,126 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
         variant: "declined",
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "conversation_full" } },
       };
-    const receivedAt = new Date().toISOString();
-    const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
-    const digest = digestBytes(Buffer.from(text));
-    const quote = checkedQuote(
-      {
-        citation: {
-          citationId: id,
-          projectId,
-          kind: "owner_verbatim",
-          channel,
-          text,
-          textDigest: digest,
-          itemId,
-          commandId,
-          receivedAt,
-          actor,
-          labels,
-          provenanceRef: id,
-        },
-        provenance: {
-          provenanceId: id,
-          sourceKind: "owner_verbatim",
-          producer: actor,
-          parentRefs: [],
-          observedAt: receivedAt,
-          labels,
-        },
-      },
-      { actor, ownerChannel: channel, projectId },
-    );
-    await appendQuote(tx, quote, cursor);
-    await tx.query(sql.post, projectId, id, itemId, prior.reviewedThrough + 1, runId, writer.assignmentId);
-    return {
-      variant: "applied",
-      resultingRef: {
+    return cite(ctx, tx, request, id, writer, text, prior.reviewedThrough + 1, cursor);
+  });
+}
+
+async function cite(
+  ctx: ProjectContext,
+  tx: Tx,
+  { target: itemId, commandId }: CommandRequest,
+  id: string,
+  writer: { runId: string; assignmentId: string },
+  text: string,
+  sequence: number,
+  cursor: number,
+): Promise<Disposed> {
+  const { actor, ownerChannel: channel } = repository(ctx);
+  if (!channel || !validateCommandId(commandId) || !validateItemId(itemId)) invalid("Invalid citation");
+  const { projectId } = ctx;
+  const receivedAt = new Date().toISOString();
+  const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const digest = digestBytes(Buffer.from(text));
+  const quote = checkedQuote(
+    {
+      citation: {
+        citationId: id,
         projectId,
-        kind: "citation",
-        id,
-        digest,
-        schemaId: "urn:factory:evidence:Citation:1",
+        kind: "owner_verbatim",
+        channel,
+        text,
+        textDigest: digest,
+        itemId,
+        commandId,
+        receivedAt,
+        actor,
         labels,
         provenanceRef: id,
       },
-    };
+      provenance: {
+        provenanceId: id,
+        sourceKind: "owner_verbatim",
+        producer: actor,
+        parentRefs: [],
+        observedAt: receivedAt,
+        labels,
+      },
+    },
+    { actor, ownerChannel: channel, projectId },
+  );
+  await appendQuote(tx, quote, cursor);
+  await tx.query(sql.post, projectId, id, itemId, sequence, writer.runId, writer.assignmentId);
+  return {
+    variant: "applied",
+    resultingRef: {
+      projectId,
+      kind: "citation",
+      id,
+      digest,
+      schemaId: "urn:factory:evidence:Citation:1",
+      labels,
+      provenanceRef: id,
+    },
+  };
+}
+
+function declined(
+  code: "invalid_request" | "attempt_superseded" | "unroutable" | "stale_revision",
+  reason: string,
+): Disposed {
+  return { variant: "declined", decline: { code, recovery: { variant: "ref", recoveryRef: reason } } };
+}
+
+export function answerAsk(ctx: ProjectContext, input: CommandRequest) {
+  const request = structuredClone(input);
+  const { actor, owner, ownerChannel } = repository(ctx);
+  const { payload, preconditions, target: itemId } = request;
+  if (
+    !owner ||
+    !ownerChannel ||
+    request.operationName !== "AnswerAsk" ||
+    !validateItemId(itemId) ||
+    !validateAnswerAsk(payload) ||
+    payload.choice.variant !== "option" ||
+    payload.askId !== payload.replyTo ||
+    !preconditions ||
+    typeof preconditions !== "object" ||
+    !("expectedRevision" in preconditions)
+  )
+    invalid("Invalid answer");
+  const {
+    askId,
+    choice: { optionId },
+  } = payload;
+  return disposeCommand(ctx, request, async (tx, id) => {
+    const question = (await tx.query(questions, itemId)).find((q) => q.id === askId);
+    if (!question || !addressedTo(question.respondentId, actor)) return declined("unroutable", "unknown_question");
+    const { runId } = question;
+    await tx.query(shareFence, runId);
+    const cursor = await labelCursor(tx);
+    const [q] = await tx.query(lockAsk, itemId, askId);
+    if (!q || q.runId !== runId || !addressedTo(q.respondent, actor)) return declined("unroutable", "unknown_question");
+    if (q.revision !== preconditions.expectedRevision) return declined("stale_revision", "question_changed");
+    if (q.answer) return declined("stale_revision", "question_answered");
+    if (q.cancel === "owner_timeout") return declined("stale_revision", "question_expired");
+    const [writer, ...others] = await tx.query(sql.writer, itemId);
+    if (q.cancel || !writer || others.length || writer.runId !== runId || writer.assignmentId !== q.assignmentId)
+      return declined("attempt_superseded", "question_replaced");
+    const prior = await thread(tx, itemId, actor);
+    if (!question.options.some((_, i) => optionId === `o${i + 1}`))
+      return declined("invalid_request", "unknown_option");
+    const [now] = await tx.query(clock);
+    if (!now || now >= q.until) return declined("stale_revision", "question_expired");
+    const answer = await cite(ctx, tx, request, id, writer, optionId, prior.reviewedThrough + 1, cursor);
+    await tx.query(selectOption, askId, id, optionId);
+    const { projectId } = ctx;
+    await enqueueIntent(tx, projectId, {
+      kind: "dispatch",
+      dedupeKey: id,
+      target: runId,
+      contract: "urn:factory:session:MailboxWakeup:1",
+      payload: { projectId, recipientAssignmentId: q.assignmentId, eventId: id },
+    });
+    return answer;
   });
 }
