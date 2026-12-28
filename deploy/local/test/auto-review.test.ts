@@ -214,6 +214,23 @@ test("an owner who takes the writer out keeps only the reviewer, also after Code
   assert.deepEqual(f.parsed().settings[bindings], roles);
 });
 
+test("roles that the owner put back by hand can be turned off again", async (t) => {
+  const f = await fixture(t);
+  f.install();
+  await f.start();
+  const both = read(f.file);
+  f.install(false);
+  assert.match(await f.start(), /removed/);
+  const without = read(f.file);
+  writeFileSync(f.file, both);
+  f.install();
+  await f.start();
+  assert.equal(read(f.file), both);
+  writeFileSync(f.file, without);
+  assert.match(await f.start(), /turned off/);
+  assert.equal(read(f.file), without);
+});
+
 test("no program, sign-out, open ticket, refused setup and chosen roles leave settings alone", async (t) => {
   const f = await fixture(t);
   assert.match(await f.start(), /Codex.*not installed/);
