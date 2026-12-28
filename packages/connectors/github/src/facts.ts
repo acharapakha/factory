@@ -754,8 +754,9 @@ const ANY_APP = -1;
 /**
  * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
  * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
+ * Before a merge that is taken for no rules, because the host refuses the merge itself. For a commit that is `onBranch`
+ * already nothing else refuses.
  */
-/** Before a merge, rules that may not be read ask for nothing, because the host refuses the merge itself. */
 async function fetchRequiredChecks(
   session: ReadSession,
   branch: string,
@@ -770,7 +771,7 @@ async function fetchRequiredChecks(
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
   }
-  // After it nothing else refuses, so only a branch that the host calls unprotected asks for nothing.
+  // Then only a branch that the host calls unprotected asks for nothing.
   if (onBranch && !(classic.ok && (rules.ok || (record(classic.value.body) && classic.value.body.protected === false))))
     return unknownFact("missing_permission");
   const required: RequiredCheck[] = [];
