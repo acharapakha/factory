@@ -28,7 +28,7 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange } from "./join.ts";
+import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange, writerOf } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -216,6 +216,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const current =
       item?.status === "running" || (stoppedToo && item?.status === "paused") ? item.route.at(-1) : undefined;
     if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId) refuse(activity, "stage");
+    return item;
   }
   const joinedBefore = (body: unknown, input: BaseJoinRequest): BaseJoin => {
     if (!record(body) || !validateBaseJoinRequest(body.request) || !validateBaseJoin(body.result))
@@ -252,12 +253,12 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
-          await atStage(activity, input, read, true);
+          const writerTraversalId = writerOf(await atStage(activity, input, read, true));
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)
             return { body: joinRecord(input, unproved), subjectId: input.itemId };
           return {
-            body: joinRecord(input, outcome, pushed),
+            body: { ...joinRecord(input, outcome, pushed), ...(writerTraversalId && { writerTraversalId }) },
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };

@@ -23,7 +23,7 @@ const ITEM = `
   const type = { definition: { typeId: "work", mergePolicy: "ship_gate", edges: [
     { from: "ship", onOutcome: "sent_back", to: { variant: "stage", stageId: "work" } }] } };
   const text = "Ticket:\\n" + JSON.stringify({ description: { text: "- [ ] \\x60pnpm one\\x60 and \\x60pnpm two\\x60" } });
-  let main, head, pass;
+  let main, head, pass, writerVisit = "w";
   const resolver = shipping({
     projectId: ids.projectId, dataRoot: root, accountEmails: async () => ["reader@example.org"],
     writes: (_, stage) => stage !== "review", workTypes: [type], criticalPaths: [], report: () => {},
@@ -39,7 +39,7 @@ const ITEM = `
   const read = {
     publications: async () => publications,
     approval: async id => history.find(({ approvalId }) => approvalId === id),
-    item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: "w" }, { stageId: "ship", traversalId: pass }] }),
+    item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: writerVisit }, { stageId: "ship", traversalId: pass }] }),
     intake: async () => ({
       repository: "repo", baseRevision: began, record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "example", objective: { text, labels: { uSources: [] } } },
@@ -112,7 +112,7 @@ const STEPS = `
     if (made.variant !== "joined") return made;
     const { headRevision, baseRevision } = made.summary;
     summaries.set(headRevision, made.summary);
-    joins.push({ request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
+    joins.push({ writerTraversalId: writerVisit, request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
     // Neither what the owner reads nor what is scanned names a file that only main changed.
     assert.deepEqual(made.summary.files.map(({ path }) => path), ["ours"]);
     const input = await resolves();
@@ -135,6 +135,7 @@ const STEPS = `
   async function corrects(next) {
     const start = await resolver.earlier({ ...ids, traversalId: "w" }, read);
     assert.deepEqual(start, { headRevision: head, journalId: "of-" + head });
+    writerVisit += "-next";
     head = next;
     pass = "ship-" + next;
   }
@@ -294,11 +295,25 @@ for (const [name, script] of [
   const stage = { stageId: "review", traversalId: "reviewed" };
   read.item = async () => ({ route: [{ stageId: "work", traversalId: "w" }, stage, { stageId: "ship", traversalId: pass }] });
   const answer = { headRevision: head, diffDigest: digest("diff"), answer: "ask_owner" };
-  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
+  read.review = async () => ({ ...stage, phase: "completed", headRevision: answer.headRevision, answer });
   const first = await joined();
   assert.match(first.body, /A second agent raised an objection/);
   answer.answer = "approve";
   assert.match((await resolves()).body, /No valid second review/);
+  // The next review reads the checked copy of the join, and its yes is about that commit.
+  Object.assign(stage, { traversalId: "again" });
+  pass = "second";
+  const { workspace, review } = await resolver.reviewed("item", "again", read);
+  assert.equal(workspace.baseRevision, first.headRevision);
+  assert.equal(join(root, ids.projectId, "joined", review.joinedMirror), first.mirror.path);
+  Object.assign(answer, { headRevision: first.headRevision, diffDigest: review.diffDigest });
+  assert.match((await resolves()).body, /A second agent reviewed this change/);
+  // Another join takes a yes away, but never an objection to the join before it.
+  main = mains[1];
+  await joined();
+  assert.match((await resolves()).body, /No valid second review/);
+  answer.answer = "ask_owner";
+  assert.match((await resolves()).body, /A second agent raised an objection/);
 `,
   ],
   [

@@ -46,13 +46,14 @@ properties:
       traversalId: { $ref: "urn:factory:common:Id:1" }
   review:
     description: >-
-      The finished change that this run reviews. journalId names the host's sealed copy of it, which is cloned instead
-      of the repository. diffDigest is the one of the change's stored summary.
+      The finished change that this run reviews. journalId identifies the writer's sealed copy. When present,
+      joinedMirror names the checked copy to clone instead. diffDigest is the one of the change's stored summary.
     type: object
     additionalProperties: false
     required: [baseRevision, diffDigest, journalId]
     properties:
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      joinedMirror: { $ref: "urn:factory:common:Id:1" }
       diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
   delegation:

@@ -96,7 +96,8 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
+    if (state.reviewingJoin) delete state.reviewingJoin;
+    else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
@@ -173,6 +174,18 @@ export async function ship(
         return end;
       }
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
+    }
+
+    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
+      // Past the limit the edge would end the ticket. An approval loses nothing.
+      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        state.reviewingJoin = true;
+        const findingId = verdict.assessmentRef;
+        return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
+      }
     }
 
     const { approvalId, scopeDigest } = decision.scope;
@@ -436,7 +449,7 @@ async function join(
     // the runtime was revoked. Storage takes no join for an ended one.
     const revoked = await settledDespiteRevocation(run, scope);
     const denied = denialIn(run, scope);
-    // The next pass through a stage takes no join of this one. A revoked stage can only be left with a new runtime.
+    // A revoked stage can only be left with a new runtime.
     if (denied && revoked) throw revoked;
     if (denied) return leave(run, ...saidNo(denied));
     move(run, "join_failed");

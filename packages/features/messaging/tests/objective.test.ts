@@ -92,6 +92,30 @@ test("only the writer receives the exact review finding, without assuming a push
   assert.equal(reviewer.objective, ticket);
 });
 
+// Why: a join after a passed review sends the joined commit to review again, and nobody sent anything back.
+test("a review that starts again after a join gets the ticket, and a writer without a reason still gets nothing", () => {
+  const nothing = { run, artifacts: [] };
+  const cases: [Sources["returns"], number][] = [
+    [[], 1],
+    [[], 3],
+    [[reviewed(1)], 2],
+    [[owner(1)], 2],
+  ];
+  for (const [returns, earlierPasses] of cases) {
+    const again = objective(returns, { reviewing: true, earlierPasses, evidence: nothing });
+    assert.equal(again.finding, undefined);
+    assert.equal(again.pushed, false);
+    assert.equal(
+      returnReason({ returns, published: false, reviewing: false, earlierPasses, evidence: nothing }, [note]),
+      null,
+    );
+  }
+  assert.equal(
+    returnReason({ returns: [reviewed(2)], published: false, reviewing: true, earlierPasses: 1, evidence }, []),
+    null,
+  );
+});
+
 test("a missing or mismatched review finding cannot explain the writer's pass", () => {
   const saved = reviewed(1);
   assert.equal(objective([saved]).finding, review);
@@ -210,7 +234,7 @@ test("a publication protects the writer's commit after an owner return or a revi
         for (const [published, reviewing] of [[true, false], [true, true], [false, false]]) {
           source = {
             evidence: { run: logicalTurn, item: { route: [] }, labels, citations: [note], artifacts: owner ? [ticket] : [ticket, finding] },
-            earlierPasses: 1, published, reviewing, remarks: [], deliveries: [],
+            earlierPasses: 1, published, reviewing, remarks: [], deliveries: [], expired: [],
             sentBack: owner ? [{ citationRef: "note" }] : [],
             returns: owner ? [{ kind: "sent_back", number: 1 }] : [],
           };

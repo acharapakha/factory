@@ -27,6 +27,7 @@
     "approved",
     "rejected",
     "sent_back",
+    "review_after_join",
     "approval_unusable",
     "approval_lost",
     "ci_pending",
@@ -105,6 +106,11 @@
     {
       "from": "assessing",
       "event": "rejected",
+      "to": "finding"
+    },
+    {
+      "from": "assessing",
+      "event": "review_after_join",
       "to": "finding"
     },
     {
