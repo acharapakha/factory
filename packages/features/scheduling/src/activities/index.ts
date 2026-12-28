@@ -196,6 +196,10 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   if (writes && chain.length > 1) {
     const { open, runs, helped } = await stored(readTogether(context, (read) => read.writers(itemId)));
     const provider = (id: string) => profiles[id]?.provider;
+    const accountOf = (id: string) => {
+      const pool = pools.get(id);
+      return pool && accounts.get(`${pool.provider}:${pool.providerAccountRef}`);
+    };
     const wrote = runs.filter((run) => run.itemId === itemId && run.changed).map((run) => run.provider);
     // A change with a helper's work always needs a reviewer who wrote none of it.
     const reviewed = (id: string) =>
@@ -205,15 +209,15 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
         return by !== undefined && by !== provider(id) && !wrote.includes(by) && usable(other);
       });
     // If nobody can review a writer that can start, the change goes to the owner without a review. Then all may write it.
-    // One at its limit still counts. The ticket waits for it rather than ending without a reviewer.
-    const alone = chain.some((id) => usable(id) && reviewed(id)) ? chain.filter((id) => !reviewed(id)) : [];
+    // One at its limit still counts. The ticket waits for it rather than ending without a reviewer. An outage has no known
+    // end, so nobody waits for a provider that is down.
+    const down = (id: string) => accountOf(id)?.block?.reason === "provider_down";
+    const alone = chain.some((id) => usable(id) && !down(id) && reviewed(id))
+      ? chain.filter((id) => !reviewed(id))
+      : [];
     excludedProviders = manifest.profiles.map((p) => p.provider).filter((p) => alone.some((id) => provider(id) === p));
     const writing = packs.workTypes.filter((w) => w.stageBindings.some((b) => b.primaryRole === role.roleId));
     const kinds = new Set(writing.map((w) => w.definition.typeId));
-    const accountOf = (id: string) => {
-      const pool = pools.get(id);
-      return pool && accounts.get(`${pool.provider}:${pool.providerAccountRef}`);
-    };
     chain = orderWriters(chain, {
       itemId,
       open: open

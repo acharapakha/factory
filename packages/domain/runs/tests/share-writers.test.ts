@@ -42,6 +42,9 @@ test("tickets that start together are shared, each by its place", () => {
   assert.deepEqual(first(), ["claude", "codex", "claude", "codex"]);
   // The same as if they had started one after the other: with one more ticket of Codex, Claude gets two of three.
   assert.deepEqual(first({ open: [ticket("x", "codex"), ...open] }), ["claude", "claude", "codex", "claude"]);
+  // The third one can be the first to have a writer. The second one still leaves the first its place.
+  const third = [ticket("a"), ticket("b"), ticket("c", "claude")];
+  assert.equal(order([], { itemId: "b", open: third })[0], "codex-1");
   // Nobody waits for a provider that can't start now, so it gets no place.
   assert.deepEqual(first({ free: (id: string) => id !== "codex-1" }), ["claude", "codex", "codex", "codex"]);
 });

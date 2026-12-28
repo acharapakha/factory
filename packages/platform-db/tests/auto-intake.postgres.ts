@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { aRelease } from "@acharapakha/factory-testkit";
+import { aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import {
   changeAdmission,
@@ -11,6 +11,7 @@ import {
   readItemIntake,
   readTogether,
   recordAdmission,
+  recordRunTransition,
   recordRuntimeRelease,
   StorageRefusal,
   submitIntake,
@@ -398,15 +399,45 @@ test("a retained agent blocks new work and a local dependency needs confirmed co
 // Who writes the next ticket depends on these rows. A review or a finished ticket must not count.
 test("the unfinished tickets come in the order of their start, with only the runs that could write", async (t) => {
   const project = await setup(t);
-  const { context, asOwner, manual, change } = project;
+  const { context, asOwner, manual, change, projectId } = project;
   await change({ mode: "manual", maxOpen: 5 });
   for (const id of ["one", "two", "merging", "done", "gone"]) assert.equal((await manual(id)).decline, undefined);
   const writing = "a".repeat(40);
-  const run = (name: string, item: string, provider: string, rest: Parameters<typeof startRun>[2] = { writing }) =>
-    startRun(project, name, { item, provider, ...rest });
-  await run("a-first", "two-1", "claude");
+  const run = async (
+    name: string,
+    item: string,
+    provider: string,
+    rest: Parameters<typeof startRun>[2] = { writing },
+  ) => {
+    const { runId } = await startRun(project, name, { item, provider, ...rest });
+    // Its first move says when it began.
+    await recordRunTransition(
+      context,
+      {
+        workflowId: `run/${runId}`,
+        effectSeq: 1,
+        runId,
+        projectId,
+        fromState: "requested",
+        toState: "provisioning",
+        causation: { variant: "root", correlationId: runId },
+      },
+      () => ({ event: { type: "slots_granted" } as const }),
+      testRunRules,
+      {
+        eventId: `${runId}-began`,
+        contexts: [{ kind: "run", id: runId }],
+        labels: clean,
+        provenance: project.provenance(`${runId}-began`, clean),
+        causation: { variant: "root", correlationId: runId },
+        servingBuild: "test",
+      },
+    );
+    return runId;
+  };
+  await run("b-first", "two-1", "claude");
   await run("review", "two-1", "codex", { reviews: writing });
-  await run("b-second", "two-1", "codex");
+  await run("a-second", "two-1", "codex");
   for (const item of ["merging-1", "done-1", "gone-1"]) await run(item, item, "codex");
   await run("own", "mine", "claude");
   for (const [item, status] of [
@@ -415,7 +446,7 @@ test("the unfinished tickets come in the order of their start, with only the run
     ["gone", "closed"],
   ])
     await asOwner("update public.items_projection set status=$2 where item_id=$1", [`item-${item}-1`, status]);
-  await asOwner("update public.runs set head_revision=$1 where run_id in ('run-a-first','run-review')", [writing]);
+  await asOwner("update public.runs set head_revision=$1 where run_id in ('run-b-first','run-review')", [writing]);
   const { open, runs, helped } = await readTogether(context, (read) => read.writers("item-mine"));
   assert.deepEqual(
     open,
@@ -428,9 +459,16 @@ test("the unfinished tickets come in the order of their start, with only the run
     { itemId: "item-mine", provider: "claude", changed: false },
   ]);
   assert.equal(helped, false);
-  const parentRunId = (await run("parent", "mine", "claude")).runId;
+  const parentRunId = await run("parent", "mine", "claude");
   await run("helper", "mine", "claude", {
     helper: { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["docs/**"] },
   });
-  assert.equal((await readTogether(context, (read) => read.writers("item-mine"))).helped, true);
+  // The helper for this one never got to start, so only the run that closed the parts tells.
+  await run("closing", "unhelped", "claude");
+  await asOwner(
+    `update public.session_assemblies set launch_content=jsonb_set(launch_content,'{delegation}',$1) where session_id='session-closing'`,
+    [JSON.stringify({ variant: "closing", parentRunId })],
+  );
+  for (const item of ["item-mine", "item-unhelped"])
+    assert.equal((await readTogether(context, (read) => read.writers(item))).helped, true);
 });

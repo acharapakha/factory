@@ -25,17 +25,19 @@ export interface WriterFacts {
  */
 export function orderWriters(chain: readonly string[], facts: WriterFacts): string[] {
   const { itemId, open, wrote, providerOf, free, remaining } = facts;
-  const tickets = new Map<string | undefined, number>();
-  const add = (provider: string | undefined) => tickets.set(provider, (tickets.get(provider) ?? 0) + 1);
-  const count = (id: string) => tickets.get(providerOf(id)) ?? 0;
-  const shared = () => chain.toSorted((a, b) => count(a) - count(b) || remaining(b) - remaining(a));
-  for (const ticket of open) if (ticket.itemId !== itemId && ticket.provider !== undefined) add(ticket.provider);
-  // Tickets that start together see no writer of each other. Each one gives those before it their place first.
+  const shared = (writers: readonly (string | undefined)[]) => {
+    const count = (id: string) => writers.filter((provider) => provider === providerOf(id)).length;
+    return chain.toSorted((a, b) => count(a) - count(b) || remaining(b) - remaining(a));
+  };
+  // Tickets that start together see no writer of each other. Each one gives those before it their place first, and
+  // that place depends only on what is before it. So it stays the same when a later ticket is the first to have a writer.
   const own = open.findIndex((ticket) => ticket.itemId === itemId);
+  const before: (string | undefined)[] = [];
   for (const { provider } of open.slice(0, Math.max(own, 0))) {
-    const next = provider === undefined ? shared().find(free) : undefined;
-    if (next !== undefined) add(providerOf(next));
+    const next = provider === undefined ? shared(before).find(free) : undefined;
+    before.push(next === undefined ? provider : providerOf(next));
   }
+  const after = open.slice(own + 1).map(({ provider }) => provider);
   const other = (id: string) => Number(!wrote.includes(providerOf(id) ?? ""));
-  return shared().sort((a, b) => other(a) - other(b));
+  return shared([...before, ...after]).sort((a, b) => other(a) - other(b));
 }
