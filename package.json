@@ -25,6 +25,7 @@
     "factory:up": "node deploy/local/factory.ts up",
     "factory:board": "node deploy/local/factory.ts board",
     "factory:secrets": "node deploy/local/factory.ts secrets",
+    "factory:tickets": "node deploy/local/tickets.ts",
     "stack:up": "deploy/local/stack.sh up",
     "stack:down": "deploy/local/stack.sh down",
     "stack:reset": "deploy/local/stack.sh reset",
