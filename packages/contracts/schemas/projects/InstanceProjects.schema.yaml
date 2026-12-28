@@ -54,6 +54,9 @@ properties:
             effort: { $ref: "urn:factory:common:Id:1" }
             workType: { $ref: "urn:factory:common:Id:1" }
             allowedHosts: { type: array, maxItems: 0, items: { type: string } }
+            questionNotice:
+              type: string
+              description: Why a draft left out the source project's denial of agent questions.
             skippedPaths:
               description: Protective path patterns from the source project that were omitted.
               type: array

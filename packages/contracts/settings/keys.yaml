@@ -742,7 +742,7 @@ keys:
     max_layer: session
     machine_settable: false
     widen_gate: t3
-    apply: { tighten: immediate }
+    apply: { tighten: immediate, loosen: new_items }
   - key: policy.protected_paths
     group: policy
     type: { set: { string: { minLength: 1 } } }

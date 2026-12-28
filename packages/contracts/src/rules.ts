@@ -3260,6 +3260,7 @@ const GROWING_ANSWERS = {
         workType: true,
         allowedHosts: true,
         skippedPaths: true,
+        questionNotice: true,
       },
       problem: { step: true, code: true, subject: true, ticket: true, matches: team },
     },
