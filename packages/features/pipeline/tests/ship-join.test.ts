@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contracts";
+import type { ApprovalScope, BaseJoinRequest, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { activityInfo, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -35,13 +35,25 @@ describe("a target branch that moved", () => {
       assert.equal(item.inputs(name).length, 1, name);
   };
 
-  for (const again of [null, "gate", "push", "pr", "merge"]) {
-    test(`a move before merge earns one new approval and ${again ? `a second move found at the ${again} ends the item` : "one merge"}`, async () => {
+  // Why: before a send the last proof still holds. After a send only a verified push and PR allow another join.
+  // Each number names the operation the broker must close. A dash means the join keeps the previous proof.
+  for (const [again, name, approvals, proofs, merged] of [
+    [null, "a move before merge earns one new approval and one merge", 2, [1], true],
+    ["gate", "a second move at the gate skips the obsolete approval", 2, [1, "-"], true],
+    ["push", "a second move before the push ships under a third approval", 3, [1, "-"], true],
+    ["pr", "a second move before the pull request update ends the item", 2, [1], false],
+    ["merge", "a second move at merge ships under a third approval", 3, [1, 2], true],
+    ["often", "a sixth move at merge ships under a seventh approval", 7, [1, 2, 3, 4, 5, 6], true],
+    ["uncertain", "a push that could land late rules out another join", 2, [1], false],
+  ] as const) {
+    test(name, async () => {
       const { host, fakes } = restless(0, "broker");
       const dispatch = fakes["effect.dispatch.v1"];
       const plan = fakes["gate.planShip.v1"];
       const assess = fakes["gate.assess.v1"];
-      assert.ok(dispatch && plan && assess);
+      const probe = fakes["effect.probe.v1"];
+      assert.ok(dispatch && plan && assess && probe);
+      let tried = false;
       const moved: Fakes = {
         ...fakes,
         "gate.planShip.v1": async (request) => {
@@ -51,28 +63,46 @@ describe("a target branch that moved", () => {
           return next;
         },
         "gate.assess.v1": async (request) =>
-          again === "gate" && host.base > 1
+          again === "gate" && host.base === 2
             ? { variant: "failed", assessmentRef: "assess-again", reasonCode: "head_moved" }
             : assess(request),
         "effect.dispatch.v1": async (request) => {
           const { operationId, stepId } = request;
-          if (stepId !== (host.base > 1 ? again : "merge")) return dispatch(request);
+          if (again === "uncertain" && host.base === 2 && stepId === "push" && !tried) {
+            tried = true;
+            return { operationId, stepId, receiptState: "uncertain", observationRefs: [] };
+          }
+          const at =
+            host.base === 1 || (again === "often" && host.base <= 6)
+              ? "merge"
+              : host.base === 2 && (tried ? "push" : again);
+          if (stepId !== at) return dispatch(request);
           return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
         },
+        "effect.probe.v1": async (request) =>
+          tried ? { variant: "absent", authoritative: true, observedAt: AT, evidenceRef: "ev-none" } : probe(request),
       };
       await lab.item(given, moved, async (item) => {
-        await approve(item, "appr-1");
-        if (again !== "gate") await approve(item, "appr-1-next");
-        if (again) await endsWith(item, "base_moved_after_push");
-        else assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(previous(item), [undefined, "appr-1"]);
-        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
-        assert.partialDeepStrictEqual(item.inputs("gate.joinBase.v1")[0], {
-          pushed: { operationId: "opn-1", approvalId: "appr-1" },
-        });
-        const steps = ["push", "pr", "merge"];
-        const sent = again === "gate" ? [] : again ? steps.slice(0, steps.indexOf(again)) : steps;
-        assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", ...sent.map((step) => `op-key-1.2 ${step}`)]);
+        const ids = Array.from({ length: approvals }, (_, i) => `appr-1${"-next".repeat(i)}`);
+        for (const id of ids) await approve(item, id);
+        if (merged) assert.equal((await item.result()).item.tag, "closed");
+        else await endsWith(item, "base_moved_after_push");
+        const prior = [undefined, ...ids.slice(0, -1)];
+        if (again === "gate") prior.push("appr-1");
+        assert.deepEqual(previous(item), prior);
+        const joins = item.inputs("gate.joinBase.v1") as BaseJoinRequest[];
+        const key = (n: number) => (n === 1 ? "1" : `1.${n}`);
+        assert.deepEqual(
+          joins.map(({ number, pushed }) => [number, pushed]),
+          proofs.map((n, i) => [
+            i + 1,
+            n === "-" ? undefined : { operationId: `opn-${key(n)}`, approvalId: ids[n - 1] },
+          ]),
+        );
+        const sent = proofs.flatMap((n) => (n === "-" ? [] : [`op-key-${key(n)} push`, `op-key-${key(n)} pr`]));
+        if (again === "pr") sent.push("op-key-1.2 push");
+        if (merged) for (const step of ["push", "pr", "merge"]) sent.push(`op-key-1.${proofs.length + 1} ${step}`);
+        assert.deepEqual(host.sent, sent);
       });
     });
   }
@@ -124,19 +154,62 @@ describe("a target branch that moved", () => {
     });
   });
 
-  // Why: a branch that never rests must not keep a ticket at work and the owner answering for ever.
-  test("a change is joined five times at most", async () => {
-    const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
+  // Why: a branch moves with every other merge, and that is no fault of this change. A low limit would lose approved work.
+  // Each join needs a new approval, so the limit of approvals must not end the item either.
+  test("a change is joined and asked about as often as its target branch moves", async () => {
+    const moves = 22;
+    const { host, fakes } = restless(moves, "broker");
     await lab.item(given, fakes, async (item) => {
-      await endsWith(item, "head_moved");
+      for (let asked = 0; asked <= moves; asked += 1) await approve(item, `appr-1${"-next".repeat(asked)}`);
+      assert.equal((await item.result()).item.tag, "closed");
       const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
       assert.deepEqual(
         joins.map(({ number }) => number),
-        [1, 2, 3, 4, 5],
+        Array.from({ length: moves }, (_, i) => i + 1),
       );
+      const heads = (item.inputs("approval.request.v1") as { approvalScope: ApprovalScope }[]).map(
+        ({ approvalScope }) => approvalScope.steps[0]?.artifactRevision,
+      );
+      assert.equal(new Set(heads).size, moves + 1);
+      assert.deepEqual(
+        host.sent,
+        ["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`),
+      );
+    });
+  });
+
+  // Why: all joins of a pass are in one history, and the server ends a run whose history is too long without a reason.
+  test("a target branch that never rests ends the item after fifty joins", async () => {
+    const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
+    await lab.item(given, fakes, async (item) => {
+      await endsWith(item, "head_moved");
+      assert.equal(item.inputs("gate.joinBase.v1").length, 50);
       assert.deepEqual(host.sent, []);
     });
   });
+
+  // Why: withdrawals must still end. Only a join that replaced what somebody was asked about may allow one more question.
+  for (const [found, asked] of [
+    ["gate", 20],
+    ["broker", 21],
+  ] as const)
+    test(`a join found by the ${found} allows ${asked} approvals`, async () => {
+      const { fakes } = restless(1, found);
+      await lab.item(given, fakes, async (item) => {
+        if (found === "broker") await approve(item, "appr-1");
+        for (let n = found === "broker" ? 2 : 1; n <= asked; n += 1) {
+          const { approval } = await item.until(
+            `approval ${n}`,
+            (s) => approvalPending(s) && s.usedApprovals.length === n,
+          );
+          assert.ok(approval);
+          const { approvalId, scopeDigest } = approval;
+          await item.resolveApproval("voided", { approvalId, scopeDigest, voidCause: "revoked" });
+        }
+        assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
+        assert.equal(item.inputs("approval.request.v1").length, asked);
+      });
+    });
 
   const previous = (item: Item) =>
     (item.inputs("gate.assess.v1") as { previousApprovalId?: string }[]).map((input) => input.previousApprovalId);

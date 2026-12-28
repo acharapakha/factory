@@ -11,6 +11,7 @@ import {
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
+import { shipKey } from "./plan.ts";
 
 /** What the join made. `reason` and `files` say why there is none. */
 export type JoinOutcome =
@@ -88,7 +89,7 @@ function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
   };
   const { pushed } = joined;
   if (!request.pushed && pushed === undefined) return change;
-  if (!request.pushed || !record(pushed)) throw new Error("Invalid pushed change");
+  if (!record(pushed)) throw new Error("Invalid pushed change");
   const { headRevision: head, prNumber, representationDigest, baseSha } = pushed;
   if (
     typeof head !== "string" ||
@@ -122,17 +123,22 @@ export async function joinsOf(read: Pick<Reads, "shipRecords">, itemId: string):
 }
 
 /**
- * Whether a join after a push rules this one out. The item has one of those, over all its passes. Any other join is only
- * ruled out in the same pass: a later one ships a corrected change.
+ * A move before the next push keeps the last proof. Only a planned operation has never started a dispatch.
+ * A move at merge needs the broker to close this head's own operation and prove its push anew.
  */
-export async function joinSpent(read: Reads, { itemId, traversalId, pushed }: BaseJoinRequest) {
-  return (await read.shipRecords("joined", itemId)).some(
-    (body) =>
-      record(body) &&
-      record(body.request) &&
-      body.request.pushed !== undefined &&
-      (pushed !== undefined || body.request.traversalId === traversalId),
-  );
+export async function beforeJoin(
+  read: Reads,
+  input: BaseJoinRequest,
+): Promise<{ number: number; carried?: PushedChange } | null> {
+  const last = await lastJoin(read, input);
+  const number = last?.number ?? 0;
+  if (number >= input.number) return null;
+  if (!last?.pushed) return { number };
+  const summary = await read.changeSummary(input.itemId, last.headRevision);
+  if (!summary || summary.baseRevision !== last.baseRevision) return null;
+  const operation = await read.effect({ operationKey: shipKey(input, summary) });
+  if (input.pushed) return operation?.operationId === input.pushed.operationId ? { number } : null;
+  return operation?.state === "planned" ? { number, carried: last.pushed } : null;
 }
 
 /** The copies that a stored join of the item names. Every other one was left by an attempt that didn't get that far. */

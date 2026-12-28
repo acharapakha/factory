@@ -47,14 +47,14 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["CHANGED AFTER A RED CHECK", "", "box"],
   [
     null,
-    "  check changed_after_red_check: Only you can approve this change. Checks first failed on 01. Changed paths: 1.",
+    "  check changed_after_red_check: Checks first failed on 01, and the change was corrected since. Changed paths: 1.",
     "box",
   ],
   [null, '    "test.ts"', "box"],
   // The owner said yes to nearly the same change a moment ago, so they have to notice what is different.
   [
-    "The target branch … has moved. This is the same work on the new …, so you are asked again:",
-    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
+    "The target branch … has moved. The factory joined it with this change.",
+    'The target branch "main" has moved. The factory joined it with this change.',
     "box",
   ],
   ["  before: …", "  before: 01", "box"],
@@ -163,6 +163,7 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["No valid review of this change is available.", "", "box"],
   ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
   ["A second agent reviewed this change and raised no objection.", "", "box"],
+  ["The review of … counts on, only … was joined.", 'The review of 01 counts on, only "main" was joined.', "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
