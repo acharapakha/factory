@@ -61,6 +61,8 @@ const REASONS = [
   "policy_changed",
   "approval_outdated",
   "acceptance_not_recorded",
+  "main_red",
+  "main_unverified",
   // What the broker says a step waited for.
   "ci_never_started",
   "ci_only_skipped",
@@ -122,6 +124,7 @@ const FAMILIES = [
   "base_clash:",
   "ci_check_missing:",
   "ci_failed:",
+  "main_red:",
   "dispatch_",
   "join_refused:",
   "operation_",

@@ -75,6 +75,7 @@ describe("the ship stage", () => {
         "effect.dispatch.v1",
         "effect.probe.v1",
         "gate.recordAccepted.v1",
+        "gate.verifyMain.v1",
       ]);
       const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
       const digests = ["push", "pr", "merge"].map((stepId) => stepDigest(stepId));

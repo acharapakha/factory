@@ -6891,7 +6891,7 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   assert.equal(await fresh.take("new", "three"), "granted");
 });
 
-async function deliveryPair(t: TestContext, name: string, second = "trv_after_approval_b") {
+async function deliveryPair(t: TestContext, name: string, second = "trv_after_approval_b", first = "a") {
   const project = await freshProjects(t, name);
   const { db, ctx, owner } = project;
   const { projectId } = ctx;
@@ -6938,12 +6938,12 @@ async function deliveryPair(t: TestContext, name: string, second = "trv_after_ap
     }
     return { ...item, ask, claim: (claimId: string) => item.take(traversalId, claimId) };
   }
-  const a = await queue("a", "trv_after_approval_a");
+  const a = await queue(first, "trv_after_approval_a");
   const b = await queue("b", second);
   const close = (id: string) => write(async ({ area }) => ({ result: await area.close(id, "digest_changed") }));
   const withdraw = (id: string) =>
     write(async ({ area }) => ({ result: await area.withdraw(id, gateScope(id).scopeDigest) }));
-  return { a, b, ctx, owner, close, withdraw };
+  return { a, b, ctx, owner, close, withdraw, start: ticketStarter(context.value) };
 }
 
 // The earlier waiter needs its own assessment. Once both qualify, queue order wins even across workers.
@@ -6971,6 +6971,33 @@ test("delivery claims require approval for this traversal and serialize competin
     ["granted", "waiting"],
   );
   assert.equal(await a.claim("current"), "granted");
+});
+
+test("a recorded merge frees delivery while the running item waits without an agent", async (t) => {
+  const { a, b, ctx, owner, start } = await deliveryPair(t, "merged-turn", undefined, "item-first-1");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'auto',4,1,false)",
+    [ctx.projectId],
+  );
+  assert.equal((await start("first", "first")).disposition, "applied");
+  assert.equal((await start("pending", "pending")).disposition, "applied");
+  await (await a.ask("first"))();
+  await (await b.ask("second"))();
+  assert.equal(await a.claim("first"), "granted");
+  assert.equal(await b.claim("second"), "waiting");
+  await owner.query("update public.approvals set state='consumed' where approval_id='first'");
+  await keepShipRecord(ctx, "accepted", "merge", async () => ({
+    body: {},
+    turn: { itemId: a.itemId, traversalId: "trv_after_approval_a" },
+  }));
+  assert.equal(await b.claim("second"), "granted");
+  assert.equal((await readItem(ctx, a.itemId))?.status, "running");
+  const places = () => readTogether(ctx, (read) => read.automaticPlaces());
+  // Only the start that has yet to enter its first stage needs an agent.
+  assert.equal(await places(), 1);
+  await a.enter(2, "next", "agent");
+  assert.equal(await places(), 0);
 });
 
 // Pause the grant while the earlier approval is being answered. The answer cannot displace the winner.

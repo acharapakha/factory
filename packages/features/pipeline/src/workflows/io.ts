@@ -71,6 +71,8 @@ const DISPATCH: ActivityOptions = {
   heartbeatTimeout: "30s",
   retry: { ...CONTROL.retry, maximumAttempts: 125 },
 };
+// Include time in the queue so that an unanswered poll cannot hold the item open indefinitely.
+const VERIFY_MAIN: ActivityOptions = { ...STEP, scheduleToCloseTimeout: "1m" };
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
@@ -176,6 +178,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("approval.readAnswer.v1", ANSWER, i)) as Activity<"approval.readAnswer.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
+    verifyMain: counted(((i) => callActivity("gate.verifyMain.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyMain.v1">),
     recordAccepted: counted(((i) =>
       callActivity("gate.recordAccepted.v1", ACCEPTANCE, i)) as Activity<"gate.recordAccepted.v1">),
   };

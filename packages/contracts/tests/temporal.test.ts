@@ -221,6 +221,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "gate.verifyMain.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "humanDesk.HumanStepWorkflow.v1",
     kind: "child",
     execution: "workflow",
@@ -1038,6 +1045,10 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     field: "runId",
     ref: "urn:factory:common:RunId:1",
     reason: "RecordSummaryRequest uses runId so repeated summary calls for the same run return the stored summary",
+  },
+  "gate.verifyMain.v1": {
+    field: "revisionRef",
+    reason: "Retries for the same accepted revision recover its first green result",
   },
   "intake.admitLinked.v1": {
     field: "intakeId",

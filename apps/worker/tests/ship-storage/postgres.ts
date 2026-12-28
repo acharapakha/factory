@@ -527,7 +527,13 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     },
     shipment: (body) => readShipment(after.body ?? body),
   });
-  const gate = shipActivities(gateStore, host);
+  const gate = shipActivities(gateStore, host, undefined, {
+    system: "host",
+    async getChecks(repo, sha, branch) {
+      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "main"]);
+      return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
+    },
+  });
   const stored = brokerStore(service, {
     async resolve(proposal, read) {
       // Proves that a resolver can read the item on the operation's own transaction.
@@ -883,11 +889,17 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.deepEqual(await accept(), revision);
 
   // The workflow knows only the reference. Another item naming it must not pass as merged.
+  const { projectId, itemId, traversalId } = f.request;
+  const verification = { projectId, itemId, traversalId, revisionRef: revision.revisionRef };
+  assert.deepEqual(await gate["gate.verifyMain.v1"](verification), { variant: "passed" });
+  const replay = shipActivities(f.gateStore, f.host);
+  assert.deepEqual(await replay["gate.verifyMain.v1"](verification), { variant: "passed" });
   const isAccepted = acceptedLookup(f.service);
   const shipped = { ...f.request, acceptedRevisionRef: revision.revisionRef };
   assert.equal(await isAccepted(shipped), true);
   const another = "withdrawn";
   assert.ok(validateItemId(another));
+  await assert.rejects(replay["gate.verifyMain.v1"]({ ...verification, itemId: another }), { code: "invalid_request" });
   for (const other of [
     { itemId: another },
     { traversalId: "earlier" },

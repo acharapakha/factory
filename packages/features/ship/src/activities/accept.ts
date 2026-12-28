@@ -6,7 +6,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { snapshotLabels } from "@acharapakha/factory-domain/policy";
-import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
+import { GIT_BRANCH_NAME, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { unknownLabels } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
@@ -20,6 +20,12 @@ function invalid(field: string): never {
 export function branchTarget({ repo, baseBranch, destinations }: ShipSource, revision: string) {
   const system = destinations.merge.connectorInstanceId;
   return system ? { system, object: `${repo.owner}/${repo.name}:refs/heads/${baseBranch}`, revision } : null;
+}
+
+export function parseBranchTarget(object: string) {
+  const [, owner, name, branch] = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+):refs\/heads\/(.+)$/.exec(object) ?? [];
+  if (!owner || !name || name === "." || name === ".." || !branch || !GIT_BRANCH_NAME.test(branch)) return null;
+  return { repo: { owner, name }, branch };
 }
 
 export async function accept(store: ShipStore, input: RecordAcceptedInput): Promise<AcceptedRevision> {

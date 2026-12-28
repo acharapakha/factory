@@ -358,6 +358,8 @@ const OUTLINE_REASONS = new Set([
   "invalid_report",
   "journal_unread",
   "local_fix",
+  "main_red",
+  "main_unverified",
   "max_transitions",
   "merge_forbidden",
   "merge_refused",

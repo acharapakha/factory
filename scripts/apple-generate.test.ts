@@ -12,7 +12,11 @@ test("what the Mac and iPhone apps take from here can still be written", (t) => 
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   writeApps(folder);
   const read = (path: string) => readFileSync(join(folder, path), "utf8");
-  assert.match(read("FactoryKit/Sources/FactoryModel/generated/Words.swift"), /static let sentences/);
+  const words = read("FactoryKit/Sources/FactoryModel/generated/Words.swift");
+  assert.match(words, /static let sentences/);
+  assert.match(words, /main_red/);
+  assert.match(words, /main_unverified/);
+  assert.match(words, /checks on the target branch have passed/);
   assert.match(read("FactoryKit/Sources/FactoryAPI/generated/Wire.swift"), /struct WorkStatus\b/);
   assert.ok(JSON.parse(read("FactoryKit/Tests/FactoryModelTests/generated/cases.json")));
   assert.ok(JSON.parse(read("FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json")));

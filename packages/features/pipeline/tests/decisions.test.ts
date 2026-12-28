@@ -207,6 +207,23 @@ interface Machine {
 describe("the ship gate", () => {
   const plan = shipPlan({ projectId: PROJECT, itemId: "item-1" as ItemId, traversalId: "trv-1" });
 
+  test("the target branch must pass or stay empty for ten minutes, with a two hour limit", () => {
+    const decide = decisions.mainDecision;
+    const minute = 60_000;
+    const limit = 120 * minute;
+    for (const elapsed of [0, limit, limit + 1]) {
+      assert.deepEqual(decide({ variant: "passed" }, elapsed), { next: "verified" });
+      assert.deepEqual(decide({ variant: "failed", check: "unit" }, elapsed), { next: "red", check: "unit" });
+    }
+    assert.deepEqual(decide({ variant: "none" }, 10 * minute - 1), { next: "wait", ms: minute });
+    assert.deepEqual(decide({ variant: "none" }, 10 * minute), { next: "verified" });
+    for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
+      assert.deepEqual(decide(answer, 0), { next: "wait", ms: minute });
+      assert.deepEqual(decide(answer, limit - 1), { next: "wait", ms: 1 });
+      assert.deepEqual(decide(answer, limit), { next: "unverified" });
+    }
+  });
+
   // Why: the workflow cannot import the generated table, so this is what keeps its own copy the simulated machine.
   test("moves exactly as its machine file says", () => {
     const { states, transitions }: Machine = JSON.parse(
@@ -230,7 +247,7 @@ describe("the ship gate", () => {
       readFileSync(new URL("../machines/ship_stage.machine.json", import.meta.url), "utf8"),
     );
     // The merge landed, so its acceptance is stored whatever becomes of the runtime.
-    const without = new Set<ShipPhase>(["recording", ...final]);
+    const without = new Set<ShipPhase>(["recording", "verifying_main", ...final]);
     for (const phase of states)
       for (const mayAskAgain of [true, false])
         assert.equal(
@@ -328,5 +345,14 @@ test("only a pass follows an edge to a successful end", () => {
   assert.equal(to([], { result: "shipped", revisionRef: "rev-1", evidence }), "delivered");
   assert.equal(to([], { result: "shipped", revisionRef: "rev-1" }), "stopped");
   assert.equal(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" }), "stage");
+  for (const reason of ["main_red:unit", "main_unverified"] as const) {
+    const failure = { result: "escalated", findingId: "rev-1", reason, afterMerge: true } as const;
+    assert.deepEqual(decisions.nextStage(definition, exited(["rev-1"]), failure, {}), {
+      to: "stopped",
+      reason,
+      counters: {},
+      afterMerge: true,
+    });
+  }
   assert.equal(to(["f-1"], { result: "escalated", findingId: "f-1", reason: "no_approval" }), "stopped");
 });

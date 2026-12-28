@@ -49,6 +49,7 @@ import {
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
+import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import type { CheckLogHost } from "./check-log.ts";
 import { ciReturns } from "./ci-return.ts";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
@@ -69,7 +70,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
-  readonly host: BrokerDependencies["host"] & GateHost & CheckLogHost;
+  readonly host: BrokerDependencies["host"] & GateHost & CheckLogHost & Pick<CodeHost, "getChecks">;
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
@@ -239,6 +240,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         }),
         host,
         ciReturns(options, resolver.writer),
+        { system: repository.connectorInstanceId, getChecks: (...args) => host.getChecks(...args) },
       ),
     ),
     ...listed(
@@ -270,6 +272,7 @@ export const calledActivities: readonly ActivityName[] = [
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "gate.returnCi.v1",
+  "gate.verifyMain.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",

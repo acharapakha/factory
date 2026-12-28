@@ -346,6 +346,7 @@ export function healthy(): Fakes {
       observationRefs: [],
       completionEvidenceRef: "ev-probe",
     }),
+    "gate.verifyMain.v1": async () => ({ variant: "passed" }),
     "gate.recordAccepted.v1": async ({ approvalId }) => ({ ...ACCEPTED, integrityDecisionRef: approvalId }),
   };
 }

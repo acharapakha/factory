@@ -317,8 +317,9 @@ test("a changed mapping cannot confirm a write to a different state", async (t) 
   await owner("state_mapping");
 });
 
-test("acceptance stays on the route through later stages and cancellation", async (t) => {
-  const { context, projectId, admit, projectItem, next, asOwner } = await setup(t);
+async function mergedItem(t: TestContext) {
+  const setupResult = await setup(t);
+  const { context, projectId, admit, projectItem, next, asOwner } = setupResult;
   await admit("first");
   const accept = async (traversalId: string) => {
     const target = { system: "host", object: "main", revision: traversalId };
@@ -361,19 +362,53 @@ test("acceptance stays on the route through later stages and cancellation", asyn
   await projectItem("running");
   assert.equal((await next()).desired, "started");
   await accept("last");
-  assert.equal((await next()).desired, "completed");
+  assert.equal((await next()).desired, "started");
   await asOwner(
     `update public.items_projection set route=route || '[{"stageId":"later","traversalId":"after"}]'::jsonb
     where project_id=$1`,
     [projectId],
   );
-  assert.equal((await next()).desired, "completed");
-  await asOwner("update public.items_projection set status='stopping' where project_id=$1", [projectId]);
+  assert.equal((await next()).desired, "started");
+
+  return setupResult;
+}
+
+test("a merged ticket stays In Progress through later stages until delivery", async (t) => {
+  const { context, projectId, next, asOwner } = await mergedItem(t);
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
   assert.deepEqual(await trackerUpdates(context), []);
-  await asOwner("update public.items_projection set status='cancelled' where project_id=$1", [projectId]);
+  await asOwner("update public.items_projection set status='delivered' where project_id=$1", [projectId]);
   const update = await next();
   assert.equal(update.desired, "completed");
-  assert.deepEqual(await observeTrackerUpdate(context, update, read), { issueId: "issue", stateId: "done" });
+  assert.deepEqual(await observeTrackerUpdate(context, update, { ...read, stateId: "working" }), {
+    issueId: "issue",
+    stateId: "done",
+  });
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
+  assert.deepEqual(await trackerUpdates(context), []);
+});
+
+for (const status of ["cancelled", "failed"]) {
+  test(`a merged item ending as ${status} leaves the tracker alone`, async (t) => {
+    const { context, projectId, next, asOwner } = await mergedItem(t);
+    const start = await next();
+    if (status === "cancelled") {
+      await asOwner("update public.items_projection set status='stopping' where project_id=$1", [projectId]);
+      assert.deepEqual(await trackerUpdates(context), []);
+    }
+    await asOwner("update public.items_projection set status=$2 where project_id=$1", [projectId, status]);
+    assert.equal(await observeTrackerUpdate(context, start, read), undefined);
+    assert.deepEqual(await trackerUpdates(context), []);
+  });
+}
+
+test("a completion confirmed before verification was introduced stays confirmed", async (t) => {
+  const { context } = await mergedItem(t);
+  const old = () => "completed" as const;
+  const [update] = await reconcileTrackerUpdates(context, old);
+  assert.ok(update);
+  await advanceTrackerUpdate(context, update, old, () => ({ state: "confirmed", targetStateId: "done" }));
+  assert.deepEqual(await trackerUpdates(context), []);
 });
 
 for (const state of ["sending", "verifying"]) {

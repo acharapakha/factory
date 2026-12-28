@@ -2773,6 +2773,18 @@
       "major": 1,
       "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
     },
+    "urn:factory:ship:MainVerification:1": {
+      "family": "ship",
+      "name": "MainVerification",
+      "major": 1,
+      "digest": "sha256:4cbb3f671e633af6862fc81886aa7b32e057a718ade746ba7d7760b5abad517f"
+    },
+    "urn:factory:ship:MainVerificationRequest:1": {
+      "family": "ship",
+      "name": "MainVerificationRequest",
+      "major": 1,
+      "digest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b"
+    },
     "urn:factory:ship:RecordAcceptedInput:1": {
       "family": "ship",
       "name": "RecordAcceptedInput",
@@ -3628,6 +3640,26 @@
       "authority": "workflowControl",
       "evidence": ["AutomaticReturn"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.verifyMain.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:MainVerificationRequest:1",
+      "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
+      "output": ["urn:factory:ship:MainVerification:1"],
+      "outputDigests": {
+        "urn:factory:ship:MainVerification:1": "sha256:4cbb3f671e633af6862fc81886aa7b32e057a718ade746ba7d7760b5abad517f"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["MainVerification"],
+      "failures": ["invalid_request", "access_denied"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

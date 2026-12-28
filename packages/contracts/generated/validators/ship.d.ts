@@ -11,6 +11,8 @@ import type { GateAssessmentInput } from "../types/ship/GateAssessmentInput.ts";
 import type { GateOwnerReason } from "../types/ship/GateOwnerReason.ts";
 import type { GateReasonCode } from "../types/ship/GateReasonCode.ts";
 import type { GateVerdict } from "../types/ship/GateVerdict.ts";
+import type { MainVerification } from "../types/ship/MainVerification.ts";
+import type { MainVerificationRequest } from "../types/ship/MainVerificationRequest.ts";
 import type { RecordAcceptedInput } from "../types/ship/RecordAcceptedInput.ts";
 import type { ShipPlan } from "../types/ship/ShipPlan.ts";
 
@@ -32,5 +34,7 @@ export declare const validateGateAssessmentInput: Validator<GateAssessmentInput>
 export declare const validateGateOwnerReason: Validator<GateOwnerReason>;
 export declare const validateGateReasonCode: Validator<GateReasonCode>;
 export declare const validateGateVerdict: Validator<GateVerdict>;
+export declare const validateMainVerification: Validator<MainVerification>;
+export declare const validateMainVerificationRequest: Validator<MainVerificationRequest>;
 export declare const validateRecordAcceptedInput: Validator<RecordAcceptedInput>;
 export declare const validateShipPlan: Validator<ShipPlan>;

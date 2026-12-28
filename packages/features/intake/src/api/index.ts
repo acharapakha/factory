@@ -22,7 +22,13 @@ import type {
 import { readCandidates } from "./queue.ts";
 
 export { readQueue, withQueueWork } from "./queue.ts";
-export { observeTrackerUpdate, settleDisabledUpdates, type TrackerObservation, trackerUpdates } from "./status.ts";
+export {
+  desired,
+  observeTrackerUpdate,
+  settleDisabledUpdates,
+  type TrackerObservation,
+  trackerUpdates,
+} from "./status.ts";
 
 interface Scope {
   projectId: ProjectId;

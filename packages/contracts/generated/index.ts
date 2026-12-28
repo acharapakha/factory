@@ -460,6 +460,8 @@ export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
 export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
 export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
+export type { MainVerification } from "./types/ship/MainVerification.ts";
+export type { MainVerificationRequest } from "./types/ship/MainVerificationRequest.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
 export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
@@ -1070,6 +1072,8 @@ export {
   validateGateOwnerReason,
   validateGateReasonCode,
   validateGateVerdict,
+  validateMainVerification,
+  validateMainVerificationRequest,
   validateRecordAcceptedInput,
   validateShipPlan,
 } from "./validators/ship.js";

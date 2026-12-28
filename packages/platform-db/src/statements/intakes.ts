@@ -173,7 +173,11 @@ export const occupiedAgents = declare<[readonly string[]], number>(
   `select count(*) as occupied from (
      select item_id from public.stage_turns where active and kind='agent'
      union select id from unnest($1::varchar[]) as pending(id)
-     where not exists(select from public.stage_turns where active and kind='delivery' and item_id=pending.id)
+     where not exists(
+       select from public.stage_turns t left join public.items_projection i using(project_id,item_id)
+       where t.kind='delivery' and t.item_id=pending.id
+         and (t.active or t.traversal_id=i.route->-1->>'traversalId')
+     )
    ) agents`,
   ({ occupied }) => counter(occupied),
 );

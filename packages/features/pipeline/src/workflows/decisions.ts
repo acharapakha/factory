@@ -8,6 +8,7 @@ import type {
   GateVerdict,
   Id,
   LeaseReleaseActivityInput,
+  MainVerification,
   MigrationRequiredSignal,
   OwnerCommand,
   PipelineApprovalResolved,
@@ -310,10 +311,19 @@ export type GateExit =
       readonly kind: FindingDisposition;
       readonly reason?: EndReason;
     }
-  | { readonly result: "escalated"; readonly findingId: Id; readonly reason: EndReason };
+  | { readonly result: "escalated"; readonly findingId: Id; readonly reason: EndReason; readonly afterMerge?: true };
 
 /** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
+
+/** A late definitive result still tells us what happened to the merge. */
+export function mainDecision(answer: MainVerification | null, elapsedMs: number) {
+  if (answer?.variant === "passed") return { next: "verified" } as const;
+  if (answer?.variant === "failed") return { next: "red", check: answer.check } as const;
+  if (answer?.variant === "none" && elapsedMs >= 10 * 60_000) return { next: "verified" } as const;
+  if (elapsedMs >= CI_WAIT.maxMs) return { next: "unverified" } as const;
+  return { next: "wait", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;
+}
 
 /** Where an event with a condition leads. The conditions are `may_ask_again` and `may_join`. */
 type ShipStep = ShipPhase | { readonly allowed: ShipPhase; readonly otherwise: ShipPhase };
@@ -374,7 +384,12 @@ const SHIP_STEPS = {
     denial_stands: "escalated",
     runtime_revoked: "planning",
   },
-  recording: { acceptance_stored: "shipped", acceptance_missing: "escalated" },
+  recording: {
+    acceptance_stored: "shipped",
+    acceptance_stored_unverified: "verifying_main",
+    acceptance_missing: "escalated",
+  },
+  verifying_main: { main_verified: "shipped", main_failed: "escalated", main_wait_exhausted: "escalated" },
 } as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
 
 type KeysOf<T> = T extends unknown ? keyof T : never;
@@ -506,7 +521,7 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 export type NextStage =
   | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
   | { readonly to: "delivered"; readonly evidence: StageEvidence; readonly counters: EdgeCounters }
-  | { readonly to: "stopped"; readonly reason: EndReason; readonly counters: EdgeCounters };
+  | { readonly to: "stopped"; readonly afterMerge?: true; readonly reason: EndReason; readonly counters: EdgeCounters };
 
 /** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
 export function nextStage(
@@ -515,6 +530,9 @@ export function nextStage(
   exit: GateExit,
   counters: EdgeCounters,
 ): NextStage {
+  // No recovery edge can send an already merged change back through dispatch.
+  if (exit.result === "escalated" && exit.afterMerge)
+    return { to: "stopped", reason: exit.reason, counters, afterMerge: true };
   const resolved = resolveRoutingOutcome(exited, {
     findings: exit.result === "finding" ? [{ findingId: exit.findingId, kind: exit.kind }] : [],
     ...(exit.result === "shipped" ? { shipOperation: "complete" } : {}),

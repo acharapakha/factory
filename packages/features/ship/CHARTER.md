@@ -20,6 +20,7 @@ activities:
     - gate.planShip.v1
     - gate.recordAccepted.v1
     - gate.returnCi.v1
+    - gate.verifyMain.v1
 ---
 
 # feature-ship (feature)
@@ -35,7 +36,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host, ci?)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
@@ -75,6 +76,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+- `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
+  The store keeps the first green result for the revision. A cancelled or stale run alone leaves it pending.
 - `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its
   result on the pinned base. The worker supplies `CiReturns` to read the scanned log and commit
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
