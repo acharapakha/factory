@@ -62,9 +62,9 @@ export async function reviewMay(read: Reads, stored: StoredApproval) {
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
   const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
   const provider = reviewers[0]?.provider;
-  if (!provider || reviewers.some((attempt) => attempt.provider !== provider)) return null;
-  // A null stageId is an earlier pass. We can't tell it was a review, so it counts as a writer's attempt.
-  const writers = attempts.filter(({ stageId }) => stageId !== "review");
+  if (!provider || reviewers.some((attempt) => !attempt.review || attempt.provider !== provider)) return null;
+  // An earlier pass has left the route. What the attempt was started for still says whether it only read the change.
+  const writers = attempts.filter(({ review }) => !review);
   if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
   const covered = await programHits(read, stored);
   return covered && { reviewRunId, rules: [...new Set(covered.rules)] };

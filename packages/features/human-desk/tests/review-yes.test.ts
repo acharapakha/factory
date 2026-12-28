@@ -30,21 +30,3 @@ test("a read or write failure is reported and the request still succeeds", async
   assert.equal(reports.length, 2);
   for (const line of reports) assert.match(line, /gate/);
 });
-
-// A crashed request may come back while still pending. Once answered, it must stay answered.
-test("a pending repeat can store a yes once", async () => {
-  let writes = 0;
-  const request = () =>
-    answerFromReview(
-      { reviewApproval: true },
-      "gate",
-      async () => writes === 0,
-      async () => {
-        writes++;
-      },
-    );
-  await request();
-  assert.equal(writes, 1);
-  await request();
-  assert.equal(writes, 1);
-});

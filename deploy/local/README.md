@@ -132,7 +132,7 @@ For a pull request that the factory didn't make, `node scripts/critical-changes.
 
 With `approvalCode: false`, **a passed review approves the finished change without you**. This is on even without a `reviewApproval` line. It applies only to tickets with a review (`ticket_with_review`). Each project can use it independently of the others and of `passthrough`. A project added through the API copies the first project's choice.
 
-The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card names `agent-review`. The repository's checks still have to pass.
+The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card's title says `Approved without you by an independent review`. The repository's checks still have to pass.
 
 A doubt, a failed or missing review, a change joined with its target branch after review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 

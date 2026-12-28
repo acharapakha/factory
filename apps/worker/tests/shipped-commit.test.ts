@@ -487,8 +487,8 @@ const REVIEW_ACCESS = `
   });
   read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
   read.itemAttemptUsage = async () => [
-    { runId: ref.id, stageId: "review", provider: "second" },
-    { runId: "writer", stageId: "implement", provider: "first" },
+    { runId: ref.id, review: true, provider: "second" },
+    { runId: "writer", review: false, provider: "first" },
   ];
   read.item = async () => ({ status: "running", route: [writer, stage, scope] });
   options.writes = (_, stage) => stage !== "review";

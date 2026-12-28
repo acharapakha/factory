@@ -19905,7 +19905,7 @@ const schema181 = {
   $id: "urn:factory:work:WorkReview:1",
   title: "WorkReview",
   description:
-    "What a second agent said about the finished change of an item. It decides nothing. Every text in it is that agent's own word, so show it as a quotation.",
+    "What a second agent said about the finished change of an item. It approves the change only where the project allows it. Every text in it is that agent's own word, so show it as a quotation.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "itemId", "review"],

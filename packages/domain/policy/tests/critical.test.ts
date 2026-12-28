@@ -574,7 +574,7 @@ test("a command of the ticket that did not pass is critical, and one that passed
   });
   assert.deepEqual(others, []);
   assert.equal(hit?.rule, "ticket_command");
-  assert.match(hit?.reason ?? "", /only you can approve/);
+  assert.match(hit?.reason ?? "", /did not pass/);
   assert.deepEqual(hit?.subjects, [
     "FAILED with exit code 1: pnpm failed",
     "NOT FINISHED: pnpm slow",
@@ -598,7 +598,7 @@ test("the conversation warning covers only the owner's input", () => {
     hits.map(({ reason, subjects }) => [reason, ...subjects]),
     [
       ["Use factory talk to check that the change follows your remarks and answers.", "steer_unresolved: remark"],
-      ["The gate found something that only you can answer.", "out_of_scope_justified: x.ts"],
+      ["The gate found something that is still open.", "out_of_scope_justified: x.ts"],
     ],
   );
 });

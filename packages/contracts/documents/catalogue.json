@@ -3329,7 +3329,7 @@
       "family": "work",
       "name": "WorkReview",
       "major": 1,
-      "digest": "sha256:ba4c187d94f17f103fc3db11fe265405c3c413a614db46c9f5a27900de5b69ad"
+      "digest": "sha256:87b4e12bef826ab8b57d1829a5fab4c03e32900fd57a337bb3b40cee7ec3aa60"
     },
     "urn:factory:work:WorkStatus:1": {
       "family": "work",
@@ -7431,7 +7431,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkReview:1",
-      "outputDigest": "sha256:ba4c187d94f17f103fc3db11fe265405c3c413a614db46c9f5a27900de5b69ad"
+      "outputDigest": "sha256:87b4e12bef826ab8b57d1829a5fab4c03e32900fd57a337bb3b40cee7ec3aa60"
     },
     {
       "operationId": "GetWorkStatus",

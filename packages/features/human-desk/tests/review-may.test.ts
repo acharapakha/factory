@@ -4,8 +4,8 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { reviewMay } from "../src/api/index.ts";
 
-const writer = { runId: "writer", stageId: "implement", provider: "first" };
-const reviewer = { runId: "reader", stageId: "review", provider: "second" };
+const writer = { runId: "writer", review: false, provider: "first" };
+const reviewer = { runId: "reader", review: true, provider: "second" };
 const headRevision = "a".repeat(40);
 const diffDigest = digest("change");
 
@@ -35,7 +35,7 @@ function judge({
   marked?: boolean;
   rules?: string[];
   sensitive?: boolean;
-  attempts?: { runId: string; stageId: string | null; provider: string }[];
+  attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
   questions?: string[];
@@ -94,7 +94,8 @@ test("the reviewer has one known provider distinct from every writer's", async (
     [writer, { ...reviewer, provider: writer.provider }],
     [writer, reviewer, { ...reviewer, provider: "third" }],
     [writer, reviewer, { ...writer, runId: "helper", provider: reviewer.provider }],
-    [writer, reviewer, { ...reviewer, runId: "prior", stageId: null }],
+    [writer, reviewer, { ...writer, runId: "earlier-writer", provider: reviewer.provider }],
+    [writer, { ...reviewer, review: false }],
   ])
     assert.equal(await judge({ attempts }), null, JSON.stringify(attempts));
 });
@@ -117,4 +118,12 @@ test("unknown marks and the owner's decisions stay pending", async () => {
 test("a matching independent review answers ordinary changes and check rules", async () => {
   for (const rules of [[], ["mode_guard", "stored_data"]])
     assert.deepEqual(await judge({ rules }), { reviewRunId: reviewer.runId, rules });
+});
+
+// After a failed check the same two providers often write and review again. The earlier review wrote nothing.
+test("a reviewer that read an earlier pass can approve the corrected change", async () => {
+  const attempts = [writer, { ...reviewer, runId: "earlier" }, { ...writer, runId: "correction" }, reviewer];
+  const rules = ["changed_after_red_check"];
+  const returns = [{ kind: "automatic_return" }];
+  assert.deepEqual(await judge({ attempts, rules, returns }), { reviewRunId: reviewer.runId, rules });
 });

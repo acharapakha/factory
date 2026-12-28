@@ -204,6 +204,8 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     state.tag === "voided" && state.cause === "revoked" ? "Approval withdrawn" : UNSHOWN_TITLES[state.tag];
   const title = shown.shown ? shown.title : fallback;
   const alone = approver?.via !== undefined && state.tag !== "pending";
+  // A program can choose any name for its login, also one that sounds like the review.
+  const by = approver?.kind === "service" && approver.via === "agent-review" ? "an independent review" : approver?.via;
   const actionTaken = state.tag === "denied" ? "Sent back" : "Approved";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {
@@ -213,7 +215,7 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     scope,
     state: state.tag,
     bundle,
-    title: alone ? `[${actionTaken} without you by ${approver.via}] ${title}` : title,
+    title: alone ? `[${actionTaken} without you by ${by}] ${title}` : title,
     consequences: {
       approve: shown.text,
       deny: "Nothing is pushed or merged for this request.",

@@ -1409,7 +1409,10 @@ test("an independent review approves once and records why, also for critical che
         tx: fact.tx,
       },
     ]);
-    assert.match((await as("owner").getApproval(approvalId)).title, /Approved without you by agent-review/);
+    assert.match(
+      (await as("owner").getApproval(approvalId)).title,
+      /^\[Approved without you by an independent review\] /,
+    );
   }
 });
 
@@ -1683,12 +1686,18 @@ for (const mode of ["opening", "ordinary", "checked", "review"])
       item: id,
       traversal: `pass-${id}`,
     });
-    if (route)
+    if (route) {
       await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
         p1,
         itemId,
         JSON.stringify(route),
       ]);
+      await asOwner("update public.runs set traversal_id=$3 where project_id=$1 and run_id=$2", [
+        p1,
+        runId,
+        `pass-${id}`,
+      ]);
+    }
     await admin.query("begin");
     if (opening) await admin.query("select from public.items_projection where item_id=$1 for no key update", [itemId]);
     else await admin.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
