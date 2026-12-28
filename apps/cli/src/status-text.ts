@@ -13,6 +13,7 @@ import {
 import type { Client } from "./commands.ts";
 import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
+import { type Timing, timingLines } from "./timing-text.ts";
 
 export type { Progress, Reason, Work };
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
@@ -41,6 +42,8 @@ interface Facts {
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
   readonly usage: Usage | null;
+  /** Unset in a list, and null when it can't be read. */
+  readonly timing?: Timing | null;
   /** Whether the server also gives the exact change of an approval. */
   readonly readable: boolean;
   readonly project: string | undefined;
@@ -181,6 +184,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
       : reviewLines(review, facts.reviewReason)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
+    ...(facts.timing ? timingLines(facts.timing) : []),
     ...pullRequestLines(progress, end),
     ...(cancel && !offer ? [`Request cancellation: ${cancel}`] : []),
     `Item: ${work.itemId}`,

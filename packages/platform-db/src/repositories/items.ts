@@ -420,6 +420,10 @@ function outlineStatement(toState: OutcomeState, stageId: string | undefined, en
   return statement;
 }
 
+/** The ID of the one outline that an item gets when it enters its end. */
+export const outlineId = (projectId: string, itemId: string) =>
+  `outline-${digest(["item.outline", projectId, itemId]).slice(7)}`;
+
 /** The fact that goes with the change, followed by the item's outline when the item enters its end. */
 export function transitionEntries(
   request: TransitionRecordRequest,
@@ -452,7 +456,7 @@ export function transitionEntries(
     },
   };
   if (fromState === toState || !isOutcome(toState)) return [transition];
-  const eventId = `outline-${digest(["item.outline", projectId, itemId]).slice(7)}`;
+  const eventId = outlineId(projectId, itemId);
   const outline: LedgerEntry = {
     eventId,
     contexts: fact.contexts,

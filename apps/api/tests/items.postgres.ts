@@ -92,6 +92,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { stepBindings } from "./src/bindings/steps.ts";
     import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
+    import { timingBindings } from "./src/bindings/timing.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { principal } from "./tests/fixtures/client-sessions.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -147,6 +148,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       ...workBindings(db, "test"),
       ...talkBindings(db, "test"),
       ...spendBindings(db),
+      ...timingBindings(db),
       ...resultBindings(db, { get: async (_, id) => resultFault === "io"
         ? { ok:false, error:{kind:"io"} }
         : { ok:true, value:Buffer.from(results[id] ?? results.original) } }),
@@ -2288,6 +2290,17 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
   await ownSpendOnly(owner, one.itemId);
+});
+
+// Why: where the time went is the owner's to see, like what it cost.
+test("only the owner sees where the time of an item went", async (t) => {
+  const { owner, member, start } = await setup(t);
+  const itemId = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  const timing = await owner.getWorkTiming(itemId);
+  assert.deepEqual([timing.itemId, timing.status, timing.coverage], [itemId, "received", "none"]);
+  assert.deepEqual(timing.buckets, [{ kind: "other", ms: timing.totalMs }]);
+  await assert.rejects(member.getWorkTiming(itemId), problem("access_denied"));
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
