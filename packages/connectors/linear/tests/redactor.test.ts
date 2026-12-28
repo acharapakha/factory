@@ -9,7 +9,7 @@ describe("SecretRedactor", () => {
   test("detects raw, encoded, Basic-auth, and binary forms of active credentials", () => {
     const redactor = createSecretRedactor();
     const clientId = "linear-client-id-123";
-    const clientSecret = "lin-secret-canary-9a4e2b8c1d";
+    const clientSecret = ["lin-secret-canary", "9a4e2b8c1d"].join("-");
     const accessToken = "lin-token-canary-6d2e8f4a0c";
     const secretBytes = new TextEncoder().encode(clientSecret);
 

@@ -267,7 +267,9 @@ export function decodeTeamSearch(value: unknown) {
   const found = object({ totalCount: optional(count), page: PAGE, teams: array(team) })(value, "result");
   const page = { ...found.page, totalCount: found.totalCount ?? found.page.totalCount };
   checkPage(page, found.teams, "result");
-  return { page, teams: found.teams };
+  const inner = found.page.totalCount;
+  const totalsDiffer = inner !== undefined && inner !== page.totalCount;
+  return { page, teams: found.teams, totalsDiffer };
 }
 export const decodeMembers = (value: unknown) => {
   const shape = {

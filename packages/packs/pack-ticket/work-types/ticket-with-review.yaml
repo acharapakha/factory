@@ -1,7 +1,8 @@
 schemaVersion: 1
 description: >-
-  Implement a ticket, let a second agent read the finished change, and ship it. What the second agent says is shown and
-  decides nothing: the owner's approval and the repository's CI are the only checks before the merge.
+  Implement a ticket, let a second agent read the finished change, and ship it. An independent review may approve
+  that version when the project allows it and the owner has no decision left. A change that is joined with its
+  target branch after the review is reviewed again. The repository's checks still apply.
 definition:
   schemaVersion: 1
   typeId: ticket_with_review
@@ -18,7 +19,7 @@ definition:
       to:
         variant: stage
         stageId: review
-    # Every end of a review leads to the owner. A review that failed or took too long must not lose the finished change.
+    # Every end of a review leads to ship. A review that failed or took too long must not lose the finished change.
     - edgeId: review_passed
       from: review
       onOutcome: passed
@@ -55,6 +56,15 @@ definition:
       to:
         variant: terminate
         outcomeId: delivered
+    # The change was joined with its target branch after the review. Past the cap the stage asks for an approval instead.
+    - edgeId: ship_review_again
+      from: ship
+      onOutcome: review_after_join
+      to:
+        variant: stage
+        stageId: review
+      cap: 3
+      onCap: ship_escalate
     # The owner and eligible failed checks share two returns. The writer gets the owner's notes or the scanned check output.
     - edgeId: ship_sent_back
       from: ship
@@ -111,11 +121,11 @@ definition:
   lineageRules:
     maximumDepth: 3
   limits:
-    # implement to review to ship, and twice back and through all three again: 2 + 2 * 3.
-    maxTransitions: 8
+    # Two initial transitions, two writer returns of three each and three review returns of two each.
+    maxTransitions: 14
 verificationLevel: minimal
 humanInteraction: gated
-# The review decides nothing, so no policy may merge this on its own.
+# The gate still needs a recorded approval, including when the desk takes it from the review.
 mergePolicy: human_only
 defaultBudget:
   softTokenBudget: 500000

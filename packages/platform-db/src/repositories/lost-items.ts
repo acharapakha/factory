@@ -16,7 +16,13 @@ import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import * as approvals from "../statements/approvals.ts";
 import { ofItem } from "../statements/human-steps.ts";
-import { activeTurns, pendingShipment, releaseStageTurn, item as storedItem } from "../statements/items.ts";
+import {
+  activeTurns,
+  mergedAtWork,
+  pendingShipment,
+  releaseStageTurn,
+  item as storedItem,
+} from "../statements/items.ts";
 import * as sql from "../statements/lost-items.ts";
 import * as runs from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
@@ -238,6 +244,9 @@ async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
   for (const candidate of abandon) await abandonTurn(tx, candidate);
 }
 
+const closedWhileOpen = (itemId: string) => `Workflow closed for open item ${itemId}. The owner can cancel it.`;
+const unconfirmedClosure = (itemId: string) => `Cannot confirm workflow closure for ${itemId}`;
+
 /** Inspect outside transactions. Only a recorded end permits recovery without the owner's cancel. */
 export async function recoverStageTurns(
   ctx: ProjectContext,
@@ -266,11 +275,11 @@ export async function recoverStageTurns(
       const confirmed = await confirmClosed(ctx, turn, accepted, inspect, check);
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
-        options.report(`Cannot confirm workflow closure for ${itemId}`);
+        options.report(unconfirmedClosure(itemId));
         continue;
       }
       if (!over(turn)) {
-        options.report(`Workflow closed for open item ${itemId}. The owner can cancel it.`);
+        options.report(closedWhileOpen(itemId));
         continue;
       }
       for (const id of await run((tx) => tx.query(pendingShipment, itemId))) {
@@ -294,6 +303,20 @@ export async function recoverStageTurns(
         if (!held || held.unfinished.length || held.approvals.length) return;
         if (!(await tx.query(pendingShipment, itemId)).length) await tx.query(releaseStageTurn, itemId, traversalId);
       });
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
+    }
+  }
+  // A merged item has no turn left to give back, but its lost workflow must still be reported.
+  for (const itemId of await run((tx) => tx.query(mergedAtWork))) {
+    if (options.signal.aborted) break;
+    try {
+      const { state } = await inspect({ kind: "work_item", itemId });
+      if (state === "open") continue;
+      // The workflow can have stored its end and closed since the list was read.
+      if (!(await run((tx) => tx.query(mergedAtWork))).includes(itemId)) continue;
+      options.report(state === "closed" ? closedWhileOpen(itemId) : unconfirmedClosure(itemId));
     } catch (error) {
       rethrowInterruption(error, options.signal);
       options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);

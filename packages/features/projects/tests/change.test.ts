@@ -107,6 +107,8 @@ test("without a new value the file keeps its exact text", () => {
   const odd = file.replace("[ team-1, team-2 ]", "[  team-1,team-2 ]");
   const same = { teamIds: ["team-2", "team-1"], model: "old-model", effort: "high" };
   assert.equal(changed(odd, same, ["main"]).text, odd);
+  const denied = `${odd}\n\n\n  policy.hard_deny: [tool:pipeline_ask]\n`;
+  assert.equal(changed(denied, same, ["main"]).text, denied);
 });
 
 // The API may report the state only of teams that the project still has.

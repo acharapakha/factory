@@ -59,6 +59,8 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
   for (const name of [
     "factory.ts",
     "board.ts",
+    "build.ts",
+    "command.ts",
     "check.ts",
     "recovery.ts",
     "supervisor.ts",
@@ -84,6 +86,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "packages/domain",
     "packages/platform/temporal/src/routes.ts",
     "packages/platform/packs",
+    "packages/platform/scan/src/pin.ts",
   ])
     symlinkSync(join(repository, path), file(path));
   put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');

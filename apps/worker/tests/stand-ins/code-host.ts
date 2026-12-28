@@ -43,6 +43,7 @@ export type DiskCodeHost = Pick<
   | "manifest"
   | "render"
   | "liveFacts"
+  | "getChecks"
   | "pushBranch"
   | "probeRef"
   | "openPr"
@@ -194,6 +195,11 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       })),
     render: github.render,
 
+    async getChecks(asked, sha, branch) {
+      if (!known(asked) || branch !== repo.defaultBranch) return notHere;
+      const fact = checksOf(sha);
+      return fact.status === "known" ? { ok: true, value: fact.checks } : notHere;
+    },
     async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, ...more }) {
       const { pushedCommitTree, requiredChecks } = more;
       if (!known(asked)) return notHere;
@@ -345,6 +351,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         remote.pulls = remote.pulls.map((old) =>
           old.prNumber === pull.prNumber ? { ...pull, state: "closed", merged: true, merge: value } : old,
         );
+        remote.pending[mergeCommitSha] = 0;
         remote.writes.push(`merge ${target(pull.prNumber)} ${mergeCommitSha}`);
       });
       return { ok: true, value };

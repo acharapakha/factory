@@ -82,6 +82,21 @@ function sessionArguments(profile: Profile, files: Files, session: NativeSession
   ];
 }
 
+/** The arguments of one short question to a small model. What is switched off for a session is off here, too. */
+export const questionArguments = (rules: string): readonly string[] => [
+  "--print",
+  ...["--model", "haiku"],
+  ...["--effort", "low"],
+  ...["--tools", ""],
+  "--strict-mcp-config",
+  ...["--setting-sources", ""],
+  "--disable-slash-commands",
+  "--no-chrome",
+  "--no-session-persistence",
+  ...["--permission-mode", "dontAsk"],
+  ...["--system-prompt", rules],
+];
+
 /** The arguments of a session. An ID that is not a UUID could be read as a switch or a name, so it is refused. */
 export function programArguments(profile: Profile, folder: RunFolder, session: NativeSession): readonly string[] {
   if (!isSessionId(session.id)) throw new HostProblem("fatal", "session_id_invalid");

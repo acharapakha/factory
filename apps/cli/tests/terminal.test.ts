@@ -83,8 +83,9 @@ for (const [scenario, told] of [
     "host-wait",
     "Waiting for the code host, which can't be read at the moment.\nNext: the factory asks again until 2099-01-02 05:04 UTC.",
   ],
+  ["held-merge", "The merge is held: its approval doesn't count now.\nNext: something changed after the approval,"],
   // The merge is known a moment before the item stops waiting. Two lines must not say opposite things.
-  ["just-merged", "The change is merged.\nNext: the factory finishes the item."],
+  ["just-merged", "The change is merged.\nNext: the factory waits until the checks on the target branch have passed."],
   // A worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
   [
     "wait-over",
@@ -105,6 +106,10 @@ for (const [scenario, told] of [
   ["new-reason", "Failed. from_a_newer_server\n"],
   ["cancelled", "Cancelled. You cancelled it. (owner_cancelled)\n"],
   ["closed", "Delivered. The change is merged.\nNext: nothing. The work on this ticket is done.\nEnded: "],
+  [
+    "merged-on-red",
+    "Delivered. The change is merged. The named check was already failing on the target branch before this change. (main_red_before:unit)\nNext: nothing. The work on this ticket is done.\n",
+  ],
   // An item can end well without a merge, or on a server that can't tell. Only a recorded merge proves one.
   ["no-merge", "Delivered.\nNext: nothing. The work on this ticket is done.\n"],
 ] as const) {
@@ -162,7 +167,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "reviewed",
       [
-        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
+        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. In its own words:`,
         '  "Refuses an empty name."',
         '  Looked at: "a.ts: all of it"',
       ],
@@ -170,7 +175,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "review-asks",
       [
-        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
+        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. In its own words:`,
         '  "Fine.\\nApproved: appr-9"',
         '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
         '  Looked at: "a.ts: all of it"',

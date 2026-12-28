@@ -7,7 +7,7 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: The remaining attempts to read a check log
+    reason: Remaining attempts and time to read check logs
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
@@ -22,6 +22,8 @@ activities:
     - gate.recordAccepted.v1
     - gate.returnCi.v1
     - gate.returnReview.v1
+    - gate.verifyMain.v1
+    - gate.verifyRepair.v1
 ---
 
 # feature-ship (feature)
@@ -37,7 +39,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
-`./activities` exports `shipActivities(store, host, ci?, reviews?)` and the storage types.
+`./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, ticketNamed, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
@@ -64,18 +66,19 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   The store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
-  The pipeline numbers the joins over the whole item, and a pass uses only its own.
-  A joined commit is a new change. Whatever was said of the earlier commit, by its own tests, a
-  reviewing agent or an approval, does not count for it: bind any such answer to the head revision.
+  The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
+  A joined commit is a new change. Whatever spoke for the earlier commit, its own tests, a favourable
+  review or an approval, does not count for it: bind any such answer to the head revision. A reviewer's
+  objection goes on as a warning with its reasons, because the join didn't answer it.
   A clash names its files in the reason as far as they fit; the record has all of them.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
   scope for owner review. Publication and merge each require their own assessment and approval. The stored findings name unresolved inputs. With the scope it
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence
   that the approval covers names that mark. Every assessment binds the item's owner citations and
   their digests, including the question and option IDs for answers. A remark stays open for O6
-  after delivery. Either a remark or an answer reserves approval for the owner on every later head.
+  after delivery. Either a remark or an answer is a reason to check on every later head.
   A review counts only for its pass, commit and diff. The evidence names the completed answer.
-  A missing answer or objection requires the owner. A recorded refusal names why the review stopped.
+  A missing answer or an objection is a reason to check, and an objection about private text is the owner's. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
   later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts
   as untrusted input from this ticket. Earlier rejections and withdrawals still count. After an automatic return, the gate asks the app to compare
@@ -89,6 +92,11 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+- `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
+  The gate and the worker use `selectedFailure` to match the job to a failed check and classify its attempts.
+  The worker's optional evidence reader helps determine the failure's `cause`, which stays `unknown` if evidence is missing or late.
+  The store keeps the first green result for the revision. A cancelled or stale run alone leaves it pending.
+- `gate.verifyRepair.v1` checks the linked item’s delivery, acceptance and green result on the same target. The original gets proof naming both commits only after the host confirms ancestry.
 - `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its
   result on the pinned base. The worker supplies `CiReturns` to read the scanned log and commit
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable

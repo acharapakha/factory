@@ -145,6 +145,7 @@ const CHECKS = {
   neverStarted: "ci_never_started",
   missing: "ci_check_missing",
   missingNamed: "ci_check_missing:{names}",
+  targetBroken: "ci_base_failed",
   onlySkipped: "ci_only_skipped",
   other: "{reason}",
 };
@@ -158,6 +159,7 @@ function situations(): Map<string, Case> {
     all.set(name, waiting);
     all.set(`${name}.until`, { ...waiting, waitUntil: SOON });
   };
+  all.set("mainRepair", { ...running, waitsFor: { kind: "main_repair", reason: "main_repair:unit" } });
   all.set("workflowMissing", { ...running, waitsFor: { kind: "workflow_missing" } });
   all.set("delivered.unproven", { status: "closed", endReason: "workflow_end_unproven", openApprovals: 0 });
   all.set("slot", { ...running, waitsFor: { kind: "run_slot" } });

@@ -362,3 +362,12 @@ export const recordAccepted: StandIn<"gate.recordAccepted.v1"> =
       snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
     };
   };
+
+export const verifyMain: StandIn<"gate.verifyMain.v1"> = (world: World) => async (input) => {
+  const { accepted } = world.traversal(input);
+  world.must(
+    accepted?.revisionRef === input.revisionRef && accepted.traversalId === input.traversalId,
+    `${input.revisionRef} was not accepted in this traversal`,
+  );
+  return { variant: "passed" };
+};

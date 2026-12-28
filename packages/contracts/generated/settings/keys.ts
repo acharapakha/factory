@@ -86,7 +86,7 @@ export interface SettingsKeyMeta {
   readonly defaultSource?: SettingsDefaultSource;
   readonly widenGate: "none" | "t3" | "t3_citation";
   readonly machineSettable: boolean;
-  /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */
+  /** Ordered keys apply a tightening and a loosening at their own points; only policy.hard_deny can loosen among union_deny keys. */
   readonly apply:
     | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }
     | {
@@ -656,7 +656,7 @@ export const settingsKeyMeta = {
     defaultSource: "pack",
     widenGate: "t3",
     machineSettable: false,
-    apply: { tighten: ["immediate"] },
+    apply: { tighten: ["immediate"], loosen: ["new_items"] },
   },
   "policy.protected_paths": {
     merge: "union_deny",

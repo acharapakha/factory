@@ -8,11 +8,13 @@ import {
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
+  type ChecksSummary,
   CODE_HOST_EFFECT_CLASSES,
   CODE_HOST_REACH_FACTS,
   type CodeHostEffectClass,
   type CodeHostLiveFacts,
   type CodeHostLiveFactsTarget,
+  type CodeHostResult,
   type MergePrRequest,
   type OpenPrRequest,
   type PushBranchRequest,
@@ -154,6 +156,15 @@ export class Memory implements BrokerStore {
       // As in the database, where a step of an approval has one row.
       const used = grant?.rows.map((row) => row.stepScopeDigest) ?? [];
       assert.equal(new Set(used).size, used.length);
+      // As in the database, where only an attempt that wasn't stored before may reserve.
+      const fresh = grant?.rows.some(
+        ({ state, stepScopeDigest }) =>
+          state === "reserved" &&
+          !this.grant?.rows.some((row) => row.stepScopeDigest === stepScopeDigest && row.state === "reserved"),
+      );
+      const allowed = tx.operation?.attempts.findLast(({ check }) => check?.result === "allowed")?.request;
+      if (fresh && this.operation?.attempts.some((a) => a.request.dispatchAttemptId === allowed?.dispatchAttemptId))
+        throw new Error("invalid_request: reservation");
       this.commands = commands;
       this.operation = structuredClone(tx.operation);
       this.grant = structuredClone(grant);
@@ -226,6 +237,8 @@ export function fixture(existing = false, branch = defaultBranch) {
     prBase: string;
     bodyDigest: ReturnType<typeof digest>;
     ci: "green" | "failed" | "none" | "pending";
+    /** The checks of the target commit under the change. */
+    baseChecks: CodeHostResult<ChecksSummary>;
     checksHead: string;
     target: string;
     facts: { -readonly [K in keyof CodeHostLiveFacts]?: CodeHostLiveFacts[K] };
@@ -235,6 +248,7 @@ export function fixture(existing = false, branch = defaultBranch) {
     prBase: base,
     bodyDigest: digest("previous"),
     ci: "green",
+    baseChecks: { ok: true, value: { headSha: base, overall: "green", entries: [] } },
     checksHead: head,
     target: `refs/heads/${branch}`,
     facts: {},
@@ -272,6 +286,10 @@ export function fixture(existing = false, branch = defaultBranch) {
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
+    getChecks: async (_repo, sha) => {
+      assert.equal(sha, base);
+      return remote.baseChecks;
+    },
     liveFacts: async (input) => {
       reads.push(input);
       return {

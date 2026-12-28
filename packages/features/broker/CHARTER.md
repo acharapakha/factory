@@ -87,7 +87,10 @@ meanwhile, and `recoveryRef` names it. That time is stored with the operation, s
 fails starts it again. Each check that failed is stored, too, also while others still run, and has to be seen as passed itself: the same name, kind
 and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
 from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
-was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
+was read again before. Once the time is over, the broker reads the checks of the target commit under the change. If every failed check
+failed there as well, the merge waits on with `ci_base_failed`: a target that moves ends that wait as `BASE_MOVED`, and otherwise the
+workflow's own limit does. While the target's checks still run, it waits for them. A rerun that turns the same target commit green doesn't
+help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
 adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent
@@ -99,6 +102,14 @@ for those runs changes. The broker compares the full lists even if the card only
 The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
 falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
+An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
+approval when the owner turned programs off, named another critical path or said something since. Before anything was
+reserved it is voided with `policy_tightened` and denied with `approval_withdrawn`, so the gate asks again with the reasons
+of now. After that the step stays `proposed` with `approval_held`. It sends nothing and goes on once the approval counts again.
+That holds also while the code host can't be read. What rules the change out comes first: a changed target, change or
+setting voids the approval, and checks that failed for good deny the merge, as without the hold. A held attempt can be asked
+about again under its own ID. It is then looked at anew, keeps one snapshot and never sends. Once the hold is over it answers
+`proposed` without `approval_held`, and a new attempt can send.
 Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
 may no longer act, `policy_changed` if the project's settings changed after the approval, and `approval_outdated` if the
 change, its pull request or the approval is no longer as approved. A denial without a reason is the code host's.

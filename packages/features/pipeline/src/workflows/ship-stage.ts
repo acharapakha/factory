@@ -1,6 +1,6 @@
 // A ship stage's gate: the operation is planned for the current head, the owner approves exactly that, each step is
 // dispatched once under that approval and proved by a probe, the merge waits for CI, and the merged revision is
-// recorded as accepted. No other path returns `shipped`. The phases are the ship_stage machine's.
+// recorded as accepted and checked on its target branch. No other path returns `shipped`. The phases are the ship_stage machine's.
 
 import type {
   BaseJoinRequest,
@@ -28,6 +28,7 @@ import {
   effectIntent,
   type GateExit,
   gateDecision,
+  mainDecision,
   noteAnswer,
   reviewReturn,
   type ShipEvent,
@@ -39,6 +40,7 @@ import {
 } from "./decisions.ts";
 import {
   ACCESS_WITHDRAWN,
+  APPROVAL_HELD,
   APPROVAL_OUTDATED,
   APPROVAL_WITHDRAWN,
   BASE_MOVED,
@@ -49,6 +51,7 @@ import {
   POLICY_CHANGED,
 } from "./io.ts";
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
+import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
@@ -68,6 +71,13 @@ const OLD_MAX_JOINS = 5;
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
  */
 const ANSWER_POLL_MS = 6 * 60 * 60_000;
+/**
+ * Only a person can end this wait, so it is asked about every hour of the first day and then once a day. The history of
+ * the workflow then has room for years of it. Letting a paused item go on asks at once.
+ */
+const HELD_POLL_MS = 60 * 60_000;
+const HELD_POLLS = 24;
+const HELD_LATER_MS = 24 * 60 * 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -86,7 +96,8 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
+    if (state.reviewingJoin) delete state.reviewingJoin;
+    else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
@@ -163,6 +174,18 @@ export async function ship(
         return end;
       }
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
+    }
+
+    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
+      // Past the limit the edge would end the ticket. An approval loses nothing.
+      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        state.reviewingJoin = true;
+        const findingId = verdict.assessmentRef;
+        return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
+      }
     }
 
     const { approvalId, scopeDigest } = decision.scope;
@@ -251,15 +274,65 @@ export async function ship(
           orNull(run.call.recordAccepted({ scope, operationKey, approvalId, mergeStepId })),
         );
         // A stored revision proves this ship only when it names the approval just used.
-        return accepted?.integrityDecisionRef === approvalId
-          ? leave(run, "acceptance_stored", { result: "shipped", revisionRef: accepted.revisionRef })
-          : leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+        if (accepted?.integrityDecisionRef !== approvalId)
+          return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+        const { revisionRef } = accepted;
+        if (!patched("verify-main")) return leave(run, "acceptance_stored", { result: "shipped", revisionRef });
+        return verifyMain(run, scope, revisionRef);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
     if (state.approval?.voidCause !== "revoked") voids += 1;
     move(run, "approval_lost", voids < MAX_VOIDS);
     if (voids >= MAX_VOIDS) return escalated("approval_voided_repeatedly", approvalId);
+  }
+}
+
+async function verifyMain(
+  run: ItemRun,
+  { projectId, itemId, traversalId }: StageScope,
+  revisionRef: Id,
+): Promise<GateExit> {
+  const failed = (reason: EndReason): GateExit => ({
+    result: "escalated",
+    findingId: revisionRef,
+    reason,
+    afterMerge: true,
+  });
+  move(run, "acceptance_stored_unverified");
+  const started = now();
+  const request = { projectId, itemId, traversalId, revisionRef };
+  let failedOnce: string | undefined;
+  for (;;) {
+    const answer = await run.finish(orNull(run.call.verifyMain(request)));
+    const decision = mainDecision(answer, now() - started, failedOnce);
+    switch (decision.next) {
+      case "verified":
+        return leave(run, "main_verified", { result: "shipped", revisionRef, note: decision.note });
+      case "repair": {
+        const reason = `main_red:${decision.check}` as const;
+        if (!patched("repair-merged-change")) return leave(run, "main_failed", failed(reason));
+        const start = await beginRepair(run, request, started);
+        if (start.next === "recheck") {
+          failedOnce = undefined;
+          continue;
+        }
+        if (start.next === "red") return leave(run, "main_failed", failed(reason));
+        move(run, "repair_started");
+        const { repairItemId } = start;
+        if (await waitForRepair(run, { ...request, repairItemId }))
+          return leave(run, "main_verified", { result: "shipped", revisionRef });
+        // Keep the entire repair ID within the reason's 128 characters.
+        return leave(
+          run,
+          "main_failed",
+          failed(`main_red:${decision.check.slice(0, 118 - repairItemId.length)}:${repairItemId}`),
+        );
+      }
+      case "wait":
+        failedOnce = decision.failedOnce;
+        await run.settle(() => false, decision.ms);
+    }
   }
 }
 
@@ -372,7 +445,7 @@ async function join(
     // the runtime was revoked. Storage takes no join for an ended one.
     const revoked = await settledDespiteRevocation(run, scope);
     const denied = denialIn(run, scope);
-    // The next pass through a stage takes no join of this one. A revoked stage can only be left with a new runtime.
+    // A revoked stage can only be left with a new runtime.
     if (denied && revoked) throw revoked;
     if (denied) return leave(run, ...saidNo(denied));
     move(run, "join_failed");
@@ -518,6 +591,8 @@ async function dispatchAll(
   let awaited: Id | undefined;
   // Until when the step may wait. It also holds when a call turns out never to have happened.
   let deadline: { readonly stepId: Id; readonly at: Instant } | undefined;
+  // The attempt that is held for its approval, and how often it was. It is asked about again under the same ID.
+  let held: { readonly attemptId: Id; readonly times: number } | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -534,7 +609,7 @@ async function dispatchAll(
     // Stored again after a call that never left: the broker reads there until when it may send.
     if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
-    const dispatchAttemptId = uuid4();
+    const dispatchAttemptId = held?.attemptId ?? uuid4();
     const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
@@ -564,6 +639,18 @@ async function dispatchAll(
       // Nothing was sent: CI has not finished, or the host could not be read. The step is asked for again.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
+      if (answer.recoveryRef === APPROVAL_HELD) {
+        // No time ends this one: the change is good, and what holds it can be undone. The wait for CI begins again after it.
+        deadline = undefined;
+        await run.waitsForCi(null);
+        held = { attemptId: dispatchAttemptId, times: (held?.times ?? 0) + 1 };
+        const { pauses } = run;
+        const wait = held.times <= HELD_POLLS ? HELD_POLL_MS : HELD_LATER_MS;
+        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, wait);
+        move(run, "wait_ended");
+        continue;
+      }
+      held = undefined;
       awaited = answer.recoveryRef;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
@@ -596,7 +683,7 @@ async function dispatchAll(
       const failed = answer.recoveryRef;
       if (failed !== undefined && isCiFailure(failed)) {
         apply(stepId, { type: "final_check_condition_unmet" });
-        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed);
+        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed, held !== undefined);
       }
       if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
@@ -640,6 +727,7 @@ async function failedCheck(
   { operationId, approvalId }: Authority,
   dispatchAttemptId: Id,
   failed: Id,
+  afterHold: boolean,
 ): Promise<GateExit> {
   const stop = (reason: EndReason) =>
     leave(run, "ci_failed", {
@@ -661,6 +749,8 @@ async function failedCheck(
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
   await run.running();
+  // Storage takes a finding back only while the item waits for CI. A hold ended that wait, so it begins anew.
+  if (afterHold) await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
   if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
   const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
   const answer = await run.outlast(orNull(run.call.returnCi(request)));

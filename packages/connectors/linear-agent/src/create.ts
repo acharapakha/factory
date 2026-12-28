@@ -5,12 +5,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, rename, rm } from "node:fs/promises";
 import type {
+  RenderedCreateIssueFields,
   RenderedWorkSourcePayload,
   WorkSource,
   WorkSourceError,
   WorkSourceIssue,
 } from "@acharapakha/factory-ports/work-source";
-import { hasMarker, sameText } from "./markdown.ts";
+import { hasMarker, sameText, textDigest } from "./markdown.ts";
 import { describeTicket, type Ticket } from "./ticket-list.ts";
 
 export interface CreateTicketsInput {
@@ -31,8 +32,20 @@ export interface CreatedTicket {
   /** What is not as planned. */
   readonly differs: readonly ("title" | "description")[];
 }
+/** What the plan says in a ticket, and what the ticket said first. */
+export interface PlannedText {
+  readonly title: string;
+  readonly description: string;
+  /** The digest of the text right after the creation. Missing if nobody can say what it was. */
+  readonly first?: string;
+}
 export type CreateTicketsResult =
-  | { readonly ok: true; readonly created: readonly CreatedTicket[] }
+  | {
+      readonly ok: true;
+      readonly created: readonly CreatedTicket[];
+      /** For the key of each ticket. */
+      readonly texts: ReadonlyMap<string, PlannedText>;
+    }
   | { readonly ok: false; readonly reason: string; readonly created: readonly CreatedTicket[]; readonly key?: string };
 
 interface Planned {
@@ -40,16 +53,29 @@ interface Planned {
   readonly markerKey: string;
   readonly rendered: RenderedWorkSourcePayload;
 }
-/** For each key, `"intended"` or the ticket's ID. */
-type Journal = Map<string, string>;
+interface Journal {
+  /** For each key, `"intended"` or the ticket's ID. */
+  readonly tickets: Map<string, string>;
+  /** For each key, the digest of the text right after the creation. Only for a ticket that a run saw being created. */
+  readonly texts: Map<string, string>;
+}
 
+const DIGEST = /^[0-9a-f]{64}$/;
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 const because = (error: WorkSourceError): string =>
   oneLine("reason" in error ? `${error.kind}: ${error.reason}` : error.kind);
 
-function differences(issue: WorkSourceIssue, { rendered }: Planned): CreatedTicket["differs"] {
+function fieldsOf({ rendered }: Planned): RenderedCreateIssueFields {
   const fields = rendered.renderedFields;
   if (fields.kind !== "create_issue") throw new Error("createTickets: rendered for another operation");
+  return fields;
+}
+
+/** What a ticket says otherwise than planned. */
+export function differences(
+  issue: WorkSourceIssue,
+  fields: Pick<PlannedText, "title" | "description">,
+): CreatedTicket["differs"] {
   const differs: ("title" | "description")[] = [];
   if (issue.title.trim() !== fields.title) differs.push("title");
   if (!sameText(issue.description, fields.description)) differs.push("description");
@@ -108,15 +134,23 @@ async function readJournal(
   try {
     value = JSON.parse(await readFile(file, "utf8"));
   } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ENOENT" ? { journal: new Map() } : unreadable;
+    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return missing ? { journal: { tickets: new Map(), texts: new Map() } } : unreadable;
   }
   if (!isObject(value) || typeof value.planId !== "string" || !isObject(value.tickets)) return unreadable;
   if (value.planId !== planId)
     return { problem: "the journal is of another plan; give this plan its own journal file" };
-  const journal: Journal = new Map();
-  for (const [key, entry] of Object.entries(value.tickets)) {
+  // A journal from before the texts were remembered has none.
+  const { tickets, texts = {} } = value;
+  if (!isObject(texts)) return unreadable;
+  const journal: Journal = { tickets: new Map(), texts: new Map() };
+  for (const [key, entry] of Object.entries(tickets)) {
     if (typeof entry !== "string" || entry === "") return unreadable;
-    journal.set(key, entry);
+    journal.tickets.set(key, entry);
+  }
+  for (const [key, digest] of Object.entries(texts)) {
+    if (typeof digest !== "string" || !DIGEST.test(digest)) return unreadable;
+    journal.texts.set(key, digest);
   }
   return { journal };
 }
@@ -129,7 +163,12 @@ async function writeJournal(file: string, planId: string, journal: Journal): Pro
     const handle = await open(next, "wx", 0o600);
     try {
       try {
-        await handle.writeFile(`${JSON.stringify({ planId, tickets: Object.fromEntries(journal) }, null, 2)}\n`);
+        const content = {
+          planId,
+          tickets: Object.fromEntries(journal.tickets),
+          texts: Object.fromEntries(journal.texts),
+        };
+        await handle.writeFile(`${JSON.stringify(content, null, 2)}\n`);
         await handle.sync();
       } finally {
         await handle.close();
@@ -196,7 +235,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     if (second !== undefined) twice ??= key;
     else if (issue !== undefined) {
       const { id: issueId, identifier } = issue;
-      created.set(key, { key, issueId, identifier, differs: differences(issue, plan) });
+      created.set(key, { key, issueId, identifier, differs: differences(issue, fieldsOf(plan)) });
       wrong.push(...elsewhere(projectId, key, issue));
     }
   }
@@ -209,7 +248,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   if ("problem" in read) return stop(read.problem);
   const { journal } = read;
   const missing = planned.filter(({ ticket }) => !created.has(ticket.key));
-  const unseen = missing.find(({ ticket }) => journal.has(ticket.key) && !retry.includes(ticket.key));
+  const unseen = missing.find(({ ticket }) => journal.tickets.has(ticket.key) && !retry.includes(ticket.key));
   if (unseen !== undefined) {
     const { key } = unseen.ticket;
     return stop(`look for the ticket of ${key} in Linear; only if there is none, run again with ${key} in retry`, key);
@@ -226,8 +265,8 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   // Found tickets are remembered too: a later search may not show one of them.
   let changed = false;
   for (const { key, issueId } of created.values()) {
-    if (journal.get(key) === issueId) continue;
-    journal.set(key, issueId);
+    if (journal.tickets.get(key) === issueId) continue;
+    journal.tickets.set(key, issueId);
     changed = true;
   }
   if (changed && !(await writeJournal(journalFile, planId, journal))) return stop(unwritten);
@@ -237,15 +276,18 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     const { key } = ticket;
     const rendered = render(ticket, stateId);
     if (!rendered.ok) return refused(key, rendered.error);
-    journal.set(key, "intended");
+    journal.tickets.set(key, "intended");
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     const result = await source.createIssue({ rendered: rendered.value });
     let made: CreatedTicket;
+    let first: string;
     let moved: readonly string[] = [];
     if (result.ok) {
       const { issueId, identifier } = result.value;
       // The connector confirms the title and the text of what it created.
       made = { key, issueId, identifier, differs: [] };
+      const { title, description } = fieldsOf(plan);
+      first = textDigest(title, description);
     } else {
       // Linear may have rewritten the text, so that only the marker still shows that the ticket is there.
       const found =
@@ -259,7 +301,8 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
         return stop(`${advice} (${because(result.error)})`, key);
       }
       const { id: issueId, identifier } = issue;
-      made = { key, issueId, identifier, differs: differences(issue, plan) };
+      made = { key, issueId, identifier, differs: differences(issue, fieldsOf(plan)) };
+      first = textDigest(issue.title, issue.description);
       // The list is new, so every ticket of the plan in it is checked again, not only this one.
       moved = planned.flatMap((other) =>
         found === undefined || "problem" in found
@@ -271,9 +314,17 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     }
     created.set(key, made);
     const { issueId } = made;
-    journal.set(key, issueId);
+    journal.tickets.set(key, issueId);
+    journal.texts.set(key, first);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     if (moved.length > 0) return misplaced(moved, key);
   }
-  return { ok: true, created: inListOrder() };
+  const texts = new Map<string, PlannedText>();
+  for (const plan of planned) {
+    const { key } = plan.ticket;
+    const { title, description } = fieldsOf(plan);
+    const first = journal.texts.get(key);
+    texts.set(key, { title, description, ...(first === undefined ? {} : { first }) });
+  }
+  return { ok: true, created: inListOrder(), texts };
 }

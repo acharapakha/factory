@@ -36,6 +36,9 @@ import { type Program, programReader } from "./program.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
+export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
+export { askClaude } from "./question.ts";
+
 const faults = faultsOf(RuntimeFault);
 
 /** Everything a resume must share with the turn that opened the session. */

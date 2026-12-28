@@ -374,6 +374,19 @@ test("a second run of the same assignment is told what was wrong, and another as
   assert.equal((await present(s, other)).content.objective, "Fix the login page");
 });
 
+// Why: a joined commit goes to review again although nobody sent it back. A refusal here would leave it unreviewed.
+test("a second review of the same assignment starts with the ticket alone", async (t) => {
+  const s = await setup(t);
+  const start = (name: string, commit: string) =>
+    startRun(s, name, { assignment: "review", item: "joined", reviews: commit.repeat(40) });
+  const first = await start("before-join", "a");
+  await s.save("ticket_objective", first, "Fix the login page", untrusted("tracker"));
+  assert.equal((await present(s, first)).content.objective, "Fix the login page");
+  await s.asOwner("update public.turns set reserved=false where run_id=$1", [first.runId]);
+  const second = await start("after-join", "b");
+  assert.equal((await present(s, second)).content.objective, "Fix the login page");
+});
+
 // Why: the owner pays for this run so that their words are done. A run that starts without them, or with only half of
 // them, repeats the mistake.
 test("a run after a return is told the owner's words, all of them, and quoted", async (t) => {

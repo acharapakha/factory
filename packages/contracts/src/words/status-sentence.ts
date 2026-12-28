@@ -61,6 +61,8 @@ function missingCheck(reason: string | undefined): string {
       return checks.neverStarted;
     case "ci_check_missing":
       return fill(checks.missing, { names: name.length ? `: ${name.join(":")}` : "" });
+    case "ci_base_failed":
+      return checks.targetBroken;
     case "ci_only_skipped":
       return checks.onlySkipped;
     default:
@@ -77,6 +79,8 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
+    case "main_repair":
+      return { now: reasonText(reason ?? "main_repair"), next: next.repair };
     case "run_slot":
       return { now: now.slot, next: fill(next.slot, { nobody }) };
     case "checks": {
@@ -96,6 +100,8 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "code_host":
       if (over) break;
       return { now: now.codeHost, next: fill(next.codeHost, { until, nobody }) };
+    case "approval":
+      return { now: now.approvalHeld, next: next.approvalHeld, action: "end" };
     case undefined:
     case "resume": // The stopped run says it below.
       break;
@@ -215,6 +221,8 @@ export function statusSentence(facts: Facts, at: number): Sentence {
     case "closed":
       if (endReason?.split(":")[0] === "workflow_end_unproven")
         return { now: fill(now.unproven, { reason: reasonText(endReason) }), next: next.unproven };
+      if (endReason?.startsWith("main_"))
+        return { now: fill(now.deliveredNote, { reason: reasonText(endReason) }), next: next.delivered };
       return { now: isMerged(progress) ? now.deliveredMerged : now.delivered, next: next.delivered };
     case "failed":
     case "cancelled":

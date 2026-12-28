@@ -14,7 +14,7 @@ import type {
   SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
+import { type ItemEvent, type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
 import {
   commandRefusal,
@@ -221,10 +221,18 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     state.edgeCounters = next.counters;
     const merged = state.operation?.tag === "complete" && next.to !== "stage";
     await (merged ? run.runningAfterMerge() : run.running());
-    if (next.to === "stopped") await run.stop(next.reason);
+    if (next.to === "stopped") {
+      if (next.afterMerge && state.item.tag === "stopping") {
+        await finishCancel(run, true);
+        return false;
+      }
+      await run.stop(next.reason);
+    }
     if (next.to === "delivered") {
       const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
-      await run.item({ type: "pipeline_completed", committedOutputs, dispositions: [] }, undefined, next.evidence);
+      state.lastEscalation = next.note ?? state.lastEscalation;
+      const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
+      await run.item(completed, undefined, next.evidence, next.note);
       return false;
     }
     if (next.to === "stage") state.nextStageId = next.stageId;
@@ -256,14 +264,13 @@ async function recordFailure(run: ItemRun): Promise<string[]> {
  * Ends the cancelled item. The project is free for the next one from then on, so every run that could still push has
  * closed. What was sent was proved before the workflow came here.
  */
-async function finishCancel(run: ItemRun): Promise<void> {
+async function finishCancel(run: ItemRun, afterMerge = false): Promise<void> {
   const { state } = run;
   await run.settle(() => run.openRuns().length === 0);
   state.ciWaitUntil = null;
   const { operation, shipPhase } = state;
   const underWay = operation?.tag === "in_progress" || operation?.tag === "needs_owner";
-  // A merge that ends the item delivers it. Here stages were left to do after it.
-  const merged = shipPhase === "shipped" ? "cancelled_after_merge" : null;
+  const merged = afterMerge || shipPhase === "shipped" ? "cancelled_after_merge" : null;
   await run.finishCancel(run.shown() ?? (underWay ? "cancelled_with_ship_operation_in_progress" : merged));
 }
 

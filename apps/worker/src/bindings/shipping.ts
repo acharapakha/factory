@@ -18,7 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
-import { checkLines } from "@acharapakha/factory-features/human-desk/api";
+import { checkLines, programApprovalHolds, reviewApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -31,8 +31,8 @@ import {
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
-import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { approverStillCounts, criticalFacts, touchesCritical } from "./critical.ts";
+import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
@@ -53,10 +53,11 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly service: ActorRef;
   /** Whether the agents of a stage change the repository. */
   readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
-  /** Paths of the repository whose change always waits for the owner, as the project file names them. */
+  /** Paths of the repository that the project file calls critical. Whoever approves has to look at them. */
   readonly criticalPaths: readonly string[];
-  /** Whether a program with its own login may approve what no rule calls critical. */
+  /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
+  readonly reviewApproval?: boolean;
 }
 
 /**
@@ -93,7 +94,7 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
+  /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
 
@@ -129,6 +130,7 @@ export function shipping({
   writes,
   criticalPaths,
   passthrough,
+  reviewApproval = false,
   accountEmails,
   ...joining
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
@@ -173,7 +175,10 @@ export function shipping({
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
-      const { ticket, record } = intake;
+      const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+      const original = connectorInstanceId === REPAIR_SOURCE ? await read.intake(sourceObjectId) : intake;
+      if (!original || original.record.sourceObject.connectorInstanceId === REPAIR_SOURCE) return null;
+      const { ticket, record } = original;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
@@ -183,7 +188,7 @@ export function shipping({
         assignmentId: run.assignmentId,
         ticket: named,
         ownSources,
-        objective: ticket.objective.text,
+        objective: intake.ticket.objective.text,
         summary,
         // A join keeps these. Its own commit has none.
         checks: summary.checks,
@@ -198,7 +203,8 @@ export function shipping({
     return null;
   }
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
-  type Change = Finished & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
+  type Change = Finished &
+    Pick<JoinedChange, "pushed"> & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -318,7 +324,16 @@ export function shipping({
     if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
     const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
     return withEarlierLabels(
-      { ...finished, summary, headRevision, baseRevision, mirrorPath, joined: finished, ...(pushed && { pushed }) },
+      {
+        ...finished,
+        summary,
+        headRevision,
+        baseRevision,
+        mirrorPath,
+        joinedMirror: mirror,
+        joined: finished,
+        ...(pushed && { pushed }),
+      },
       from,
       read,
     );
@@ -343,7 +358,7 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // A join keeps the warning about the writer's commit, never its approval.
+  // A join keeps the warning about the commit before it, never its approval.
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -354,7 +369,7 @@ export function shipping({
       run.answer?.headRevision !== run.headRevision
     )
       return "missing" as const;
-    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
@@ -507,15 +522,15 @@ export function shipping({
       };
     },
     async reviewed(itemId, traversalId, read) {
-      const change = await finishedChange(itemId, traversalId, read);
+      const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
-      const { headRevision, baseRevision, journalId, summary } = change;
+      const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
       return {
         writers,
         workspace: { repository: repoId, baseRevision: headRevision },
-        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };
     },
     async source({ itemId, traversalId }, read) {
@@ -612,18 +627,17 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId, traversalId }, approval }, _decision, read) {
+    async access({ scope: { itemId }, approval }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
-      // A program may have approved before the gate counted received remarks and answers, or before a path was critical.
-      const programAllowed =
-        passthrough &&
-        given?.approver?.via !== undefined &&
-        itemId !== undefined &&
-        (await read.ownerInput(itemId)).length === 0 &&
-        (criticalPaths.length === 0 ||
-          !touchesCritical((await changeOf(itemId, traversalId, read))?.summary, criticalPaths));
+      // A client may call itself agent-review. Only the worker's service can answer for the review.
+      const byReview = given?.approver?.kind === "service" && given.approver.via === "agent-review";
+      let programAllowed = false;
+      if ((byReview ? reviewApproval : passthrough) && given?.approver?.via !== undefined && itemId !== undefined) {
+        const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
+        programAllowed = await holds(read, given, criticalPaths);
+      }
       return {
         identity: "valid",
         access: "allow",

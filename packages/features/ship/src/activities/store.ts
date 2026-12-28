@@ -20,6 +20,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   keepShipRecord,
   type ProjectContext,
+  REPAIR_SOURCE,
   type Reads,
   readTogether,
   StorageError,
@@ -27,7 +28,7 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange } from "./join.ts";
+import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange, writerOf } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -183,6 +184,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       critical: critical && {
         ...critical,
         ticketNamed,
+        unanswered: await read.openQuestions(itemId),
         // A program note is untrusted ticket input. Only its own citation is accounted for here.
         ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
         takenBack: await takenBack(
@@ -209,6 +211,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const current =
       item?.status === "running" || (stoppedToo && item?.status === "paused") ? item.route.at(-1) : undefined;
     if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId) refuse(activity, "stage");
+    return item;
   }
   const joinedBefore = (body: unknown, input: BaseJoinRequest): BaseJoin => {
     if (!record(body) || !validateBaseJoinRequest(body.request) || !validateBaseJoin(body.result))
@@ -245,12 +248,12 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
-          await atStage(activity, input, read, true);
+          const writerTraversalId = writerOf(await atStage(activity, input, read, true));
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)
             return { body: joinRecord(input, unproved), subjectId: input.itemId };
           return {
-            body: joinRecord(input, outcome, pushed),
+            body: { ...joinRecord(input, outcome, pushed), ...(writerTraversalId && { writerTraversalId }) },
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };
@@ -260,6 +263,38 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const kept = record(stored) && record(stored.joined) ? stored.joined.mirror : undefined;
       if (outcome.variant === "joined" && outcome.mirror !== kept) await outcome.discard();
       return joinedBefore(stored, input);
+    },
+    async readMain(input) {
+      if (input.projectId !== context.projectId) return null;
+      return readTogether(context, async (read) => {
+        const accepted = await acceptedFor(read, input.revisionRef);
+        if (!accepted) return null;
+        return { ...accepted, proof: await read.shipRecord("verified", input.revisionRef) };
+      });
+    },
+    async readRepair({ projectId, itemId, repairItemId }) {
+      if (projectId !== context.projectId) return "failed";
+      return readTogether(context, async (read) => {
+        const row = await read.repairIntake(repairItemId);
+        if (
+          !row ||
+          row.record.sourceObject.connectorInstanceId !== REPAIR_SOURCE ||
+          row.record.sourceObject.sourceObjectId !== itemId ||
+          row.record.disposition === "dismissed" ||
+          row.undelivered ||
+          row.status === "failed" ||
+          row.status === "cancelled"
+        )
+          return "failed" as const;
+        if (row.status !== "delivered" && row.status !== "closed") return "waiting" as const;
+        const [accepted] = await read.acceptedOnRoute(repairItemId);
+        if (!accepted) return "failed" as const;
+        const proof = await read.shipRecord("verified", accepted.revisionRef);
+        return proof ? { target: accepted.target, proof: proof.body } : ("failed" as const);
+      });
+    },
+    keepProof(ref, body) {
+      return keepShipRecord(context, "verified", ref, async () => ({ body }));
     },
     async plan(input, build) {
       own("gate.planShip.v1", input.projectId);
@@ -385,11 +420,13 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     },
     async recordAccepted(input, revision) {
       own("gate.recordAccepted.v1", input.scope.projectId);
+      const { itemId, traversalId } = input.scope;
       const stored = await final(
         "gate.recordAccepted.v1",
         keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({
           body: revision,
           subjectId: revision.revisionRef,
+          ...(itemId && traversalId && { turn: { itemId, traversalId } }),
         })),
       );
       return accepted(stored);
@@ -407,12 +444,25 @@ export function acceptedLookup(context: ProjectContext) {
   ): Promise<boolean> => {
     if (input.projectId !== context.projectId) return false;
     return readTogether(context, async (read) => {
-      const [revision] = await read.shipRecords("accepted", input.acceptedRevisionRef);
-      if (!validateAcceptedRevision(revision)) return false;
-      const [assessed] = await read.shipRecords("assessment", revision.integrityDecisionRef);
-      if (!record(assessed) || !validateGateAssessment(assessed.assessment)) return false;
-      const { itemId, traversalId } = assessed.assessment.scope;
-      return itemId === input.itemId && traversalId === input.traversalId;
+      const found = await acceptedFor(read, input.acceptedRevisionRef);
+      return (
+        found?.scope.itemId === input.itemId &&
+        found.scope.traversalId === input.traversalId &&
+        found.scope.projectId === input.projectId
+      );
     });
   };
+}
+
+async function acceptedFor(read: Reads, ref: string) {
+  const [revision] = await read.shipRecords("accepted", ref);
+  if (!validateAcceptedRevision(revision) || revision.revisionRef !== ref) return null;
+  const [assessed] = await read.shipRecords("assessment", revision.integrityDecisionRef);
+  if (
+    !record(assessed) ||
+    !validateGateAssessment(assessed.assessment) ||
+    assessed.assessment.approvalId !== revision.integrityDecisionRef
+  )
+    return null;
+  return { scope: assessed.assessment.scope, target: revision.target };
 }

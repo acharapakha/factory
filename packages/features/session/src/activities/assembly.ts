@@ -6,6 +6,7 @@ import {
   type ComponentRef,
   implementActivity,
   type LaunchContent,
+  QUESTION_DENY,
   type RoleDefinition,
   type SessionAssembly,
   type SettingsSnapshotRequest,
@@ -149,7 +150,13 @@ function rulesFor(
           delegation?.variant === "helper"
             ? "Commit any code changes with Git before you end your turn. Uncommitted edits are lost."
             : "Commit the finished change with Git before you end your turn. A change that isn't committed is lost.",
-          "Don't push, open a pull request or merge. The factory does that after the owner approves the commit.",
+          "Don't push, open a pull request or merge. The factory does that once the commit is approved.",
+          "Make the smallest change that does the work you were given, inside the parts that are there. Add no file, layer, state, table, option or setting that isn't needed for it today. Handle a rare case only if you can show the input that causes it and a plain failure would cost more. Otherwise let it fail with a clear message.",
+          ...(delegation?.variant === "helper"
+            ? []
+            : [
+                "Before you end, check your own diff. You can say in one sentence what the change does, and every part belongs to it. Nothing could be deleted or reused instead. A failed step fails this work alone, with a clear text. A test of new behaviour failed before and passes now. Input from outside is still checked and no secret can get out. Correct or cut what doesn't hold.",
+              ]),
         ]
       : []),
   ].join("\n");
@@ -183,6 +190,7 @@ function reviewRules(role: RoleDefinition, { workspace, review }: Reviewed) {
     "Nobody can answer a question during this run.",
     "Judge by reading. Don't run tests: there are no packages and no network here. The owner is told so, so don't mention it, and it is no reason to ask the owner.",
     "Look for: work that is not what the ticket asks (not_the_ticket), changes the ticket doesn't need (outside_ticket), behaviour that can break or lose something (risky_behaviour), a test that checks less than before (weaker_test), something that is hard to undo (hard_to_undo), private text (private_text).",
+    "Use risky_behaviour only for what breaks the main flow, loses work, leaks something, or approves or merges wrongly. With that code, say for a rare case what a plain failure would cost. If that is little, leave the reason out. This limits no other code. Name what can be left out with outside_ticket.",
     "Your last message is read by a program. It must be exactly one JSON object, with no other text before or after it and no code fence:",
     JSON.stringify({ ...form, ...rest }),
     `Use "approve" only if you found none of these, and then leave reasons empty. Otherwise use "ask_owner" and give at least one reason: ${JSON.stringify(reason)}. The codes are the seven above and unsure. No text may be longer than 2000 characters.`,
@@ -309,8 +317,11 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
   if (reviews && !reviewed) refuse("The item has no finished change to review");
   if (reviewed && !reviewed.writers) return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
-  const stageSettings = await stored(
-    readTogether(context, (read) => read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef)),
+  const { stageSettings, questionsHeld } = await stored(
+    readTogether(context, async (read) => ({
+      stageSettings: await read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef),
+      questionsHeld: await read.questionsHeld(itemId),
+    })),
   );
   if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
   const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
@@ -373,6 +384,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const noTools = host.catalogue
     .filter(({ name }) => reviews || (research && name !== "checkpoint"))
     .map(({ name }) => `tool:${name}`);
+  if (questionsHeld) noTools.push(QUESTION_DENY);
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
   const result = assembleSession({
     session: {

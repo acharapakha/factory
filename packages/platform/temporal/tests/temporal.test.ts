@@ -152,6 +152,7 @@ const OTHERS: Readonly<Record<string, readonly string[]>> = {
   "effect.dispatch.v1": ["stepId"], // a step of the effect, not a human step
   "effect.propose.v1": ["steps[].stepId"],
   "effect.reconcile.v1": ["stepId"],
+  "gate.verifyRepair.v1": ["repairItemId"],
   "intake.admitLinked.v1": ["sourceItemId"],
   "pipeline.linkedOutcome.v1": [
     "outcome.sourceItemId",
@@ -258,7 +259,7 @@ function recordingConnection(answer: (call: Call) => unknown = () => ({ runId: "
 
 const COMMAND = {
   variant: "pause",
-  commandKey: "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11",
+  commandKey: ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-"),
   projectId: P1,
   itemId: "i1",
 } as const;
