@@ -67,6 +67,17 @@ test("a runtime without a probe starts work with its installed start options", a
   assert.equal((await host.run(execution)).variant, "completed");
 });
 
+// Why: the report is what new tickets are admitted on. A program that updated itself would refuse each of them.
+test("an updated program without a probe withdraws its report", async (t) => {
+  const { f, host } = await direct(t);
+  const withdrawn: string[] = [];
+  f.options.onInvalidated = (id) => withdrawn.push(id);
+  await host.pins("profile");
+  f.pins.cliVersion = "2.2";
+  assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  assert.deepEqual(withdrawn, ["profile"]);
+});
+
 test("a login refused during work tells the owner how to sign in", async (t) => {
   const { f, host } = await direct(t);
   f.state.turn = async function* () {

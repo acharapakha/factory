@@ -31,7 +31,7 @@ export function failed(error: unknown): ProvisionDisposition {
 }
 export function lossOf(error: unknown, started: boolean): TurnLoss {
   // Without a login the account is out of service like any other: the next profile works, and this one is tried again.
-  const loggedOut = error instanceof RuntimeLoss && error.classification === "auth";
+  const loggedOut = error instanceof RuntimeLoss && ["login_missing", "login_refused"].includes(error.message);
   const reason = loggedOut
     ? "provider_unavailable"
     : error instanceof RuntimeLoss || error instanceof Refusal

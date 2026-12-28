@@ -44,7 +44,13 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
   const { model, effort, provider, providerAccountRef } = configured;
   const profile = { model, effort };
   let state: CredentialProbeState | undefined;
+  /** What a profile without a check was last reported with. */
+  let offered: ReturnType<typeof tuple> | undefined;
   function withdraw(next = state?.tuple) {
+    if (offered) {
+      offered = undefined;
+      options.onInvalidated?.(profileId);
+    }
     if (state?.tag !== "isolated" || !next) return;
     const change = credentialProbeTransition(state, { type: "material_change", tuple: next });
     state = change.ok ? change.value.state : undefined;
@@ -131,6 +137,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
   async function pins(signal?: AbortSignal) {
     const actual = await runtime.pins(signal);
     requireHost(matches(actual), "program_changed");
+    if (!runtime.probe) offered = tuple(actual);
     return actual;
   }
   async function current(approved: ProgramPins | undefined, signal?: AbortSignal) {
@@ -141,7 +148,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
       throw error;
     });
     requireHost(state === checked, "check_missing");
-    const changed = !matches(actual) || (checked && !sameProbeTuple(checked.tuple, tuple(actual)));
+    const changed = !matches(actual) || !sameProbeTuple(checked?.tuple ?? offered ?? tuple(actual), tuple(actual));
     if (!changed && (!approved || sameProbeTuple(tuple(approved), tuple(actual))))
       return {
         pins: actual,

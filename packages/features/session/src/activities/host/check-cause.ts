@@ -57,6 +57,7 @@ const AGY_CAUSES = new Map([
 const CAUSES = new Map<string, CheckCause>([
   ["login_missing", "not_logged_in"],
   ["login_refused", "not_logged_in"],
+  ["account_kind_unsupported", "not_logged_in"],
   ["provider_limit", "plan_limit"],
   ["program_missing", "program_unusable"],
   ["program_path_invalid", "program_unusable"],

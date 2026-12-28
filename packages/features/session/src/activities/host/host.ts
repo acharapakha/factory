@@ -267,7 +267,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
-          if (!(error instanceof RuntimeLoss) && !extra.aborted) throw error;
+          if (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted) throw error;
           host.report("second_go_failed");
           return undefined;
         } finally {
