@@ -167,7 +167,7 @@ function describe(
   checks: StepScopeFacts["checks"],
   mark: Mark,
   review: string,
-  wasSentBack: boolean,
+  returns: Awaited<ReturnType<Reads["returns"]>>,
   joined: Joined | null,
   messageLimit: number,
 ): string {
@@ -224,7 +224,12 @@ function describe(
       ? []
       : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
-    ...(wasSentBack
+    ...returns.flatMap(({ program }) => {
+      if (!program) return [];
+      const note = messageLimit === MESSAGE_LIMITS[0] ? quoted(program.text) : shortened(program.text, messageLimit);
+      return [`The program ${program.via} sent an earlier version back with the untrusted note ${note}`];
+    }),
+    ...(returns.some(({ kind, program }) => kind === "sent_back" && !program)
       ? [
           "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
         ]
@@ -297,12 +302,14 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     (review === "ask_owner" && !objection)
   )
     return unshown("the review does not match this approval.");
-  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
+  const history = await read.returns(waiter.itemId);
+  const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
+  const returns = own < 0 ? history : history.slice(0, own);
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, REVIEW[review], wasSentBack, joined, limit);
+    const text = describe(operation, summary, checks, mark, REVIEW[review], returns, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

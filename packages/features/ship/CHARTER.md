@@ -64,7 +64,8 @@ a given item and traversal. It answers false on a miss and throws when storage f
   A review counts only for its pass, commit and diff. The evidence names the completed answer.
   A missing answer or objection requires the owner. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
-  later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
+  later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts
+  as untrusted input from this ticket. Earlier rejections and withdrawals still count. After an automatic return, the gate asks the app to compare
   the new head with the first failed head, without what only the target branch changed. A missing comparison prevents approval. The first hit
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.

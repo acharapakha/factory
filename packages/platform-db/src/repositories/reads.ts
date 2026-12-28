@@ -153,10 +153,10 @@ export function reads(tx: Tx, projectId: string) {
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
-    /** Owner and automatic returns of the item's change, the oldest first. */
+    /** All returns of the item's change, the oldest first. */
     returns: async (itemId: string) =>
       (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
-    /** Owner returns and the citations of their words, the oldest first. */
+    /** Returns with a note and its citation, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     automaticPlaces: () => automaticPlaces(tx),
     openIntakes: () => activeTries(tx.query),

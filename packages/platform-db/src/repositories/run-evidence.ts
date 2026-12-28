@@ -551,7 +551,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     if (!launch) invalid("Missing launch for turn");
     const reviewing = launch.review !== undefined;
     const history = await tx.query(ship.returns, stored.run.itemId);
-    const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.ownerReturn(body)] : []));
+    const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.returnNote(body)] : []));
     const returns = history.map(({ kind, number, body }) => {
       const stored: Partial<Record<keyof ship.AutomaticReturnRecord, unknown>> = body;
       return { kind, number, automatic: !reviewing && kind === "automatic_return" ? stored : undefined };
