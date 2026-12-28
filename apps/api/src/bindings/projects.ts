@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
-import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { githubCodeHost, type MergeRule } from "@acharapakha/factory-connectors/github";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
@@ -87,28 +87,58 @@ async function copyFromGitHub({ hostname, account, repo }: Repository, branch: s
   }
 }
 
-/** Says what the target branch lacks. GitHub alone can still refuse a merge after the factory's last look at the checks. */
+/**
+ * Says how a change gets merged and what the target branch lacks. It only informs. GitHub alone can still refuse a
+ * merge after the factory's last look at the checks.
+ */
 async function mergeRuleOnGitHub({ hostname, account, repo }: Repository, branch: string): Promise<string | undefined> {
   const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
   try {
     const read = await host.mergeRule(repo, branch);
-    if (!read.ok || "reason" in read.value) return mergeRules.unreadable;
-    const { requiresChecks, requiresUpToDate } = read.value;
-    if (!requiresChecks) return mergeRules.noChecks;
-    if (requiresUpToDate === null) return mergeRules.unreadable;
-    return requiresUpToDate ? undefined : mergeRules.notUpToDate;
+    if (!read.ok) return mergeRules.unreadable;
+    const rule = read.value;
+    // A queue can be known although the rest of the rules isn't.
+    if (rule.requiresMergeQueue === true) return mergeRules.queue;
+    if ("reason" in rule || rule.requiresMergeQueue !== false) return mergeRules.unreadable;
+    if (rule.requiresChecks && rule.requiresUpToDate === null) return mergeRules.unreadable;
+    const merged = mergeRules.direct(rule);
+    if (!rule.requiresChecks) return `${merged} ${mergeRules.noChecks}`;
+    return rule.requiresUpToDate ? merged : `${merged} ${mergeRules.notUpToDate}`;
   } finally {
     await host.dispose();
   }
 }
+
+/** The factory gives no review on GitHub and resolves no conversation there, so what the rules ask for is named. */
+function directMerge({ requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution }: MergeRule) {
+  const needs = [
+    typeof requiredApprovals === "number" && requiredApprovals > 0 && `${requiredApprovals} approving review(s)`,
+    requiresCodeOwnerReview === true && "a review by a code owner",
+    requiresConversationResolution === true && "resolved conversations",
+  ].filter((need) => need !== false);
+  const unknown = [requiredApprovals, requiresCodeOwnerReview, requiresConversationResolution].some(
+    (value) => typeof value === "object",
+  );
+  return (
+    "The factory merges a change itself, directly into the target branch, once it is approved, by you or by whoever " +
+    "this project lets approve for you, and its checks have passed" +
+    (needs.length > 0 ? `; GitHub also requires ${needs.join(" and ")}, which the factory doesn't provide` : "") +
+    (unknown ? "; it couldn't be read which reviews GitHub requires there" : "") +
+    "."
+  );
+}
 const byRule =
   "To have GitHub refuse such a merge, too, change the rules of that branch on GitHub. Setup changes nothing there.";
 const mergeRules = {
+  direct: directMerge,
+  queue:
+    "The target branch requires a merge queue, which the factory can't use yet, so GitHub will refuse the factory's " +
+    "merges there.",
   noChecks: `GitHub requires no check before a merge into the target branch. The factory waits for the checks it sees. ${byRule}`,
   notUpToDate: `GitHub doesn't require a branch to be up to date before a merge into the target branch. The factory looks before each merge. ${byRule}`,
   unreadable:
-    "It couldn't be read whether GitHub requires checks and an up-to-date branch before a merge into the target branch. " +
-    "Look at the rules of that branch on GitHub.",
+    "It couldn't be read whether GitHub requires checks, an up-to-date branch or a merge queue before the factory " +
+    "merges an approved change directly into the target branch. Look at the rules of that branch on GitHub.",
 };
 
 /** Each program that can run an agent: how its owner knows it, who starts it and where its path is set. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -300,5 +300,115 @@ test("a project file that can't be read or isn't UTF-8 is refused without quotin
   // A folder can be opened but not read.
   for (const path of [join(folder, "missing.yaml"), folder, binary]) {
     assert.equal(command(["check", path]), "Can't read the project file as UTF-8 text.");
+  }
+});
+
+/** What `project setup` says after "is active" about a branch for which GitHub gives this answer. */
+function setupSays(t: TestContext) {
+  const { root, env, token } = loggedIn(t);
+  mkdirSync(join(root, "postgres"), { mode: 0o700 });
+  for (const role of ["factory_app", "factory_migrator"])
+    writeFileSync(join(root, "postgres", role), "synthetic-password", { mode: 0o600 });
+  const file = join(root, "project.yaml");
+  writeFileSync(file, example());
+  const account = join(root, "account");
+  writeFileSync(account, "owner@example.invalid", { mode: 0o600 });
+  const settings = {
+    ...env,
+    FACTORY_TOKEN: token,
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_DATA_ROOT: root,
+    FACTORY_ACCOUNT_FILE: account,
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
+    FACTORY_CLAUDE_PROGRAM: join(root, "missing"),
+    FACTORY_HOST_ID: "mac",
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_WORKFLOW_BUILD: "build-1",
+    PGHOST: "127.0.0.1",
+    PGDATABASE: "factory",
+  };
+  return (read: object) => {
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [
+        "--experimental-test-module-mocks",
+        "--disable-warning=ExperimentalWarning",
+        "--import",
+        "./tests/stand-ins/setup.ts",
+        "src/main.ts",
+        "project",
+        "setup",
+        file,
+      ],
+      {
+        cwd: new URL("../", import.meta.url),
+        env: { ...settings, MERGE_RULE: JSON.stringify(read) },
+        encoding: "utf8",
+        timeout: PROGRAM_LIMIT_MS,
+      },
+    );
+    assert.equal(status, 0, stderr);
+    const [active, ...notes] = stdout.trimEnd().split("\n");
+    assert.match(active ?? "", / is active\./);
+    return notes.join("\n");
+  };
+}
+
+const protectedBranch = {
+  requiresChecks: true,
+  requiresUpToDate: true,
+  requiresMergeQueue: false,
+  requiredApprovals: 0,
+  requiresCodeOwnerReview: false,
+  requiresConversationResolution: false,
+};
+const readRule = (changes: object) => ({ ok: true, value: { ...protectedBranch, ...changes } });
+const unknown = { status: "unknown", reason: "rules_not_visible" };
+const merges =
+  "The factory merges a change itself, directly into the target branch, once it is approved, by you or by whoever " +
+  "this project lets approve for you, and its checks have passed";
+
+// Why: the owner should learn before the first ticket how its change will reach the branch, and what will stop it.
+test("setup says how changes get merged directly and what has to be there before", (t) => {
+  const says = setupSays(t);
+  assert.equal(says(readRule({})), `${merges}.`);
+  assert.equal(
+    says(readRule({ requiredApprovals: 1, requiresCodeOwnerReview: true, requiresConversationResolution: true })),
+    `${merges}; GitHub also requires 1 approving review(s) and a review by a code owner and resolved conversations, ` +
+      "which the factory doesn't provide.",
+  );
+  assert.equal(
+    says(readRule({ requiredApprovals: unknown })),
+    `${merges}; it couldn't be read which reviews GitHub requires there.`,
+  );
+  for (const [changes, lacking] of [
+    [{ requiresChecks: false }, "GitHub requires no check"],
+    [{ requiresUpToDate: false }, "GitHub doesn't require a branch to be up to date"],
+  ] as const) {
+    assert.ok(says(readRule(changes)).startsWith(`${merges}. ${lacking}`));
+  }
+});
+
+test("setup says that the factory can't use a merge queue yet", (t) => {
+  const says = setupSays(t);
+  // The queue can be known although the other rules aren't.
+  for (const changes of [{}, unknown]) {
+    assert.equal(
+      says(readRule({ ...changes, requiresMergeQueue: true })),
+      "The target branch requires a merge queue, which the factory can't use yet, so GitHub will refuse the " +
+        "factory's merges there.",
+    );
+  }
+});
+
+test("setup goes on and says so when the rules of the target branch can't be read", (t) => {
+  const says = setupSays(t);
+  for (const read of [
+    { ok: false, error: { kind: "unavailable" } },
+    readRule(unknown),
+    readRule({ requiresMergeQueue: unknown }),
+    readRule({ requiresUpToDate: null }),
+  ]) {
+    assert.match(says(read), /^It couldn't be read whether GitHub requires checks/);
   }
 });
