@@ -32,8 +32,11 @@ import type {
   CodeHostLiveFacts,
   CodeHostProbeObservation,
   CodeHostRepo,
+  CodeHostResult,
+  CodeHostUnknownFact,
   LivePrState,
   MergeMethod,
+  MergeQueue,
   MergeReceipt,
   PrReceipt,
   PushReceipt,
@@ -57,7 +60,13 @@ export type BrokerHost = Pick<
   | "probeRef"
   | "probePr"
   | "probeMerge"
->;
+> &
+  MergeQueue & {
+    mergeRule(
+      repo: CodeHostRepo,
+      branch: string,
+    ): Promise<CodeHostResult<{ requiresMergeQueue: boolean | CodeHostUnknownFact }>>;
+  };
 
 export interface BrokerDependencies {
   store: BrokerStore;
@@ -206,6 +215,10 @@ export interface BrokerOperation {
   };
   /** The approval that started this operation. */
   approvalId?: string;
+  /** Only a known requirement chooses the queue. Keep that choice across dispatches. */
+  viaQueue?: boolean;
+  /** It was seen in the queue, so a removal is an answer to this operation and not to an earlier one. */
+  queued?: true;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
   redSince?: string;
   /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */

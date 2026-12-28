@@ -839,6 +839,34 @@ describe("the ship stage", () => {
     });
   }
 
+  // Why: the host merges a queued change on its own. A paused item doesn't end, so only the stage can have it taken out.
+  test("a withdrawn approval has a queued change taken out, also while paused", async () => {
+    const { fakes } = codeHost(["green"]);
+    const dispatch = fakes["effect.dispatch.v1"];
+    assert.ok(dispatch);
+    let merges = 0;
+    const queued: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        if (request.stepId !== "merge") return dispatch(request);
+        merges++;
+        const { operationId, stepId } = request;
+        return { operationId, stepId, receiptState: "proposed", recoveryRef: "in_merge_queue", observationRefs: [] };
+      },
+    };
+    await lab.item({ stagePlans }, queued, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("queued", awaitingCi);
+      await item.command({ variant: "pause" });
+      const before = merges;
+      await item.resolveApproval("voided", { voidCause: "revoked" });
+      await item.until("asked once more", () => merges === before + 1);
+      await item.command({ variant: "resume" });
+      assert.equal((await item.result()).lastEscalation, "approval_lost_midway");
+      assert.equal(merges, before + 1);
+    });
+  });
+
   // Why: a pause must hold the merge back even when CI turns green meanwhile. A resume lets it go on, but not past
   // the limit of the wait: by then nobody may expect a merge any more.
   for (const [length, end, sent] of [

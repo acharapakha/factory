@@ -1983,3 +1983,21 @@ test("the address of a pull request names the host of the login that opened it",
     assert.equal(pullRequestUrl(instance, repo, 7), address, instance);
   assert.equal(pullRequestUrl("github:installation:34", { owner: "octo/..", name: "widget" }, 7), undefined);
 });
+
+// Why: the queue chooses the first parent. Only the approved head and branch can prove this merge.
+test("a queued merge proves the pull request head behind another change", async () => {
+  const h = seeded();
+  const { expectedBaseSha: _, ...approved } = merge;
+  await h.mutateRemotePr(1, { merged: true, mergeCommitSha: mergedSha });
+  h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
+    json({ sha: mergedSha, parents: [{ sha: thirdSha }, { sha: nextSha }] }),
+  );
+  const proof = await h.host.probeMerge(approved);
+  assert.ok(proof.ok && proof.result.variant === "present_matching");
+  assert.equal(proof.result.evidence.firstParentSha, thirdSha);
+  for (const change of [{ baseRef: "other" }, { baseRef: "main", headSha: secondSha }]) {
+    await h.mutateRemotePr(1, change);
+    const conflict = await h.host.probeMerge(approved);
+    assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
+  }
+});

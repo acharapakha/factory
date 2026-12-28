@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -48,29 +48,66 @@ class Refusal extends Error {
   }
 }
 
+/** The text of a file of this user that nobody else can read, of 4096 bytes at most. `unlinked` refuses links too. */
+function privateText(path: string, unlinked = false): string {
+  // Without O_NONBLOCK, opening a pipe would wait for somebody to write into it.
+  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (unlinked ? constants.O_NOFOLLOW : 0));
+  try {
+    // Of the file that was opened, so that no other one can take its place after the look.
+    const stat = fstatSync(file);
+    const others = stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0;
+    if (!stat.isFile() || others || stat.size > 4096 || (unlinked && stat.nlink !== 1))
+      throw new Refusal("unauthenticated");
+    return readFileSync(file, "utf8");
+  } finally {
+    closeSync(file);
+  }
+}
+
 /** The login in a file of its own. It wins over FACTORY_TOKEN, so an agent in the owner's terminal keeps its own login. */
 function tokenIn(file: string): string {
   try {
-    const stat = statSync(file);
-    if (stat.isFile() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0 && stat.size <= 4096)
-      return readFileSync(file, "utf8").trim();
+    return privateText(file).trim();
   } catch {
-    // Said below, without the path.
+    // Said without the path.
+    throw new Refusal("unauthenticated");
   }
-  throw new Refusal("unauthenticated");
 }
 
+/** What the launcher wrote for the owner's terminal at its last start. */
+function clientFile(): { url: string; token: string } {
+  let text: string;
+  try {
+    text = privateText(join(homedir(), ".factory", "client.json"), true);
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    throw new Refusal(missing ? "client_unconfigured" : "unauthenticated");
+  }
+  try {
+    const { url, token } = JSON.parse(text);
+    if (typeof url === "string" && typeof token === "string") return { url, token };
+  } catch {
+    // Said below. A syntax error quotes the text, which holds the login.
+  }
+  throw new Refusal("client_unconfigured");
+}
+
+/** The factory that the variables name. Without any of the three, the one in the launcher's file. */
 export function environmentBinding(): Binding {
-  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN_FILE: file } = process.env;
+  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN, FACTORY_TOKEN_FILE: file } = process.env;
+  // Never one half from each: a login goes only to the address that came with it.
+  const unset = [FACTORY_API_URL, FACTORY_TOKEN, file].every((value) => value === undefined);
+  const written = unset ? clientFile() : undefined;
+  const baseUrl = written ? written.url : FACTORY_API_URL;
   // "localhost:8090" parses, with "localhost:" as its protocol.
-  if (!FACTORY_API_URL || !["http:", "https:"].includes(URL.parse(FACTORY_API_URL)?.protocol ?? "")) {
+  if (!baseUrl || !["http:", "https:"].includes(URL.parse(baseUrl)?.protocol ?? "")) {
     throw new Refusal("client_unconfigured");
   }
-  const token = file ? tokenIn(file) : process.env.FACTORY_TOKEN;
+  const token = written ? written.token : file ? tokenIn(file) : FACTORY_TOKEN;
   if (!token?.trim()) throw new Refusal("unauthenticated");
   // Commands of two logins don't share a folder.
   const stateDir = FACTORY_STATE_DIR || (file ? `${resolve(file)}.state` : join(homedir(), ".factory"));
-  return { baseUrl: FACTORY_API_URL, token, stateDir };
+  return { baseUrl, token, stateDir };
 }
 
 /** For a program that an agent's app starts: it inherits the owner's environment, so FACTORY_TOKEN never counts. */
