@@ -297,11 +297,15 @@ test("submission and disposition timeouts preserve the ID and use the same conte
   );
   assert.deepEqual(f.posted[0], f.posted[1]);
   assert.ok(f.paths.includes(`${PROJECT}/commands/cmd-timeout`));
-  const found = await f.run(["command", "cmd-timeout", "--json"], "tests/receipt-harness.ts");
+  const lookup = (...flags: string[]) => f.run(["command", "cmd-timeout", ...flags], "tests/receipt-harness.ts");
+  f.paths.length = 0;
+  const found = await lookup("--json");
   assert.equal(found.status, 3, found.stderr);
   assert.deepEqual(JSON.parse(found.stdout), { status: "pending", commandId: "cmd-timeout" });
+  // The stored receipt, and then what came of it.
+  assert.equal(f.paths.filter((path) => path === `${PROJECT}/commands/cmd-timeout`).length, 2);
   f.setMode("applied");
-  assert.equal((await f.lookup("cmd-timeout", [])).stdout, "Applied: cmd-timeout (proj-1). Result: draft draft-1.\n");
+  assert.equal((await lookup()).stdout, "Applied: cmd-timeout (proj-1). Result: draft draft-1.\n");
 });
 
 test("lookup reports unknown and gives recovery instructions when no reply arrives", async (t) => {
