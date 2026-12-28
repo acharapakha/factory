@@ -1385,7 +1385,7 @@
       "family": "pipeline",
       "name": "StageAssessment",
       "major": 1,
-      "digest": "sha256:d4c2cbbf385beb8c895409c05b11e5b2e9535de975605bde82f488a650011605"
+      "digest": "sha256:2fd146eb1b5ed9bce7e593f9124eb6586b787fbb67e788df27d3c42ad3e5d89c"
     },
     "urn:factory:pipeline:StageEvidence:1": {
       "family": "pipeline",
@@ -4362,7 +4362,7 @@
       "inputDigest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d",
       "output": ["urn:factory:pipeline:StageAssessment:1"],
       "outputDigests": {
-        "urn:factory:pipeline:StageAssessment:1": "sha256:d4c2cbbf385beb8c895409c05b11e5b2e9535de975605bde82f488a650011605"
+        "urn:factory:pipeline:StageAssessment:1": "sha256:2fd146eb1b5ed9bce7e593f9124eb6586b787fbb67e788df27d3c42ad3e5d89c"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",

@@ -11807,7 +11807,6 @@ const schema168 = {
             "not_ready",
             "local_fix",
             "systemic_redesign",
-            "review_after_join",
             "ship_condition_unmet",
             "rejected",
             "still_active",
@@ -13302,7 +13301,6 @@ function validate50(
                 data7 === "not_ready" ||
                 data7 === "local_fix" ||
                 data7 === "systemic_redesign" ||
-                data7 === "review_after_join" ||
                 data7 === "ship_condition_unmet" ||
                 data7 === "rejected" ||
                 data7 === "still_active" ||

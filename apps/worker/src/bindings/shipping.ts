@@ -358,7 +358,7 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // A join keeps the warning about the writer's commit, never its approval.
+  // A join keeps the warning about the commit before it, never its approval.
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -369,7 +369,7 @@ export function shipping({
       run.answer?.headRevision !== run.headRevision
     )
       return "missing" as const;
-    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);

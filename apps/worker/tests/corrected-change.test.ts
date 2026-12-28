@@ -159,6 +159,12 @@ for (const [name, script] of [
   assert.equal(join(root, ids.projectId, "joined", review.joinedMirror), first.mirror.path);
   Object.assign(answer, { headRevision: first.headRevision, diffDigest: review.diffDigest });
   assert.match((await resolves()).body, /A second agent reviewed this change/);
+  // Another join takes a yes away, but never an objection to the join before it.
+  main = mains[1];
+  await joined();
+  assert.match((await resolves()).body, /No valid second review/);
+  answer.answer = "ask_owner";
+  assert.match((await resolves()).body, /A second agent raised an objection/);
 `,
   ],
   [
