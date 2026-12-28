@@ -1,6 +1,7 @@
 export { type ApprovalChange, approvalFact } from "../approval-record.ts";
 export {
   type ApprovalRequestDeps,
+  answerAutomatically,
   answerFromReview,
   approvalActivities,
   closeItemApprovals,

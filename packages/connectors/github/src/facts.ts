@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type AudienceFact,
   type BranchProtectionFact,
@@ -505,14 +506,16 @@ async function lookupBranchRef(session: ReadSession, branch: string): Promise<Re
   return { state: "present", sha: body.object.sha };
 }
 
+type WorkflowTrees = { workflows: string | null; actions: string | null };
 type TreeWorkflowsOutcome =
-  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[] }
+  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[]; readonly trees: WorkflowTrees | null }
   | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
 
 async function fetchWorkflowFilesAtCommit(
   session: ReadSession,
   commitSha: string,
   unverifiedReason: "base_workflows_unverified" | "pushed_workflows_unverified",
+  treesOnly = false,
 ): Promise<TreeWorkflowsOutcome> {
   const commitRes = await session.get(`${session.repoUrl}/git/commits/${commitSha}`);
   if (!commitRes.ok) {
@@ -528,6 +531,7 @@ async function fetchWorkflowFilesAtCommit(
   }
 
   let treeSha = commitBody.tree.sha;
+  let trees: WorkflowTrees | null = { workflows: null, actions: null };
   const entries = new Map<string, { type: "blob" | "tree" | "commit"; sha: string }>();
   for (const directory of [".github", "workflows", null]) {
     const path = `/git/trees/${treeSha}`;
@@ -561,10 +565,17 @@ async function fetchWorkflowFilesAtCommit(
     }
     if (directory === null) break;
     const child = entries.get(directory);
-    if (!child) return { ok: true, files: [] };
+    if (directory === "workflows") {
+      // The .github listing identifies both complete subtrees, including files the job parser never opens.
+      const actions = entries.get("actions");
+      trees =
+        actions && actions.type !== "tree" ? null : { workflows: child?.sha ?? null, actions: actions?.sha ?? null };
+    }
+    if (!child) return { ok: true, files: [], trees };
     if (child.type !== "tree") {
       return { ok: false, reason: unverifiedReason };
     }
+    if (treesOnly && directory === "workflows") return { ok: true, files: [], trees };
     treeSha = child.sha;
   }
 
@@ -591,7 +602,7 @@ async function fetchWorkflowFilesAtCommit(
     }
     files.push({ path: `.github/workflows/${path}`, content: bytes.toString("utf8") });
   }
-  return { ok: true, files };
+  return { ok: true, files, trees };
 }
 
 async function fetchTriggersExecutor(
@@ -659,11 +670,17 @@ async function fetchTriggersExecutor(
     prBases.add(baseBranch);
   }
 
-  const filesAt = async (branch: string): Promise<TreeWorkflowsOutcome> => {
+  // Two branches can name the same commit. Reuse its reading only within this call.
+  const commits = new Map<string, Extract<TreeWorkflowsOutcome, { ok: true }>>();
+  const filesAt = async (branch: string, treesOnly = false): Promise<TreeWorkflowsOutcome> => {
     const ref = await lookup(branch);
-    return ref.state === "present" && ref.sha
-      ? fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified")
-      : { ok: false, reason: unverified(ref.error, "base_workflows_unverified") };
+    if (ref.state !== "present" || !ref.sha)
+      return { ok: false, reason: unverified(ref.error, "base_workflows_unverified") };
+    const tree =
+      commits.get(ref.sha) ??
+      (await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified", treesOnly));
+    if (tree.ok) commits.set(ref.sha, tree);
+    return tree;
   };
   // pull_request_target reads the default branch but filters on each PR's base.
   const branches = new Set([baseBranch, ...prBases]);
@@ -686,16 +703,23 @@ async function fetchTriggersExecutor(
     pushedFiles,
     baseFiles,
   });
-  if (!started) return fact;
   const merging = target.effectClass === "merge" && baseBranch === defaultBranch;
   let files = merging ? pushedFiles : baseFiles.get(defaultBranch);
-  if (!files) {
-    const tree = await filesAt(defaultBranch);
+  if (!files && (started || target.effectClass === "update_pr")) {
+    const tree = await filesAt(defaultBranch, !started);
     // A host that is busy for a moment must not look like a changed list. The caller asks again.
     if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
     if (tree.ok) files = tree.files;
   }
-  return { ...fact, listeners: workflowListeners(files) };
+  // Only a pull request can open after its target moved. The other steps then stop anyway.
+  const opening = target.effectClass === "open_pr" || target.effectClass === "update_pr";
+  const base = opening && commits.get((await lookup(baseBranch)).sha ?? "")?.trees;
+  const main = opening && commits.get((await lookup(defaultBranch)).sha ?? "")?.trees;
+  return {
+    ...fact,
+    ...(base && main && { workflowDigest: digest([base, main]) }),
+    ...(started && { listeners: workflowListeners(files) }),
+  };
 }
 
 function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {

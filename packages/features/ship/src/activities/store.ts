@@ -33,6 +33,8 @@ import { takenBack } from "./mark.ts";
 import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
+type PublicationFindings = Pick<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "privatePaths">;
+
 /** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
   /** Closes the earlier delivery in the broker's own transaction, before Git starts. */
@@ -55,15 +57,17 @@ export interface ShipResolver {
     firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
   ): Promise<
     Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput" | "reviewer"> & {
-      critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
+      critical: Omit<
+        NonNullable<ShipSnapshot["critical"]>,
+        keyof PublicationFindings | "takenBack" | "sentBack"
+      > | null;
     }
   >;
   /** Search the same commits and rendered text as the broker, before it stores an operation. */
-  ticketNamed(proposal: EffectProposal, read: Reads): Promise<readonly string[] | null>;
+  privateText(proposal: EffectProposal, read: Reads): Promise<PublicationFindings>;
   /** The broker's reader of its own operation record. */
-  shipment(body: unknown): {
+  shipment(body: unknown): PublicationFindings & {
     mergeDenied: boolean;
-    ticketNamed: readonly string[];
     completion: MergeSnapshot["completion"] | null;
   };
 }
@@ -166,7 +170,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     read: Reads,
     input: GateAssessmentInput,
     source: ShipSource,
-    ticketNamed: readonly string[],
+    { ticketNamed, privatePaths }: PublicationFindings,
   ): Promise<GateInputs | null> {
     const { itemId } = input.scope;
     if (!itemId) return null;
@@ -184,6 +188,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       critical: critical && {
         ...critical,
         ticketNamed,
+        privatePaths,
         unanswered: await read.openQuestions(itemId),
         // A program note is untrusted ticket input. Only its own citation is accounted for here.
         ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
@@ -337,16 +342,17 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const source = found && asProposed(found, prior?.source);
           const answer = await decide(source, async (proposal) => {
             if (!source) return null;
-            const ticketNamed = await resolver.ticketNamed(proposal, read);
-            if (!ticketNamed) return null;
-            if (prior && shipment(activity, prior.effect.body).ticketNamed.length) return null;
+            if (prior) {
+              const { ticketNamed, privatePaths } = shipment(activity, prior.effect.body);
+              if (ticketNamed.length || privatePaths?.length !== 0) return null;
+            }
             const { scope, operationKey } = proposal;
             const previousApprovalId = await read.latestApprovalId(input.itemId);
             return inputs(
               read,
               { scope, operationKey, gateKind: "ship", ...(previousApprovalId && { previousApprovalId }) },
               source,
-              ticketNamed,
+              await resolver.privateText(proposal, read),
             );
           });
           const plan = answer.variant === "planned" ? answer.plan : null;
@@ -369,9 +375,11 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (!found) return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
-          const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const data = await inputs(read, input, source, ticketNamed);
-          return data && { ...data, operation: { proposal, state, bindingDigest, mergeDenied }, steps };
+          const stored = shipment("gate.assess.v1", effect.body);
+          const data = await inputs(read, input, source, stored);
+          return (
+            data && { ...data, operation: { proposal, state, bindingDigest, mergeDenied: stored.mergeDenied }, steps }
+          );
         }),
       );
     },

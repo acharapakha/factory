@@ -30,6 +30,7 @@ export {
   sessionPreparationStep,
 } from "./machines/session_preparation.generated.ts";
 export {
+  chooseWorker,
   type ModelProfile,
   nextProfile,
   type ProfileCandidateFacts,

@@ -21,7 +21,7 @@ import {
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
 import { route, type ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
   dispatchEvents,
@@ -65,7 +65,6 @@ const MAX_APPROVALS = 20;
  * about 1,300 for each join when its checks take the whole two hours.
  */
 const MAX_JOINS = 25;
-const OLD_MAX_JOINS = 5;
 /**
  * How often storage is asked for the answer while the owner is waited for. The relay gives a signal up after a day, and
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
@@ -92,6 +91,7 @@ export async function ship(
   deliveryTurn?: (approval: Approval) => Promise<boolean>,
 ): Promise<GateExit> {
   const { state } = run;
+  const joinReviewed = state.reviewingJoin === true;
   // Inside the stage only a revoked runtime leads back here.
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
@@ -115,15 +115,11 @@ export async function ship(
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
     const { requestId } = request;
-    // Older histories ended on the first failed read, without scheduling a timer.
-    const handleReturns = patched("returned-change-refusals");
-    const plan = handleReturns
-      ? await patiently(run, () => run.call.planShip(request))
-      : await run.during(orFailure(run.call.planShip(request)));
+    const plan = await patiently(run, () => run.call.planShip(request));
     if ("failure" in plan) {
-      if (handleReturns && plan.failure === HOST_UNREADABLE)
+      if (plan.failure === HOST_UNREADABLE)
         return leaveUnsent(run, scope, "plan_refused", escalated(HOST_UNREADABLE, requestId));
-      if (handleReturns && plan.detail === "non_fast_forward")
+      if (plan.detail === "non_fast_forward")
         return leaveUnsent(run, scope, "plan_refused", escalated(plan.detail, requestId));
       return plan.failure === NOTHING_TO_SHIP
         ? leaveUnsent(run, scope, "nothing_to_ship", {
@@ -146,8 +142,7 @@ export async function ship(
         return leaveUnsent(run, scope, "gate_unusable", escalated(HOST_UNREADABLE, operationKey));
       const { detail } = offer;
       const reason =
-        handleReturns &&
-        (detail === "non_fast_forward" || detail === "pr_representation_changed" || detail === "unknown_pr")
+        detail === "non_fast_forward" || detail === "pr_representation_changed" || detail === "unknown_pr"
           ? detail
           : "proposal_not_allowed";
       return leaveUnsent(run, scope, "gate_unusable", escalated(reason, operationKey));
@@ -176,7 +171,7 @@ export async function ship(
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
     }
 
-    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
+    if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
       // Past the limit the edge would end the ticket. An approval loses nothing.
       const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
       if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
@@ -187,6 +182,15 @@ export async function ship(
         return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
     }
+
+    // The writer never saw the joined commit, so a new try on today's target branch is the way on.
+    if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
+      return leaveUnsent(run, scope, "gate_failed", {
+        result: "finding",
+        findingId: verdict.assessmentRef,
+        kind: "local_fix",
+        reason: "review_objected",
+      });
 
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
@@ -200,13 +204,13 @@ export async function ship(
     // So does an approval whose commit was replaced by a join.
     const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
     const replaced = state.usedApprovals.filter((used) => used.joined).length;
-    if (beyond >= 0 && (beyond >= replaced || !patched("more-joins"))) {
+    if (beyond >= replaced) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
     const decide =
       !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
-    if (decide && patched("return-reviews")) {
+    if (decide) {
       await run.running();
       run.reviewReturn = {};
       const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
@@ -277,7 +281,6 @@ export async function ship(
         if (accepted?.integrityDecisionRef !== approvalId)
           return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
         const { revisionRef } = accepted;
-        if (!patched("verify-main")) return leave(run, "acceptance_stored", { result: "shipped", revisionRef });
         return verifyMain(run, scope, revisionRef);
       }
     }
@@ -311,7 +314,6 @@ async function verifyMain(
         return leave(run, "main_verified", { result: "shipped", revisionRef, note: decision.note });
       case "repair": {
         const reason = `main_red:${decision.check}` as const;
-        if (!patched("repair-merged-change")) return leave(run, "main_failed", failed(reason));
         const start = await beginRepair(run, request, started);
         if (start.next === "recheck") {
           failedOnce = undefined;
@@ -427,11 +429,10 @@ async function join(
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
   const { joins } = run.state;
-  const atLimit = joins >= MAX_JOINS || (joins >= OLD_MAX_JOINS && !patched("more-joins"));
-  if (!pushed && run.state.pushTried && patched("return-failed-checks")) {
+  const atLimit = joins >= MAX_JOINS;
+  if (!pushed && run.state.pushTried) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
-    if (atLimit || !run.state.pushProved || !patched("join-again-after-push"))
-      return leave(run, "target_moved", baseMoved(moved.findingId, true));
+    if (atLimit || !run.state.pushProved) return leave(run, "target_moved", baseMoved(moved.findingId, true));
   }
   if (atLimit) return leave(run, "target_moved", moved);
   move(run, "target_moved", true);
@@ -465,7 +466,7 @@ async function join(
     last.joined = true;
   if (pushed && asked.answer.variant === "joined") {
     await run.operationClosed();
-    if (patched("join-after-return")) run.state.pushProved = true;
+    run.state.pushProved = true;
   }
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
@@ -670,9 +671,8 @@ async function dispatchAll(
         stepId === mergeStepId &&
         step?.destination.effectClass === "merge" &&
         state.pushTried &&
-        (!earlierPush || (earlierProved && patched("join-again-after-push"))) &&
-        plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified") &&
-        patched("join-after-push")
+        (!earlierPush || earlierProved) &&
+        plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified")
       )
         return join(run, scope, baseMoved(approvalId, true), { operationId, approvalId });
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
@@ -693,12 +693,10 @@ async function dispatchAll(
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
-      // Before the broker identified a failed merge, the workflow routed a later red assessment too.
-      const legacyRed = reason === "ci_failed" && !patched("returned-change-refusals");
-      apply(stepId, { type: legacyRed ? "final_check_condition_unmet" : "final_check_denied" });
-      if (verdict !== null && (legacyRed || reason === "head_moved")) {
+      apply(stepId, { type: "final_check_denied" });
+      if (verdict !== null && reason === "head_moved") {
         const decision = gateDecision(verdict, proposal);
-        if (decision.next === "leave") return leave(run, legacyRed ? "ci_failed" : "target_moved", decision.exit);
+        if (decision.next === "leave") return leave(run, "target_moved", decision.exit);
       }
       // A check that failed since the refusal says nothing about why it was refused.
       const unexplained =
@@ -719,7 +717,7 @@ async function dispatchAll(
   return "complete";
 }
 
-/** Only a recorded finding can send the change back. Older histories ended on the broker's answer. */
+/** Only a recorded finding can send the change back. */
 async function failedCheck(
   run: ItemRun,
   def: ValidWorkType,
@@ -744,7 +742,7 @@ async function failedCheck(
     counters: state.edgeCounters,
     extensions: [],
   });
-  if (!back.ok || back.value.decision !== "take" || !patched("return-failed-checks")) return stop(reported(failed));
+  if (!back.ok || back.value.decision !== "take") return stop(reported(failed));
   if (back.value.chosenBy === "on_cap") return stop("ci_returns_exhausted");
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
@@ -761,7 +759,7 @@ async function failedCheck(
   // Also after a retry of a push that was proved absent: each push names the commit it expects on the branch, and the host
   // compares it in the same step, so a late first attempt is refused once the retry has landed, unless somebody
   // sets the branch back.
-  if (patched("join-after-return")) state.pushProved = true;
+  state.pushProved = true;
   return leave(run, "sent_back", { result: "finding", findingId: answer.ref, kind: "sent_back" });
 }
 

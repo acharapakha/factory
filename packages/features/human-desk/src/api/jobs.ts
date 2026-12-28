@@ -48,9 +48,10 @@ const MAX_JOB_TEXT = 12_000;
 
 /** Share the space left on the card between the steps. Only the display is shortened. */
 export function jobLines(steps: readonly unknown[], quoted: (text: string) => string, room = MAX_JOB_TEXT): string[] {
-  const perStep = Math.floor(Math.min(MAX_JOB_TEXT, room) / 3);
-  return ["push", "pull request", "merge"].flatMap((step, index) => {
-    const entry = steps[index];
+  const perStep = Math.floor(Math.min(MAX_JOB_TEXT, room) / steps.length);
+  return steps.flatMap((entry) => {
+    const action = isNode(entry) ? entry.action : null;
+    const step = action === "merge" ? "merge" : action === "git_push" ? "push" : "pull request";
     const fact = isNode(entry) && isNode(entry.live) ? entry.live.triggers_executor : undefined;
     const jobs = jobsOf(fact, quoted);
     const listeners = isNode(fact) ? fact.listeners : undefined;

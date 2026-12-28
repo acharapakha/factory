@@ -426,7 +426,6 @@ const SHIP_STEPS = {
     runtime_revoked: "planning",
   },
   recording: {
-    acceptance_stored: "shipped",
     acceptance_stored_unverified: "verifying_main",
     acceptance_missing: "escalated",
   },

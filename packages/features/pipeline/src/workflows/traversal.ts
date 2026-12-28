@@ -13,7 +13,7 @@ import type {
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
@@ -32,7 +32,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   const { projectId, itemId, nextStageId: stageId } = state;
   const plan = state.stagePlans[stageId];
   if (plan === undefined) throw ApplicationFailure.nonRetryable(`stage ${stageId} has no plan`, "invalid_request");
-  const deferred = ships(plan) && plan.tasks.length === 0 && patched("delivery-turn-after-approval");
+  const deferred = ships(plan) && plan.tasks.length === 0;
   const prefix = deferred ? "trv_after_approval_" : "trv_";
   const scope = { projectId, itemId, traversalId: `${prefix}${uuid4()}` };
   state.traversalSeq += 1;
@@ -52,7 +52,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
-  // Keep the UUID sequence of recorded traversals. New taskless deliveries claim with each approval ID.
+  // Taskless deliveries claim with each approval ID.
   const claimId = uuid4();
   let claim = deferred ? null : { ...scope, claimId };
   const deliveryTurn = deferred
@@ -91,9 +91,8 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
           limit.askUntil = askUntil(limit.until, plan.timeLimitMs);
         }
       }
-      // Keep the marker for timed writers even when helpers are off. A replacement can enable helpers after the grant.
       if (stageId === "implement" && plan.tasks.length === 1 && (limit.until !== undefined || helpersEnabled)) {
-        limit.delegation = patched("ordered-helpers") && helpersEnabled ? "writing" : "off";
+        limit.delegation = helpersEnabled ? "writing" : "off";
         if (limit.delegation === "writing" && limit.until === undefined) {
           limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
           limit.askUntil = askUntil(limit.until, IMPLEMENT_LIMIT_MS);

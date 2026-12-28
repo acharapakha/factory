@@ -250,25 +250,6 @@ test("helpers put no time limit on a writer whose change nobody reviews", async 
   });
 });
 
-test("replay without a helper marker starts no implementation timer", async () => {
-  await lab.item(
-    { stagePlans: { implement: stage(task("writer")), review: stage(task("review")) } },
-    {},
-    async (item) => {
-      await item.result();
-      const history = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
-      const payload = history.events
-        ?.map((e) => e.activityTaskCompletedEventAttributes?.result?.payloads?.[0])
-        .find((p) => p?.data && Buffer.from(p.data).toString().includes("stageRuntimeRef"));
-      assert.ok(payload);
-      const resolved = JSON.parse(Buffer.from(payload.data ?? []).toString());
-      assert.equal(resolved.variant, "resolved");
-      payload.data = Buffer.from(JSON.stringify({ ...resolved, helpers: true }));
-      await lab.replay(history);
-    },
-  );
-});
-
 for (const enabled of [false, true])
   test(`a replacement writer can delegate with helpers enabled ${enabled ? "from the start" : "on replacement"}`, async () => {
     let calls = 0;

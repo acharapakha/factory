@@ -14,6 +14,8 @@ const SHA_TREE = "c".repeat(64);
 const SHA_GH = "d".repeat(64);
 const SHA_WF = "e".repeat(64);
 const SHA_BLOB = "f".repeat(64);
+const emptyTrees = { workflows: null, actions: null };
+const emptyDigest = contractsDigest([emptyTrees, emptyTrees]);
 const CHECK_RUN = {
   id: 1,
   url: "https://api.github.com/repos/acme/widget/check-runs/1",
@@ -165,7 +167,7 @@ function pushedWorkflow(event: string) {
   return { commitSha: SHA_B, workflowFiles: [{ path: ".github/workflows/ci.yml", content }] };
 }
 
-function workflowRoutes(baseWorkflow: string, root = SHA_TREE) {
+function workflowRoutes(baseWorkflow: string, root = SHA_TREE, workflows = SHA_WF, blob = SHA_BLOB) {
   return {
     [`/repos/acme/widget/git/trees/${root}`]: json({
       sha: root,
@@ -175,15 +177,15 @@ function workflowRoutes(baseWorkflow: string, root = SHA_TREE) {
     [`/repos/acme/widget/git/trees/${SHA_GH}`]: json({
       sha: SHA_GH,
       truncated: false,
-      tree: [{ path: "workflows", type: "tree", sha: SHA_WF }],
+      tree: [{ path: "workflows", type: "tree", sha: workflows }],
     }),
-    [`/repos/acme/widget/git/trees/${SHA_WF}`]: json({
-      sha: SHA_WF,
+    [`/repos/acme/widget/git/trees/${workflows}`]: json({
+      sha: workflows,
       truncated: false,
-      tree: [{ path: "ci.yml", type: "blob", sha: SHA_BLOB }],
+      tree: [{ path: "ci.yml", type: "blob", sha: blob }],
     }),
-    [`/repos/acme/widget/git/blobs/${SHA_BLOB}`]: json({
-      sha: SHA_BLOB,
+    [`/repos/acme/widget/git/blobs/${blob}`]: json({
+      sha: blob,
       encoding: "base64",
       content: b64(baseWorkflow),
       size: Buffer.byteLength(baseWorkflow),
@@ -354,7 +356,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: pushedWorkflow("pull_request_target"),
       }),
     );
-    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [] });
+    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [], workflowDigest: emptyDigest });
   });
 
   // Why: a submodule has no local commit URL but must not hide jobs in the same repository.
@@ -405,6 +407,80 @@ describe("connector-github liveFacts", () => {
       return { fact: read.triggers_executor, requests: calls.filter((path) => path.includes("/git/")) };
     };
   }
+
+  // Why: a reusable workflow hides the jobs, but both branches still identify the definitions they can run.
+  test("the workflow digest follows default workflows and local actions on the target across commits", async () => {
+    const read = async (commit: string, actions: string, command: string) => {
+      const file = `on: pull_request_target\njobs: { test: { runs-on: linux, steps: [{ run: ${command} }] } }`;
+      const id = (text: string) => contractsDigest(text).slice(7);
+      const blob = id(file);
+      const workflows = id(blob);
+      const github = id(actions);
+      const root = id(commit);
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          ...workflowRoutes(file, SHA_TREE, workflows, blob),
+          "/repos/acme/widget/git/ref/heads/release": json({
+            ref: "refs/heads/release",
+            url: "https://api.github.com/repos/acme/widget/git/refs/heads/release",
+            object: { sha: commit, type: "commit" },
+          }),
+          [`/repos/acme/widget/git/commits/${commit}`]: json({ sha: commit, tree: { sha: root } }),
+          [`/repos/acme/widget/git/trees/${root}`]: json({
+            sha: root,
+            truncated: false,
+            tree: [{ path: ".github", type: "tree", sha: github }],
+          }),
+          [`/repos/acme/widget/git/trees/${github}`]: json({
+            sha: github,
+            truncated: false,
+            tree: [{ path: "actions", type: "tree", sha: actions }],
+          }),
+        }),
+      );
+      const content = "on: pull_request\njobs: { test: { uses: ./.github/workflows/test.yml } }";
+      const { triggers_executor: jobs } = okValue(
+        await host.liveFacts({
+          repo,
+          branch: "feat/x",
+          baseBranch: "release",
+          effectClass: "open_pr",
+          pushedCommitTree: { commitSha: SHA_B, workflowFiles: [{ path: ".github/workflows/ci.yml", content }] },
+        }),
+      );
+      assert.partialDeepStrictEqual(jobs, { status: "unknown", reason: "reusable_workflow_unresolved" });
+      assert.ok(jobs.workflowDigest);
+      return jobs.workflowDigest;
+    };
+    const before = await read(SHA_B, SHA_WF, "build");
+    const moved = "1".repeat(64);
+    assert.equal(await read(moved, SHA_WF, "build"), before);
+    assert.notEqual(await read(moved, SHA_WF, "publish"), before);
+    assert.notEqual(await read(moved, SHA_BLOB, "build"), before);
+  });
+
+  // Why: an update starts no direct jobs, but after a move the broker still needs both branches.
+  test("an update reads only the default branch trees needed for the workflow digest", async () => {
+    const { host, repo, calls } = createFactsHost(fullOrgRoutes({ ...release, ...workflowRoutes("on: push") }));
+    const target = {
+      repo,
+      branch: "feat/x",
+      baseBranch: "release",
+      effectClass: "update_pr",
+      prNumber: 42,
+      pushedCommitTree: pushedWorkflow("push"),
+    } as const;
+    const jobs = okValue(await host.liveFacts(target)).triggers_executor;
+    assert.ok(jobs.workflowDigest);
+    assert.ok(!calls.some((path) => path.endsWith(SHA_WF) || path.includes("/git/blobs/")));
+    const busy = createFactsHost(
+      fullOrgRoutes({ ...release, [`/repos/acme/widget/git/commits/${SHA_A}`]: json({}, 503) }),
+    );
+    assert.deepEqual(okValue(await busy.host.liveFacts(target)).triggers_executor, {
+      status: "unknown",
+      reason: "upstream_error",
+    });
+  });
 
   // Why: the PR base filters the direct run, while the default branch supplies both files and listeners.
   test("pull_request_target reads default workflows and filters on the PR base", async () => {
