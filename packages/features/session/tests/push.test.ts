@@ -261,7 +261,7 @@ test("deleted names share one scanner call", async (t) => {
   const request = { ...input(commit({ a: null, b: null, c: null })), baseRevision };
   const scan = t.mock.fn(host.scanner.scan);
   assert.ok((await session.checkPush({ ...host, scanner: { scan } }, request)).ok);
-  assert.equal(scan.mock.callCount(), 4); // Patch, commit, tree names, deleted names.
+  assert.equal(scan.mock.callCount(), 3); // Commit, tree names, deleted names.
   assert.ok(scan.mock.calls.some(({ arguments: [part] }) => Buffer.from(part).toString() === "a\nb\nc"));
 });
 
@@ -318,7 +318,7 @@ test("scanner hits quarantine the full history and request containment even on s
     scanner: {
       scan: async (bytes) =>
         ok(
-          Buffer.from(bytes).includes("+marker")
+          Buffer.from(bytes).includes("marker")
             ? [
                 {
                   kind: "rule",
@@ -340,6 +340,63 @@ test("scanner hits quarantine the full history and request containment even on s
   assert.match(privateCopy, /\+marker/);
   assert.match(privateCopy, /history-only/);
   assert.deepEqual(incidents, ["secret_detected"]);
+});
+
+// Why: many files already hold made-up keys or nested encodings. An unrelated change to one of them must pass.
+const KEY = "key = fake-1";
+const DEEP = "deep";
+/** Like the real scanner: finds `key = fake-<n>` with its lines, also over a line break, and fails on DEEP. */
+const rules: session.PushHost["scanner"] = {
+  scan: async (bytes) => {
+    const text = Buffer.from(bytes).toString();
+    if (text.includes(DEEP)) return err({ kind: "decode-depth-exceeded", limit: 2 });
+    const at = (index: number) => text.slice(0, index).split("\n").length;
+    const found = text.matchAll(/key =\sfake-\d/g);
+    return ok(
+      Array.from(found, ({ index, 0: match }) => ({
+        kind: "rule",
+        rule: "example",
+        startLine: at(index),
+        startColumn: 1,
+        endLine: at(index + match.length),
+        endColumn: 2,
+      })),
+    );
+  },
+};
+const scanCases: [name: string, before: string, pushes: Record<string, string | null>[], refused?: string][] = [
+  ["an old match stays where it is", `a\n${KEY}\n`, [{ file: `b\n${KEY}\n` }]],
+  ["old text is encoded too deeply", `${DEEP}\nx\na\n`, [{ file: `${DEEP}\nx\nb\n` }]],
+  ["a match is new", `a\n${KEY}\n`, [{ file: `a\n${KEY}\nkey = fake-2\n` }], "secret_detected"],
+  ["a match is new beside deep text", `${DEEP}\nx\n`, [{ file: `${DEEP}\nx\n${KEY}\n` }], "secret_detected"],
+  ["a new value follows an old name", "key =\nnone\n", [{ file: "key =\nfake-2\n" }], "secret_detected"],
+  [
+    "a new value beside deep text follows an old name",
+    `${DEEP}\nx\nkey =\nnone`,
+    [{ file: `${DEEP}\nx\nkey =\nfake-2` }],
+    "secret_detected",
+  ],
+  ["new text is encoded too deeply", "a\n", [{ file: `a\n${DEEP}\n` }], "scan_failed"],
+  ["an old match moves to another file", `${KEY}\n`, [{ file: null, other: `${KEY}\n` }], "secret_detected"],
+  ["a later commit removes the match again", "a\n", [{ file: `${KEY}\n` }, { file: "a\n" }], "secret_detected"],
+];
+for (const [name, before, pushes, refused] of scanCases) {
+  test(`the rules judge only what a push adds: ${name}`, async (t) => {
+    const { host, commit, input, denied } = fixture(t);
+    const baseRevision = commit({ file: before });
+    let head = baseRevision;
+    for (const files of pushes) head = commit(files);
+    const request = { ...input(head), baseRevision };
+    if (refused) await denied(request, refused, { scanner: rules });
+    else assert.ok((await session.checkPush({ ...host, scanner: rules }, request)).ok);
+  });
+}
+
+// Why: a value in use must never leave, not even from a line that the target branch already has.
+test("a value in use is found on an unchanged line", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  const baseRevision = commit({ file: "synthetic-login\na\n" });
+  await denied({ ...input(commit({ file: "synthetic-login\nb\n" })), baseRevision }, "exact_match");
 });
 
 // Why: neither a missing secret list nor an unavailable rule engine proves a clean push.

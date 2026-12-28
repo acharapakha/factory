@@ -360,7 +360,8 @@ export function mirror(cwd: string, length: number) {
     const fields = text(await git([...diff, "--no-abbrev", "--raw", "--numstat", "-z", base, head, "--"])).split("\0");
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
-    const blobs = new Set<string>();
+    /** Each new content with the one that stood in the same file before, if there was one. */
+    const blobs: { readonly id: string; readonly before: string | undefined }[] = [];
     const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
@@ -371,11 +372,11 @@ export function mirror(cwd: string, length: number) {
       const match = rawEntry.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, oldMode, mode, , blob, kind] = match;
+      const [, oldMode, mode, before, blob, kind] = match;
       if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
-        blobs.add(blob);
+        blobs.push({ id: blob, before: oldMode === "000000" ? undefined : before });
       }
       files.push({
         path,
