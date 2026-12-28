@@ -63,8 +63,8 @@ export function reads(tx: Tx, projectId: string) {
     /** What the next grant would find: its own order, with lapsed claims seen as cleared. It writes and locks nothing. */
     async deliveryOrder(): Promise<Pick<DeliveryOrder, "holder" | "next">> {
       const claims = await tx.query(items.deliveryClaims);
-      const [standing, another] = claims.filter(({ lapsed }) => !lapsed);
-      if (another) throw new Error("Multiple delivery claims");
+      // A repair can deliver beside the holder. The oldest claim is named.
+      const [standing] = claims.filter(({ lapsed }) => !lapsed);
       const holder = standing ? { variant: "held" as const, ...standing.claim } : { variant: "none" as const };
       // A shipment without a turn still prevents a grant.
       if (!standing && (await tx.query(items.anyShipment))[0]) return { holder, next: { variant: "undecided" } };
