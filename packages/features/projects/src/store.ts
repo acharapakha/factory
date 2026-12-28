@@ -23,6 +23,7 @@ import {
   SETUP_STEPS,
   type SetupStep,
 } from "@acharapakha/factory-domain/settings";
+import { kindOfWork } from "@acharapakha/factory-domain/work";
 import {
   hasOpenItems,
   noteSetupFile,
@@ -71,18 +72,21 @@ export class SetupRefused extends Error {
   readonly code:
     | "owner_proof"
     | "unknown_work_type"
-    | "needs_validator"
+    | "cannot_run"
     | "ticket_only"
     | "repository_ids"
     | "model_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
-  constructor(code: SetupRefused["code"], line?: number, workTypes: readonly string[] = []) {
+  /** Why the named work type can't run. */
+  readonly why: string | undefined;
+  constructor(code: SetupRefused["code"], line?: number, workTypes: readonly string[] = [], why?: string) {
     super(`Project setup refused: ${code}`);
     this.code = code;
     this.line = line;
     this.workTypes = workTypes;
+    this.why = why;
   }
 }
 
@@ -164,21 +168,16 @@ const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
-// A validator can review a change and say what it found. Nothing records that as the output of a stage yet, so a type
-// that requires outputs from one would never finish.
-const needsValidator = ({ definition, stageBindings }: WorkTypes[number]) =>
-  definition.requiredOutputs.length > 0 && stageBindings.some(({ primaryRole }) => primaryRole === "validator");
-
-/** Refuses a work type that no pack has or that can't run yet. */
+/** Refuses a work type that no pack has or that a project can't have. */
 export function checkWorkType(name: string, workTypes: WorkTypes): void {
+  const usable = workTypes.filter((entry) => kindOfWork(entry).ok).map(({ definition }) => definition.typeId);
+  if (usable.includes(name)) return;
   const found = workTypes.find(({ definition }) => definition.typeId === name);
-  const usable = workTypes
-    .filter((entry) => !needsValidator(entry))
-    .map(({ definition }) => definition.typeId)
-    .filter((id) => id === "ticket_with_review" || id === "ticket_without_validation");
-  if (usable.some((id) => id === name)) return;
-  const code = !found ? "unknown_work_type" : needsValidator(found) ? "needs_validator" : "ticket_only";
-  throw new SetupRefused(code, undefined, usable);
+  if (!found) throw new SetupRefused("unknown_work_type", undefined, usable);
+  // A ticket can choose research, so that refusal needs no reason.
+  const kind = kindOfWork(found);
+  if (name === "research" || kind.ok) throw new SetupRefused("ticket_only", undefined, usable);
+  throw new SetupRefused("cannot_run", undefined, usable, kind.error);
 }
 
 function check({ project, packs }: SetupInput) {

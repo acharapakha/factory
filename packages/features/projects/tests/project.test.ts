@@ -6,6 +6,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
 import {
+  checkWorkType,
   draftProjectFile,
   parseProjectFile,
   parseProjectFileWithLaunch,
@@ -378,6 +379,35 @@ test("take each way to merge from the project file", () => {
     );
 });
 
+/** As much of a work type as setup reads: a writer and a ship stage. */
+const changeKind = (typeId: string, gates: readonly string[] = []) => ({
+  definition: {
+    typeId,
+    initialStage: "implement",
+    edges: [],
+    requiredOutputs: [],
+    humanCheckpoints: [],
+    completionPredicates: [],
+  },
+  stageBindings: [
+    { stageId: "implement", primaryRole: "lead", parallelism: "single", gates },
+    { stageId: "ship", primaryRole: "lead", parallelism: "single", gates: ["ship_gate"] },
+  ],
+});
+
+// Why: a new file is enough for a new kind, and a kind that can't run has to say why.
+test("accept a project kind by its stages, not by its name", () => {
+  const workTypes = [changeKind("documentation"), changeKind("broken", ["validator"])] as unknown as Parameters<
+    typeof checkWorkType
+  >[1];
+  checkWorkType("documentation", workTypes);
+  assert.throws(() => checkWorkType("broken", workTypes), {
+    code: "cannot_run",
+    why: "stage implement needs gates that are not carried yet: validator",
+    workTypes: ["documentation"],
+  });
+});
+
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */
 async function claimedDigest(text: string) {
   let claimed: string | undefined;
@@ -391,7 +421,7 @@ async function claimedDigest(text: string) {
     },
     repositories: { resolveScope: async () => ({ ok: false, error: "new" }) },
   } as unknown as SetupHost;
-  const workType = { definition: { typeId: "ticket_without_validation", requiredOutputs: [] }, stageBindings: [] };
+  const workType = changeKind("ticket_without_validation");
   const input = {
     project: parseProject(text.replace("workType: change", "workType: ticket_without_validation")),
     owner: { instanceId: "instance", kind: "user", actorId: "owner" },

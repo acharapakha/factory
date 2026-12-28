@@ -6,6 +6,21 @@ import { buildWorkItemStart, chooseWorkType, readTicket } from "../src/api/index
 import { entry, project } from "./project.ts";
 
 const { projectId } = project;
+const [implement, ship] = entry.stageBindings;
+assert(implement && ship);
+const reviewed: WorkTypePackEntry = {
+  ...entry,
+  definition: {
+    ...entry.definition,
+    stages: [{ stageId: "implement" }, { stageId: "review" }, { stageId: "ship" }],
+    edges: [
+      { edgeId: "ready", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "review" } },
+      { edgeId: "read", from: "review", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
+      { edgeId: "done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
+    ],
+  },
+  stageBindings: [implement, { ...implement, stageId: "review", primaryRole: "validator" }, ship],
+};
 const authorship = {
   connectorInstanceId: "tracker",
   sourceObjectId: "issue",
@@ -246,30 +261,7 @@ test("refuse incompatible starts", async () => {
 test("keep shipping separate from the implementation assignment", async () => {
   const ticket = await read();
   assert(ticket.ok);
-  const shipping: WorkTypePackEntry = {
-    ...entry,
-    mergePolicy: "ship_gate",
-    humanInteraction: "gated",
-    definition: {
-      ...entry.definition,
-      stages: [{ stageId: "implement" }, { stageId: "ship" }],
-      permittedEffectClasses: ["merge"],
-      edges: [
-        { edgeId: "ready", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-        { edgeId: "done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
-      ],
-    },
-    stageBindings: [
-      ...entry.stageBindings,
-      ...entry.stageBindings.map((binding): WorkTypePackEntry["stageBindings"][number] => ({
-        ...binding,
-        stageId: "ship",
-        gates: ["ship_gate"],
-        permittedEffectClasses: ["merge"],
-      })),
-    ],
-  };
-  const start = buildWorkItemStart(project, shipping, ticket.value);
+  const start = buildWorkItemStart(project, entry, ticket.value);
   assert(start.ok, JSON.stringify(start));
   assert.deepEqual(start.value.stagePlans.ship, { gates: ["ship_gate"], tasks: [] });
   assert.equal(start.value.stagePlans.implement?.tasks.length, 1);
@@ -279,16 +271,13 @@ test("keep shipping separate from the implementation assignment", async () => {
 test("only a review has a time limit", async () => {
   const ticket = await read();
   assert(ticket.ok);
-  const reviewed: WorkTypePackEntry = {
-    ...entry,
-    stageBindings: entry.stageBindings.map((binding) => ({ ...binding, primaryRole: "validator" })),
-  };
-  const limit = (type: WorkTypePackEntry) => {
-    const start = buildWorkItemStart(project, type, ticket.value);
+  const limits = () => {
+    const start = buildWorkItemStart(project, reviewed, ticket.value);
     assert(start.ok, JSON.stringify(start));
-    return start.value.stagePlans.implement?.timeLimitMs;
+    const { implement, review } = start.value.stagePlans;
+    return [implement?.timeLimitMs, review?.timeLimitMs];
   };
-  assert.deepEqual([limit(entry), limit(reviewed)], [undefined, 30 * 60_000]);
+  assert.deepEqual(limits(), [undefined, 30 * 60_000]);
 });
 
 // A shared connector and team do not grant access across projects.
@@ -342,23 +331,35 @@ test("give each try a stable item ID", async () => {
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
 });
 
-test("refuse a selected type outside the supported list, even if it is in the pack", () => {
-  assert.deepEqual(chooseWorkType("ticket_with_review", [entry], entry.definition.typeId), {
+// Why: what a kind does comes from its stages, so a new file is enough for a new kind.
+test("a project with a new kind starts a ticket with it", () => {
+  assert.deepEqual(chooseWorkType(project.workType, [entry]), { ok: true, value: entry });
+});
+
+test("refuse a kind without a review if the project's kind has one", () => {
+  const documentation = { ...reviewed, definition: { ...reviewed.definition, typeId: "documentation" } };
+  assert.deepEqual(chooseWorkType("documentation", [entry, documentation], entry.definition.typeId), {
     ok: false,
-    error: "unsupported_work_type",
+    error: "review_weakened",
+  });
+  assert.deepEqual(chooseWorkType(project.workType, [entry, documentation], "documentation"), {
+    ok: true,
+    value: documentation,
   });
 });
 
-test("refuse a project type outside the supported list, even with a supported selection", () => {
-  const ticket: WorkTypePackEntry = {
+test("refuse a selected or project kind that can't run", () => {
+  const broken: WorkTypePackEntry = {
     ...entry,
-    definition: { ...entry.definition, typeId: "ticket_without_validation" },
+    definition: { ...entry.definition, typeId: "broken" },
+    stageBindings: [{ ...implement, gates: ["validator"] }, ship],
   };
-  for (const projectType of [entry.definition.typeId, "research"])
-    assert.deepEqual(chooseWorkType(projectType, [entry, ticket], ticket.definition.typeId), {
-      ok: false,
-      error: "unsupported_work_type",
-    });
+  for (const [own, requested] of [
+    [project.workType, "broken"],
+    ["broken", project.workType],
+    [project.workType, "missing"],
+  ] as const)
+    assert.deepEqual(chooseWorkType(own, [entry, broken], requested), { ok: false, error: "unsupported_work_type" });
 });
 
 test("owner ticket reads accept startable states without checking blockers", async () => {

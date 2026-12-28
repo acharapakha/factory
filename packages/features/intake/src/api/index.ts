@@ -15,6 +15,7 @@ import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   assessCandidate,
   isPlanTitle,
+  kindOfWork,
   type LocalCandidateState,
   validateWorkType,
 } from "@acharapakha/factory-domain/work";
@@ -189,15 +190,15 @@ const REVIEW_LIMIT_MS = 30 * 60_000;
 const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
   validateWorkTypePackEntry(workType) && checkRules(workType).length === 0 && validateWorkType(workType.definition).ok;
 
-function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry) {
+function checkRunnableWorkType(workType: WorkTypePackEntry) {
+  const { definition, stageBindings } = workType;
   const cannotRun = (why: string) =>
     err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
   const research = definition.typeId === "research";
-  if (
-    !research &&
-    (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
-  )
-    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
+  if (!research) {
+    const kind = kindOfWork(workType);
+    if (!kind.ok) return cannotRun(kind.error);
+  }
   if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
   const bindings = [];
   for (const { stageId } of definition.stages) {
@@ -207,24 +208,26 @@ function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry)
     if (research && (binding.primaryRole !== "researcher" || gates.length || binding.permittedEffectClasses.length))
       return cannotRun("research must be read only");
     if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
-    const unsupported = gates.filter((g) => g !== "ship_gate");
-    if (unsupported.length)
-      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
     bindings.push(binding);
   }
   return ok(bindings);
 }
 
-const TICKET_TYPES = ["ticket_without_validation", "ticket_with_review"];
-
-/** The project file sets the minimum. Each supported ticket type has its own selection rule. */
+/** The project file sets the minimum: a project whose kind has a review never starts a kind without one. */
 export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
   const typeId = requested ?? projectWorkType;
-  if (!TICKET_TYPES.includes(projectWorkType) || (typeId !== "research" && !TICKET_TYPES.includes(typeId)))
-    return err("unsupported_work_type");
-  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
-  if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
-  if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
+  const named = (id: string) => workTypes.filter(({ definition }) => definition.typeId === id);
+  const [own] = named(projectWorkType);
+  const [chosen, ...others] = named(typeId);
+  if (!own || !chosen) return err("unsupported_work_type");
+  if (others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
+  const minimum = kindOfWork(own);
+  if (!minimum.ok) return err("unsupported_work_type");
+  // A ticket can choose research, which changes nothing and so needs no review.
+  if (typeId === "research") return ok(chosen);
+  const kind = kindOfWork(chosen);
+  if (!kind.ok) return err("unsupported_work_type");
+  if (minimum.value.reviewed && !kind.value.reviewed) return err("review_weakened");
   return ok(chosen);
 }
 
@@ -343,7 +346,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
-  if (!TICKET_TYPES.includes(project.workType)) return err("unsupported_work_type");
+  if (!kindOfWork(workType).ok) return err("unsupported_work_type");
   const read = await readCandidates(reader, true);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;
