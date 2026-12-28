@@ -45,6 +45,13 @@ export const pools = declare<[string, string | null], ReturnType<typeof pool>>(
   pool,
 );
 
+/** Older installations can have pools without one named main. */
+export const installedPool = declare<[], ReturnType<typeof pool>>(
+  "callback",
+  "select * from public.capacity_pools order by (pool_id='main') desc, total_slots desc limit 1",
+  pool,
+);
+
 interface Reservation {
   runId: string;
   attemptId: string;
