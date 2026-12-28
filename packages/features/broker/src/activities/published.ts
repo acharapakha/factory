@@ -65,26 +65,32 @@ const literal = (value: string) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
 function workerHome(home: string) {
   const match = /(?:^|[\\/])(Users|home)[\\/]([^\\/]+)[\\/]*$/i.exec(home);
   if (!match?.[2] || standIn(match[2])) return;
-  return new RegExp(String.raw`${match[1]}(?:[\\/-]|%(?:25)?(?:2f|5c))+${literal(match[2])}(?![\p{L}\p{N}])`, "iu");
+  // Folders named after a path write its dots as dashes too.
+  const name = literal(match[2]).replaceAll("\\.", "[.-]");
+  return new RegExp(String.raw`${match[1]}(?:[\\/-]|%(?:25)?(?:2f|5c))+${name}(?![\p{L}\p{N}])`, "iu");
 }
 
-const colour = /(?:\p{Cc}\[|\u009b)[0-9;:]*m/gu;
+const colour = /(?:\p{Cc}\[|\u009b)[0-9;:]*[mK]/gu;
 // A page or a source file isn't a person. Any other ending can belong to a name such as first.last.
 const FILE = /\.(?:html?|css|[cm]?[jt]sx?|json|ya?ml|toml|mdx?|txt|py|rb|go|rs|php|vue|svelte|astro|svg|png)$/i;
 const looksPersonal = (name: string) => !standIn(name) && !FILE.test(name);
 
-// The worker's own home can follow anything. Other homes must start the path.
+// The worker's own home can follow anything. Other homes must start the path, or follow a mounted disk.
 // Apart from percent-encoded separators, this misses encoded or compressed text,
-// UTF-16 and unusual spellings of other people's homes. Author names aren't searched.
+// UTF-16, a home with quotes, tags or line breaks inside it, and unusual spellings of other people's homes.
+// Author names aren't searched.
 function hasHome(text: string, own: RegExp | undefined) {
-  if (own?.test(text)) return true;
+  if (own?.test(text.replace(colour, ""))) return true;
   const plain = text.replace(colour, " ").replace(/(?:%2f|%5c|[\\/])+/gi, "/");
   if (!/\/(?:Users|home)\//i.test(plain)) return false;
   for (const [, name = ""] of plain.matchAll(/(?<![\p{L}\p{N}])[A-Z]:\/Users\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu)) {
     if (looksPersonal(name)) return true;
   }
   for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
-    const name = /^(?:-[A-Za-z])?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(path)?.[1];
+    const name =
+      /^(?:-[A-Za-z])?(?:\/mnt\/[a-z]|\/var|\/Volumes\/[^/]+)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
+        path,
+      )?.[1];
     if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
   }
   return false;
