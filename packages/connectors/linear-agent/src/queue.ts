@@ -121,6 +121,8 @@ export async function listQueue(
       const { issues, page } = decodeQueuePage(
         await list(["unstarted", "started"], skip, PAGE_SIZE + again, QUEUE_FIELDS),
       );
+      // Page two can already be queued behind the count. Don't read further or retry if the count failed.
+      if (again) await count;
       next = reader.nextSkip(page, issues.length, skip);
       const fresh = issues.filter(({ identifier }) => !seen.has(identifier));
       if (issues.length - fresh.length !== again || (again && issues[0]?.identifier !== last)) {
@@ -143,8 +145,9 @@ export async function listQueue(
     return { count: issues.filter(reader.inScope).length, complete: next === null };
   }
 
-  const reads = [readTickets(), backlog()] as const;
+  const tickets = readTickets();
+  const count = backlog();
   // A caller may ask again once this ends, so no read may go on after another one has failed.
-  await Promise.allSettled(reads);
-  return { ...(await reads[0]), backlog: await reads[1] };
+  await Promise.allSettled([tickets, count]);
+  return { backlog: await count, ...(await tickets) };
 }

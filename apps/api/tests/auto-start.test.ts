@@ -148,9 +148,9 @@ test("a failing tracker is reported once, leaves other projects their turn and i
   assert.deepEqual(lines, [refused(first, "unavailable"), ...both, ...both]);
 });
 
-test("no second look starts while one is still running", async (t) => {
+test("the next look waits five minutes after a slow read ends in minute seven", async (t) => {
   const { events } = await run(t, "slow");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 8]);
+  assert.deepEqual(minutesOf(events, "queue"), [1, 12]);
 });
 
 test("a stop during a look waits for that look and looks at no further project", async (t) => {

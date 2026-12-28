@@ -87,22 +87,27 @@ test("an answer that contradicts itself or the question is refused", async () =>
 
 // Why: a ticket that is closed or comes back between two pages can push another one out of the list unseen.
 test("a list that moves once is read again from the start", async () => {
-  for (const change of ["closed", "came back"]) {
+  for (const change of ["closed", "came back", "both"]) {
     const { fake, source, issues } = open(45);
     const [first] = issues;
-    assert.ok(first);
-    if (change === "came back") first.stateId = state("completed");
+    // With the first ticket closed, the 21st is last on page one.
+    const last = issues[20];
+    assert.ok(first && last);
+    if (change !== "closed") first.stateId = state("completed");
     fake.tamper = ({ calledArgs, answer }) => {
-      if (JSON.stringify(calledArgs).includes('"skip":0') && JSON.stringify(calledArgs).includes("unstarted"))
+      if (JSON.stringify(calledArgs).includes('"skip":0') && JSON.stringify(calledArgs).includes("unstarted")) {
         first.stateId = state(change === "closed" ? "completed" : "unstarted");
+        if (change === "both") last.stateId = state("completed");
+      }
       return { answer };
     };
     const { tickets, complete } = await read(source);
     assert.equal(complete, true, change);
-    const expected = change === "closed" ? issues.slice(1) : issues;
+    const expected = issues.filter((issue) => issue.stateId === state("unstarted"));
     assert.deepEqual(
       tickets.map(({ key }) => key),
       expected.map((i) => i.identifier),
+      change,
     );
     assert.equal(fake.commands.length, 6); // Two pages, three on the second read and one count.
   }
@@ -160,8 +165,10 @@ test("a ticket waits for all that any ticket of the list says", async () => {
 test("a failed look ends only when all its calls have ended", async () => {
   const { fake, source } = open(45);
   fake.tamper = ({ answer }) => ({ answer: JSON.stringify(answer).includes('"title"') ? answer : null });
-  assert.equal((await source.listQueue()).ok, false);
-  assert.equal(fake.commands.length, 4);
+  const result = await source.listQueue();
+  assert(!result.ok);
+  assert.equal(result.error.kind, "malformed_payload");
+  assert.equal(fake.commands.length, 3);
 });
 
 test("the queue reports the same ticket revision as a fresh read after an edit", async () => {

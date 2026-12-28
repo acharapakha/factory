@@ -263,7 +263,7 @@ async function play(baseUrl: string) {
     await minutes(7);
     gate.resolve();
     await settle();
-    await minutes(1);
+    await minutes(5);
   } else await minutes(1);
   if (mode !== "stop") process.emit("SIGTERM", "SIGTERM");
 }

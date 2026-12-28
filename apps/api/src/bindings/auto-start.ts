@@ -80,6 +80,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     for (const id of atWork.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
     const queue = await reader.listQueue();
+    known.asked = { wall: Date.now(), steady: performance.now() };
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
     while (!stopped && places > 0) {
