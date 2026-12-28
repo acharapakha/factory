@@ -106,3 +106,44 @@ test("web addresses, relative paths and stand-ins are clear after a search", () 
     [],
   );
 });
+
+test("the worker's home is private anywhere, up to the end of its name", () => {
+  const name = "fixture.person";
+  const local = ["", "Users", name].join("/");
+  const paths = [
+    `5${local}`,
+    `-isystem${local}`,
+    `https://example.org/@fs${local}`,
+    `file%3A%2F%2F%2Fusers%2f${name}`,
+    `Users%255C%252F${name}`,
+    ["", "USERS", name.toUpperCase(), "work"].join("-"),
+    ["Users", name].join("\\\\"),
+  ];
+  const commits = [...paths, `5${local}a`, `5${local}2`, `5${local.replace(".", "x")}`].map((text, i) =>
+    commit(String(i), text),
+  );
+  const found = publishedChange({ commits, names: [], added: [] }, ticket, quiet, local);
+  assert.deepEqual(
+    found.privatePaths,
+    paths.map((_, i) => ({ place: "commit message", name: String(i) })),
+  );
+});
+
+test("a terminal colour code or a dot in the name cannot hide another home", () => {
+  for (const title of [`\u001b[31m${home("home")}\u001b[0m`, ["", "home", "fixture.person"].join("/")])
+    assert.deepEqual(publishedChange({ commits: [], names: [], added: [] }, ticket, { ...quiet, title }).privatePaths, [
+      { place: "title" },
+    ]);
+});
+
+test("nested paths, file endings and common stand-ins are clear", () => {
+  const names = [
+    ["", "src", "home", "index.ts"].join("/"),
+    ["", "api", "Users", "list"].join("/"),
+    ["", "home", "index.html"].join("/"),
+    ...["app", "circleci", "vscode", "you", "me", "name", "username"].map((name) => home("home", "/", name)),
+    home("home", "-", "app"),
+  ];
+  const local = ["", "home", "app"].join("/");
+  assert.deepEqual(publishedChange({ commits: [], names, added: [] }, ticket, quiet, local).privatePaths, []);
+});

@@ -820,6 +820,7 @@ test("only the clean commit gets a push from the publication rule", (t) => {
     make("Change", base, clean),
     make("Change", base, treeOf("test.ts", path)),
     make(`Change\n\nSee ${path}`, base, clean),
+    make("Change", base, treeOf("test.ts", path.replaceAll("/", "-"))),
   ];
   const repository = join(root, "repository.git");
   cpSync(mirror, repository, { recursive: true });
@@ -859,7 +860,7 @@ const MEMORY = `
     history.length = 0;
     const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
     const workTypes = [{definition: {typeId: "work", edges: []}, mergePolicy: "ship_gate"}];
-    const worker = shipping({...options, workTypes, service});
+    const worker = shipping({...options, workTypes, service, home: ["", "home", "fixture-person"].join("/")});
     const intake = await read.intake();
     intake.ticket.objective.text = "Ticket:\\n" + JSON.stringify({description: {text: "Change"}});
     read.intake = async () => intake;
@@ -927,5 +928,6 @@ const PUBLICATION = `
   }
   assert.deepEqual(pushes, [heads[0]]);
   assert.deepEqual(results, [["planned", "approved", []], ["not_now", "pending", ["Private path in file: source.ts"]],
-    ["not_now", "pending", ["Private path in commit message: " + heads[2]]]]);
+    ["not_now", "pending", ["Private path in commit message: " + heads[2]]],
+    ["not_now", "pending", ["Private path in file: source.ts"]]]);
 `;

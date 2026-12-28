@@ -538,3 +538,13 @@ test("an older approval still binds its original source when dispatch adds the p
   assert.deepEqual(f.store.op.source.published, published);
   assert.equal(broker.readShipment(f.store.op).privatePaths, null);
 });
+
+test("a fresh path finding stops a push approved before the search", async () => {
+  const f = publication();
+  const published = { commits: [{ id: head, message: "Change" }], ticketNamed: [] };
+  f.store.source.published = published;
+  await f.ready();
+  f.store.source.published = { ...published, privatePaths: [{ place: "title" }] };
+  const answer = await f.dispatch(f.request("push"));
+  assert.deepEqual([answer.receiptState, answer.recoveryRef, f.sends.length], ["denied", "approval_outdated", 0]);
+});

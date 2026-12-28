@@ -579,6 +579,7 @@ test("the usual findings of the gate are not critical, and every other open one 
   // Nobody has said yet whom a new rule of the gate asks. A program must not get it by default.
   const [later, ...others] = criticalFindings({ ...facts, findings: [finding("O10", "later", "x")] });
   assert.deepEqual([later?.rule, later?.kind, others], ["unknown_finding", "owner", []]);
+  assert.deepEqual(said({ privatePaths: null }), [["private_text", "Private paths not searched"]]);
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");

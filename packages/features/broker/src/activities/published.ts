@@ -34,24 +34,58 @@ interface Ticket {
 }
 
 // Nobody's home: the stand-ins of the public text check, and accounts that images and CI machines come with.
-const STAND_INS = new Set(["a", "agent", "other", "sandbox", "some", "task", "x", "node", "runner", "ubuntu", "user"]);
+const STAND_INS = new Set([
+  "a",
+  "agent",
+  "other",
+  "sandbox",
+  "some",
+  "task",
+  "x",
+  "node",
+  "runner",
+  "ubuntu",
+  "user",
+  "app",
+  "circleci",
+  "vscode",
+  "you",
+  "me",
+  "name",
+  "username",
+]);
 function standIn(name: string) {
   let end = name.length;
   while (end && " .,;'`)".includes(name.charAt(end - 1))) end--;
-  return STAND_INS.has(name.slice(0, end));
+  return STAND_INS.has(name.slice(0, end).toLowerCase());
 }
 
-function hasHome(text: string) {
-  const plain = text.replace(/(?:%2f|%5c|[\\/])+/gi, "/");
+const literal = (value: string) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+
+function workerHome(home: string) {
+  const match = /(?:^|[\\/])(Users|home)[\\/]([^\\/]+)[\\/]*$/i.exec(home);
+  if (!match?.[2] || standIn(match[2])) return;
+  return new RegExp(String.raw`${match[1]}(?:[\\/-]|%(?:25)?(?:2f|5c))+${literal(match[2])}(?![\p{L}\p{N}])`, "iu");
+}
+
+const colour = /(?:\p{Cc}\[|\u009b)[0-9;:]*m/gu;
+// A page or a source file isn't a person. Any other ending can belong to a name such as first.last.
+const FILE = /\.(?:html?|css|[cm]?[jt]sx?|json|ya?ml|toml|mdx?|txt|py|rb|go|rs|php|vue|svelte|astro|svg|png)$/i;
+const looksPersonal = (name: string) => !standIn(name) && !FILE.test(name);
+
+// The worker's own home can follow anything. Other homes must start the path.
+// Apart from percent-encoded separators, this misses encoded or compressed text,
+// UTF-16 and unusual spellings of other people's homes. Author names aren't searched.
+function hasHome(text: string, own: RegExp | undefined) {
+  if (own?.test(text)) return true;
+  const plain = text.replace(colour, " ").replace(/(?:%2f|%5c|[\\/])+/gi, "/");
   if (!/\/(?:Users|home)\//i.test(plain)) return false;
   for (const [, name = ""] of plain.matchAll(/(?<![\p{L}\p{N}])[A-Z]:\/Users\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu)) {
-    if (!standIn(name)) return true;
+    if (looksPersonal(name)) return true;
   }
   for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
-    if (!/^(?:-[A-Za-z])?\//.test(path) || /https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) continue;
-    for (const [, name = ""] of path.matchAll(/\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/gu)) {
-      if (!standIn(name)) return true;
-    }
+    const name = /^(?:-[A-Za-z])?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(path)?.[1];
+    if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
   }
   return false;
 }
@@ -64,15 +98,17 @@ export function publishedChange(
   { commits, names, added }: PublishedTexts,
   { identifier, id }: Ticket,
   { title, body, branch }: Readonly<Record<"title" | "body" | "branch", string>>,
+  home = "",
 ): PublishedChange {
-  const exact = [identifier, id].map((value) => value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+  const own = workerHome(home);
+  const exact = [identifier, id].map(literal);
   const ticket = new RegExp(`(?<![\\p{L}\\p{N}])(?:${exact.join("|")})(?![\\p{L}\\p{N}])`, "iu");
   const ticketNamed: TicketPlace[] = [];
   const privatePaths: PrivatePath[] = [];
   function search(place: TicketPlace["place"], name: string, text: string) {
-    if (ticket.test(text)) ticketNamed.push({ place, name: hasHome(name) ? "[withheld]" : name });
-    if (!hasHome(text)) return;
-    const safe = place === "commit message" || (place === "file" && !hasHome(name));
+    if (ticket.test(text)) ticketNamed.push({ place, name: hasHome(name, own) ? "[withheld]" : name });
+    if (!hasHome(text, own)) return;
+    const safe = place === "commit message" || (place === "file" && !hasHome(name, own));
     privatePaths.push(safe ? { place, name } : { place });
   }
   search("title", title, title);

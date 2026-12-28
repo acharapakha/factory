@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
 import {
@@ -47,6 +48,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly projectId: ProjectId;
   readonly accountEmails: () => Promise<readonly string[]>;
   readonly machineId: string;
+  readonly home?: string;
   readonly dataRoot: string;
   /** The project's one repository, as its setup names it. */
   readonly repository: {
@@ -129,6 +131,7 @@ export const writesIn =
 export function shipping({
   projectId,
   machineId,
+  home = homedir(),
   dataRoot,
   repository,
   workTypes,
@@ -659,7 +662,7 @@ export function shipping({
         ...prior.target,
         title,
         body,
-        published: publishedChange(texts, change.ticket, { title, body, branch }),
+        published: publishedChange(texts, change.ticket, { title, body, branch }, home),
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,

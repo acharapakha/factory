@@ -182,8 +182,12 @@ function noteFailed(op: BrokerOperation, { action, live, facts }: Snapshot) {
 async function resolveNow(tx: BrokerTransaction, op: BrokerOperation) {
   try {
     const fresh = await tx.resolve(op.proposal, op.source);
-    // Compare exactly the fields the approval covered. Never change the stored source or its digest.
-    if (op.source.published && op.source.published.privatePaths === undefined && fresh.published) {
+    // An older approval covers the same source only if the new search found nothing.
+    if (
+      op.source.published &&
+      op.source.published.privatePaths === undefined &&
+      fresh.published?.privatePaths?.length === 0
+    ) {
       const { privatePaths: _, ...published } = fresh.published;
       return { ...fresh, published };
     }

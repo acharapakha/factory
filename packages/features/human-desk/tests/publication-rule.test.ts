@@ -11,6 +11,7 @@ const publish = ["git_push", "open_pr"];
 for (const [name, actions, rules, allowed] of [
   ["open", publish, [], true],
   ["old source without a path search", publish, [], false],
+  ["changed binding", publish, [], false],
   ["update despite merge concerns", ["git_push", "update_pr"], ["sent_back", "owner_answer", "open_finding"], true],
   ["outside effect", publish, ["outside_effect"], false],
   ["withdrawal carried by the mark", publish, ["taken_back"], false],
@@ -36,7 +37,7 @@ for (const [name, actions, rules, allowed] of [
     } as unknown as Reads;
     const sensitive = name === "sensitive";
     const stored = {
-      bindingDigest: digest("binding"),
+      bindingDigest: digest(name === "changed binding" ? "earlier" : "binding"),
       waiter: { kind: "item", itemId: "item" },
       state: {
         ...(name === "revoked after approval" ? { tag: "voided", cause: "revoked" } : { tag: "pending" }),
