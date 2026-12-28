@@ -21,7 +21,7 @@ const TICKETS = 30;
 
 const INSTRUCTIONS = [
   INTRO,
-  "The way: factory_projects (factory_project_add for one more), factory_queue, factory_ticket, factory_start with the ticket's digest, factory_status, factory_waiting, factory_change.",
+  "The way: factory_projects (factory_project_add for one more), factory_queue, factory_ticket, factory_start with the ticket's digest, factory_status, factory_waiting, factory_change, factory_result for research.",
   ...RULES,
   ...LOGIN,
 ].join("\n");
@@ -152,6 +152,7 @@ async function run(
     const { lines, writtenOut, binaryFiles } = changeText(Buffer.from(String(bytes), "base64"));
     return page(input, lines.join("\n"), { ...metadata, writtenOut, binaryFiles });
   }
+  if (verb === "result") return page(input, JSON.stringify(data.result), pick(data, "projectId", "itemId"));
   const short = (_name: string, value: unknown) =>
     typeof value === "string" && value.length > STRING
       ? `${value.slice(0, STRING)} [cut: ${STRING} of ${value.length} characters]`
@@ -286,6 +287,13 @@ export function toolServer(): McpServer {
     { approval: id("The approval's ID."), from },
     ["approval"],
     (input) => ({ words: ["diff", word(input.approval)] }),
+  );
+  tool(
+    "result",
+    "Read what the research of an item found: its brief or its report. Continue with next as from until next is absent. Only the owner chooses a direction.",
+    { item: id("The item's ID."), from },
+    ["item"],
+    (input) => ({ words: ["result", word(input.item)] }),
   );
   return server;
 }

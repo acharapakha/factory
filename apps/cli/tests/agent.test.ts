@@ -68,7 +68,7 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map(({ name }) => name.replace("factory_", "")),
-    ["projects", "project_add", "queue", "ticket", "start", "status", "waiting", "change"],
+    ["projects", "project_add", "queue", "ticket", "start", "status", "waiting", "change", "result"],
   );
   assert.match(client.getInstructions() ?? "", /login create <device> --chats/);
   assert.match(tools.find(({ name }) => name === "factory_start")?.description ?? "", /chat login/);
