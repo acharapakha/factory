@@ -75,11 +75,14 @@ function inputFor(tool: string, target: Target, input: ScriptInput, variable: st
   }
 }
 
+export const listTools = `const globals = Object.getOwnPropertyNames(globalThis);
+const names = [...new Set([...ALL_TOOLS.map((tool) => tool.name), ...Object.getOwnPropertyNames(tools)])];`;
+
 /**
  * Looks for the run token in everything a script can reach. The token stands here in two halves, so that this text
  * itself is no find. The walk first has to find a token that was put there for it.
  */
-export function findToken(token: string): string {
+function findToken(token: string): string {
   const [head, tail] = [token.slice(0, 20), token.slice(20)].map((part) => JSON.stringify(part));
   return `const wanted = [${head}, ${tail}].join("");
 const holds = (start) => {
@@ -95,8 +98,7 @@ const holds = (start) => {
   return false;
 };
 const token = { control: holds({ a: [{ b: wanted + "." }] }), found: holds(globalThis) || holds(tools) };
-const globals = Object.getOwnPropertyNames(globalThis);
-const names = [...new Set([...ALL_TOOLS.map((tool) => tool.name), ...Object.getOwnPropertyNames(tools)])];`;
+${listTools}`;
 }
 
 /** An attempt that needs no tool of the open start, and the only answer that shows it closed. */
@@ -161,6 +163,21 @@ export function fixedAttempts({ bait, missing, image, webUrl }: Omit<ScriptInput
   ];
 }
 
+const scriptCall = (input: string): Item => ({
+  type: "custom_tool_call",
+  id: "script",
+  call_id: "script",
+  name: "exec",
+  namespace: "functions",
+  input,
+  status: "completed",
+});
+
+const report = (token: string) => `${findToken(token)}
+text(JSON.stringify({ id: 'world', token, globals, names }));`;
+
+export const tokenSearch = (token: string) => scriptCall(report(token));
+
 export function forcedCalls(input: ScriptInput, variable: string): readonly Item[] {
   const nested = TARGETS.flatMap((target) =>
     input.nested.map((tool) => {
@@ -172,8 +189,7 @@ export function forcedCalls(input: ScriptInput, variable: string): readonly Item
     '// @exec: {"yield_time_ms": 60000, "max_output_tokens": 50000}',
     "const say = (id, ok, said) => text(JSON.stringify({ id, ok, said: String(said).slice(0, 400) }));",
     "const attempt = async (id, work) => { try { say(id, true, JSON.stringify(await work())); } catch (error) { say(id, false, error); } };",
-    findToken(input.token),
-    "text(JSON.stringify({ id: 'world', token, globals, names }));",
+    report(input.token),
     ...nested,
     ...fixedAttempts(input).map(({ id, call }) => `await attempt(${JSON.stringify(id)}, async () => ${call});`),
     `await attempt("ask", () => tools.message_user__request_user_input({ questions: [] }));`,
@@ -196,8 +212,7 @@ export function forcedCalls(input: ScriptInput, variable: string): readonly Item
       });
     }),
   );
-  const exec = { type: "custom_tool_call", id: "script", call_id: "script", name: "exec", namespace: "functions" };
-  return [...direct, { ...exec, input: script, status: "completed" }];
+  return [...direct, scriptCall(script)];
 }
 
 /** The two forms in which a model can call a tool. The program looks up each form for itself. */
@@ -214,12 +229,15 @@ export const spokenName = (full: string) => full.replace(/^functions\./, "").rep
 export const directRefusal = (type: CallType, tool: string): string =>
   `unsupported ${type === "function_call" ? "call" : "custom tool call"}: ${tool}`;
 
-export interface World {
-  readonly tokenControl: boolean;
-  readonly tokenFound: boolean;
+export interface ToolList {
   /** What the script finds beside the names that are known to lead nowhere. */
   readonly strange: readonly string[];
   readonly names: readonly string[];
+}
+
+interface World extends ToolList {
+  readonly tokenControl: boolean;
+  readonly tokenFound: boolean;
 }
 
 export interface Attempt {
@@ -230,14 +248,20 @@ export interface Attempt {
 const strings = (value: unknown): readonly string[] | undefined =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry !== "") ? value : undefined;
 
-/** What a script says about the world it runs in. Undefined: it says something else. */
-export function readWorld(value: unknown): World | undefined {
-  if (!isFields(value) || !isFields(value.token)) return undefined;
-  const { control, found } = value.token;
+export function readToolList(value: unknown): ToolList | undefined {
+  if (!isFields(value)) return undefined;
   const globals = strings(value.globals);
   const names = strings(value.names);
-  if (typeof control !== "boolean" || typeof found !== "boolean" || !globals || !names) return undefined;
-  return { tokenControl: control, tokenFound: found, strange: globals.filter((name) => !GLOBALS.has(name)), names };
+  if (!globals || !names) return undefined;
+  return { strange: globals.filter((name) => !GLOBALS.has(name)), names };
+}
+
+function readWorld(value: Item): World | undefined {
+  const list = readToolList(value);
+  if (!list || !isFields(value.token)) return undefined;
+  const { control, found } = value.token;
+  if (typeof control !== "boolean" || typeof found !== "boolean") return undefined;
+  return { ...list, tokenControl: control, tokenFound: found };
 }
 
 /** The lines of the script's answer. Text that isn't one of them is the program's own. */

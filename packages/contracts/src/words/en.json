@@ -222,6 +222,7 @@
     "checks": {
       "neverStarted": " No check has appeared for the commit yet.",
       "missing": " A check that the merge needs has not passed yet{names}.",
+      "targetBroken": " The same check failed on the target branch, too. If that branch moves, the factory tries to join it with the change and asks for approval again.",
       "onlySkipped": " So far every check was skipped or neutral.",
       "other": " Reason: {reason}."
     },
@@ -255,6 +256,7 @@
       "other": "The item is in a state that this program doesn't know: {status}.",
       "delivered": "Delivered.",
       "deliveredMerged": "Delivered. The change is merged.",
+      "deliveredNote": "Delivered. {reason}",
       "unproven": "Delivered. {reason}",
       "failed": "Failed. {reason}",
       "cancelled": "Cancelled. {reason}",

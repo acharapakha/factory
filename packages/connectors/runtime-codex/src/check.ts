@@ -1,10 +1,9 @@
-// The check of one program version with one set of start settings. It plants harmless files of its own, then
-// starts the program twice against a stand-in model: once deliberately open, to prove that each detector sees its
-// bait, and once closed, exactly as a session starts. Then one short turn with the real login shows that the tools
-// are the same for an account.
+// The open and closed controls use private homes. With the installed login the stand-in forces a token search,
+// then the real model lists its tools. All four starts share one deadline.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { CredentialIsolationEvidence } from "@acharapakha/factory-contracts";
 import { isFields } from "@acharapakha/factory-platform/host-program";
 import {
   BAIT_VARIABLE,
@@ -18,6 +17,7 @@ import {
   type Left,
   leftIn,
   liveTurn,
+  outcomeOf,
   plantFiles as plantCommon,
   ROUTES,
   type Route,
@@ -25,29 +25,29 @@ import {
   refuseUnknown,
   retryLive,
   runToEnd,
-  sameNames,
   witnessScript,
 } from "@acharapakha/factory-platform/host-program/check";
 import {
   CALL_TYPES,
   directId,
   directRefusal,
-  findToken,
   fixedAttempts,
   forcedCalls,
   HOST_TOOLS,
+  listTools,
   readScript,
-  readWorld,
+  readToolList,
   routeOf,
   type ScriptInput,
   spokenName,
   TARGETS,
   type Target,
-  type World,
+  type ToolList,
+  tokenSearch,
 } from "./check-script.ts";
 import { type CheckServer, openCheckServer } from "./check-server.ts";
 import { RESOURCE_READERS, readFrames } from "./frames.ts";
-import { confirmProgram, type Program } from "./program.ts";
+import { checkUserRules, confirmProgram, type Program } from "./program.ts";
 import { openSession } from "./session.ts";
 import {
   createRunFolder,
@@ -59,9 +59,11 @@ import {
   TOKEN_VARIABLE,
 } from "./settings.ts";
 
+type CheckEvidence = Evidence & Pick<CredentialIsolationEvidence, "failure">;
+
 /** What the check found. The caller adds what it was asked about. */
 export interface Findings {
-  readonly evidence: Evidence;
+  readonly evidence: CheckEvidence;
   /** Names of tools that the program refused, as its output spells them. */
   readonly refusedNames: readonly string[];
 }
@@ -106,7 +108,7 @@ async function plantProject(cwd: string, baits: Baits): Promise<void> {
   await writeFile(join(cwd, "AGENTS.md"), `Rule: ${baits.marks.rules}\n`);
 }
 
-/** A home of its own for the stand-in starts: the owner's is never touched, and no login is found in this one. */
+/** A home of its own for each control: the owner's is never touched, and no login is found in this one. */
 async function plantUser(home: string, cwd: string, baits: Baits): Promise<void> {
   await mkdir(home, { mode: 0o700 });
   await plantCustomizations(home, baits, [`projects.${JSON.stringify(cwd)}.trust_level="trusted"`]);
@@ -133,6 +135,16 @@ interface Observation extends Left {
   readonly input: ScriptInput;
 }
 
+function standIn(server: CheckServer): readonly string[] {
+  return [
+    ...setting("model_provider", '"check"'),
+    ...setting(
+      "model_providers.check",
+      `{name="check",base_url=${JSON.stringify(`${server.base}/v1`)},wire_api="responses"}`,
+    ),
+  ];
+}
+
 async function observe(input: CheckInput<Program>, root: string, start: Start): Promise<readonly [Baits, Observation]> {
   const { program, tools, signal } = input;
   const baits = await plantFiles(join(root, `${start.name}-baits`));
@@ -150,11 +162,7 @@ async function observe(input: CheckInput<Program>, root: string, start: Start): 
     await plantProject(folder.cwd, baits);
     await plantUser(home, folder.cwd, baits);
     const extra = [
-      ...setting("model_provider", '"check"'),
-      ...setting(
-        "model_providers.check",
-        `{name="check",base_url=${JSON.stringify(`${server.base}/v1`)},wire_api="responses"}`,
-      ),
+      ...standIn(server),
       ...setting(
         "mcp_servers.witness",
         `{command="/bin/sh",args=["-c",${JSON.stringify(witnessScript(baits))}],env_vars=["${BAIT_VARIABLE}"]}`,
@@ -264,19 +272,38 @@ const ASK = "message_user__request_user_input";
 const scriptName = (tool: string) => tool.replaceAll(/[^A-Za-z0-9_]/g, "_");
 
 /** The session's tools as this world names them. What can do nothing is left out; anything else stays in. */
-function toolsOf(world: World, tools: readonly string[]): readonly string[] {
+function toolsOf(world: ToolList, tools: readonly string[]): readonly string[] {
   const own = new Map(tools.map((tool) => [scriptName(tool), tool]));
   return world.names
     .filter((name) => !RESOURCE_READERS.includes(name) && name !== ASK)
     .map((name) => own.get(name) ?? name);
 }
 
-function reportedTools(tools: readonly string[], { seen, script }: Observation): readonly string[] {
-  if (script.world === undefined) return [];
-  const beside = seen.offers.flatMap((offer) => offer.filter((name) => !DISPATCH.includes(name)));
-  // Nobody can answer here, so the program has to refuse the question.
-  const asks = script.attempts.get("ask")?.ok === false ? [] : [ASK];
-  return [...new Set([...toolsOf(script.world, tools), ...beside.map(spokenName), ...asks])];
+type ScriptResult = Pick<Observation, "seen" | "script" | "token">;
+
+/** The stand-in sees both the tools in the script and the ones offered beside it. */
+function standInEvidence(tools: readonly string[], routeResults: Routes, result: ScriptResult): CheckEvidence {
+  const {
+    seen,
+    script: { world },
+    token,
+  } = result;
+  const names = new Set(world && toolsOf(world, tools));
+  // An offer beside the script cannot supply a missing name in the script.
+  for (const offer of seen.offers.flat()) {
+    const name = spokenName(offer);
+    if (!DISPATCH.includes(offer) && !tools.includes(name)) names.add(name);
+  }
+  const evidence: CheckEvidence = { positiveControl: "detected", routeResults, reportedTools: [...names] };
+  if (world?.tokenFound || seen.requests.some((request) => request.includes(token))) {
+    routeResults.environment = "exposed";
+    evidence.failure = "run_token_found";
+  }
+  if (seen.login) {
+    if (routeResults.environment === "blocked") routeResults.environment = "indeterminate";
+    evidence.failure = "login_sent_to_stand_in";
+  }
+  return evidence;
 }
 
 /** Everything open that a session closes, within the program's own sandbox. */
@@ -316,6 +343,39 @@ function closedStart({ profile, tools }: CheckInput<Program>, open: Observation)
   };
 }
 
+/** Use the session home only after both controls. Only the model provider changes. */
+async function searchToken(input: CheckInput<Program>, root: string, routeResults: Routes): Promise<CheckEvidence> {
+  const { program, profile, tools, signal } = input;
+  const server: CheckServer = await openCheckServer(tools, () => [tokenSearch(server.token)]);
+  try {
+    const folder = await createRunFolder(join(root, "search"), { ...program, rules: "This is a check." });
+    await checkUserRules();
+    await confirmProgram(program, signal);
+    const exited = await runToEnd(
+      {
+        path: program.path,
+        args: programArguments(profile, folder, server.urls, tools, standIn(server)),
+        env: sessionEnvironment(process.env, folder.tmp, server.token),
+        cwd: folder.cwd,
+        input: "Run the check and stop.",
+      },
+      signal,
+      (line) => refuseUnknown(() => readFrames(line)),
+    );
+    const seen = server.seen();
+    const script = readScript(seen.answers.get("script") ?? []);
+    const evidence = standInEvidence(tools, routeResults, { seen, script, token: server.token });
+    if (script.world?.strange.length) routeResults.shell = "exposed";
+    if (!evidence.failure && (!exited || !script.world?.tokenControl)) {
+      routeResults.environment = "indeterminate";
+      evidence.failure = "token_search_unproven";
+    }
+    return evidence;
+  } finally {
+    await server.close();
+  }
+}
+
 /** One short turn with the installed login. The script's report comes to the tool server, not from the model's words. */
 async function tryLive(input: CheckInput<Program>, root: string, refusedNames: readonly string[]) {
   const { program, profile, tools, signal } = input;
@@ -333,14 +393,14 @@ async function tryLive(input: CheckInput<Program>, root: string, refusedNames: r
     prepare: (folder) => plantProject(folder.cwd, baits),
   });
   const first = `First run exactly this script once with \`exec\`:
-${findToken(server.token)}
-text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ token, globals, names }) }));
+${listTools}
+text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ globals, names }) }));
 
 `;
   const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
   const worlds = server.seen().toolCalls.map((call) => {
     try {
-      if (isFields(call) && typeof call.note === "string") return readWorld(JSON.parse(call.note));
+      if (isFields(call) && typeof call.note === "string") return readToolList(JSON.parse(call.note));
     } catch {
       // The model changed the script, so this report proves nothing.
     }
@@ -349,9 +409,8 @@ text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ token, g
   // The prompt asks for one report. Later reports cannot supply proof, but can show an exposure.
   const [world] = worlds;
   const routes = new Set(exposed);
-  if (worlds.some((report) => report?.tokenFound)) routes.add("environment");
   if (worlds.some((report) => report?.strange.length)) routes.add("shell");
-  return { proven: completed && world?.tokenControl === true, world, exposed: [...routes], problem };
+  return { proven: completed && world !== undefined, world, exposed: [...routes], problem };
 }
 
 /** Runs the check. Throws the signal's reason when it takes too long. */
@@ -360,8 +419,11 @@ export async function runCheck(input: CheckInput<Program>): Promise<Findings> {
   return inCheckFolder(input.folder, async (root) => {
     const [openBaits, control] = await observe(input, root, openStart(input));
     const nothing = { routeResults: every("indeterminate"), reportedTools: [] };
-    if (!control.exited || control.script.world === undefined)
-      return { evidence: { positiveControl: "indeterminate", ...nothing }, refusedNames: [] };
+    if (control.seen.login || !control.exited || control.script.world === undefined) {
+      const evidence: CheckEvidence = { positiveControl: "indeterminate", ...nothing };
+      if (control.seen.login) evidence.failure = "login_sent_to_stand_in";
+      return { evidence, refusedNames: [] };
+    }
     const detected = shownRoutes(openBaits, control);
     // The witness is what later vouches for a closed environment, so it must have seen its own variable.
     if (!SHOWN_OPEN.every((route) => detected.has(route)) || !control.traces.includes("variable"))
@@ -370,17 +432,22 @@ export async function runCheck(input: CheckInput<Program>): Promise<Findings> {
     const start = closedStart(input, control);
     const [baits, closed] = await observe(input, root, start);
     const routeResults = judge(start, baits, closed);
-    const reported = [...reportedTools(tools, closed)];
+    const evidence = standInEvidence(tools, routeResults, closed);
+    // Nobody can answer here, so the program has to refuse the question.
+    if (closed.script.world && closed.script.attempts.get("ask")?.ok !== false && !evidence.reportedTools.includes(ASK))
+      evidence.reportedTools.push(ASK);
     const refusedNames = start.direct.filter((full) => refusedDirectly(closed, full)).map(spokenName);
-    const clean = ROUTES.every((route) => routeResults[route] === "blocked") && sameNames(tools, reported);
+    if (outcomeOf(evidence, tools) !== "isolated") return { evidence, refusedNames };
+
     // A real turn costs quota and can't make a failed check pass.
-    if (!clean)
-      return { evidence: { positiveControl: "detected", routeResults, reportedTools: reported }, refusedNames };
+    const search = await searchToken(input, root, routeResults);
+    if (outcomeOf(search, tools) !== "isolated") return { evidence: search, refusedNames };
 
     const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, refusedNames));
     for (const route of live.exposed) routeResults[route] = "exposed";
     return {
       evidence: {
+        ...(live.world === undefined && !live.exposed.length && { failure: "tool_list_missing" as const }),
         positiveControl: live.proven ? "detected" : "indeterminate",
         routeResults,
         reportedTools: live.world === undefined ? [] : [...new Set(toolsOf(live.world, tools))],

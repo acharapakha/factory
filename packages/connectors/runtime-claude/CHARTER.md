@@ -26,6 +26,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whose login it uses: `signed_in` with the address and, if the program names them, the kinds of login and subscription, `signed_out`, or `unreadable` with a fixed code. The address is in no other answer and no error. It throws only when a process of the program stays behind.
+- `askClaude(path, { rules, text }, timeoutMs, signal)` gives a small model one short turn, with every tool, setting, server and stored session off, and returns what it said. A failure or a timeout gives nothing. It throws only when a process of the program stays behind.
 - One tool call may take two hours, also without a sign of life. The program waits for its answer: moving a long call to the background is switched off.
 
 ## The run token

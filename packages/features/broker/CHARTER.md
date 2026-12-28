@@ -89,7 +89,10 @@ meanwhile, and `recoveryRef` names it. That time is stored with the operation, s
 fails starts it again. Each check that failed is stored, too, also while others still run, and has to be seen as passed itself: the same name, kind
 and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
 from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
-was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
+was read again before. Once the time is over, the broker reads the checks of the target commit under the change. If every failed check
+failed there as well, the merge waits on with `ci_base_failed`: a target that moves ends that wait as `BASE_MOVED`, and otherwise the
+workflow's own limit does. While the target's checks still run, it waits for them. A rerun that turns the same target commit green doesn't
+help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
 adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent

@@ -40,6 +40,7 @@ async function session(t: TestContext) {
         repository: null,
         base_revision: null,
         status: "running",
+        end_reason: null,
         undelivered: false,
       });
     if (sql.startsWith("insert into public.outbox")) return [{}];
