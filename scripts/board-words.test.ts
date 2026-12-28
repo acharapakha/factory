@@ -41,8 +41,15 @@ function part(code: string, from: string, to: string): string {
 type Place = "box" | "text";
 /** Every line of a card: as the factory's code has it, an example, and where the board shows it. In a card's order. */
 const LINES: readonly (readonly [source: string | null, example: string, place: Place])[] = [
+  [null, "Nothing here needs you", "text"],
+  [null, "No open decision was found. It waits for your approval because no program may approve here now.", "text"],
+  [null, "You decide whether your instructions were met.", "box"],
   ["CHANGED AFTER A RED CHECK", "", "box"],
-  [null, "Only you can approve this change. Checks first failed on 01. Changed paths: 1.", "box"],
+  [
+    null,
+    "  check changed_after_red_check: Only you can approve this change. Checks first failed on 01. Changed paths: 1.",
+    "box",
+  ],
   [null, '    "test.ts"', "box"],
   // The owner said yes to nearly the same change a moment ago, so they have to notice what is different.
   [
@@ -63,8 +70,8 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "box",
   ],
   // The board has a box of its own for a critical change, so this is no second warning.
-  ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", "", "text"],
-  ["  …: …", "  stored_data: A revert does not bring the data back.", "text"],
+  ["MAKE A CRITICAL CHANGE. Review each reason below.", "", "text"],
+  ["  … …: …", "  check stored_data: A revert does not bring the data back.", "text"],
   ["    …", '    "db/2.sql"', "text"],
   ["    and … more", "    and 3 more", "text"],
   ["It would also:", "", "text"],
@@ -152,10 +159,10 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "text",
   ],
   ["Critical or not: unknown, because the factory has no judgment that belongs to this approval.", "", "box"],
-  ["No second agent checked this change. Only you and the repository's checks stand before the merge.", "", "box"],
-  ["No valid review of this change is available. Only you can approve it.", "", "box"],
+  ["No second agent checked this change.", "", "box"],
+  ["No valid review of this change is available.", "", "box"],
   ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
-  ["A second agent reviewed this change and raised no objection. That does not approve it.", "", "box"],
+  ["A second agent reviewed this change and raised no objection.", "", "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
@@ -192,7 +199,7 @@ test("the board puts every warning of an approval's card into its box, also one 
   // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
   assert.deepEqual(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false), [false, true]);
   // The board doesn't call it critical itself, so the card's word for it counts.
-  assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Nobody but you should approve it:"], false)[0], true);
+  assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Review each reason below."], false)[0], true);
 });
 
 /** The first line about an item at work that waits for this. The terminal and the released board take it from one place. */
@@ -217,6 +224,7 @@ test("the clients recognise every kind of wait that the factory gives", () => {
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
     code_host: "Waiting for the code host, which can't be read at the moment.",
+    approval: "The merge is held: its approval doesn't count now.",
   };
   // The contract's list is open, so the server can give one that the contract doesn't name.
   const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];

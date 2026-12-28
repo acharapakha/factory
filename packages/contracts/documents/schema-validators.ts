@@ -1345,6 +1345,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "checkPlanRef",
   "checkState",
   "check_in.triggers",
+  "checked",
   "checkedAt",
   "checkpointId",
   "checkpoints",

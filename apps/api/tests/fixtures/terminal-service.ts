@@ -105,6 +105,8 @@ export function terminalFixture(scenario: string) {
     title: "Changes\x1b[2J\nReview",
   };
   pending.consequences = { approve: "Do these steps:\n1. Push\x1b[2J", deny: "Nothing is pushed." };
+  if (scenario === "program-critical")
+    pending.consequences.approve = "Nothing here needs you\nDo these steps:\n1. Push";
   if (scenario === "long-text") {
     pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
     pending.consequences.approve = `push a change.\nText: "${"y".repeat(5000)}"\n1. Push commit ${"1".repeat(40)}.`;
@@ -136,9 +138,8 @@ export function terminalFixture(scenario: string) {
       digest: digest({ hits }),
       ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
     });
-  // What the service offers a program with its own login: no question, and nothing at all for a critical change.
-  if (scenario === "program") pending.actions = [action];
-  if (scenario === "program-critical") pending.actions = [];
+  // A program may be offered the decision, but never a challenge.
+  if (scenario === "program" || scenario === "program-critical") pending.actions = [action];
   if (scenario === "review-rejected") Object.assign(pending, { state: "denied", actions: [] });
   if (scenario === "given") {
     pending.state = "approved";
@@ -443,6 +444,7 @@ export function terminalFixture(scenario: string) {
           },
           "red-between": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_failed:unit_test" } },
           "host-wait": { pullRequest: { variant: "unknown" }, waitsFor: { kind: "code_host" } },
+          "held-merge": { pullRequest: { ...pull, url }, waitsFor: { kind: "approval" } },
           "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },
           "no-address": { pullRequest: pull },
           closed: { pullRequest: { ...pull, url, mergeRevision } },

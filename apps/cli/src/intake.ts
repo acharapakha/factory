@@ -27,7 +27,7 @@ function commandLines({ run, rest }: ReturnType<typeof ticketCommands>): string[
   return [
     ...listed("The factory will run these commands of the ticket on the finished commit:", run),
     ...listed(
-      "The factory won't run these, because it runs at most 20 commands of up to 1,000 characters without control characters. So only you can approve the change:",
+      "The factory won't run these, because it runs at most 20 commands of up to 1,000 characters without control characters. So the change will count as critical:",
       rest,
     ),
   ];
