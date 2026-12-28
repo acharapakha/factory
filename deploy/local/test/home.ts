@@ -65,6 +65,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "maintenance.ts",
     "update.ts",
     "incident.ts",
+    "images.ts",
     "launch.ts",
     "capacity.ts",
     "projects.ts",

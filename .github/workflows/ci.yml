@@ -132,7 +132,7 @@ jobs:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 7 || 5 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -151,7 +151,16 @@ jobs:
       - run: pnpm run public-text
       - run: pnpm exec tsc -p scripts
       - run: pnpm exec tsc -p deploy/local
-      - run: node --test 'scripts/*.test.ts'
+      - run: scripts/keep-results.sh node --test 'scripts/*.test.ts'
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
@@ -211,7 +220,7 @@ jobs:
     # Runs at once (no install needed): scans our workflows and actions with zizmor, runs the
     # real-binary scanner tests, and scans every commit in the change for secret patterns.
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 7 || 5 }}
     permissions:
       contents: read
     steps:
@@ -243,15 +252,24 @@ jobs:
           BASE: ${{ github.event_name == 'push' && github.event.before || github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
-          SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
+          SECURITY_SCANNER_BIN="$scanner" scripts/keep-results.sh node --test scripts/security.live.ts
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   cross-package:
     permissions:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -274,7 +292,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
         run: |
-          node --input-type=module <<'JS'
+          scripts/keep-results.sh node --input-type=module <<'JS'
           import { spawnSync } from "node:child_process";
           const files = JSON.parse(process.env.READERS).filter((_, i) => i % 3 === Number(process.env.SHARD));
           if (!files.length) console.log("No cross-package tests to run.");
@@ -287,6 +305,15 @@ jobs:
             if (status !== 0) process.exitCode = 1;
           }
           JS
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   isolation:
     permissions:
@@ -297,7 +324,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs).isolation[0]
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 14 || 12 }}
     strategy:
       fail-fast: false
       matrix:
@@ -315,9 +342,18 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
+      - run: time scripts/keep-results.sh bash packages/platform-db/tests/postgres.sh "$PART"
         env:
           PART: ${{ matrix.part }}
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   local-stack:
     permissions:
@@ -358,7 +394,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['launcher-tests'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 10 || 8 }}
     strategy:
       fail-fast: false
       matrix:
@@ -376,10 +412,19 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: deploy/local/test/launcher.sh "$PART"
+      - run: scripts/keep-results.sh deploy/local/test/launcher.sh "$PART"
         env:
           PART: ${{ matrix.part }}
         timeout-minutes: 5
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   trace-storage:
     permissions:
@@ -413,7 +458,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['images'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -430,14 +475,23 @@ jobs:
       - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
       - run: pnpm exec tsc -p images
       - run: images/build.sh
-      - run: node --test images/test/sandbox.test.ts
-      - run: node --test images/test/workspace-tools.test.ts
-      - run: node --test images/test/proxy.test.ts
+      - run: scripts/keep-results.sh node --test images/test/sandbox.test.ts
+      - run: scripts/keep-results.sh node --test images/test/workspace-tools.test.ts
+      - run: scripts/keep-results.sh node --test images/test/proxy.test.ts
       # The session host with a stand-in for the provider's CLI: what a crash leaves is cleaned up.
-      - run: node --test scripts/session-host.live.ts
+      - run: scripts/keep-results.sh node --test scripts/session-host.live.ts
       - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   container-runtime:
     permissions:
@@ -447,7 +501,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -462,8 +516,17 @@ jobs:
         with:
           mode: restore
       - run: images/build.sh
-      - run: pnpm --filter @acharapakha/factory-connectors run conformance
-      - run: pnpm --filter @acharapakha/factory-connectors run sandbox
+      - run: scripts/keep-results.sh pnpm --filter @acharapakha/factory-connectors run conformance
+      - run: scripts/keep-results.sh pnpm --filter @acharapakha/factory-connectors run sandbox
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   live-path:
     permissions:
@@ -477,7 +540,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.jobs)['live-path'] }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 22 || 20 }}
     env:
       FIRST_TICKET_LOG: 1
       FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
@@ -520,7 +583,16 @@ jobs:
           if [ -n "$pulled" ]; then wait "$pulled"; fi
       - env:
           TEST: ${{ matrix.test }}
-        run: node --test "scripts/${TEST}.live.ts"
+        run: scripts/keep-results.sh node --test "scripts/${TEST}.live.ts"
+      - if: always() && github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   package:
     permissions:
@@ -694,7 +766,7 @@ jobs:
         release,
       ]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       # Expression comparisons ignore case.
       - run: test "$GITHUB_REF" = refs/heads/main
@@ -718,3 +790,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
+      # The full run says the same without this table.
+      - if: always() && !cancelled()
+        continue-on-error: true
+        timeout-minutes: 4
+        run: node scripts/unstable-tests.ts >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
