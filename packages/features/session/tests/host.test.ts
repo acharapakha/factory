@@ -73,6 +73,7 @@ test("a runtime without a probe starts work with its installed start options", a
 test("an updated program without a probe withdraws its report", async (t) => {
   const { f, host, withdrawn } = await direct(t);
   await host.pins("profile");
+  assert.deepEqual(withdrawn, []);
   f.pins.cliVersion = "2.2";
   assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
   assert.deepEqual(withdrawn, ["profile"]);
