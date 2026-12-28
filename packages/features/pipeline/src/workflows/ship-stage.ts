@@ -55,11 +55,8 @@ import type { Approval, ShipPhase } from "./types.ts";
 const MAX_VOIDS = 3;
 /** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
 const MAX_APPROVALS = 20;
-/**
- * How often an item, over all its passes through the stage, joins its change with a target branch that moved before the
- * push or merge. Each time the owner is asked again, so a branch that never rests must not keep a ticket at work for ever.
- */
-const MAX_JOINS = 5;
+/** Where older histories ended. A move of the target branch is no fault of the change, so its joins have no limit now. */
+const OLD_MAX_JOINS = 5;
 /**
  * How often storage is asked for the answer while the owner is waited for. The relay gives a signal up after a day, and
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
@@ -172,7 +169,9 @@ export async function ship(
       (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
       0,
     );
-    if (state.usedApprovals.length >= MAX_APPROVALS + returned) {
+    // So does each join. It follows a real move of the target branch, so it can't go round by itself.
+    const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
+    if (beyond >= 0 && (beyond >= state.joins || !patched("joins-without-limit"))) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
@@ -331,7 +330,7 @@ async function join(
   moved: Extract<GateExit, { result: "finding" }>,
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
-  const atLimit = run.state.joins >= MAX_JOINS;
+  const atLimit = run.state.joins >= OLD_MAX_JOINS && !patched("joins-without-limit");
   if (!pushed && run.state.pushTried && patched("return-failed-checks")) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved || !patched("join-again-after-push"))

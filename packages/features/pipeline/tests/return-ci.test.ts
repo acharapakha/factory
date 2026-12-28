@@ -147,7 +147,7 @@ describe("a merge denied for a failed check", () => {
     });
   }
 
-  // Why: the answer is stored. Asked for again it would spend one more of the five joins, and the fifth would end the item.
+  // Why: the answer is stored. Asked for again it would be another join, with another number and another commit.
   for (const answer of ["unmoved", "joined"] as const)
     test(`a runtime revoked while the correction is joined keeps the answer ${answer}`, async () => {
       const { host, fakes } = restless(0, "gate");

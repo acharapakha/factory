@@ -103,7 +103,7 @@ export const restless = (moves: number, found: "gate" | "broker", answer?: Fakes
         return {
           variant: "joined",
           headRevision: revisionOf(`op-key-${host.head}.${host.base}`),
-          baseRevision: `${host.base}`.repeat(40),
+          baseRevision: `${host.base % 10}`.repeat(40),
         };
       }),
   };

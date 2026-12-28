@@ -43,7 +43,7 @@ describe("a target branch that moved", () => {
     ["push", "a second move before the push ships under a third approval", 3, [1, "-"], true],
     ["pr", "a second move before the pull request update ends the item", 2, [1], false],
     ["merge", "a second move at merge ships under a third approval", 3, [1, 2], true],
-    ["limit", "a sixth move at merge ends the item", 6, [1, 2, 3, 4, 5], false],
+    ["often", "a sixth move at merge ships under a seventh approval", 7, [1, 2, 3, 4, 5, 6], true],
     ["uncertain", "a push that could land late rules out another join", 2, [1], false],
   ] as const) {
     test(name, async () => {
@@ -72,7 +72,10 @@ describe("a target branch that moved", () => {
             tried = true;
             return { operationId, stepId, receiptState: "uncertain", observationRefs: [] };
           }
-          const at = host.base === 1 || again === "limit" ? "merge" : host.base === 2 && (tried ? "push" : again);
+          const at =
+            host.base === 1 || (again === "often" && host.base <= 6)
+              ? "merge"
+              : host.base === 2 && (tried ? "push" : again);
           if (stepId !== at) return dispatch(request);
           return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
         },
@@ -98,7 +101,6 @@ describe("a target branch that moved", () => {
         );
         const sent = proofs.flatMap((n) => (n === "-" ? [] : [`op-key-${key(n)} push`, `op-key-${key(n)} pr`]));
         if (again === "pr") sent.push("op-key-1.2 push");
-        if (again === "limit") sent.push("op-key-1.6 push", "op-key-1.6 pr");
         if (merged) for (const step of ["push", "pr", "merge"]) sent.push(`op-key-1.${proofs.length + 1} ${step}`);
         assert.deepEqual(host.sent, sent);
       });
@@ -152,17 +154,23 @@ describe("a target branch that moved", () => {
     });
   });
 
-  // Why: a branch that never rests must not keep a ticket at work and the owner answering for ever.
-  test("a change is joined five times at most", async () => {
-    const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
+  // Why: a branch moves with every other merge, and that is no fault of this change. A limit would lose approved work.
+  // Each join needs a new approval, so the limit of approvals must not end the item either.
+  test("a change is joined and asked about as often as its target branch moves", async () => {
+    const moves = 22;
+    const { host, fakes } = restless(moves, "broker");
     await lab.item(given, fakes, async (item) => {
-      await endsWith(item, "head_moved");
+      for (let asked = 0; asked <= moves; asked += 1) await approve(item, `appr-1${"-next".repeat(asked)}`);
+      assert.equal((await item.result()).item.tag, "closed");
       const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
       assert.deepEqual(
         joins.map(({ number }) => number),
-        [1, 2, 3, 4, 5],
+        Array.from({ length: moves }, (_, i) => i + 1),
       );
-      assert.deepEqual(host.sent, []);
+      assert.deepEqual(
+        host.sent,
+        ["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`),
+      );
     });
   });
 
