@@ -59,7 +59,7 @@ const neverStarted = ({ status, runs, mayNeverStart }: CheckSuite) =>
 /** A conclusion nobody knows here isn't an end. */
 const over = ({ status, conclusion }: CheckSuite) =>
   status === "completed" && (PASSING.has(conclusion) || isFailedConclusion(conclusion));
-const finished = ({ status, conclusion }: CheckEntry) =>
+export const finished = ({ status, conclusion }: CheckEntry) =>
   status === "completed" && conclusion !== null && conclusion !== "pending";
 
 export const hasFailed = (entry: CheckEntry) => finished(entry) && isFailedConclusion(entry.conclusion);

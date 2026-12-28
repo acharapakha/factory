@@ -34,6 +34,8 @@ helpers: false
 
 # Implement a ticket and ship it after approval. No second agent validates the work. With ticket_with_review a second
 # agent reads the finished change and may approve it as described above. "status" shows what it says.
+# If Codex is signed in and this file has no profiles or roles, the next start makes Codex that second agent by itself.
+# To keep that off, add an empty map with the name profiles. The README shows the line.
 workType: ticket_without_validation
 
 # The Linear teams whose tickets may be started, by their IDs.

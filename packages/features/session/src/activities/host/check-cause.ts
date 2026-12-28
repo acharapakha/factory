@@ -1,7 +1,17 @@
+import type { CredentialIsolationEvidence } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+
+const FAILURES: Record<NonNullable<CredentialIsolationEvidence["failure"]>, string> = {
+  run_token_found: "The check script found the run token. Install the version that last passed, then start again.",
+  token_search_unproven: "The search for the run token gave no usable answer. Start again.",
+  login_sent_to_stand_in:
+    "The program sent its login to the local stand-in. Install the version that last passed, then start again.",
+  tool_list_missing: "The model did not give its tool list. Start again.",
+};
 
 /** Why the Claude program can't be used, with what the owner can do next. */
 const CLAUDE = {
+  ...FAILURES,
   not_logged_in: "Claude is not logged in, or its login was refused. Run `claude`, enter /login, then start again.",
   plan_limit:
     "Claude's plan has reached a usage limit. In `claude`, /usage shows when it ends. Start again after that.",
@@ -15,6 +25,7 @@ const CLAUDE = {
 export type CheckCause = keyof typeof CLAUDE;
 
 const CODEX: Record<CheckCause, string> = {
+  ...FAILURES,
   not_logged_in: "Codex is not logged in, or its login was refused. Run `codex login`, then start again.",
   plan_limit: "Codex reached a usage limit. Start again after it resets.",
   program_unusable: "Check the configured path and run `codex --version`, then start again.",
@@ -25,6 +36,7 @@ const CODEX: Record<CheckCause, string> = {
 };
 
 const AGY: Record<CheckCause, string> = {
+  ...FAILURES,
   not_logged_in: "Antigravity is not logged in, or its login was refused. Run `agy` and log in, then start again.",
   plan_limit:
     "Antigravity's plan has reached a usage limit. In `agy`, /usage shows when it ends. Start again after that.",

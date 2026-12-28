@@ -145,6 +145,7 @@ const CHECKS = {
   neverStarted: "ci_never_started",
   missing: "ci_check_missing",
   missingNamed: "ci_check_missing:{names}",
+  targetBroken: "ci_base_failed",
   onlySkipped: "ci_only_skipped",
   other: "{reason}",
 };
