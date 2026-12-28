@@ -23,6 +23,14 @@ export const REPRODUCTIONS = "reproductions-";
 const legacy = "active.json";
 const marker = (name: string) => name === legacy || (name.startsWith("active-") && name.endsWith(".json"));
 
+function parsed(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reproductions and legacy markers have no independent run index. They still block the whole host. */
 export async function hostClean(root: string, runs?: readonly string[]) {
   const list = (folder: string) =>
@@ -35,7 +43,7 @@ export async function hostClean(root: string, runs?: readonly string[]) {
       if (!runs || name === legacy) return false;
       const data = await read(join(root, name));
       if (data === undefined) continue;
-      const plan: unknown = JSON.parse(data);
+      const plan = parsed(data);
       if (!validPlan(plan) || name !== markerName(plan.receipt) || runs.includes(plan.receipt.runId)) return false;
     }
     if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;

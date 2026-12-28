@@ -51,8 +51,8 @@ class Run {
   active?: Prepared;
   pending?: Resources;
   executing?: AbortController;
-  /** Its session was told to end, so another run may wait for its place. */
-  ending = false;
+  /** Teardowns that wait or run. Another run may then wait for this one's place. */
+  teardowns = 0;
   /** Settles once the running turn has its last record, before it is cleared away. */
   recorded?: Promise<void>;
 }
@@ -150,7 +150,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       // Only a run without a place waits, and only for one that has a place, so two can't wait for each other.
       for (const [id, other] of runs) {
         if (!full()) break;
-        if (!occupied.has(other) || !(other.pending || other.ending)) continue;
+        if (!occupied.has(other) || !(other.pending || other.teardowns || other.executing?.signal.aborted)) continue;
         try {
           await inRun(id, finishCleanup);
         } catch (error) {
@@ -162,7 +162,6 @@ export async function createSessionHost(options: SessionHostOptions) {
         requireHost(!full(), "host_busy");
         occupied.add(run);
       });
-      run.ending = false;
       run.active = await prepare(host, profiles, receipt, (resources) => cleanup(run, resources));
       return run.active.ready;
     } catch (error) {
@@ -374,15 +373,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       const { runId, fence, originalAttemptId } = request;
       const run = runs.get(runId);
       // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
-      if (
-        run?.executing &&
-        run.active &&
-        fence.attemptId === originalAttemptId &&
-        isCurrent(run.active.receipt, fence)
-      ) {
-        run.ending = true;
-        run.executing.abort();
-      }
+      if (run?.active && fence.attemptId === originalAttemptId && isCurrent(run.active.receipt, fence))
+        run.executing?.abort();
       // A broken seal or a different binding won't improve when the host comes back.
       async function read() {
         try {
@@ -419,10 +411,10 @@ export async function createSessionHost(options: SessionHostOptions) {
         runId === p.receipt.runId &&
         isCurrent(fence, p.receipt);
       const current = runs.get(runId);
-      if (current?.active && matches(current.active)) {
-        current.ending = true;
-        current.executing?.abort();
-      }
+      // While the sandbox is being prepared, nothing is active yet.
+      const ending = current && (!current.active || matches(current.active)) ? current : undefined;
+      if (ending) ending.teardowns++;
+      if (ending?.active) ending.executing?.abort();
       return inRun(runId, async (run) => {
         const { active } = run;
         if (projectId !== host.projectId || fence.runId !== runId) throw failure("invalid_request");
@@ -441,6 +433,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         const errors = await cleanup(run, active.resources);
         if (errors.length) throw failure("cleanup_failed", errors);
         return { sessionId, disposition: "removed" } as const;
+      }).finally(() => {
+        if (ending) ending.teardowns--;
       });
     }),
     implementActivity("session.workerStatus.v1", async ({ projectId, hostId }) => {

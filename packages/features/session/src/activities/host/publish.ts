@@ -12,15 +12,15 @@ export function publishTurns(options: { url: string; key: string; projectId: str
     let send = runs.get(runId);
     if (!send) {
       if (update.output) return;
-      send = publisher(post);
+      send = publisher(post, () => runs.delete(runId));
       runs.set(runId, send);
     }
-    if (update.timing) runs.delete(runId);
     return send(update);
   };
 }
 
-function publisher(post: ReturnType<typeof liveAnswers>) {
+/** The program can run twice in one turn, so what the first go still sends stays ahead of the second. */
+function publisher(post: ReturnType<typeof liveAnswers>, idle: () => void) {
   let turn: ActivityBatch | undefined;
   let sendingOutput = Promise.resolve();
   let timing: TimingSample | undefined;
@@ -49,7 +49,13 @@ function publisher(post: ReturnType<typeof liveAnswers>) {
       turn.batch++;
       request = post.activity({ ...turn, rows: turn.rows.splice(0, BATCH_SIZE) });
       if (finished) turn = undefined;
-    } else return;
+    } else {
+      const last = sendingOutput;
+      void last.then(() => {
+        if (last === sendingOutput && !turn && !timing && !busy) idle();
+      });
+      return;
+    }
     busy = true;
     // Lose the sent batch on failure. A later heartbeat has its own number.
     function settled() {
