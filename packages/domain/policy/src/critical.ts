@@ -267,6 +267,8 @@ export interface CriticalGateFacts {
   readonly ownSources: readonly string[];
   /** Places in the change that name its private ticket. */
   readonly ticketNamed: readonly string[];
+  /** A missing search cannot clear an older change for publication. */
+  readonly privatePaths: readonly string[] | null;
   /** The owner said no to this change, or took an approval of it back. `unknown` when an earlier answer can't be read. */
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
@@ -335,11 +337,18 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     return [];
   });
   return [
-    ...hit("private_text", "Private text would be published, and nobody can take that back.", [
-      ...ticketNamed,
-      ...(labels.sensitive ? ["The change is marked as private."] : []),
-      ...(privateFound ? ["The reviewer found private text in the change."] : []),
-    ]),
+    ...hit(
+      "private_text",
+      facts.privatePaths === null
+        ? "The change was not searched for private paths."
+        : "Private text would be published, and nobody can take that back.",
+      [
+        ...(facts.privatePaths ?? ["Private paths not searched"]),
+        ...ticketNamed,
+        ...(labels.sensitive ? ["The change is marked as private."] : []),
+        ...(privateFound ? ["The reviewer found private text in the change."] : []),
+      ],
+    ),
     ...hit(
       "taken_back",
       "You already said no to this change, or its approval was taken back.",

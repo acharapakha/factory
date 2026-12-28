@@ -50,8 +50,10 @@ import {
   postRemark,
   readApproval,
   readTogether,
+  recordApproval,
 } from "@acharapakha/factory-platform-db";
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { approvalPolicy } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
 import { chatOf } from "./fixtures/client-sessions.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
@@ -397,9 +399,10 @@ async function open(
     name: string,
     later = false,
     requiredChecks = ["test"],
-    published: { commits: object[]; ticketNamed: object[] } | null = {
+    published: { commits: object[]; ticketNamed: object[]; privatePaths?: object[] } | null = {
       commits: [{ id: revision, message: "Fix the retry\n\nChecks now: passed" }],
       ticketNamed: [],
+      privatePaths: [],
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
     marked?: { mark: object; covered: ReturnType<typeof digest>; old?: boolean },
@@ -407,6 +410,7 @@ async function open(
     change?: Uint8Array,
     /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
     {
+      kind = "ship",
       reviewed = false,
       mayReturn = false,
       item: of = name,
@@ -416,6 +420,7 @@ async function open(
       workflows,
       checks,
     }: {
+      kind?: "ship" | "publication" | "merge" | "mixed";
       workflows?: Record<string, object>;
       /** True: a yes. `missing`: the route has a review, and the approval names none. */
       reviewed?: boolean | "ask_owner" | "missing";
@@ -483,6 +488,8 @@ async function open(
         ...(action === "merge" ? { checks: { status: "green" as const, evidenceRef: "checks" } } : {}),
       };
       if (action === "merge") facts.targetRef.revision = base;
+      if (kind === "merge")
+        facts.finalRepresentationDigest = digest([{ ...facts.targetRef }, head, "squash", requiredChecks, prDigest]);
       if (action === "merge")
         facts.conditions = [
           { variant: "base_precondition", parameters: { base } },
@@ -510,13 +517,19 @@ async function open(
       };
       return { facts, plan };
     };
-    const steps = [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])];
+    const steps = [
+      ...(kind === "merge" ? [] : [step("push", "git_push", [])]),
+      ...(kind === "merge" || kind === "mixed" ? [] : [step("pr", "open_pr", ["push"])]),
+      ...(kind === "publication"
+        ? []
+        : [step("merge", "merge", kind === "merge" ? [] : [kind === "mixed" ? "push" : "pr"])]),
+    ];
     const scope = { projectId: p1, itemId, traversalId: traversalId ?? `pass-${id}` };
     const proposal: unknown = {
       commandId: `propose-${id}`,
       scope,
       operationKey,
-      effectClass: "merge",
+      effectClass: kind === "publication" ? "open_pr" : "merge",
       inputDigest: digest(["ship", id]),
       onPartial: "complete_forward",
       steps: steps.map(({ plan }) => plan),
@@ -551,7 +564,8 @@ async function open(
         baseRevision: base,
         mergeMethod: "squash",
         requiredChecks,
-        openPr: null,
+        openPr: kind === "merge" ? 7 : null,
+        ...(kind === "merge" && { expectedOldRevision: head, expectedPreviousRepresentationDigest: prDigest }),
         ...(published && { published }),
       },
       plan: {
@@ -925,6 +939,45 @@ test("the inbox and the card show what an approval would push and merge", async 
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+test("publication and merge cards allow separate decisions and refuse a changed binding or mixed steps", async (t) => {
+  const { ask, as, admin, challenge, decide } = await open(t, { approvalCode: false });
+  for (const kind of ["publication", "merge", "mixed"] as const) {
+    const asked = await ask(kind, false, ["test"], undefined, undefined, undefined, { kind });
+    const read = () => as("owner").getApproval(asked.approvalId);
+    const view = await read();
+    if (kind === "mixed") {
+      assert.deepEqual(view.actions, []);
+      continue;
+    }
+    assert.ok(view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+    const text = view.consequences.approve;
+    const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+    if (kind === "publication") {
+      assert.match(text, /2\. Open a pull request/);
+      assert.match(text, /separate approval/);
+      assert.doesNotMatch(text, /3\. Merge/);
+      await decide(asked, { stepUp });
+    } else {
+      assert.match(text, /1\. Merge pull request #7/);
+      assert.match(text, /Checks now: passed/);
+      assert.match(text, /The published text stands on the pull request\./);
+      assert.ok(
+        text.includes(
+          "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
+        ),
+      );
+      assert.doesNotMatch(text, /Push commit|in all of this/);
+      await admin.query("update public.operations set binding_digest=$1 where project_id=$2 and operation_id=$3", [
+        digest("changed"),
+        p1,
+        asked.operation.operationId,
+      ]);
+      assert.deepEqual((await read()).actions, []);
+      await assert.rejects(decide(asked, { stepUp }), refused("stale_revision"));
+    }
+  }
 });
 
 test("a used approval has an outcome title after the work closes", async (t) => {
@@ -1449,6 +1502,101 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       await assert.rejects(client.getApproval(asked.approvalId), refused("access_denied"));
   } finally {
     await installation(1);
+  }
+});
+
+test("the publication rule answers a safe push and pull request once, before the review", async (t) => {
+  const { admin, db, ctx, ask, as, reviewActivity, signals } = await open(t);
+  const unsafe = { hits: [{ ...lost.hits[0], rule: "outside_effect" }] };
+  for (const [kind, mark, expected] of [
+    ["publication", none, "approved"],
+    ["publication", unsafe, "pending"],
+    ["mixed", none, "pending"],
+  ] as const) {
+    const asked = await ask(
+      `rule-${kind}-${expected}`,
+      true,
+      undefined,
+      undefined,
+      { mark, covered: digest(mark) },
+      undefined,
+      { kind, reviewed: expected === "approved" },
+    );
+    const { approvalId, input } = asked;
+    if (expected === "approved") {
+      // Fail after the locked decision, before its fact commits. A repeat must find the same pending approval.
+      let calls = 0;
+      const [interrupted] = approvalActivities({
+        context: async () => ctx,
+        actor: gate,
+        servingBuild: "build",
+        clock: {
+          now() {
+            if (++calls === 2) throw new Error("clock unavailable");
+            return Date.now() as Instant;
+          },
+        },
+      });
+      assert.equal((await interrupted.run(input)).state, "pending");
+      assert.equal(calls, 2);
+      assert.equal((await readApproval(ctx, approvalId))?.state.tag, "pending");
+      assert.deepEqual(await signals(asked), []);
+      assert.equal((await reviewActivity.run(input)).state, "pending");
+    } else assert.equal((await asked.request()).state, "pending");
+    assert.equal((await asked.request()).state, expected);
+    const stored = await readApproval(ctx, approvalId);
+    assert.equal(stored?.state.tag, expected);
+    assert.equal((await signals(asked)).length, expected === "approved" ? 1 : 0);
+    if (kind === "mixed") {
+      // Even a predicate that always allows must not be able to grant the merge.
+      const commandId = digest(approvalId);
+      assert.ok(validateCommandId(commandId));
+      const response = { approvalId, commandId, expectedDigest: asked.scopeDigest, decision: "approve" } as const;
+      await assert.rejects(
+        recordApproval(
+          ctx,
+          { workflowId: approvalId, effectSeq: 0, operation: "mixed", input: response },
+          approvalPolicy,
+          async ({ area }) => {
+            await area.approveByPublicationRule(response, async () => true);
+            return { result: approvalId };
+          },
+        ),
+        { code: "ineligible_approver" },
+      );
+      const { program: publisher, owner } = people;
+      assert.ok(publisher?.origin === "connector" && owner);
+      const client = { ...publisher, actor: { ...publisher.actor, via: "publication-rule" } };
+      const project = await db.resolveScope(client, p1, owner.actor);
+      assert.ok(project.ok);
+      await assert.rejects(
+        recordApproval(
+          project.value,
+          { workflowId: approvalId, effectSeq: 1, operation: "program", input: response },
+          approvalPolicy,
+          async ({ area }) => {
+            await area.approveWithoutOwner(response, async () => true);
+            return { result: approvalId };
+          },
+          client,
+        ),
+        { code: "invalid_request" },
+      );
+    }
+    if (expected === "pending") continue;
+    assert.deepEqual(stored?.approver, { ...gate, via: "publication-rule" });
+    const { rows } = await admin.query(
+      `select body->>'statement' as said from public.ledger_entries
+       where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,
+      [p1, approvalId],
+    );
+    assert.equal(rows.length, 1);
+    assert.match(String(rows[0]?.said), /without the owner.*publication rule.*merge still needs approval/);
+    const owner = as("owner");
+    assert.match((await owner.getApproval(approvalId)).title, /^\[Approved without you by the publication rule\]/);
+    assert.ok(
+      !(await owner.getInbox({ state: "open", limit: 100 })).entries.some((entry) => entry.entryId === approvalId),
+    );
   }
 });
 

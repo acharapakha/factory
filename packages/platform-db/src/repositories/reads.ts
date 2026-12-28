@@ -19,7 +19,7 @@ import {
 import { agentSeconds, helperSettings, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
-import { bodiesOfItems, read as effect } from "../statements/effects.ts";
+import { bodiesOfItems, read as effect, publications } from "../statements/effects.ts";
 import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
@@ -185,6 +185,8 @@ export function reads(tx: Tx, projectId: string) {
       if (saved && saved.proposal.scope.projectId !== projectId) throw new StorageRefusal("scope_mismatch");
       return saved ?? null;
     },
+    /** Complete publications, newest approval first. Only the broker can read the bodies. */
+    publications: (itemId: string) => tx.query(publications, known(itemId)),
     /** The broker's records of the operations that the items last asked their owner about. Only the broker can read them. */
     itemEffects: async (itemIds: readonly string[]) =>
       new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),

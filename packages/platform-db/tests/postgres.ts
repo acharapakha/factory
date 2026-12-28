@@ -3576,6 +3576,38 @@ function proofFor(scope: C.ApprovalScope) {
   return { issue, approve, proof, response, subject };
 }
 
+test("complete publications of one item give the broker its bodies in newest approval order", async (t) => {
+  const { owner, ctx, other } = await freshProjects(t, "publications");
+  const { projectId } = ctx;
+  await owner.query(`set app.project_id='${projectId}'`);
+  const item = "published-item";
+  for (const [id, at, itemId, state, effectClass] of [
+    ["second", 20, item, "complete", "open_pr"],
+    ["first", 10, item, "complete", "open_pr"],
+    ["other", 30, "other-item", "complete", "open_pr"],
+    ["unfinished", 40, item, "in_progress", "open_pr"],
+    ["merged", 50, item, "complete", "merge"],
+  ] as const) {
+    await owner.query("insert into public.operations values ($1,$2,$2,'digest',$3,$4,'binding',$5)", [
+      projectId,
+      id,
+      { scope: { projectId, itemId }, effectClass },
+      state,
+      { private: id },
+    ]);
+    await owner.query(
+      `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+       values ($1,$2,$3,$4,'binding','consumed',$5,$5)`,
+      [projectId, id, itemId, { steps: [{ operationKey: id }, { operationKey: id }] }, at],
+    );
+  }
+  assert.deepEqual(await readTogether(ctx, (read) => read.publications(item)), [
+    { openedAt: 20, body: { private: "second" } },
+    { openedAt: 10, body: { private: "first" } },
+  ]);
+  assert.deepEqual(await readTogether(other, (read) => read.publications(item)), []);
+});
+
 // Waiters survive replacement. A second successor, wrong item, altered scope and changed receipt must all fail.
 test("approval waiters and successors stay with one item and project", async (t) => {
   const { client, context } = await desk(t, "waiter");
