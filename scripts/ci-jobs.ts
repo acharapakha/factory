@@ -55,9 +55,9 @@ const tracked = () =>
     .split("\0")
     .filter((path) => path && existsSync(path) && statSync(path).isFile()));
 
-/** What each file names, and what can be reached from there. */
-export function graph(deleted: readonly string[] = []) {
-  const files = new Set([...tracked(), ...deleted]);
+/** What each file names, and what can be reached from there. Whoever names a file that is gone still counts. */
+export function graph(gone: readonly string[] = []) {
+  const files = new Set([...tracked(), ...gone]);
   const all = [...files];
   const units = all.filter((path) => path.endsWith("/CHARTER.md")).map((path) => dirname(path));
   const holders = new Set(units);
@@ -180,8 +180,10 @@ export function graph(deleted: readonly string[] = []) {
         helpers.set(path, helper);
       }
       if (helper.lists || helper.paths.some((file) => packageOf(file) !== owner)) return true;
+      // A program that the test starts reads files for it, too.
+      for (const file of helper.paths) if (existsSync(file) && /\.[mc]?[jt]s$/.test(file)) next.add(file);
       for (const file of helper.imports) {
-        if (!files.has(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
+        if (!existsSync(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
         // Code that finds the root of the repository reads files there for whoever calls it.
         if (!isTest(file) && /new URL\(\s*["'](\.\.\/){3,}/.test(textOf(file))) return true;
         if (isTest(file) || file.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(file)) next.add(file);
@@ -351,31 +353,18 @@ const subjects: Record<string, Subject> = {
   },
 };
 
-const projectUnits = ["packages/features/projects", "apps/migrate"];
-const alsoProves: Record<string, string[]> = {
-  storage: ["packages/features/ship", "packages/platform/bus", "packages/platform/temporal"],
-  approvals: ["packages/features/human-desk", "packages/domain/policy"],
-  items: ["packages/features/intake", "packages/features/scheduling"],
-  setup: projectUnits,
-  projects: projectUnits,
-  sessions: ["packages/features/session", "packages/features/broker"],
-};
-
 export function validateSubjects(globs = unique(Object.values(subjects).flatMap(({ globs }) => globs))) {
   const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1e8 }).split("\0");
   for (const glob of globs)
     if (!files.some((file) => matchesGlob(file, glob))) throw new Error(`No tracked file matches ${glob}`);
-  for (const unit of unique(Object.values(alsoProves).flat()))
-    if (!files.includes(`${unit}/CHARTER.md`)) throw new Error(`No charter for ${unit}`);
 }
 
 /** Each job and entry with everything that it depends on, and what anything at all is known to use. */
 type Dependencies = {
-  jobs: { job: string; entry: Entry; files: Map<string, string>; units?: Set<string> }[];
+  jobs: { job: string; entry: Entry; files: Map<string, string> }[];
   used: Set<string>;
   proofs: string[];
   owned: string[];
-  unitOf: ReturnType<typeof graph>["unitOf"];
 };
 let read: Dependencies | undefined;
 export function dependencies(): Dependencies {
@@ -395,12 +384,7 @@ export function dependencies(): Dependencies {
     .filter((path) => !proofs.includes(path));
   for (const part of unique(parts.map(([name = ""]) => name))) {
     const own = parts.filter(([name]) => name === part).map(([, file = ""]) => file);
-    const units = new Set(alsoProves[part]);
-    for (const path of own) {
-      const unit = all.unitOf(path);
-      if (unit) units.add(unit);
-    }
-    found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]), units });
+    found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]) });
   }
 
   const start = rootsOf(job(ci, "live-path").replace(LIVE_SCRIPT, ""), all);
@@ -417,14 +401,16 @@ export function dependencies(): Dependencies {
   const owned = readFileSync(".github/CODEOWNERS", "utf8")
     .split("\n")
     .flatMap((line) => /^(?!#)(\S+)\s/.exec(line)?.[1]?.replace(/^\//, "") ?? []);
-  read = { jobs: found, used: all.used(), proofs, owned, unitOf: all.unitOf };
+  read = { jobs: found, used: all.used(), proofs, owned };
   return read;
 }
 
 const isText = (path: string) => path.endsWith(".md");
-/** A proof, or a helper of proofs. */
+/** A proof, or a helper of proofs. A shared helper starts many jobs, but it seldom changes. */
 const proofFile = (path: string) =>
-  /^(scripts|deploy\/local\/test|images\/test|packages\/testkit\/src)\/|\/tests\//.test(path);
+  /^(scripts|deploy\/local\/test|images\/test)\/|^packages\/testkit\/src\/leftovers\.ts$|\/tests\/|\/conformance(\.ts$|\/)/.test(
+    path,
+  );
 /**
  * Code that is gone: an import of it fails the types, and the test runner finds tests by their names. Data and helpers of
  * a proof are read by path, so nothing shows any more who needs a deleted one.
@@ -461,25 +447,26 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
 
 export function select(event: string, changed: readonly string[]): Jobs {
   const whole = wholeRun(event, changed);
-  const { jobs: cases, owned, proofs, unitOf } = dependencies();
+  const { jobs: cases, owned, proofs } = dependencies();
   const jobs: Jobs = {};
-  for (const { job: name, entry, files, units } of cases) {
+  for (const { job: name, entry, files } of cases) {
     jobs[name] ??= [];
     const key = entry.part === "beside" ? "beside" : (entry.test ?? name);
     const subject = subjects[key];
     function reason(path: string) {
       if (path === ".github/dependabot.yml") return;
-      if (proofs.includes(path)) return units && files.get(path) === "" ? path : undefined;
+      if (proofs.includes(path)) return name === "isolation" && files.get(path) === "" ? path : undefined;
+      // Only this job runs them. The launcher's tests leave them out by name.
+      if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
+        return name === "trace-storage" ? path : undefined;
       const from = files.get(path);
       if (isText(path)) return from && proofFile(from) && readFileSync(from, "utf8").includes(path) ? path : undefined;
       if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
-      if (!path.startsWith("deploy/local/test/") && subject?.globs.some((glob) => matchesGlob(path, glob)))
+      if (!/^deploy\/local\/test\/.*\.test\.\w+$/.test(path) && subject?.globs.some((glob) => matchesGlob(path, glob)))
         return `${path} — ${subject.proves}`;
-      if (units && !proofFile(path)) {
-        if (/^packages\/platform-db\/(src|schema)\//.test(path)) return path;
-        if (entry.part === "items" && path.startsWith("packages/contracts/")) return path;
-        if (path.includes("/src/") && units.has(unitOf(path) ?? "")) return path;
-      }
+      // The database holds what guards approvals, secrets, logins and merges, and a proof of that can depend on any
+      // package. They are short, so all of them run for everything but texts and tests.
+      if (name === "isolation" && packageOf(path) && !/\/tests\/|\.test\.\w+$/.test(path)) return path;
       if (
         entry["worker-dies"] === "during the join" &&
         (deleted(path) ||
@@ -540,25 +527,38 @@ function dependentsOf(folders: readonly string[]): string[] {
   return [...found].filter((dir) => !folders.includes(dir));
 }
 
-let crossPackage: string[] | undefined;
+/** Tests that need other packages in a way that their text doesn't show. */
+const READERS = [
+  // The worker runs nearly every workflow and activity together in one process.
+  "apps/worker/tests/whole-path/whole-path.test.ts",
+  // They start the contracts program, which puts the paths of the domains' machines together from parts.
+  "packages/contracts/tests/cli.test.ts",
+  "packages/contracts/tests/work-status.test.ts",
+];
+const crossPackage = new Map<string, string[]>();
 export function readers(event: string, changed: readonly string[]): string[] {
   if (!scoped(event) || changed.some(globalChange)) return [];
   const tested = new Set(packagesOf(event, changed));
-  if (!crossPackage) {
-    const all = graph();
-    crossPackage = [...all.files]
+  const gone = changed.filter((path) => !existsSync(path));
+  const key = gone.join("\0");
+  let found = crossPackage.get(key);
+  if (!found) {
+    const lost = READERS.filter((path) => !existsSync(path));
+    if (lost.length > 0) throw new Error(`These cross-package tests are gone: ${lost.join(", ")}`);
+    const all = graph(gone);
+    found = tracked()
       .filter(
         (path) =>
           packageOf(path) &&
           // The CLI's own tests include this one. It starts the API from its files.
           (path.endsWith(".test.ts") || path === "apps/cli/tests/terminal.live.ts") &&
           !path.includes("/fixtures/") &&
-          // The worker runs nearly every workflow and activity together in one process.
-          (path === "apps/worker/tests/whole-path/whole-path.test.ts" || all.readsOutside(path)),
+          (READERS.includes(path) || all.readsOutside(path)),
       )
       .sort();
+    crossPackage.set(key, found);
   }
-  return crossPackage.filter((path) => !tested.has(packageOf(path) ?? ""));
+  return found.filter((path) => !tested.has(packageOf(path) ?? ""));
 }
 
 /**
