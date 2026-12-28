@@ -8,7 +8,7 @@ import { scan } from "./scan.ts";
 type Failure = "withheld" | "unavailable";
 
 // Never use the transcript's containment path here. Its own check still runs at the end of the turn.
-async function check(host: Prepared["output"], text: string, signal: AbortSignal): Promise<Failure | undefined> {
+export async function check(host: Prepared["output"], text: string, signal: AbortSignal): Promise<Failure | undefined> {
   if (signal.aborted) return "unavailable";
   const bytes = Buffer.from(text);
   const reason = await scan(host, bytes);

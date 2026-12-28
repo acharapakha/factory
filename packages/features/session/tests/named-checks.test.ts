@@ -198,6 +198,42 @@ test("the writer gets one second go when a command fails, and its correction is 
   assert.match(w.f.inputs[1]?.objective.text ?? "", /node --test tests\/missing\.test\.mjs` ended with exit code 1/);
 });
 
+// Why: without the cause the writer has to run everything again to find it. The output is untrusted and can hold secrets.
+for (const [name, expected] of [
+  ["shown", /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/],
+  ["secret", /Its output is withheld\./],
+  ["unscanned", /Its output is withheld\./],
+  ["networked", /isn't included, because this run has network access\./],
+] as const)
+  test(`the writer gets the end of a failed command's output only when it may (${name})`, async (t) => {
+    const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+    w.write(
+      "tests/missing.test.mjs",
+      `console.log("early " + "value");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause");\n`,
+    );
+    w.f.state.head = w.commit();
+    if (name === "networked") {
+      w.f.options.proxy = { containerId: "proxy", settingsFile: join(w.f.root, "settings.json") };
+      w.f.options.repository = async () => ({ path: w.f.workspace, hosts: ["registry.npmjs.org"] });
+    }
+    const sink = w.f.options.output(w.f.receipt);
+    const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+    const scan: typeof sink.scanner.scan = async (bytes) => {
+      const output = Buffer.from(bytes).toString().includes("early value");
+      if (output && name === "unscanned") throw new Error("no scanner");
+      return ok(output && name === "secret" ? [finding] : []);
+    };
+    w.f.options.output = () => ({ ...sink, scanner: { scan } });
+    const { checks } = await w.finish();
+    assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed }]);
+    assert.equal(w.f.inputs.length, 2);
+    const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
+    assert.match(note, expected);
+    assert.equal(note.includes("the cause"), name === "shown");
+    assert.ok(!note.includes("early value"));
+    assert.ok(Buffer.byteLength(note) < 5000);
+  });
+
 // Why: a credential can be split over both goes, and a second start must not forget that a check failed.
 for (const early of [false, true])
   test(`the live text of both goes is scanned as one (${early ? "found in the first" : "split over both"})`, {

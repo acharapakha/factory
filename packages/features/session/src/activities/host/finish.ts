@@ -12,6 +12,7 @@ import {
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
+import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { failedChecks, type NamedChecks, runNamedChecks } from "./named-checks.ts";
@@ -281,15 +282,18 @@ export async function finish(
     final && revision && content.workspace && !isHelper && !delegating
       ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, extra)
       : undefined;
-  let checks = await check(now);
-  const note = checks && failedChecks(checks);
+  const ran = await check(now);
+  let checks = ran?.checks;
+  const clean = async (text: string) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
+  // A writer with network access gets no output of a command that could be sensitive.
+  const note = ran && (await failedChecks(ran, resources.plan.proxyHash !== undefined, clean));
   if (note) {
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
     if (second && next?.final && (next.wipCommit || next.delegating)) {
-      if (next.wipCommit !== now.wipCommit || next.delegating) checks = await check(next);
+      if (next.wipCommit !== now.wipCommit || next.delegating) checks = (await check(next))?.checks;
       ({ lastMessage } = second);
       now = next;
     }
