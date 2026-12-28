@@ -343,6 +343,8 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
   /** Gets the content before its scan, and nothing once the scan has an answer. */
   scanning?(bytes: Buffer | undefined): void;
+  /** Gets why a scan came to no result: a fixed code, never anything of the content. */
+  failed?(cause: string): void;
   /** Gets the folder that a failed check could not remove. */
   left?(path: string): void;
 }
@@ -383,14 +385,19 @@ async function scanPush(
     try {
       result = await host.scanner.scan(part);
     } catch {
+      host.failed?.("threw");
       throw new Interrupted("scan", "failed");
     }
     if (result?.ok !== true) {
+      host.failed?.(result?.error?.kind ?? "report-malformed");
       const cause = result?.error && scanInterruption(result.error);
       if (cause) throw new Interrupted("scan", cause);
       return result?.error && TOO_LARGE.has(result.error.kind) ? "too_large" : "scan_failed";
     }
-    if (!Array.isArray(result.value)) return "scan_failed";
+    if (!Array.isArray(result.value)) {
+      host.failed?.("report-malformed");
+      return "scan_failed";
+    }
     if (result.value.length) return "secret_detected";
   }
   return host.exact(bytes);
@@ -502,7 +509,10 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
     parts.flatMap((part) => [part, newline]),
     size,
   );
-  if (!collected) return host.refuse(bytes, "too_large");
+  if (!collected) {
+    host.failed?.("input-too-large");
+    return host.refuse(bytes, "too_large");
+  }
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
@@ -573,7 +583,8 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
 
 /**
  * Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. A check that was
- * interrupted runs again, three times at most and not after `signal`. Then the turn is refused.
+ * interrupted runs again, three times at most and not after `signal`. Then the turn is refused. `report` gets fixed
+ * codes: the step that failed, and why a `scan_failed` came about.
  */
 export async function checkPush(
   host: PushHost,
@@ -584,10 +595,15 @@ export async function checkPush(
   // Kept over all tries: another interruption doesn't make content clean that no scan has seen to its end.
   let unscanned: Buffer | undefined;
   let left: string | undefined;
+  let cause: string | undefined;
+  const failed = (kind: string) => {
+    cause = kind;
+  };
   const inspector: Inspector = {
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),
-    exact: (bytes) => scan(host, bytes),
+    exact: (bytes) => scan(host, bytes, failed),
+    failed,
     refuse: (bytes, reason) => withhold(host, bytes, reason === "too_large" ? "scan_failed" : reason),
     scanning: (bytes) => {
       unscanned = bytes;
@@ -606,12 +622,17 @@ export async function checkPush(
     if (removed) left = undefined;
     return removed;
   }
+  /** Names the cause once, with the answer that ends the check. */
+  function answer(result: Result<never, PushError>) {
+    if (!result.ok && result.error.kind === "scan_failed") report?.(`scan_failed:${cause}`);
+    return result;
+  }
   for (let attempt = 1; ; attempt++) {
     let step: string;
     try {
       const result = await check(inspector, request);
       if (result.ok) return result;
-      if ("kind" in result.error) return err(result.error);
+      if ("kind" in result.error) return answer(err(result.error));
       step = result.error.step;
     } catch (error) {
       if (!(error instanceof Interrupted)) throw error;
@@ -620,7 +641,7 @@ export async function checkPush(
       if (step === "stage") return err({ kind: "stage_failed" });
     }
     if (step !== "scan") report?.(`untrusted_fetch:${step}`);
-    if (unscanned) return withhold(host, unscanned, "scan_failed");
+    if (unscanned) return answer(await withhold(host, unscanned, "scan_failed"));
     return err({ kind: "untrusted_fetch" });
   }
 }

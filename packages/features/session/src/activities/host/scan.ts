@@ -23,16 +23,21 @@ type ScanFailure = ScanReason | "too_large";
 
 type Value = Uint8Array | { readonly asciiCaseInsensitive: string };
 
-function check(bytes: Uint8Array, values: readonly Value[]): ScanFailure | undefined {
+/** Gets why a scan came to no result, as a fixed code. */
+type Failed = (cause: string) => void;
+
+function check(bytes: Uint8Array, values: readonly Value[], failed?: Failed): ScanFailure | undefined {
   try {
     const result = scanExact(bytes, values);
     if (!result.ok) {
       if (result.error.kind === "too-many-findings") return "exact_match";
+      failed?.(result.error.kind);
       if (result.error.kind === "input-too-large" || result.error.kind === "decode-budget-exceeded") return "too_large";
       return "scan_failed";
     }
     return result.value.length === 0 ? undefined : "exact_match";
   } catch {
+    failed?.("threw");
     return "scan_failed";
   }
 }
@@ -40,14 +45,16 @@ function check(bytes: Uint8Array, values: readonly Value[]): ScanFailure | undef
 export async function scan(
   host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
   bytes: Uint8Array,
+  failed?: Failed,
 ): Promise<ScanReason | undefined> {
-  const failure = await scanContent(host, bytes);
+  const failure = await scanContent(host, bytes, failed);
   return failure === "too_large" ? "scan_failed" : failure;
 }
 
 async function scanContent(
   host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
   bytes: Uint8Array,
+  failed?: Failed,
 ): Promise<ScanFailure | undefined> {
   try {
     const { projectId, store } = host;
@@ -60,7 +67,7 @@ async function scanContent(
     function add(value: Value): ScanFailure | undefined {
       batch.push(value);
       if (batch.length < EXACT_LIMITS.maxValues) return undefined;
-      const failure = check(bytes, batch);
+      const failure = check(bytes, batch, failed);
       batch.length = 0;
       return failure;
     }
@@ -96,7 +103,7 @@ async function scanContent(
       const failure = add({ asciiCaseInsensitive: address });
       if (failure) return failure;
     }
-    return batch.length === 0 ? undefined : check(bytes, batch);
+    return batch.length === 0 ? undefined : check(bytes, batch, failed);
   } catch {
     return "values_unavailable";
   }
