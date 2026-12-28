@@ -1,15 +1,12 @@
-import { lstat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
 import {
   type CheckLogs,
   type GitHubCliOptions,
   githubCodeHost,
   type ObserveAttempts,
 } from "@acharapakha/factory-connectors/github";
-import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { type AcceptedRevision, type Labels, validateId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { parseAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import { readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
 import { selectedFailure } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
 
@@ -20,27 +17,15 @@ export function workerGitHub(
   options: Pick<GitHubCliOptions, "gh" | "transport">,
   scanner: Scanner,
   accountFile: string,
-  providers: readonly string[],
 ) {
   if (options.gh.hostname !== "github.com") return githubCodeHost(options);
-  return githubCodeHost({ ...options, checkLogs: checkLogs(scanner, accountFile, providers) });
+  return githubCodeHost({ ...options, checkLogs: checkLogs(scanner, accountFile) });
 }
 
-/** Both public pull requests and check logs need the current addresses of every provider. */
-export async function accountEmails(accountFile: string, providers: readonly string[]) {
-  const info = await lstat(accountFile);
-  if (!info.isFile() || info.size > 4096) throw new Error("Invalid account file");
-  const file = await fileSecretStore({ root: dirname(accountFile) }).get(basename(accountFile));
-  if (!file.ok) throw new Error("Account file unavailable");
-  const accounts = parseAccountEmails(Buffer.from(file.value.reveal()).toString("latin1"), providers);
-  if (!accounts.ok) throw new Error("Invalid account file");
-  return accounts.value;
-}
-
-function checkLogs(scanner: Scanner, accountFile: string, providers: readonly string[]): CheckLogs {
+function checkLogs(scanner: Scanner, accountFile: string): CheckLogs {
   return {
     async protectedValues() {
-      return (await accountEmails(accountFile, providers)).map((email) => ({ email }));
+      return (await readAccountEmails(accountFile)).map((email) => ({ email }));
     },
     async clean(bytes, signal) {
       const result = await scanner.scan(bytes, signal);

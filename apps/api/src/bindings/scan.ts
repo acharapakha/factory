@@ -1,6 +1,6 @@
-import { basename, dirname, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { parseAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import { readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
 import { EXACT_LIMITS, MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { Secret } from "@acharapakha/factory-ports/secret-store";
 import { StartError, secretsRoot } from "./database.ts";
@@ -26,14 +26,9 @@ export async function runnerKey(env: NodeJS.ProcessEnv) {
   return value;
 }
 
-export async function accountEmails(file: string, required?: readonly string[]) {
+export async function accountEmails(file: string) {
   if (!isAbsolute(file)) throw new StartError("FACTORY_ACCOUNT_FILE must be an absolute path");
-  const accounts = parseAccountEmails(
-    await privateText(dirname(file), basename(file), "FACTORY_ACCOUNT_FILE"),
-    required,
-  );
-  if (!accounts.ok) throw new StartError(`FACTORY_ACCOUNT_FILE ${accounts.error}`);
-  return accounts.value;
+  return readAccountEmails(file);
 }
 
 export async function openChecks(env: NodeJS.ProcessEnv, password: Secret) {

@@ -14,6 +14,7 @@ import {
   CompositionRemovalError,
   canAbandonTurn,
   hostClean,
+  readAccountEmails,
   removeEndedCompositions,
 } from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
@@ -31,7 +32,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, clock, controlActivities } from "./activities.ts";
-import { accountEmails, type CheckLogHost, workerGitHub } from "./check-log.ts";
+import { type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
@@ -84,7 +85,6 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const [repo, ...others] = configuration.repos;
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
-  const providers = release.manifest.profiles.map(({ provider }) => provider);
   const reader = stepReader(place, repo.repoId, stored);
   const values = stored.snapshot?.values;
   const used = new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
@@ -95,7 +95,6 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
     connectorInstanceId: repo.codeHostInstanceId,
     place,
     used,
-    providers,
   };
 }
 
@@ -137,12 +136,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const openHost = () =>
       outside
         ? outside.codeHost(place)
-        : workerGitHub(
-            { gh: { hostname, account, allowedRepos: [repo] } },
-            scanner.value,
-            config.accountFile,
-            repository.providers,
-          );
+        : workerGitHub({ gh: { hostname, account, allowedRepos: [repo] } }, scanner.value, config.accountFile);
     const host = openHost();
     closing.push(async () => host.dispose?.());
     const packs = await loadPacks();
@@ -164,7 +158,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),
       files,
       scanner: scanner.value,
-      accountEmails: () => accountEmails(config.accountFile, repository.providers),
+      accountEmails: () => readAccountEmails(config.accountFile),
       report,
       host,
       async updateSource() {

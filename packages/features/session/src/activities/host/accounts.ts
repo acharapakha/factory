@@ -1,4 +1,4 @@
-import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { readFile, stat } from "node:fs/promises";
 import { EXACT_LIMITS, MIN_VALUE_BYTES } from "@acharapakha/factory-platform/scan";
 
 export function validAddress(value: string) {
@@ -10,23 +10,21 @@ export function validAddress(value: string) {
   );
 }
 
-/** Read the private file as latin1 so that every byte is checked. Never quote a line in an error. */
-export function parseAccountEmails(text: string, required: readonly string[] = ["claude"]) {
-  const invalid = () =>
-    err(
-      `must hold one e-mail address per provider (at least ${MIN_VALUE_BYTES} bytes each). Use a plain address for Claude alone or label each line with the provider name, a colon and a space.`,
-    );
-  if (text.length > 4096) return invalid();
-  const lines = text.replace(/\n$/, "").split("\n");
-  const addresses = new Map<string, string>();
-  for (const line of lines) {
-    const labeled = /^(claude|codex|agy): (.+)$/.exec(line);
-    if (!labeled && (lines.length !== 1 || /^[a-z]+:/i.test(line))) return invalid();
-    const provider = labeled?.[1] ?? "claude";
-    const address = labeled?.[2] ?? line;
-    if (addresses.has(provider) || !validAddress(address)) return invalid();
-    addresses.set(provider, address);
+/** `scanExact` takes a limited number of values, and the other private values need room too. */
+const MAX_ADDRESSES = 16;
+
+/**
+ * The account addresses that the scans look for, from lines like `claude: you@example.com`. They are an extra
+ * protection and never a condition: a file that is missing, or a line in another form, only means one address less.
+ */
+export async function readAccountEmails(file: string): Promise<readonly string[]> {
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > 4096) return [];
+    const lines = (await readFile(file, "latin1")).split("\n");
+    const addresses = lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress);
+    return [...new Set(addresses)].slice(0, MAX_ADDRESSES);
+  } catch {
+    return [];
   }
-  if (required.some((provider) => !addresses.has(provider))) return invalid();
-  return ok([...addresses.values()]);
 }

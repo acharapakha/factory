@@ -2034,29 +2034,10 @@ test("project checks refuse before a login, key change or stack start, even with
   }
 });
 
-test("resume checks the saved projects before changing the runner key", async (t) => {
-  const { at, projectFile, start, run, put } = recoveryHome(t);
-  projectFile(
-    2,
-    (text) => `${text}\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n`,
-  );
-  const account = join(at.runner, "account");
-  writeFileSync(account, "claude: owner@example.com\ncodex: worker@example.com");
-  await start("up");
-  put("mounted", "");
-  const key = () => readFileSync(join(at.runner, "key"), "utf8");
-  const before = key();
-  writeFileSync(account, "owner@example.com");
-  const result = run("resume");
-  assert.match(result.stderr, /one e-mail address per provider/);
-  assert.doesNotMatch(result.stdout, /Starting (API|worker|runner)/);
-  assert.equal(key(), before);
-});
-
-test("a broken single project still lists the account problem first", (t) => {
+test("a broken single project still lists an open private file first", (t) => {
   const { at, projectFile, run } = recoveryHome(t);
   projectFile(1, () => "[");
-  chmodSync(join(at.runner, "account"), 0o644);
+  writeFileSync(join(at.runner, "account"), "claude: owner@example.com", { mode: 0o644 });
   const { status, stderr } = run("up");
   assert.equal(status, 1);
   assert.match(stderr, /Only you may read .*runner\/account.*\n {2}- .*project\.yaml can't be read: see line 1\./);
