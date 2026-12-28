@@ -109,6 +109,7 @@ test("delegate scans closed plans, returns a staged receipt and respects a live 
     ["delegate"],
   );
   assert.match(tools[0]?.description ?? "", /separate run/);
+  assert.match(tools[0]?.description ?? "", /dependsOn/);
   const part = { objective: "Check the parser", paths: ["src"] };
   const call = (extra = {}) => client.callTool({ name: "delegate", arguments: { parts: [{ ...part, ...extra }] } });
   assert.deepEqual((await call()).structuredContent, receipt);

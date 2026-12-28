@@ -1309,6 +1309,18 @@
       "major": 1,
       "digest": "sha256:210de578c85009b30648c2402c87573ad88ac3eda4e611d097fabcdcbb63e421"
     },
+    "urn:factory:pipeline:IndexedDelegationNext:1": {
+      "family": "pipeline",
+      "name": "IndexedDelegationNext",
+      "major": 1,
+      "digest": "sha256:d0a2142b0ab5c016ac1c53dd071891a1e1c891d3654bbf6e5e19879edc3d5bd4"
+    },
+    "urn:factory:pipeline:IndexedDelegationProgress:1": {
+      "family": "pipeline",
+      "name": "IndexedDelegationProgress",
+      "major": 1,
+      "digest": "sha256:ae7aa02121e84b889ea26df34547fd58e74aa51262c7c3d5d94fdb865a1311bb"
+    },
     "urn:factory:pipeline:ItemState:1": {
       "family": "pipeline",
       "name": "ItemState",
@@ -2273,7 +2285,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:3ebabb919ac55f1d90b91239e98968c755db3a7a0d67bb2573ecc86b317875d3"
+      "digest": "sha256:ce36dd70482ab0bd712a94b0bbf0fe98d78e521a1fbf68656212dacaecc47f3f"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -4219,6 +4231,26 @@
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.advanceDelegation.v2",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:IndexedDelegationProgress:1",
+      "inputDigest": "sha256:ae7aa02121e84b889ea26df34547fd58e74aa51262c7c3d5d94fdb865a1311bb",
+      "output": ["urn:factory:pipeline:IndexedDelegationNext:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:IndexedDelegationNext:1": "sha256:d0a2142b0ab5c016ac1c53dd071891a1e1c891d3654bbf6e5e19879edc3d5bd4"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["IndexedDelegationProgress"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "2.0.0"
     },
     {
       "id": "pipeline.approvalResolved.v1",

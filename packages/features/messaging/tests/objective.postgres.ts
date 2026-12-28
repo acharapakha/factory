@@ -31,6 +31,7 @@ import {
   recordCitation,
   recordDelegationDecision,
   recordDelegationEnd,
+  recordIndexedDelegation,
   recordItemText,
   recordReproduction,
   recordRunTransition,
@@ -1893,6 +1894,36 @@ test("delegation objectives for helper, closing and refused runs carry quoted da
     new Set(closingSources),
     new Set(["writer-plan", "tracker", "helper-0-label", "helper-1-label", "helper-read"]),
   );
+
+  // The host checks out the pinned union. No individual report names that commit.
+  const { saved: round } = await publishPlan("indexed", "indexed-plan", `journal-${"6".repeat(64)}`);
+  await recordIndexedDelegation(context, round, {
+    mode: "indexed",
+    width: 2,
+    decision: { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 },
+  });
+  for (const index of [1, 0, 2]) {
+    const runId = aFence({ runId: `indexed-${index}` }).runId;
+    await recordIndexedDelegation(context, round, { index, runId, head: round.head });
+    await recordIndexedDelegation(context, round, { index, runId, end: { outcome: "failed" } });
+  }
+  const headRevision = "c".repeat(40);
+  const key = digest("combined");
+  const parentRunId = round.runId;
+  const final = await startDelegated("indexed-close", { variant: "closing", parentRunId });
+  await recordIndexedDelegation(context, round, {
+    closing: { runId: final.runId, head: { headRevision, compositionKey: key } },
+  });
+  await asOwner("update public.session_assemblies set launch_content=$2 where run_id=$1", [
+    final.runId,
+    JSON.stringify({
+      ...final.content,
+      workspace: { ...final.content.workspace, composed: { itemId: round.itemId, key, headRevision } },
+      delegation: { variant: "closing", parentRunId },
+    }),
+  ]);
+  const prompt = (await present(s, final)).content.objective;
+  assert.equal(JSON.parse(prompt.split("\n").at(-1) ?? "").headRevision, headRevision);
 
   const { run: refused, saved: pubRefused } = await publishPlan("refused", "refused-plan", `journal-${"2".repeat(64)}`);
   const refusalDecision = { reason: "helper_limit", limit: 4 } as const;

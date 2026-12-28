@@ -65,6 +65,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
+- `pipeline.advanceDelegation.v2` takes batches of indexed ends and returns launch IDs and the stored width. The optional `LaunchContent.workspace.composed` names a private copy by item, key and commit.
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
 - The `attach-display-command` rule requires `displayCommand` to match the canonical attach arguments joined by spaces.

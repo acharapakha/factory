@@ -1529,6 +1529,19 @@ test("indexed delegation keeps gaps, pins, and the order of real ends across ret
   assert.equal(full?.indexed?.complete, true);
 });
 
+for (const accepted of [true, false])
+  test(`the first indexed admission wins when accepted is ${accepted}`, async (t) => {
+    const { read, write } = await delegationRows(t);
+    const refusal = { ...indexed, width: 1, decision: { reason: "disabled" } } as const;
+    const first = accepted ? indexed : refusal;
+    await write(first);
+    await write({ ...first, width: accepted ? 1 : 2 });
+    await write(accepted ? refusal : indexed);
+    const saved = await read();
+    assert.equal(saved?.indexed?.width, first.width);
+    assert.deepEqual(saved?.decision, first.decision);
+  });
+
 // Concurrent starts must not spend the same place or replace a run or its checkout.
 test("indexed delegation fences stale writes, wrong runs, decisions and starts", async (t) => {
   const { ctx, origin, published, write, pin } = await delegationRows(t);
@@ -1537,7 +1550,7 @@ test("indexed delegation fences stale writes, wrong runs, decisions and starts",
   const one = { ...indexed, width: 1 };
   await write(one);
   await write(one);
-  await assert.rejects(write(indexed), /IDEMPOTENCY_CONFLICT/);
+  await write(indexed);
   await assert.rejects(recordDelegationDecision(ctx, origin, one.decision), /IDEMPOTENCY_CONFLICT/);
   await assert.rejects(recordDelegationEnd(ctx, origin, 0, failed), /IDEMPOTENCY_CONFLICT/);
   await assert.rejects(write(pin(2)), /invalid_request/);
@@ -1623,7 +1636,7 @@ test("indexed admission locks labels and requires a completed writer on the curr
 
 // The earlier writer declined. Only the second round can prevent reaching the change check.
 test("the final checks every indexed writer except one whose runtime was replaced", async (t) => {
-  const { ctx, published, write, pass } = await delegationRows(t);
+  const { ctx, published, write, pass, pin } = await delegationRows(t);
   await write(indexed);
   const itemId = published.item_id;
   assert.ok(validateItemId(itemId));
@@ -1639,6 +1652,13 @@ test("the final checks every indexed writer except one whose runtime was replace
       },
       testChannelRules,
     );
+  await assert.rejects(close(), /Incomplete indexed delegation/);
+  for (const index of [0, 1]) {
+    await write(pin(index));
+    await write({ index, runId: pin(index).runId, end: { outcome: "failed" } });
+  }
+  for (const index of [2, 3]) await write({ index, end: { outcome: "skipped" } });
+  await write({ compositionRefusal: "overlap", target: "closing" });
   await assert.rejects(close(), /Incomplete indexed delegation/);
   published.replaced = true;
   await assert.rejects(close(), /No completed change/);
@@ -1676,6 +1696,62 @@ test("indexed reads refuse corrupt positions, missing pins and broken completion
     for (const [position, body] of steps) rows.set(position, body);
     await assert.rejects(read(), /Invalid delegation progress/, name);
   }
+});
+
+test("only a settled round can pin a closing source, distinct from a journal", async (t) => {
+  const { write, read, pin } = await delegationRows(t);
+  await write(indexed);
+  const closing = {
+    closing: { runId: pin(4).runId, head: { headRevision: "combined", compositionKey: digest("union") } },
+  };
+  await assert.rejects(write(closing));
+  for (const index of [1, 0]) {
+    await write(pin(index));
+    await write({ index, runId: pin(index).runId, end: { outcome: "failed" } });
+  }
+  for (const index of [2, 3]) await write({ index, end: { outcome: "skipped" } });
+  await assert.rejects(
+    write({ closing: { ...closing.closing, head: { ...closing.closing.head, journalId: "journal" } } }),
+  );
+  await assert.rejects(write({ closing: { ...closing.closing, runId: pin(0).runId } }), /Invalid closing pin/);
+  await write(closing);
+  await write(closing);
+  await write({ compositionRefusal: "overlap", target: "closing" });
+  await assert.rejects(write({ closing: { ...closing.closing, head: pin(0).head } }));
+  assert.deepEqual((await read())?.indexed?.closing, closing.closing);
+  assert.deepEqual((await read())?.closingHead, closing.closing.head);
+});
+
+test("ordered closing still names the last committed success across failures and reports", async (t) => {
+  const { rows, read } = await delegationRows(t);
+  rows.set(0, indexed.decision);
+  rows.set(1, { outcome: "done", head: { headRevision: "first", journalId: "one" }, reportRef: "report" });
+  rows.set(2, { outcome: "done", head: { headRevision: "second", journalId: "two" }, reportRef: "report" });
+  rows.set(3, { outcome: "failed" });
+  rows.set(4, { outcome: "done", reportRef: "report" });
+  assert.equal((await read())?.closingHead?.headRevision, "second");
+});
+
+test("a composition refusal survives a lost reply and bars further launches", async (t) => {
+  const { write, read, pin } = await delegationRows(t);
+  await write(indexed);
+  const refusal = { compositionRefusal: "overlap", target: 0 };
+  await write(refusal);
+  await write(refusal);
+  assert.equal((await read())?.indexed?.compositionRefusal, "overlap");
+  await write({ compositionRefusal: "missing_object", target: 0 });
+  assert.equal((await read())?.indexed?.compositionRefusal, "overlap");
+  await assert.rejects(write(pin(0)), { code: "invalid_request", reason: "overlap" });
+});
+
+test("a late failed attempt cannot poison a pin another attempt has returned", async (t) => {
+  const { write, read, pin } = await delegationRows(t);
+  await write(indexed);
+  await write(pin(0));
+  const late = { compositionRefusal: "missing_mirror", target: 0 };
+  await write(late);
+  assert.equal((await read())?.indexed?.compositionRefusal, undefined);
+  await write(pin(1));
 });
 
 // A waiting ticket has no slot to list. Name the sibling that already holds this item's place.

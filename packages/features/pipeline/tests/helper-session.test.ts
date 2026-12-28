@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AssemblyRequest, DelegationProgress, Fence, RequestIdentity } from "@acharapakha/factory-contracts";
 import { CONTROL_QUEUE, hostQueue } from "@acharapakha/factory-contracts/temporal";
-import { aLogicalTurn, aTurnCommit } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aTurnCommit } from "@acharapakha/factory-testkit";
 import { Worker } from "@temporalio/worker";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
 import { AT, DIGEST, Lab, PROJECT, resolved, SETTINGS, stage, task } from "./harness.ts";
@@ -211,11 +211,19 @@ for (const exhausted of [false, true]) {
       };
       const count = exhausted ? 1 : 3;
       const pipeline: Fakes = {
-        "pipeline.advanceDelegation.v1": async ({ round, part }) => {
-          if (part) parts.push(part);
+        "pipeline.advanceDelegation.v2": async ({ round, batch }) => {
+          if (batch) parts.push(...batch.parts);
           else if (round) return { variant: "done" };
-          if (parts.length === count) return { variant: "closing", ...exact };
-          return { variant: "helper", ...exact, index: parts.length, count, timeLimitMs: 60000 };
+          if (parts.length === count)
+            return { variant: "closing", runId: aFence({ runId: "closing" }).runId, ...exact };
+          return {
+            variant: "helpers",
+            ...exact,
+            width: 1,
+            starts: [{ index: parts.length, runId: aFence({ runId: `part-${parts.length}` }).runId }],
+            count,
+            timeLimitMs: 60000,
+          };
         },
       };
       const run = () =>

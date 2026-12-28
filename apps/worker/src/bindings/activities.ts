@@ -26,7 +26,11 @@ import {
 } from "@acharapakha/factory-features/human-desk/activities";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
-import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
+import {
+  type PipelineOptions,
+  pipelineActivities,
+  readInterruption,
+} from "@acharapakha/factory-features/pipeline/activities";
 import { servedTools } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { ingestJournalActivity } from "@acharapakha/factory-features/recovery/activities";
@@ -67,6 +71,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly reader: StepOptions["reader"];
   readonly build: string;
   readonly helpers?: boolean;
+  readonly compose?: PipelineOptions["compose"];
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
@@ -212,6 +217,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         joinLabels,
         context,
         helpers,
+        ...(options.compose && { compose: options.compose }),
         hostId: machineId,
         producer: service,
         servingBuild: build,
@@ -295,6 +301,7 @@ export const calledActivities: readonly ActivityName[] = [
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
   "pipeline.advanceDelegation.v1",
+  "pipeline.advanceDelegation.v2",
   "pipeline.assessStage.v1",
   "pipeline.recordTransition.v1",
   "pipeline.takeTurn.v1",

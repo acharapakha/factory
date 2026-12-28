@@ -69,6 +69,8 @@ import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckI
 import type { DelegationNext } from "../generated/types/pipeline/DelegationNext.ts";
 import type { DelegationProgress } from "../generated/types/pipeline/DelegationProgress.ts";
 import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
+import type { IndexedDelegationNext } from "../generated/types/pipeline/IndexedDelegationNext.ts";
+import type { IndexedDelegationProgress } from "../generated/types/pipeline/IndexedDelegationProgress.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
 import type { OperationDecision } from "../generated/types/pipeline/OperationDecision.ts";
@@ -260,6 +262,7 @@ export const activityNames = [
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
   "pipeline.advanceDelegation.v1",
+  "pipeline.advanceDelegation.v2",
   "pipeline.assessStage.v1",
   "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
@@ -379,6 +382,11 @@ export const activities = {
   "pipeline.advanceDelegation.v1": {
     kind: "activity",
     name: "pipeline.advanceDelegation.v1",
+    execution: "control",
+  } as const,
+  "pipeline.advanceDelegation.v2": {
+    kind: "activity",
+    name: "pipeline.advanceDelegation.v2",
     execution: "control",
   } as const,
   "pipeline.assessStage.v1": { kind: "activity", name: "pipeline.assessStage.v1", execution: "control" } as const,
@@ -547,6 +555,7 @@ export interface AllActivities {
   readonly "messaging.resolveWait.v1": (input: ResolveWaitRequest) => Promise<WaitDisposition>;
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
   readonly "pipeline.advanceDelegation.v1": (input: DelegationProgress) => Promise<DelegationNext>;
+  readonly "pipeline.advanceDelegation.v2": (input: IndexedDelegationProgress) => Promise<IndexedDelegationNext>;
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;

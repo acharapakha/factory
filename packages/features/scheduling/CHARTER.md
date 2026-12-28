@@ -38,7 +38,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 ## Limits
 
-The project's profile pools share the agent places installed by setup. The open ticket limit can reduce the number of simultaneous turns. A run waiting between turns gives back its slot but keeps its place on the host. After the owner lowers the limit, an item already at work can continue while another waits, as long as a turn is free and the host has room. A delivery uses an open ticket place and runs one at a time per project.
+The project's profile pools share the agent places installed by setup. The open ticket limit can reduce the number of simultaneous turns. A run waiting between turns gives back its slot but keeps its place on the host. After the owner lowers the limit, an item already at work can continue while another waits, as long as a turn is free and the host has room. A delivery uses an open ticket place, except while it waits for people, and runs one at a time per project.
 
 A recovered grant belongs to the new attempt. A late release from the old attempt leaves it alone. A run that was killed before it stored a final state keeps its slot until its item has ended or gone on. `heldBy` names it. Nothing asks Temporal whether it still runs. A run that was killed while it waited for its item's first place likewise goes before a second helper until its item has ended or gone on.
 

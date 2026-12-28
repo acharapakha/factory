@@ -233,3 +233,30 @@ test("a stage can have any name", () => {
   const says = saysFor(undefined, "constructor");
   assert.ok(says?.includes('the step "constructor"'), says);
 });
+
+test("the card shows both working agents and keeps a stopped sibling visible during a slot wait", () => {
+  const active = { state: "running", phase: "in_turn" };
+  const facts = { status: "running", stage: "implement", openApprovals: 0 };
+  assert.match(workText(statusFacts({ ...facts, tasks: [active, active] }), NOW), /^Two agents are working/);
+  assert.match(
+    workText(
+      statusFacts({
+        ...facts,
+        tasks: [active, { state: "unknown", phase: "stopped" }],
+        waitsFor: { kind: "run_slot" },
+      }),
+      NOW,
+    ),
+    /stopped/,
+  );
+  const waiting = { state: "unknown", phase: "requested" };
+  const ended = { state: "done", phase: "completed" };
+  assert.match(workText(statusFacts({ ...facts, tasks: [waiting, ended] }), NOW), /^An agent is being made ready/);
+  const slot = { ...facts, waitsFor: { kind: "run_slot" } };
+  assert.match(
+    workText(statusFacts({ ...slot, tasks: [active, waiting] }), NOW),
+    /^One agent is working while another waits/,
+  );
+  assert.match(workText(statusFacts({ ...slot, tasks: [active, ended] }), NOW), /^Waiting for a free run slot/);
+  assert.match(reasonText("composition_refused:overlap"), /same path/);
+});

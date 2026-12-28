@@ -181,14 +181,15 @@ export function messagingActivities({ context, files }: MessagingOptions) {
           refuse("invalid_request", "Invalid refused delegation");
         delegationObjective = { variant: "alone", refusal: parent.decision, plan: parent.plan };
       } else {
-        if (parent.decision?.reason !== "accepted" || parent.ends.length !== parent.plan.parts.length)
+        if (parent.decision?.reason !== "accepted" || !parent.closingHead)
           refuse("invalid_request", "Incomplete delegation for closing run");
-        let headRevision = parent.head.headRevision;
+        if (parent.indexed && parent.indexed.closing?.runId !== request.fence.runId)
+          refuse("invalid_request", "Unexpected closing writer");
+        const headRevision = found.continuation ?? parent.closingHead.headRevision;
         const parts: Extract<DelegationObjective, { variant: "closing" }>["parts"][number][] = [];
         for (const [partIndex, part] of parent.plan.parts.entries()) {
           const end = parent.ends[partIndex];
           if (!end) refuse("invalid_request", `Missing delegation end for part ${partIndex}`);
-          if (end.outcome === "done" && end.head) headRevision = end.head.headRevision;
           let report: string | undefined;
           if ("reportRef" in end && end.reportRef !== undefined) {
             if (!validateDigest(end.reportRef))

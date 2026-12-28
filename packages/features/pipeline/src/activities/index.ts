@@ -13,6 +13,7 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
+import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import {
   type ProjectContext,
   readReceipt,
@@ -24,9 +25,9 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { stageChange } from "./change.ts";
-import { advanceDelegation } from "./delegation.ts";
+import { advanceDelegation, type Compose } from "./delegation.ts";
 
-export { pinIndexedDelegation, readHelperResult, recoverIndexedDelegation } from "./delegation.ts";
+export { pinIndexedDelegation, readHelperResult, recoverIndexedDelegation, selectHelperStart } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
 export { stageChange };
@@ -50,6 +51,7 @@ export interface PipelineOptions {
   readonly workTypes?: readonly WorkTypePackEntry[];
   /** Whether the writers of this project may ask for helpers. */
   readonly helpers?: boolean;
+  readonly compose?: Compose;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
 }
@@ -86,6 +88,7 @@ export function pipelineActivities({
   readResult,
   workTypes,
   helpers,
+  compose,
   joinLabels,
   writes = () => true,
 }: PipelineOptions) {
@@ -290,6 +293,11 @@ export function pipelineActivities({
       own(request);
       if (!joinLabels || !workTypes) return fail("invalid_request", "Missing delegation bindings");
       return settle(advanceDelegation(context, workTypes, joinLabels, request, helpers));
+    }),
+    implementActivity("pipeline.advanceDelegation.v2", (request) => {
+      own(request);
+      if (!joinLabels || !workTypes) return fail("invalid_request", "Missing delegation bindings");
+      return alive(() => settle(advanceDelegation(context, workTypes, joinLabels, request, helpers, compose)));
     }),
     implementActivity("pipeline.assessStage.v1", (request) => {
       own(request);

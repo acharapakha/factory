@@ -75,6 +75,7 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
     take: activities["pipeline.takeTurn.v1"],
     advance: activities["pipeline.advanceDelegation.v1"],
+    indexed: activities["pipeline.advanceDelegation.v2"],
     assess: activities["pipeline.assessStage.v1"],
   };
 }
@@ -499,9 +500,10 @@ test("a stage passes only when the last run of each assignment ended with a stor
   assert.equal((await ask()).variant, "passed");
 });
 
-async function split(t: TestContext) {
+async function split(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const { entry } = shippedType("ticket-with-review");
   const project = await setup(t, {
+    ...options,
     workTypes: [entry, shippedType("ticket-first").entry],
     joinLabels: testChannelRules.joinLabels,
   });
@@ -691,6 +693,210 @@ function parts(...dependencies: number[][]) {
   return dependencies.map((dependsOn, i) => ({ objective: `Part ${i}`, paths: [`part-${i}`], dependsOn }));
 }
 
+for (const refusedPlan of [false, true])
+  test(`an indexed writer with ${refusedPlan ? "a refused plan" : "no plan"} can finish with no time left`, async (t) => {
+    const { project, planner, stage, itemId, entry, complete, scope, read, visit } = await split(t);
+    const { indexed, projectId, context } = project;
+    await complete(planner, "b".repeat(40), refusedPlan);
+    await visit(entry.definition.typeId);
+    const request = {
+      projectId,
+      itemId,
+      traversalId: stage.traversalId,
+      assignmentId: planner.assignmentId,
+      writerRunId: planner.runId,
+      mode: "indexed",
+      helpers: 0,
+      round: 0,
+      remainingMs: 0,
+    } as const;
+    if (!refusedPlan) {
+      assert.deepEqual(await indexed(request), { variant: "done" });
+      return;
+    }
+    const published = await read(planner.runId);
+    // Both attempts read an undecided plan. A late acceptance cannot displace the refusal.
+    await recordIndexedDelegation(context, published, { ...admission, width: 1, decision: { reason: "disabled" } });
+    await recordIndexedDelegation(context, published, admission);
+    assert.equal((await indexed(request)).variant, "alone");
+    const writer = await startRun(project, "solo", { ...scope, assignment: "planner" });
+    await complete(writer, "c".repeat(40));
+    await visit(entry.definition.typeId);
+    assert.deepEqual(await indexed({ ...request, writerRunId: writer.runId, round: 1, alone: true }), {
+      variant: "done",
+    });
+  });
+
+async function readyToCompose(t: TestContext, compose: NonNullable<PipelineOptions["compose"]>) {
+  const { project, planner, stage, itemId, entry, complete, scope, read, visit } = await split(t, { compose });
+  const { indexed, projectId, context } = project;
+  await complete(planner, undefined, parts([], [], [0, 1]));
+  await visit(entry.definition.typeId);
+  const published = await read(planner.runId);
+  // Admission committed but the activity never pinned either launch.
+  await recordIndexedDelegation(context, published, admission);
+  const request = {
+    projectId,
+    itemId,
+    traversalId: stage.traversalId,
+    assignmentId: planner.assignmentId,
+    writerRunId: planner.runId,
+    round: 0,
+    helpers: 0,
+    remainingMs: 1200,
+    mode: "indexed",
+  } as const;
+  // The current project allows one place. A retry must still return the stored pair.
+  assert.equal(await readTogether(context, (read) => read.helperWidth(planner.runId, 3)), 1);
+  const first = await indexed(request);
+  assert.ok(first.variant === "helpers");
+  assert.equal(first.width, 2);
+  assert.deepEqual(
+    first.starts.map((p) => p.index),
+    [0, 1],
+  );
+  assert.deepEqual(
+    (await read(planner.runId)).indexed?.pins.map((p) => p?.head),
+    [published.head, published.head, undefined],
+  );
+  const counts = { ...request, round: 1, helpers: 3 };
+  const ends = [];
+  for (const { index, runId } of first.starts.toReversed()) {
+    const run = await startRun(project, runId.slice(4), {
+      ...scope,
+      assignment: `helper-${planner.runId}-${index}`,
+      helper: {
+        variant: "helper",
+        parentRunId: planner.runId,
+        partIndex: index,
+        allowedPaths: [`part-${index}`],
+        startHead: published.head.headRevision,
+      },
+    });
+    const headRevision = (index ? "b" : "c").repeat(40);
+    const journalId = await complete(run, headRevision);
+    await visit(entry.definition.typeId);
+    ends.push({ index, runId, outcome: "done" as const });
+    if (index === 1)
+      await recordIndexedDelegation(context, published, {
+        index,
+        runId,
+        end: { outcome: "done", reportRef: digestBytes(Buffer.from(runId)), head: { headRevision, journalId } },
+      });
+  }
+  assert.deepEqual(await indexed(request), first);
+  const batch = { ...counts, batch: { after: 0, parts: ends } };
+  return { project, planner, entry, complete, scope, read, visit, indexed, batch, counts };
+}
+
+const refused = {
+  ...final("invalid_request"),
+  message: "composition_refused:overlap",
+  details: [{ reason: "overlap" }],
+};
+
+test("an interrupted composition leaves the dependent start open for a retry", async (t) => {
+  let calls = 0;
+  const { indexed, batch, read, planner } = await readyToCompose(t, async () => {
+    if (++calls === 1) throw new Error("interrupted");
+    return { headRevision: "e".repeat(40), compositionKey: digest("both") };
+  });
+  await assert.rejects(indexed(batch), /interrupted/);
+  const saved = (await read(planner.runId)).indexed;
+  assert.equal(saved?.compositionRefusal, undefined);
+  assert.equal(saved?.pins[2], null);
+  const reply = await indexed(batch);
+  assert.ok(reply.variant === "helpers");
+  assert.deepEqual(
+    reply.starts.map((start) => start.index),
+    [2],
+  );
+  assert.equal(calls, 2);
+});
+
+test("a stored composition refusal answers both attempts and their repeats", async (t) => {
+  let calls = 0;
+  const { indexed, batch, read, planner } = await readyToCompose(t, async () => {
+    if (++calls === 1) {
+      // The retry stores its reason while the original attempt is still composing.
+      await assert.rejects(indexed(batch), refused);
+      return { reason: "old_entry" };
+    }
+    return { reason: "overlap" };
+  });
+  await assert.rejects(indexed(batch), refused);
+  const saved = (await read(planner.runId)).indexed;
+  assert.equal(saved?.compositionRefusal, "overlap");
+  assert.equal(saved?.pins[2], null);
+  await assert.rejects(indexed(batch), refused);
+  assert.equal(calls, 2);
+});
+
+test("a late successful composition reports the refusal another attempt stored", async (t) => {
+  let calls = 0;
+  const { indexed, batch, read, planner } = await readyToCompose(t, async () => {
+    if (++calls === 1) {
+      await assert.rejects(indexed(batch), refused);
+      return { headRevision: "e".repeat(40), compositionKey: digest("both") };
+    }
+    return { reason: "overlap" };
+  });
+  await assert.rejects(indexed(batch), refused);
+  assert.equal((await read(planner.runId)).indexed?.pins[2], null);
+  await assert.rejects(indexed(batch), refused);
+  assert.equal(calls, 2);
+});
+
+test("a concurrent pin wins over a late composition refusal", async (t) => {
+  let calls = 0;
+  const combined = { headRevision: "e".repeat(40), compositionKey: digest("both") };
+  const { indexed, batch, read, planner } = await readyToCompose(t, async () => {
+    if (++calls === 1) {
+      assert.equal((await indexed(batch)).variant, "helpers");
+      return { reason: "overlap" };
+    }
+    return combined;
+  });
+  const reply = await indexed(batch);
+  const saved = (await read(planner.runId)).indexed;
+  assert.equal(saved?.compositionRefusal, undefined);
+  assert.deepEqual(saved?.pins[2]?.head, combined);
+  assert.ok(reply.variant === "helpers");
+  assert.deepEqual(reply.starts, [{ index: 2, runId: saved?.pins[2]?.runId }]);
+  assert.deepEqual(await indexed(batch), reply);
+  assert.equal(calls, 2);
+});
+
+test("indexed replies survive a partial batch, an ended sibling and a lost closing reply", async (t) => {
+  const selections: number[][] = [];
+  const combined = { headRevision: "e".repeat(40), compositionKey: digest("both") };
+  const { project, planner, entry, complete, scope, read, visit, indexed, batch, counts } = await readyToCompose(
+    t,
+    async ({ contributions }) => {
+      selections.push(contributions.map((p) => p.index));
+      return combined;
+    },
+  );
+  const next = await indexed(batch);
+  assert.ok(next.variant === "helpers" && next.starts.length === 1 && next.starts[0]?.index === 2);
+  assert.deepEqual(await indexed(batch), next);
+  assert.deepEqual((await read(planner.runId)).indexed?.pins[2]?.head, combined);
+  const last = { ...counts, batch: { after: 2, parts: [{ ...next.starts[0], outcome: "failed" as const }] } };
+  const closing = await indexed(last);
+  assert.ok(closing.variant === "closing");
+  assert.deepEqual(await indexed(last), closing);
+  assert.deepEqual(await indexed(batch), next);
+  assert.deepEqual((await read(planner.runId)).indexed?.closing, { runId: closing.runId, head: combined });
+  assert.deepEqual(selections, [
+    [0, 1],
+    [0, 1],
+  ]);
+  const writer = await startRun(project, closing.runId.slice(4), { ...scope, assignment: "planner" });
+  await complete(writer, combined.headRevision);
+  await visit(entry.definition.typeId);
+  assert.deepEqual(await indexed({ ...counts, writerRunId: writer.runId, remainingMs: 0 }), { variant: "done" });
+});
+
 // A worker can die after the failure commits but before any dependent skips do.
 test("indexed delegation recovers siblings and skips, and cannot close over a hole", async (t) => {
   const { project, planner, scope, complete, visit, entry, read: load, prepareFinal } = await split(t);
@@ -705,7 +911,11 @@ test("indexed delegation recovers siblings and skips, and cannot close over a ho
   const pin = (start: Parameters<typeof pinIndexedDelegation>[3]) =>
     pinIndexedDelegation(context, planner.runId, counts, start);
   await Promise.all([write(admission), write(admission)]);
-  await assert.rejects(write({ ...admission, width: 1 }), /IDEMPOTENCY_CONFLICT/);
+  await write({ ...admission, width: 1 });
+  await write({ ...admission, width: 1, decision: { reason: "disabled" } });
+  const admitted = await read();
+  assert.equal(admitted.indexed?.width, admission.width);
+  assert.deepEqual(admitted.decision, admission.decision);
   const parser = aFence({ runId: "run-parser" }).runId;
   const cli = aFence({ runId: "run-cli" }).runId;
   const first = { index: 0, runId: parser, head: request.head };

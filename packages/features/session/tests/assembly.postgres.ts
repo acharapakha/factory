@@ -21,10 +21,12 @@ import {
   bindBatch,
   fenceAttempt,
   openRepositories,
+  readLaunchBinding,
   readRunEvidence,
   readTogether,
   recordDelegationDecision,
   recordDelegationEnd,
+  recordIndexedDelegation,
   recordItemManifest,
   recordItemTransition,
   recordRuntimeRelease,
@@ -34,6 +36,7 @@ import {
   reserveTurn,
   revokeRuntimeRelease,
   stageDelegation,
+  recordAssembly as storeAssembly,
 } from "@acharapakha/factory-platform-db";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
@@ -614,7 +617,10 @@ test("bug triage is read-only and the writer requires the committed test and unt
 });
 
 // Why: delegation runs span control checkpointing, assembly and helper report storage on PostgreSQL.
-test("delegation writer commits without a change, helper commits report-only, and closing assembles cleanly", async (t) => {
+for (const indexed of [false, true])
+  test(`report-only helper, restart and closing assembly, indexed ${indexed}`, (t) => delegationAssembly(t, indexed));
+
+async function delegationAssembly(t: TestContext, indexed: boolean) {
   const s = await setup(t, {
     at: [withReview.definition.typeId, "implement"],
     model: "claude-haiku-5-5",
@@ -664,7 +670,12 @@ test("delegation writer commits without a change, helper commits report-only, an
     const f = fixtureHost(t);
     f.options.projectId = projectId;
     f.options.profiles = {
-      [req.profileId]: { provider: "claude", providerAccountRef: "account", model: "claude-haiku-5-5", effort: "high" },
+      [req.profileId]: {
+        provider: "claude",
+        providerAccountRef: "account",
+        model: "claude-haiku-5-5",
+        effort: "high",
+      },
     };
     f.options.keepArtifact = async (b) => {
       storedBytes.set(digestBytes(b), b);
@@ -712,6 +723,8 @@ test("delegation writer commits without a change, helper commits report-only, an
 
   // 1. Writer stages delegate and commits with no code change.
   const plan = { parts: [{ objective: "Inspect module", paths: ["packages/a/ignore rules/**"] }] };
+  const partIndex = indexed ? 1 : 0;
+  if (indexed) plan.parts.unshift({ objective: "Read docs", paths: ["docs"] });
   const writerReq = await s.attempt("writer-s", "writer-a");
   const writerReceipt = assembled(await assemble(writerReq));
   const writerAssembly = files.get(writerReceipt.assemblyDigest);
@@ -739,12 +752,14 @@ test("delegation writer commits without a change, helper commits report-only, an
   assert.deepEqual(published.plan, plan);
 
   // 2. Accept decision -> assemble helper (restricts tools & pins allowedPaths) -> commit report-only.
-  await recordDelegationDecision(context, published, {
+  const decision = {
     reason: "accepted",
     provider: "claude",
     reviewer: null,
     timeLimitMs: 60_000,
-  });
+  } as const;
+  if (indexed) await recordIndexedDelegation(context, published, { mode: "indexed", width: 2, decision });
+  else await recordDelegationDecision(context, published, decision);
   const helperIds = aFence({ runId: "helper-run", attemptId: "h-a" });
   const helperFence = await fenceAttempt(
     context,
@@ -753,11 +768,17 @@ test("delegation writer commits without a change, helper commits report-only, an
   );
   const helperReq: AssemblyRequest = {
     ...writerReq,
-    assignmentId: aLogicalTurn({ assignmentId: "helper-0" }).assignmentId,
+    assignmentId: aLogicalTurn({ assignmentId: indexed ? `helper-${published.runId}-1` : "helper-0" }).assignmentId,
     fence: helperFence,
     sessionId: "helper-s",
-    delegation: { variant: "helper", parentRunId: writerReq.fence.runId, partIndex: 0 },
+    delegation: { variant: "helper", parentRunId: writerReq.fence.runId, partIndex },
   };
+  const sibling = { index: 0, runId: aFence({ runId: "sibling" }).runId, head: published.head };
+  if (indexed) {
+    await assert.rejects(assemble(helperReq), /Missing live helper pin/);
+    await recordIndexedDelegation(context, published, sibling);
+    await recordIndexedDelegation(context, published, { index: 1, runId: helperIds.runId, head: published.head });
+  }
   const helperReceipt = assembled(await assemble(helperReq));
   const helperAssembly = files.get(helperReceipt.assemblyDigest);
   assert.ok(validateSessionAssembly(helperAssembly));
@@ -770,7 +791,7 @@ test("delegation writer commits without a change, helper commits report-only, an
   assert.deepEqual(helperLaunch.delegation, {
     variant: "helper",
     parentRunId: writerReq.fence.runId,
-    partIndex: 0,
+    partIndex,
     allowedPaths: ["packages/a/ignore rules/**"],
     startHead: workspace.baseRevision,
   });
@@ -781,6 +802,8 @@ test("delegation writer commits without a change, helper commits report-only, an
   assert.ok(reportRef);
   assert.equal(reportRef, digestBytes(Buffer.from("Found the root cause")));
 
+  if (indexed)
+    await recordIndexedDelegation(context, published, { index: 0, runId: sibling.runId, end: { outcome: "failed" } });
   // 2b. A helper restart assembly keeps its own continuation commit while pinning startHead to the original delegated head.
   const restartCommit = "b".repeat(40);
   const restartJournal = `journal-${"1".repeat(64)}`;
@@ -801,18 +824,34 @@ test("delegation writer commits without a change, helper commits report-only, an
     await restartAssemble({ ...helperReq, fence: restartFence, sessionId: "helper-s-2" }),
   );
   const restartLaunch = verifyLaunchContent(restartReceipt, files.get(restartReceipt.launchContentDigest));
-  assert.deepEqual(restartLaunch?.workspace?.continueFrom, { headRevision: restartCommit, journalId: restartJournal });
+  assert.deepEqual(restartLaunch?.workspace?.continueFrom, {
+    headRevision: restartCommit,
+    journalId: restartJournal,
+  });
   assert.equal(restartLaunch?.delegation?.variant, "helper");
   assert.equal(restartLaunch?.delegation?.startHead, workspace.baseRevision);
 
   // 3. Record part end -> assemble closing run.
-  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });
+  if (indexed) {
+    await asOwner(
+      `update public.run_fences set run_state=jsonb_build_object('runId',run_id,'tag','completed'),terminal=true where run_id=$1`,
+      [helperIds.runId],
+    );
+    await recordIndexedDelegation(context, published, {
+      index: 1,
+      runId: helperIds.runId,
+      end: { outcome: "done", reportRef },
+    });
+  } else await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });
   const closingIds = aFence({ runId: "closing-run", attemptId: "c-a" });
   const closingFence = await fenceAttempt(
     context,
     { projectId, runId: closingIds.runId, variant: "new_attempt", attemptId: closingIds.attemptId, requestId: "c-a" },
     testRunRules,
   );
+  const combined = { headRevision: "c".repeat(40), compositionKey: digest("combined") };
+  if (indexed)
+    await recordIndexedDelegation(context, published, { closing: { runId: closingIds.runId, head: combined } });
   const closingReceipt = assembled(
     await assemble({
       ...writerReq,
@@ -822,5 +861,20 @@ test("delegation writer commits without a change, helper commits report-only, an
     }),
   );
   const closingLaunch = verifyLaunchContent(closingReceipt, files.get(closingReceipt.launchContentDigest));
+  if (indexed) {
+    assert.deepEqual(closingLaunch?.workspace?.composed, {
+      itemId: published.itemId,
+      key: combined.compositionKey,
+      headRevision: combined.headRevision,
+    });
+    const { request, assembly, content } = await readLaunchBinding(context, closingFence);
+    const other = "another-item";
+    assert.ok(validateItemId(other) && content.workspace?.composed);
+    content.workspace.composed.itemId = other;
+    await assert.rejects(
+      storeAssembly(context, request, { assembly, content, snapshotId: "snapshot" }),
+      /invalid_request: assembly/,
+    );
+  }
   assert.deepEqual(closingLaunch?.delegation, { variant: "closing", parentRunId: writerReq.fence.runId });
-});
+}

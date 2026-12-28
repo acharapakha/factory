@@ -2,6 +2,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageRefusal } from "../errors.ts";
 import { currentTraversal, summary } from "../statements/assemblies.ts";
 import * as sql from "../statements/delegations.ts";
 import { traversalRuns } from "../statements/items.ts";
@@ -30,6 +31,8 @@ interface Indexed {
   /** Only child completions are machine events. Skips are derived. */
   order: number[];
   complete: boolean;
+  closing?: sql.Pin;
+  compositionRefusal?: string;
 }
 
 function corrupt(): never {
@@ -57,9 +60,18 @@ function progress(
   const { mode, width, decision } = admission;
   const pins: Indexed["pins"] = Array(count).fill(null);
   const parts: Indexed["ends"] = Array(count).fill(null);
+  let closing: sql.Pin | undefined;
+  let compositionRefusal: string | undefined;
   const order: number[] = [];
   for (const { position, body } of rows) {
     if (position === 0) continue;
+    // The slot just beyond the helper pins belongs to the closing writer.
+    if (position === -count - 1 && decision.reason === "accepted") {
+      if (sql.validPin(body)) closing = body;
+      else if (C.validateId(body)) compositionRefusal = body;
+      else corrupt();
+      continue;
+    }
     const i = Math.abs(position) - 1;
     if (decision.reason !== "accepted" || i >= count) corrupt();
     if (position < 0) {
@@ -93,7 +105,22 @@ function progress(
     if (!part) break;
     ends.push(part);
   }
-  return { decision, ends, indexed: { mode, width, pins, ends: parts, order, complete: parts.every(Boolean) } };
+  const complete = parts.every(Boolean);
+  if (closing && !complete) corrupt();
+  return {
+    decision,
+    ends,
+    indexed: {
+      mode,
+      width,
+      pins,
+      ends: parts,
+      order,
+      complete,
+      ...(closing && { closing }),
+      ...(compositionRefusal && { compositionRefusal }),
+    },
+  };
 }
 
 export async function delegation(tx: Tx, runId: string) {
@@ -102,7 +129,13 @@ export async function delegation(tx: Tx, runId: string) {
   if (others.length || digest(json(request.plan)) !== request.inputDigest)
     throw new Error("Invalid delegation identity");
   const rows = await tx.query(sql.steps, ...slot(request.identity));
-  return { ...request, ...progress(rows, request.plan.parts.length) };
+  const saved = progress(rows, request.plan.parts.length);
+  let closingHead = saved.indexed?.closing?.head;
+  if (!saved.indexed && saved.ends.length === request.plan.parts.length) {
+    closingHead = request.head;
+    for (const end of saved.ends) if (end.outcome === "done" && end.head) closingHead = end.head;
+  }
+  return { ...request, ...saved, closingHead };
 }
 
 async function record(ctx: ProjectContext, input: Origin, position: number, value: sql.Decision | sql.End) {
@@ -154,6 +187,8 @@ export async function recordDelegationEnd(ctx: ProjectContext, request: Origin, 
 
 type Step =
   | sql.IndexedDecision
+  | { closing: sql.Pin }
+  | { compositionRefusal: string; target: number | "closing" }
   | ({ index: number } & sql.Pin)
   | { index: number; runId: C.RunId; end: Exclude<sql.End, { outcome: "skipped" }> }
   | { index: number; end: { outcome: "skipped" } };
@@ -183,18 +218,58 @@ async function verifyResult(
     invalid("Unverified helper result");
 }
 
+export class CompositionRefusal extends StorageRefusal {
+  readonly reason: string;
+  constructor(reason: string) {
+    super("invalid_request", "Composition refused");
+    this.reason = reason;
+  }
+}
+
 function nextStep(saved: Published, step: Step) {
   const { indexed, decision, plan } = saved;
   if ("decision" in step) {
     if (!sql.validIndexed(step)) invalid("Invalid indexed decision");
     if (decision) {
-      if (!indexed || indexed.width !== step.width || !equal(step.decision, decision)) conflict();
+      if (!indexed) conflict();
       return;
     }
     return { position: 0, body: step };
   }
   if (!indexed || decision?.reason !== "accepted") invalid("Missing indexed decision");
   const { pins, ends, order, width } = indexed;
+  if ("compositionRefusal" in step) {
+    const { target } = step;
+    if (
+      Object.keys(step).length !== 2 ||
+      !C.validateId(step.compositionRefusal) ||
+      (target === "closing" ? !indexed.complete : !Number.isSafeInteger(target) || !plan.parts[target])
+    )
+      invalid("Invalid composition refusal");
+    // A timed-out composer can finish after its retry already pinned the source.
+    if (target === "closing" ? indexed.closing : pins[target]) return;
+    if (indexed.closing) conflict();
+    // Concurrent attempts may find different violations. The first stored reason ends the round.
+    if (indexed.compositionRefusal) return;
+    return { position: -pins.length - 1, body: step.compositionRefusal };
+  }
+  if (indexed.compositionRefusal && !("end" in step)) throw new CompositionRefusal(indexed.compositionRefusal);
+  if ("closing" in step) {
+    const { closing } = step;
+    if (
+      Object.keys(step).length !== 1 ||
+      !sql.validPin(closing) ||
+      !indexed.complete ||
+      closing.runId === saved.runId ||
+      pins.some((p) => p?.runId === closing.runId)
+    )
+      invalid("Invalid closing pin");
+    if (indexed.closing) {
+      if (!equal(indexed.closing, closing)) conflict();
+      return;
+    }
+    return { position: -pins.length - 1, body: closing };
+  }
   const { index } = step;
   const part = plan.parts[index];
   if (!Number.isSafeInteger(index) || !part) invalid("Invalid part index");
@@ -293,7 +368,12 @@ export async function recordStageFinal(
       if (!(await tx.query(currentTraversal, itemId, traversalId))[0]) stale();
       for (const writer of await tx.query(sql.indexedWriters, itemId, traversalId)) {
         const round = await delegation(tx, writer);
-        if (!round?.indexed || (!round.replaced && round.decision?.reason === "accepted" && !round.indexed.complete))
+        if (
+          !round?.indexed ||
+          (!round.replaced &&
+            round.decision?.reason === "accepted" &&
+            (!round.indexed.complete || round.indexed.compositionRefusal))
+        )
           invalid("Incomplete indexed delegation");
       }
       const [change] = await tx.query(summary, itemId, headRevision);

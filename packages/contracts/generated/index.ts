@@ -216,6 +216,8 @@ export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosed
 export type { DelegationNext } from "./types/pipeline/DelegationNext.ts";
 export type { DelegationProgress } from "./types/pipeline/DelegationProgress.ts";
 export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
+export type { IndexedDelegationNext } from "./types/pipeline/IndexedDelegationNext.ts";
+export type { IndexedDelegationProgress } from "./types/pipeline/IndexedDelegationProgress.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
@@ -803,6 +805,8 @@ export {
   validateDelegationNext,
   validateDelegationProgress,
   validateDirectionReceived,
+  validateIndexedDelegationNext,
+  validateIndexedDelegationProgress,
   validateItemState,
   validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,

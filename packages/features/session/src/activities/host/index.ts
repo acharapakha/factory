@@ -8,6 +8,7 @@ export {
   type CompositionHost,
   type CompositionRequest,
   composeHelpers,
+  compositionPaths,
 } from "./compose.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";

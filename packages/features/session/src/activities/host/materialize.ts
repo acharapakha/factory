@@ -1,13 +1,15 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import fs, { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { objectId } from "./git.ts";
-import { mirrorPath } from "./mirrors.ts";
+import { compositionPath, mirrorPath } from "./mirrors.ts";
 import { hash, requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+
+export class CompositionUnavailable extends Error {}
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
@@ -19,6 +21,15 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   const { path, hosts } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
+  if (workspace.composed && !workspace.continueFrom) {
+    const { itemId, key, headRevision } = workspace.composed;
+    const combined = compositionPath(host.root, itemId, key);
+    const info = await fs.lstat(combined).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw new CompositionUnavailable("composition_unavailable");
+    });
+    requireHost(info?.isDirectory(), "composition_missing");
+    return { repository: { path: combined, baseRevision: headRevision }, hosts };
+  }
   const start = workspace.continueFrom ?? workspace.start;
   // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
   const repository = start

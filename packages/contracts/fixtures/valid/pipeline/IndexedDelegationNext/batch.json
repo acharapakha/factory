@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "helpers",
+    "provider": "claude",
+    "profileId": "writer",
+    "width": 2,
+    "starts": [{ "index": 1, "runId": "run-3" }],
+    "count": 2,
+    "timeLimitMs": 30000
+  }
+}

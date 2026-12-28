@@ -42,9 +42,11 @@ Purpose: Start control workers for project workflows and control activities.
 
 ## Boundary
 
-Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there. It writes only to the file store, to the copy of the repository that a ticket starts from, and to `joined/` of the project: the copies of changes that it joined with a target branch that moved (`src/bindings/joining.ts`). Once a minute the worker removes the copies of ended items that have no open step. The next join also removes those older than two hours that no stored join names.
+Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there. It writes to the file store, to the copy of the repository that a ticket starts from, and to `joined/` of the project: the copies of changes that it joined with a target branch that moved (`src/bindings/joining.ts`). Once a minute the worker removes the copies of ended items that have no open step. The next join also removes those older than two hours that no stored join names.
 
 ## Interface
+
+For indexed launches the worker binds the pipeline to the session host’s Git and scan checks on this machine. It reads the local intake, the runner key and provider addresses, and writes private copies under the item in `host/composed/`.
 
 The same periodic pass removes combined helper mirrors and unfinished copies under `host/composed/` once their item has ended.
 

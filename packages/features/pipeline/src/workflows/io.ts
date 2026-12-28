@@ -172,6 +172,12 @@ export function declaredCalls(workflowId: string, count: () => number) {
       )) as Activity<"session.reproduce.v1">),
     advanceDelegation: counted(((i) =>
       callActivity("pipeline.advanceDelegation.v1", CONTROL, i)) as Activity<"pipeline.advanceDelegation.v1">),
+    advanceIndexed: counted(((i) =>
+      callActivity(
+        "pipeline.advanceDelegation.v2",
+        { ...ADMISSION, ...(i.batch && { scheduleToCloseTimeout: i.remainingMs }) },
+        i,
+      )) as Activity<"pipeline.advanceDelegation.v2">),
     assessStage: counted(((i) =>
       callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),

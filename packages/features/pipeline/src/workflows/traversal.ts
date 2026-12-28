@@ -3,6 +3,7 @@
 import type {
   DelegationNext,
   Id,
+  IndexedDelegationNext,
   ResolutionScope,
   RunStart,
   Scope,
@@ -13,11 +14,19 @@ import type {
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  CancellationScope,
+  ParentClosePolicy,
+  patched,
+  sleep,
+  uuid4,
+} from "@temporalio/workflow";
 import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
-import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
+import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked, reasonOf } from "./item-run.ts";
 import { reported } from "./reasons.ts";
 import { recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
@@ -73,6 +82,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       from === stageId && onOutcome === "passed" && to.variant === "stage" && to.stageId === "review",
   );
   run.givenUp = null;
+  run.helperPass.begin();
   while (exit === null) {
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
@@ -94,6 +104,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       // Keep the marker for timed writers even when helpers are off. A replacement can enable helpers after the grant.
       if (stageId === "implement" && plan.tasks.length === 1 && (limit.until !== undefined || helpersEnabled)) {
         limit.delegation = patched("ordered-helpers") && helpersEnabled ? "writing" : "off";
+        if (limit.delegation === "writing") run.helperPass.select(() => patched("parallel-helpers-v1"));
         if (limit.delegation === "writing" && limit.until === undefined) {
           limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
           limit.askUntil = askUntil(limit.until, IMPLEMENT_LIMIT_MS);
@@ -312,7 +323,7 @@ interface Limit {
   /** When a question to the owner has to end. */
   askUntil?: number;
   delegation?: "off" | "writing" | "split";
-  /** The current runs have already been told to end. */
+  /** Ordered histories share a single alarm. */
   told?: true;
 }
 
@@ -328,7 +339,7 @@ async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRunti
     .run(async () => {
       await sleep(late);
       // A stage that was given up for another reason may hang on that job, too, before it tells them.
-      if (limit.told || !run.openRuns().length) return;
+      if ((!run.helperPass.indexed && limit.told) || !run.openRuns().length) return;
       limit.told = true;
       await run.tellRuns(run.givenUp ?? "stage_time_over");
     })
@@ -369,7 +380,8 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
         await run.joinRuns();
         await endUnfinishable(run);
         if (limit.delegation === "writing" && limit.until !== undefined && plan.tasks[0]) {
-          if (!(await delegated(run, plan.tasks[0], runtime, limit, limit.until))) return false;
+          const advance = run.helperPass.indexed ? indexed : delegated;
+          if (!(await advance(run, plan.tasks[0], runtime, limit, limit.until))) return false;
         }
         await run.stage({ type: "all_tasks_done" });
         return true;
@@ -407,8 +419,7 @@ async function delegated(
   let round = 0;
   let alone = false;
   for (;;) {
-    const part = run.part;
-    delete run.part;
+    const part = run.helperPass.endedParts.shift();
     const advance = run.call.advanceDelegation({
       projectId,
       itemId,
@@ -446,8 +457,13 @@ async function delegated(
       next.variant === "helper"
         ? { variant: "helper", parentRunId: writerRunId, partIndex: next.index }
         : { variant: next.variant, parentRunId: writerRunId };
-    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime, limit, delegation);
-    const runId: RunId | undefined = run.lastRunId;
+    const runId = await startTask(
+      run,
+      { taskId, roleMode, provider: next.provider, profileId },
+      runtime,
+      limit,
+      delegation,
+    );
     if (!runId || runId === writerRunId)
       throw ApplicationFailure.nonRetryable("Missing next run", "invalid_transition");
     const helper = next.variant === "helper";
@@ -514,7 +530,8 @@ async function startTask(
   runtime: StageRuntime,
   limit: Limit,
   delegation?: RunStart["delegation"],
-): Promise<void> {
+  pinned?: RunId,
+): Promise<RunId | undefined> {
   const { state } = run;
   const { taskId, roleMode, humanSetup } = plan;
   const failover = state.tasks[taskId]?.tag === "waiting_quota";
@@ -536,9 +553,9 @@ async function startTask(
   // A run that outlived the wait goes on; otherwise a new one succeeds it.
   if (task.runId !== null && state.runs[task.runId] !== undefined) {
     // The task stays ready meanwhile, so the end of its run cannot finish it.
-    if (run.owesSetup(taskId)) return settleSetup(task.runId);
-    await run.task(taskId, { type: "run_started", runId: task.runId });
-    return;
+    if (run.owesSetup(taskId)) await settleSetup(task.runId);
+    else await run.task(taskId, { type: "run_started", runId: task.runId });
+    return task.runId;
   }
   const revoked = delegation ? undefined : state.revokedRuns[taskId];
   const previous = task.runId ?? revoked;
@@ -546,7 +563,7 @@ async function startTask(
     previous === undefined
       ? undefined
       : { runId: previous, reason: previous === revoked ? "revoke" : failover ? "failover" : "resume" };
-  const runId = `run_${uuid4()}` as RunId;
+  const runId = pinned ?? (`run_${uuid4()}` as RunId);
   state.effectSeq += 1;
   const child = await startChild("session.RunWorkflow.v1", {
     workflowId: `run/${runId}`,
@@ -577,5 +594,175 @@ async function startTask(
   } finally {
     // Only now: a run that ended meanwhile must not finish its task before the wait it needs has begun.
     run.follow(runId, child.result(), plan.role !== undefined, delegation);
+  }
+  return runId;
+}
+
+/** One inbox for the round, including while a previous batch is being recorded or combined. */
+async function indexed(
+  run: ItemRun,
+  writer: TaskPlan,
+  runtime: StageRuntime,
+  limit: Limit,
+  until: number,
+): Promise<boolean> {
+  const { state, helpers } = run;
+  const { endedParts } = run.helperPass;
+  const { projectId, itemId, traversalId } = runtime;
+  const { taskId: assignmentId, roleMode } = writer;
+  if (!run.lastRunId) throw ApplicationFailure.nonRetryable("Missing writer", "invalid_transition");
+  let writerRunId: RunId = run.lastRunId;
+  let round = 0;
+  let after = 0;
+  let alone = false;
+
+  // A pause holds launches, never the clocks. Do not wait for a late sibling to acknowledge cancellation.
+  const running = () => state.item.tag === "running";
+  async function ready(done: () => boolean): Promise<boolean> {
+    for (;;) {
+      let wake = until;
+      for (const helper of helpers.values())
+        if (!helper.stop && helper.deadline) wake = Math.min(wake, helper.deadline);
+      await run.waitUntil(() => state.unfinishable !== null || run.givenUp !== null || done(), wake - Date.now());
+      if (state.unfinishable || Date.now() >= until || run.givenUp) return false;
+      for (const [runId, helper] of helpers) {
+        if (!helper.stop && helper.deadline && helper.deadline <= Date.now()) {
+          await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
+        }
+      }
+      if (Date.now() < wake && done()) return true;
+    }
+  }
+  const drain = () => fail(run, state.unfinishable ? "unfinishable" : (run.givenUp ?? "stage_time_over"), assignmentId);
+  for (;;) {
+    // A finished writer may need only its final recorded, even when the stage has no time left.
+    if (!helpers.size && !endedParts.length) await run.running();
+    else if (!(await ready(() => running() && endedParts.length > 0))) return drain();
+    // Detach the entire batch before scheduling. Later inbox jobs append to the next batch.
+    const batch = endedParts.length ? { after, parts: endedParts.splice(0) } : undefined;
+    const scope = new CancellationScope();
+    const call = scope.run(() =>
+      run.call.advanceIndexed({
+        projectId,
+        itemId,
+        traversalId,
+        assignmentId,
+        writerRunId,
+        mode: "indexed",
+        round,
+        alone,
+        helpers: state.helpers ?? 0,
+        remainingMs: Math.max(0, until - Date.now()),
+        ...(batch && { batch }),
+      }),
+    );
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    let next: IndexedDelegationNext;
+    try {
+      if (!batch) next = await run.outlast(call);
+      else {
+        if (!(await ready(() => settled))) return drain();
+        next = await call;
+      }
+    } catch (error) {
+      if (
+        error instanceof ActivityFailure &&
+        error.cause instanceof ApplicationFailure &&
+        error.cause.type === "invalid_request"
+      ) {
+        const detail: unknown = error.cause.details?.[0];
+        if (detail && typeof detail === "object" && "reason" in detail && typeof detail.reason === "string") {
+          run.refuseComposition(detail.reason);
+          await endUnfinishable(run);
+        }
+      }
+      if (error instanceof ActivityFailure) {
+        // The item ends here, but what the siblings leave behind decides which reason the owner reads.
+        const cleanup = await run.cancelTasks("workflow_failed").then(
+          () => undefined,
+          (failure: Error) => failure,
+        );
+        await run.joinRuns();
+        await endUnfinishable(run);
+        if (cleanup)
+          throw ApplicationFailure.create({
+            message: `${reasonOf(error)}; ${cleanup.message}`,
+            type: "cleanup_failed",
+            nonRetryable: true,
+            cause: error,
+          });
+      }
+      throw error;
+    } finally {
+      if (!settled) scope.cancel();
+    }
+    if (next.variant === "helpers" && (next.width > 2 || helpers.size + next.starts.length > next.width))
+      throw ApplicationFailure.nonRetryable("Unexpected helper width", "invalid_transition");
+    if (next.variant === "done") {
+      if (round === 0) limit.delegation = "off";
+      await run.running();
+      return true;
+    }
+    limit.delegation = "split";
+    if (batch) after += batch.parts.length;
+    else {
+      round++;
+      if (next.variant === "helpers") state.helpers = (state.helpers ?? 0) + next.count;
+    }
+    const { profileId, provider } = next;
+    if (next.variant === "helpers") {
+      for (const { index, runId } of next.starts) {
+        if (!(await ready(running))) return drain();
+        const taskId = `helper-${writerRunId}-${index}` as AssignmentId;
+        state.tasks[taskId] = { tag: "pending", assignmentId: taskId };
+        const deadline = Math.min(until, Date.now() + next.timeLimitMs);
+        await startTask(
+          run,
+          { taskId, roleMode, provider, profileId },
+          runtime,
+          limit,
+          { variant: "helper", parentRunId: writerRunId, partIndex: index },
+          runId,
+        );
+        const helper = helpers.get(runId);
+        if (!helper) throw ApplicationFailure.nonRetryable("Missing helper", "invalid_transition");
+        helper.deadline = deadline;
+        if (deadline < until) {
+          helper.alarm = new CancellationScope();
+          helper.alarm
+            .run(async () => {
+              await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
+              await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
+            })
+            .catch(() => {});
+        }
+      }
+      continue;
+    }
+    await run.joinRuns();
+    if (!(await ready(running))) return drain();
+    state.tasks[assignmentId] = { tag: "pending", assignmentId };
+    const runId = await startTask(
+      run,
+      { taskId: assignmentId, roleMode, provider, profileId },
+      runtime,
+      limit,
+      { variant: next.variant, parentRunId: writerRunId },
+      next.variant === "closing" ? next.runId : undefined,
+    );
+    if (!runId) throw ApplicationFailure.nonRetryable("Missing writer", "invalid_transition");
+    if (!(await ready(() => !state.runs[runId]))) {
+      if (state.unfinishable || run.givenUp === "unfinishable") return drain();
+      await run.endRuns("stage_time_over");
+      await endUnfinishable(run);
+    }
+    if (run.state.tasks[assignmentId]?.tag !== "done") return fail(run, "unfinishable", assignmentId);
+    writerRunId = runId;
+    alone = next.variant === "alone";
+    after = 0;
   }
 }

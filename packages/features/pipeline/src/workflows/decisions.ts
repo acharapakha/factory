@@ -3,6 +3,7 @@
 import type {
   AdmissionAssessment,
   ApprovalScope,
+  DelegationProgress,
   Digest,
   EffectProposal,
   GateVerdict,
@@ -34,6 +35,21 @@ import {
 } from "@acharapakha/factory-domain/work";
 import type { EndReason } from "./reasons.ts";
 import type { Approval, MigrationTarget, ShipPhase, StagePlan, TaskPlan, WorkItemState } from "./types.ts";
+
+/** A replacement runtime shares the marker and pending ends of this pass only. */
+export class HelperPass {
+  indexed: boolean | undefined;
+  readonly endedParts: NonNullable<DelegationProgress["part"]>[] = [];
+
+  begin(): void {
+    this.indexed = undefined;
+    this.endedParts.length = 0;
+  }
+
+  select(marker: () => boolean): void {
+    this.indexed ??= marker();
+  }
+}
 
 // Before the item starts
 

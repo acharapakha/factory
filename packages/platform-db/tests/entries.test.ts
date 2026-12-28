@@ -16,6 +16,7 @@ test("no package entry opens a transaction", () => {
     "./provision": "./src/provision.ts",
   });
   assert.deepEqual(Object.keys(root), [
+    "CompositionRefusal",
     "DUPLICATE_START",
     "OPEN_ITEM",
     "ProvisionError",

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
+import { validateItemId } from "@acharapakha/factory-contracts";
+import { aFence, aLogicalTurn, testChannelRules } from "@acharapakha/factory-testkit";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import * as activities from "../src/activities/index.ts";
 
 const pin = (index: number) => ({ runId: aFence({ runId: `run-${index}` }).runId, head: { headRevision: "base" } });
@@ -99,4 +101,108 @@ test("the stored width selects starts and recovery rejects incompatible pins and
     { order: [1], ends: [null, failed, null] },
   ])
     await assert.rejects(recover({ ...indexed, ...change }), { type: "invalid_request", nonRetryable: true });
+});
+
+const writer = { headRevision: "writer" };
+const done = (i: number) => ({
+  outcome: "done" as const,
+  reportRef: "report",
+  head: { headRevision: `change-${i}`, journalId: `journal-${i}` },
+});
+function round(...deps: number[][]) {
+  return {
+    head: writer,
+    plan: { parts: deps.map((dependsOn, i) => ({ objective: String(i), paths: [String(i)], dependsOn })) },
+    indexed: {
+      pins: deps.map((_, i) => pin(i)),
+      ends: deps.map((_, i) => done(i)) as (ReturnType<typeof done> | { outcome: "done"; reportRef: string } | null)[],
+    },
+  };
+}
+
+test("independent helpers both start at the writer even on retry after their sibling ends", async () => {
+  const r = round([], []);
+  r.indexed.ends.fill(null);
+  const start = (i: number) => activities.selectHelperStart(r, i, async () => assert.fail());
+  assert.deepEqual(await start(0), writer);
+  assert.deepEqual(await start(1), writer);
+  r.indexed.ends[0] = done(0);
+  assert.deepEqual(await start(1), writer);
+});
+
+for (const [label, dependencies, expected] of [
+  ["one branch", [1], [0, 1]],
+  ["diamond", [2, 1], [0, 1, 2]],
+  ["report only", [1, 2], [0, 2]],
+  ["closing", undefined, [0, 1, 2, 3]],
+] as const)
+  test(`selection includes each committed prerequisite once in plan order for ${label}`, async () => {
+    const r = round([], [0], [0], [...(dependencies ?? [])]);
+    if (label === "report only") r.indexed.ends[1] = { outcome: "done", reportRef: "report" };
+    const head = { headRevision: "joined", compositionKey: "sha256:abc" as const };
+    const selected = await activities.selectHelperStart(r, dependencies ? 3 : undefined, async (changes) => {
+      assert.deepEqual(
+        changes,
+        expected.map((index) => ({ index, startHead: "base", ...done(index).head })),
+      );
+      return head;
+    });
+    assert.deepEqual(selected, head);
+  });
+
+test("a missing or refused composition never falls back to the last commit", async () => {
+  const r = round([], [], [0, 1]);
+  for (const reason of ["overlap", "missing_mirror"])
+    await assert.rejects(
+      activities.selectHelperStart(r, 2, async () => ({ reason })),
+      { type: "invalid_request", nonRetryable: true, message: new RegExp(reason) },
+    );
+  r.indexed.ends[0] = null;
+  await assert.rejects(
+    activities.selectHelperStart(r, 2, async () => assert.fail()),
+    { type: "invalid_request" },
+  );
+});
+
+// Advance the clock before the first read rejects the unbound context. No database is needed.
+test("v2 sends heartbeats immediately and every ten seconds until the call ends", async (t) => {
+  const { projectId, assignmentId } = aLogicalTurn();
+  const itemId = "item-1";
+  assert.ok(validateItemId(itemId));
+  const advance = activities.pipelineActivities({
+    context: { projectId },
+    producer: { instanceId: "instance", actorId: "control", kind: "service" },
+    servingBuild: "test",
+    closeApprovals: async () => {},
+    workTypes: [],
+    joinLabels: testChannelRules.joinLabels,
+  })["pipeline.advanceDelegation.v2"];
+  const env = new MockActivityEnvironment({ heartbeatTimeoutMs: 60_000 });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let beats = 0;
+  env.on("heartbeat", () => beats++);
+  const heard: number[] = [];
+  await assert.rejects(
+    env.run(async () => {
+      const reply = advance({
+        projectId,
+        itemId,
+        assignmentId,
+        traversalId: "pass",
+        writerRunId: aFence().runId,
+        mode: "indexed",
+        helpers: 0,
+        round: 0,
+        remainingMs: 0,
+      });
+      for (const ms of [0, 9999, 1, 10000]) {
+        t.mock.timers.tick(ms);
+        heard.push(beats);
+      }
+      return reply;
+    }),
+    { type: "not_found" },
+  );
+  t.mock.timers.tick(10000);
+  assert.deepEqual([...heard, beats], [1, 1, 2, 3, 3]);
 });

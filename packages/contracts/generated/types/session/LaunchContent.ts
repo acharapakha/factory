@@ -19,6 +19,14 @@ export interface LaunchContent {
       journalId: string;
     };
     /**
+     * Private helper union for this item. A continuation of this run takes precedence.
+     */
+    composed?: {
+      itemId: ItemId;
+      key: Digest;
+      headRevision: string;
+    };
+    /**
      * A sealed change of this run. Keep start as the earlier pass for comparison.
      */
     continueFrom?: {

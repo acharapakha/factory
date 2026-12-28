@@ -69,7 +69,7 @@ function missingCheck(reason: string | undefined): string {
 }
 
 /** What the item waits for outside the factory's own work. */
-function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobody: string): Sentence | undefined {
+function waiting({ work, reason: { ciWaitUntil }, progress }: Facts, at: number, nobody: string): Sentence | undefined {
   const { waitsFor, pullRequest } = progress;
   const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= at;
   const time = ciWaitUntil === undefined ? "" : minute(ciWaitUntil);
@@ -77,8 +77,15 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
   const { kind, reason } = waitsFor ?? {};
   switch (kind) {
-    case "run_slot":
-      return { now: now.slot, next: fill(next.slot, { nobody }) };
+    case "run_slot": {
+      const tasks = work.tasks.variant === "known" ? work.tasks.items : [];
+      const pair = tasks.filter(
+        ({ run }) => run && !["completed", "failed", "cancelled", "superseded", "unknown"].includes(run.phase),
+      );
+      if (pair.length === 2 && pair.some(({ run }) => run && NEEDS_SOMEBODY.includes(run.phase))) return undefined;
+      const working = pair.length === 2 && pair.some(({ run }) => run?.phase === "in_turn");
+      return { now: working ? now.oneWaiting : now.slot, next: fill(next.slot, { nobody }) };
+    }
     case "checks": {
       if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
@@ -115,8 +122,10 @@ export function agentTask({ tasks }: Work) {
   const rows = tasks.variant === "known" ? tasks.items : [];
   return (
     rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
+    rows.find(({ run }) => run?.phase === "in_turn") ??
     rows.find(({ state }) => state === "running") ??
     rows.find(({ state }) => state.startsWith("waiting_")) ??
+    rows.find(({ run }) => run && ["requested", "attached", "stopping"].includes(run.phase)) ??
     rows.at(-1)
   );
 }
@@ -134,8 +143,12 @@ function agent(item: Work, stage: string, nobody: string): Sentence {
     case "attached":
       return { now: fill(now.preparing, { work }), next: fill(next.preparing, { nobody }) };
     case "idle":
-    case "in_turn":
-      return { now: fill(now.working, { work }), next: then };
+    case "in_turn": {
+      const both =
+        item.tasks.variant === "known" &&
+        item.tasks.items.filter(({ run }) => run?.phase === "in_turn" || run?.phase === "idle").length === 2;
+      return { now: fill(both ? now.bothWorking : now.working, { work }), next: then };
+    }
     case "recovering":
       return { now: fill(now.interrupted, { work }), next: fill(next.interrupted, { nobody }) };
     case "awaiting_input":

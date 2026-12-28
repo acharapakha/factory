@@ -36,7 +36,9 @@ async function run(start: RunStart): Promise<RunOutcome> {
     if (start.role === "lead" || start.role === "validator") await ends(start, "held", {});
     return { variant: "superseded", runId, cause: "failover_decided" };
   }
-  const name = start.profileId ?? start.role;
+  const profile = start.profileId ?? start.role;
+  const name =
+    start.delegation?.variant === "helper" ? (profile?.split(".")[start.delegation.partIndex] ?? profile) : profile;
   if (!name) throw ApplicationFailure.nonRetryable("Expected a role or an exact profile");
   const profileId = name.replace(/^unproven_/, "");
   if (profileId === name) return ends(start, profileId, { safe: true });
@@ -58,8 +60,11 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   });
   if (profileId === "checks_in") await condition(() => released);
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
+  if (profileId === "report_withheld") throw ApplicationFailure.nonRetryable("withheld", profileId);
   if (profileId === "brief_withheld") throw ApplicationFailure.nonRetryable("withheld", "brief_withheld");
-  if (profileId === "journal_unread") throw ApplicationFailure.nonRetryable("unread", "journal_unread");
+  if (profileId === "journal_unread_late") await condition(() => told === "cancel");
+  if (profileId === "journal_unread" || profileId === "journal_unread_late")
+    throw ApplicationFailure.nonRetryable("unread", "journal_unread");
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
   if (profileId === "puzzles")

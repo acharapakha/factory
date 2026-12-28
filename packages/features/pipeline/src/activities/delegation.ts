@@ -1,4 +1,14 @@
-import type { DelegationNext, DelegationProgress, Labels, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import {
+  type DelegationNext,
+  type DelegationProgress,
+  type Digest,
+  type IndexedDelegationNext,
+  type IndexedDelegationProgress,
+  type Labels,
+  validateRunId,
+  type WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type DelegationEvent,
   type DelegationState,
@@ -6,6 +16,7 @@ import {
   delegationTransition,
 } from "@acharapakha/factory-domain/work";
 import {
+  CompositionRefusal,
   type ProjectContext,
   type Reads,
   readStageRuntime,
@@ -18,6 +29,18 @@ import {
 import { ApplicationFailure } from "@temporalio/activity";
 
 type Published = NonNullable<Awaited<ReturnType<Reads["delegation"]>>>;
+type Indexed = NonNullable<Published["indexed"]>;
+type Start = NonNullable<Indexed["pins"][number]>["head"];
+type Contribution = { index: number; startHead: string; headRevision: string; journalId: string };
+export type Compose = (input: {
+  itemId: Published["itemId"];
+  traversalId: string;
+  writerRunId: Published["runId"];
+  planDigest: Digest;
+  writer: Published["head"];
+  labels: Labels;
+  contributions: Contribution[];
+}) => Promise<Start | { reason: string }>;
 type Part = NonNullable<DelegationProgress["part"]>;
 type End = Extract<DelegationEvent, { type: "part_ended" }>["end"];
 
@@ -59,43 +82,53 @@ export async function readHelperResult(
   return { outcome: "done", reportRef, head: { headRevision, journalId } };
 }
 
-/** Rebuild this round from durable events only. Counts already include admission.
- * Repair skips beyond the ordered prefix. Return all selected indices still needing pins. */
-export async function recoverIndexedDelegation(
-  request: Pick<Published, "identity" | "plan" | "head" | "decision"> & {
-    indexed?: Pick<NonNullable<Published["indexed"]>, "width" | "order" | "ends" | "pins">;
-  },
-  { helpers, round }: Pick<DelegationProgress, "helpers" | "round">,
-  skip: (index: number) => Promise<void>,
-) {
+type StoredRound = Pick<Published, "identity" | "plan" | "head" | "decision"> & {
+  indexed?: Pick<Indexed, "width" | "order" | "ends" | "pins">;
+};
+type Counts = Pick<DelegationProgress, "helpers" | "round">;
+
+function schedule(request: StoredRound, { helpers, round }: Counts, through?: number) {
   const { identity, plan, head, decision, indexed } = request;
   if (!indexed || decision?.reason !== "accepted" || helpers < plan.parts.length || round < 1) return invalid();
   let state = move(
     { tag: "admitting", identity, plan, head, decision, helpers: helpers - plan.parts.length, round: round - 1 },
     { type: "decide", width: indexed.width },
   );
-  for (const index of indexed.order) {
+  for (const index of indexed.order.slice(0, through)) {
     const end = indexed.ends[index];
     if (!end || end.outcome === "skipped") return invalid();
     state = move(state, { type: "part_ended", index, end, round });
   }
   if ((state.tag !== "helping" && state.tag !== "closing") || !state.schedule) return invalid();
+  return state.schedule;
+}
+
+/** Rebuild this round from durable events only. Counts already include admission.
+ * Repair skips beyond the ordered prefix. Return all selected indices still needing pins. */
+export async function recoverIndexedDelegation(
+  request: StoredRound,
+  counts: Counts,
+  skip: (index: number) => Promise<void>,
+) {
+  const { indexed } = request;
+  if (!indexed) return invalid();
+  const current = schedule(request, counts);
   const starts: number[] = [];
-  for (const [index, part] of state.schedule.parts.entries()) {
+  for (const [index, part] of current.parts.entries()) {
     if (part === "running" && !indexed.pins[index]) starts.push(index);
     if (indexed.pins[index] && (part === "blocked" || part === "ready")) return invalid();
     const saved = indexed.ends[index];
     if (typeof part === "object" && part.outcome === "skipped" && saved === null) await skip(index);
     else if (saved && (typeof part === "string" || saved.outcome !== part.outcome)) return invalid();
   }
-  return { ...state.schedule, starts };
+  return { ...current, starts };
 }
 
 export async function pinIndexedDelegation(
   context: ProjectContext,
   writerRunId: Published["runId"],
   counts: Pick<DelegationProgress, "helpers" | "round">,
-  start: { index: number; runId: Part["runId"]; head: Published["head"] },
+  start: { index: number; runId: Part["runId"]; head: Start },
 ) {
   const pin = structuredClone(start);
   const request = await readTogether(context, (read) => read.delegation(writerRunId));
@@ -131,14 +164,162 @@ async function finishPart(context: ProjectContext, request: Published, progress:
   return next.ends.length;
 }
 
+/** Follow dependencies through report-only parts too. Only committed changes enter the union. */
+export async function selectHelperStart(
+  { head, plan, indexed }: Pick<Published, "head" | "plan"> & { indexed: Pick<Indexed, "pins" | "ends"> },
+  target: number | undefined,
+  compose: (changes: Contribution[]) => ReturnType<Compose>,
+): Promise<Start> {
+  const selected = new Set<number>();
+  function include(index: number) {
+    if (selected.has(index)) return;
+    const part = plan.parts[index];
+    if (!part || indexed.ends[index]?.outcome !== "done") return invalid();
+    selected.add(index);
+    for (const dep of part.dependsOn ?? []) include(dep);
+  }
+  if (target === undefined) {
+    for (const [i, end] of indexed.ends.entries()) {
+      if (!end) return invalid();
+      if (end.outcome === "done") include(i);
+    }
+  } else {
+    const part = plan.parts[target];
+    if (!part) return invalid();
+    for (const dep of part.dependsOn ?? []) include(dep);
+  }
+  const changes: Contribution[] = [];
+  for (const [index, end] of indexed.ends.entries()) {
+    if (!selected.has(index) || end?.outcome !== "done" || !end.head) continue;
+    const pin = indexed.pins[index];
+    if (!pin || !end.head.journalId) return invalid();
+    changes.push({
+      index,
+      startHead: pin.head.headRevision,
+      headRevision: end.head.headRevision,
+      journalId: end.head.journalId,
+    });
+  }
+  if (!changes.length) return head;
+  const result = await compose(changes);
+  if ("reason" in result) return refused(result.reason);
+  return result;
+}
+
+function refused(reason: string): never {
+  throw ApplicationFailure.nonRetryable(`composition_refused:${reason}`, "invalid_request", { reason });
+}
+
+async function indexedNext(
+  context: ProjectContext,
+  request: Published,
+  progress: IndexedDelegationProgress,
+  provider: string,
+  compose: Compose | undefined,
+): Promise<IndexedDelegationNext> {
+  const { batch } = progress;
+  const { runId: writerRunId, itemId, traversalId, decision, profileId, plan } = request;
+  if (request.replaced || !request.indexed || !decision || !profileId) return invalid();
+  if (decision.reason !== "accepted") return batch ? invalid() : { variant: "alone", provider, profileId };
+  if (decision.provider !== provider) return invalid();
+  const { timeLimitMs } = decision;
+  const count = plan.parts.length;
+  const counts = batch ? progress : { round: progress.round + 1, helpers: progress.helpers + count };
+  const { after, parts } = batch ?? { after: 0, parts: [] };
+  const { order, pins, width } = request.indexed;
+  if (after > order.length || new Set(parts.map((p) => p.index)).size !== parts.length) return invalid();
+  const before = batch && schedule(request, counts, after);
+  for (const [offset, part] of parts.entries()) {
+    const { index, runId } = part;
+    if (
+      before?.parts[index] !== "running" ||
+      pins[index]?.runId !== runId ||
+      (after + offset < order.length && order[after + offset] !== index)
+    )
+      return invalid();
+    const end = await readTogether(context, (read) => partEnd(read, request, part, provider));
+    await recordIndexedDelegation(context, request, { index, runId, end });
+  }
+  const saved = await readTogether(context, (read) => read.delegation(writerRunId));
+  if (!saved?.indexed || saved.replaced || parts.some((p, i) => saved.indexed?.order[after + i] !== p.index))
+    return invalid();
+  const { indexed } = saved;
+  const current = await recoverIndexedDelegation(saved, counts, (index) =>
+    recordIndexedDelegation(context, saved, { index, end: { outcome: "skipped" } }),
+  );
+  // Replay the caller's prefix even when its reply was lost after only some pins committed.
+  const through = after + parts.length;
+  const next = through === indexed.order.length ? current : schedule(saved, counts, through);
+  async function pin(index?: number) {
+    const prior = index === undefined ? indexed.closing : indexed.pins[index];
+    if (prior) return prior.runId;
+    const runId = `run-${digest([writerRunId, index ?? "closing"]).slice(7)}`;
+    if (!validateRunId(runId)) return invalid();
+    const head = await selectHelperStart({ ...request, indexed }, index, async (changes) => {
+      if (indexed.compositionRefusal) return { reason: indexed.compositionRefusal };
+      if (!compose) return invalid();
+      const result = await compose({
+        itemId,
+        traversalId,
+        writerRunId,
+        planDigest: request.inputDigest,
+        writer: request.head,
+        labels: request.labels,
+        contributions: changes,
+      });
+      if ("reason" in result) {
+        await recordIndexedDelegation(context, request, {
+          compositionRefusal: result.reason,
+          target: index ?? "closing",
+        });
+        const winner = await readTogether(context, (read) => read.delegation(writerRunId));
+        const pinned = index === undefined ? winner?.indexed?.closing : winner?.indexed?.pins[index];
+        if (pinned) return pinned.head;
+        const reason = winner?.indexed?.compositionRefusal;
+        if (!reason) throw new Error("Missing composition decision");
+        return { reason };
+      }
+      return result;
+    });
+    try {
+      if (index === undefined) await recordIndexedDelegation(context, request, { closing: { runId, head } });
+      else await pinIndexedDelegation(context, writerRunId, counts, { index, runId, head });
+    } catch (error) {
+      if (error instanceof CompositionRefusal) return refused(error.reason);
+      throw error;
+    }
+    return runId;
+  }
+  if (next.parts.every((p) => typeof p === "object"))
+    return { variant: "closing", provider, profileId, runId: await pin() };
+  const starts = [];
+  for (const [index, state] of next.parts.entries())
+    if (state === "running" && before?.parts[index] !== "running") starts.push({ index, runId: await pin(index) });
+  return { variant: "helpers", provider, profileId, count, width, timeLimitMs, starts };
+}
+
+type Bindings = [
+  context: ProjectContext,
+  workTypes: readonly WorkTypePackEntry[],
+  joinLabels: (left: Labels, right: Labels) => Labels,
+];
+export function advanceDelegation(
+  ...args: [...Bindings, DelegationProgress, boolean | undefined]
+): Promise<DelegationNext>;
+export function advanceDelegation(
+  ...args: [...Bindings, IndexedDelegationProgress, boolean | undefined, Compose | undefined]
+): Promise<IndexedDelegationNext>;
 export async function advanceDelegation(
   context: ProjectContext,
   workTypes: readonly WorkTypePackEntry[],
   joinLabels: (left: Labels, right: Labels) => Labels,
-  progress: DelegationProgress,
+  progress: DelegationProgress | IndexedDelegationProgress,
   helpersOn = false,
-): Promise<DelegationNext> {
-  const { itemId, traversalId, writerRunId: runId, assignmentId, round, helpers, part } = progress;
+  compose?: Compose,
+): Promise<DelegationNext | IndexedDelegationNext> {
+  const indexed = "mode" in progress ? progress : undefined;
+  const part = "part" in progress ? progress.part : undefined;
+  const { itemId, traversalId, writerRunId: runId, assignmentId, round, helpers } = progress;
   const { writer, request, journalId, workType } = await readTogether(context, async (read) => {
     const work = await read.work(itemId);
     if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== "implement") return invalid();
@@ -148,15 +329,23 @@ export async function advanceDelegation(
     if (!request && round > 0) {
       // A closing run cannot turn an incomplete round, or an ordinary pass, into a stage final.
       let decisions = 0;
+      let closing = false;
+      let refused = false;
       for (const prior of work.runs) {
         if (prior.assignmentId !== assignmentId || prior.runId === runId || prior.phase !== "completed") continue;
         const published = await read.delegation(prior.runId);
         if (!published || published.replaced) continue;
         const { decision, plan, ends } = published;
-        if (!decision || (decision.reason === "accepted" && ends.length !== plan.parts.length)) return invalid();
+        if (!decision || !!indexed !== !!published.indexed) return invalid();
+        if (decision.reason === "accepted") {
+          if (published.indexed) {
+            if (!published.indexed.complete || !published.indexed.closing) return invalid();
+            if (published.indexed.closing.runId === runId) closing = true;
+          } else if (ends.length !== plan.parts.length) return invalid();
+        } else refused = true;
         decisions++;
       }
-      if (decisions !== round) return invalid();
+      if (decisions !== round || (indexed && (indexed.alone ? !refused : !closing))) return invalid();
     }
     return {
       writer,
@@ -166,7 +355,7 @@ export async function advanceDelegation(
     };
   });
   if (!request) {
-    if (part) return invalid();
+    if (part || indexed?.batch) return invalid();
     if (round > 0 && writer.headRevision && journalId) {
       await recordStageFinal(
         context,
@@ -181,6 +370,9 @@ export async function advanceDelegation(
   const { identity, plan, head, profileId } = request;
   if (!profileId) throw ApplicationFailure.nonRetryable("Missing writer assembly profile", "invalid_request");
   const count = plan.parts.length;
+  if (request.decision && !!indexed !== !!request.indexed) return invalid();
+  if (indexed && request.indexed) return indexedNext(context, request, indexed, provider, compose);
+  if (indexed?.batch) return invalid();
   if (part) {
     if (request.decision?.reason !== "accepted" || request.decision.provider !== provider) return invalid();
     const index = await finishPart(context, request, progress, part);
@@ -237,6 +429,19 @@ export async function advanceDelegation(
       },
     );
     if (admission.tag !== "admitting") return invalid();
+    if (indexed) {
+      await recordIndexedDelegation(context, request, {
+        mode: indexed.mode,
+        width:
+          admission.decision.reason === "accepted"
+            ? await readTogether(context, (read) => read.helperWidth(runId, count))
+            : 1,
+        decision: admission.decision,
+      });
+      const saved = await readTogether(context, (read) => read.delegation(runId));
+      if (!saved) return invalid();
+      return indexedNext(context, saved, indexed, provider, compose);
+    }
     decision = await recordDelegationDecision(context, request, admission.decision);
   }
   if (decision.reason !== "accepted") return { variant: "alone", ...exact };

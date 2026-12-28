@@ -416,6 +416,7 @@ export class Lab {
     { helpers, ...given }: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans"> & { helpers?: () => boolean },
     fakes: Fakes,
     script: (item: Item) => Promise<void>,
+    afterRestart?: (item: Item) => Promise<void>,
   ): Promise<void> {
     this.#count += 1;
     const itemId = `item-${this.#count}` as ItemId;
@@ -441,13 +442,15 @@ export class Lab {
         const value = (await resolveRuntime(input)) as RuntimeResolution;
         return helpers() && value.variant === "resolved" ? { ...value, helpers: true } : value;
       };
-    const worker = await Worker.create({
-      connection: this.env.nativeConnection,
-      taskQueue: itemId,
-      workflowBundle: this.#bundle,
-      sinks,
-      activities,
-    });
+    const worker = () =>
+      Worker.create({
+        connection: this.env.nativeConnection,
+        taskQueue: itemId,
+        workflowBundle: this.#bundle,
+        ...(afterRestart && { maxCachedWorkflows: 0 }),
+        sinks,
+        activities,
+      });
     const start: WorkItemStart = {
       kind: "start",
       projectId: PROJECT,
@@ -462,8 +465,11 @@ export class Lab {
       historySoftLimit: 10_000,
       ...given,
     };
-    await worker.runUntil(async () => {
-      const handle = await this.env.client.workflow.signalWithStart("WorkItemWorkflow", {
+    let handle: Awaited<ReturnType<typeof this.env.client.workflow.signalWithStart>>;
+    const check = () =>
+      checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
+    await (await worker()).runUntil(async () => {
+      handle = await this.env.client.workflow.signalWithStart("WorkItemWorkflow", {
         workflowId: `wi/${itemId}`,
         taskQueue: itemId,
         args: [start],
@@ -472,8 +478,13 @@ export class Lab {
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
-      await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
+      if (!afterRestart) await check();
     });
+    if (afterRestart)
+      await (await worker()).runUntil(async () => {
+        await afterRestart(new Item(this.env, itemId, calls, handle.signaledRunId, answers));
+        await check();
+      });
   }
 }
 

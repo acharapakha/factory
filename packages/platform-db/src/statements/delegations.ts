@@ -160,9 +160,10 @@ export interface IndexedDecision {
   width: number;
   decision: Decision;
 }
+export type Start = Head & { compositionKey?: C.Digest };
 export interface Pin {
   runId: C.RunId;
-  head: Head;
+  head: Start;
 }
 export function validIndexed(value: unknown): value is IndexedDecision {
   return (
@@ -187,7 +188,14 @@ export function validPin(value: unknown): value is Pin {
     "runId" in value &&
     C.validateRunId(value.runId) &&
     "head" in value &&
-    validHead(value.head)
+    (validHead(value.head) ||
+      (!!value.head &&
+        typeof value.head === "object" &&
+        Object.keys(value.head).length === 2 &&
+        "headRevision" in value.head &&
+        C.validateId(value.head.headRevision) &&
+        "compositionKey" in value.head &&
+        C.validateDigest(value.head.compositionKey)))
   );
 }
 

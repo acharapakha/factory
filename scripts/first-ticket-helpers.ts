@@ -7,14 +7,16 @@ import { setTimeout as pause } from "node:timers/promises";
 import * as work from "../packages/domain/work/src/index.ts";
 import * as db from "../packages/platform-db/src/index.ts";
 
+// Everything passes through, except what this file exports under the same name.
+export * from "../packages/domain/work/src/index.ts";
+export * from "../packages/platform-db/src/index.ts";
+
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: Only the stand-in worker gets this folder.
 const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
 export const delegationDefaults = {
   ...work.delegationDefaults,
   ...(existsSync(join(outside, "timeout")) && { helperTimeMs: 60_000 }),
 };
-export const { delegationTransition } = work;
-export const { readTogether, readStageRuntime, recordIndexedDelegation, recordStageFinal } = db;
 
 // Lose the reply only after the actual transaction committed. On retry the test has removed the stop.
 async function stopAt(step: string) {
@@ -23,14 +25,11 @@ async function stopAt(step: string) {
   writeFileSync(`${stop}.ready`, "");
   while (existsSync(stop)) await pause(100);
 }
-export const recordDelegationDecision: typeof db.recordDelegationDecision = async (...args) => {
-  const saved = await db.recordDelegationDecision(...args);
-  await stopAt("requested");
-  return saved;
-};
-export const recordDelegationEnd: typeof db.recordDelegationEnd = async (...args) => {
-  await db.recordDelegationEnd(...args);
-  if (args[2] === 1) await stopAt("sealed");
+export const recordIndexedDelegation: typeof db.recordIndexedDelegation = async (...args) => {
+  await db.recordIndexedDelegation(...args);
+  const step = args[2];
+  if ("decision" in step) await stopAt("requested");
+  if ("end" in step && step.index === 1) await stopAt("sealed");
 };
 
 registerHooks({

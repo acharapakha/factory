@@ -5,7 +5,6 @@ import type {
   BoundIntakeSignal,
   CheckInGateSignal,
   CheckInOccurrence,
-  DelegationProgress,
   HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
@@ -40,13 +39,14 @@ import {
 } from "@acharapakha/factory-domain/work";
 import {
   ApplicationFailure,
+  type CancellationScope,
   condition,
   ParentClosePolicy,
   patched,
   uuid4,
   WorkflowIdReusePolicy,
 } from "@temporalio/workflow";
-import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
+import { commandRefusal, failureLeadsOn, HelperPass, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
@@ -71,8 +71,12 @@ export class RuntimeRevoked extends Error {
 const RANKS = ["first", "step", "result"] as const;
 type Rank = (typeof RANKS)[number];
 
-type Part = NonNullable<DelegationProgress["part"]>;
-type ActiveHelper = Pick<Part, "index" | "runId"> & { stop?: "time_up" | "cancelled" | "failed" };
+type ActiveHelper = {
+  index: number;
+  stop?: "time_up" | "cancelled" | "failed";
+  deadline?: number;
+  alarm?: CancellationScope;
+};
 
 const MAX_REPLACEMENTS = 10;
 
@@ -401,8 +405,9 @@ export class ItemRun {
 
   /** Only a single-writer stage uses the last child's identity. */
   lastRunId?: RunId;
-  #helper: ActiveHelper | undefined;
-  part?: Part;
+  readonly helperPass = new HelperPass();
+  readonly helpers = new Map<RunId, ActiveHelper>();
+  readonly #cancelling = new Set<RunId>();
 
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
@@ -475,8 +480,8 @@ export class ItemRun {
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>, byRole: boolean, selector?: RunStart["delegation"]): void {
-    this.lastRunId = runId;
-    if (selector?.variant === "helper") this.#helper = { index: selector.partIndex, runId };
+    if (selector?.variant === "helper") this.helpers.set(runId, { index: selector.partIndex });
+    else this.lastRunId = runId;
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -500,6 +505,10 @@ export class ItemRun {
     const assignmentId = runs[runId];
     if (!assignmentId) return;
     delete runs[runId];
+    const helper = this.helpers.get(runId);
+    helper?.alarm?.cancel();
+    this.helpers.delete(runId);
+    this.#cancelling.delete(runId);
     const task = tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     if (byRole && returned && returned.runId !== runId) return this.#endsWith("run_end_unproven");
@@ -535,12 +544,11 @@ export class ItemRun {
     ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
-    if (this.#helper?.runId === runId) {
+    if (helper) {
       for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
       if (!saysSafe(returned, error, true) || (returned && returned.runId !== runId))
         return this.#endsWith("run_end_unproven");
-      const { index, stop } = this.#helper;
-      this.#helper = undefined;
+      const { index, stop } = helper;
       const outcome =
         returned?.variant === "completed"
           ? "done"
@@ -549,9 +557,9 @@ export class ItemRun {
             : returned?.variant === "cancelled" && stop
               ? stop
               : "failed";
-      this.part = { index, runId, outcome };
       if (own?.tag === "running") await this.task(assignmentId, runEnded(returned));
       else if (own) await this.task(assignmentId, { type: "task_cancelled" }, { causeRef: "unfinishable" });
+      this.helperPass.endedParts.push({ index, runId, outcome });
       return;
     }
     if (own && !this.#mayFail()) {
@@ -589,7 +597,17 @@ export class ItemRun {
     if (own?.tag === "running") await this.task(own.assignmentId, runEnded(outcome));
   }
 
+  refuseComposition(reason: string): void {
+    this.#endsWith(`composition_refused:${reason}`);
+  }
+
   #endsWith(reason: EndReason): void {
+    if (this.helperPass.indexed && this.state.unfinishable) {
+      // A failure discovered during teardown must not obscure the original safety incident.
+      const priority = (cause: string) =>
+        cause === SHOWN ? 4 : cause === "run_end_unproven" ? 1 : SPEND.some((s) => s === cause) ? 2 : 3;
+      if (priority(reason) <= priority(this.state.unfinishable)) return;
+    }
     if (this.shown() === null) this.state.unfinishable = reason;
   }
 
@@ -617,10 +635,15 @@ export class ItemRun {
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
     const { projectId, runs } = this.state;
     if (runs[runId] === undefined) return;
-    if (kind === "cancel" && this.#helper?.runId === runId) {
-      if ("commandKey" in cause) this.#helper.stop ??= "cancelled";
+    if (this.helperPass.indexed && kind === "cancel") {
+      if (this.#cancelling.has(runId)) return;
+      this.#cancelling.add(runId);
+    }
+    const helper = this.helpers.get(runId);
+    if (kind === "cancel" && helper) {
+      if ("commandKey" in cause) helper.stop ??= "cancelled";
       else
-        this.#helper.stop ??=
+        helper.stop ??=
           cause.causeRef === "helper_time_over" || cause.causeRef === "stage_time_over" ? "time_up" : "failed";
     }
     const command: RunCommandSignal = { projectId, kind, ...cause };
@@ -655,7 +678,7 @@ export class ItemRun {
   async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
-    if (this.#helper?.runId === runId) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
+    if (this.helpers.has(runId)) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
     if (this.#mayFail()) this.givenUp ??= "unfinishable";
     else this.#endsWith("run_needs_another_provider");
   }
@@ -922,9 +945,10 @@ export class ItemRun {
   }
 }
 
-/** The innermost message: the SDK wraps a failed call in one that only says so. */
+/** The innermost message: the SDK wraps a failed call in one that only says so. A failed cleanup already names its cause. */
 export function reasonOf(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
+  if (error instanceof ApplicationFailure && error.type === "cleanup_failed") return error.message;
   return error.cause instanceof Error ? reasonOf(error.cause) : error.message;
 }
 

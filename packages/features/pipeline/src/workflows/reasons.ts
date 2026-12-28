@@ -122,6 +122,7 @@ const REASONS = [
 /** Reasons that begin like this name their case after it. */
 const FAMILIES = [
   "base_clash:",
+  "composition_refused:",
   "ci_check_missing:",
   "ci_failed:",
   "dispatch_",

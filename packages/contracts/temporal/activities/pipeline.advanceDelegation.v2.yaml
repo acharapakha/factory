@@ -1,0 +1,19 @@
+id: pipeline.advanceDelegation.v2
+kind: activity
+execution: control
+owner: pipeline
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:IndexedDelegationProgress:1
+output: urn:factory:pipeline:IndexedDelegationNext:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - IndexedDelegationProgress
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - stale_revision
+lifecycle: draft
+version: 2.0.0

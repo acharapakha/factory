@@ -54,6 +54,7 @@ export {
 } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export {
+  CompositionRefusal,
   recordDelegationDecision,
   recordDelegationEnd,
   recordIndexedDelegation,

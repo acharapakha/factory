@@ -27,7 +27,7 @@ const chosen = process.env.FIRST_TICKET_HELPERS;
 /** What each proof shows, and the longest that it may take. */
 const cases: Record<Scenario, [shows: string, timeout: number]> = {
   replay: ["losing the worker's replies after the request and second seal repeats no work", 840_000],
-  restart: ["two helpers deliver one change despite worker deaths during helper two and closing", 420_000],
+  restart: ["two helpers at once, then a third, deliver despite worker deaths in helper two and closing", 420_000],
   scope: ["a foreign edit is discarded and a report without a commit reaches the writer", 280_000],
   timeout: ["the helper deadline ends a silent agent and the writer delivers the earlier work", 280_000],
   cancel: ["cancelling during helper two leaves the same host free for an ordinary ticket", 420_000],
@@ -122,6 +122,11 @@ async function prove(t: TestContext, scenario: Scenario) {
       assert.equal(code, 0, text);
       return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? assert.fail(text);
     });
+  const parallel = scenario === "restart";
+  if (parallel) {
+    const limit = await factory(["admission", "manual", "--max-open", "2"]);
+    assert.equal(limit.code, 0, limit.text);
+  }
   let item = await start(ticket.identifier);
   const wait = (step: string, within = 240_000) =>
     until(step, within, () => {
@@ -171,10 +176,10 @@ async function prove(t: TestContext, scenario: Scenario) {
   }
 
   const approval = await status("approval");
-  const both = scenario === "replay" || scenario === "restart";
+  const both = scenario === "replay" || parallel;
   const split = scenario !== "cancel" && scenario !== "limit";
   const expected = ["writer", "helper 1", "helper 2"];
-  if (scenario === "scope") expected.push("helper 3");
+  if (scenario === "scope" || parallel) expected.push("helper 3");
   if (split) expected.push("closing");
   if (scenario === "limit")
     assert.partialDeepStrictEqual(JSON.parse(read("refusal")), {
@@ -190,14 +195,15 @@ async function prove(t: TestContext, scenario: Scenario) {
     assert.match(shown.text, /MAKE A CRITICAL CHANGE.*missing_review:/s);
     const outcomes = JSON.parse(read("outcomes"));
     assert.equal(outcomes.headRevision, diff.commit);
-    assert.equal(outcomes.parts.length, scenario === "scope" ? 3 : 2);
+    assert.equal(outcomes.parts.length, scenario === "scope" || parallel ? 3 : 2);
     const [first, second, third] = outcomes.parts;
     assert.partialDeepStrictEqual(first, { outcome: "done", report: "Changed greeting.txt." });
     assert.equal(second.outcome, both ? "done" : scenario === "scope" ? "out_of_scope" : "time_up");
-    assert.equal(diff.commit, both ? second.headRevision : first.headRevision);
+    if (parallel) assert.ok(![first.headRevision, second.headRevision].includes(diff.commit));
+    else assert.equal(diff.commit, both ? second.headRevision : first.headRevision);
     if (both) assert.equal(second.report, "Changed farewell.txt.");
     else assert.deepEqual([second.headRevision, second.report], [undefined, undefined]);
-    if (scenario === "scope") {
+    if (scenario === "scope" || parallel) {
       assert.partialDeepStrictEqual(third, { outcome: "done", report: "The wording is clear." });
       assert.equal(third.headRevision, undefined);
     }
@@ -214,7 +220,9 @@ async function prove(t: TestContext, scenario: Scenario) {
   // The writer that works alone and the reviewer follow the writer that asked, or both helpers' cancelled ticket.
   const all = split ? expected.length : scenario === "limit" ? 3 : 5;
   assert.equal(readFileSync(turns, "utf8"), "turn\n".repeat(all));
-  assert.deepEqual(read("agents").trim().split("\n"), scenario === "limit" ? ["writer", "alone"] : expected);
+  const agents = read("agents").trim().split("\n");
+  if (parallel) agents.splice(1, 2, ...agents.slice(1, 3).sort());
+  assert.deepEqual(agents, scenario === "limit" ? ["writer", "alone"] : expected);
   assert.equal(output.filter((line) => line.startsWith("worker was stopped by SIGKILL")).length, stops.length);
   assert.deepEqual(
     writes().map((line) => line.split(" ")[0]),
@@ -223,11 +231,16 @@ async function prove(t: TestContext, scenario: Scenario) {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", file("repository.git"), ...args], { encoding: "utf8" }).trim();
   assert.equal(git("rev-parse", "main^2"), diff.commit);
-  assert.equal(git("rev-list", "--count", "main^1..main^2"), both ? "2" : "1");
+  assert.equal(git("rev-list", "--count", "main^1..main^2"), scenario === "replay" ? "2" : "1");
   assert.equal(git("show", "main:greeting.txt"), scenario === "cancel" ? "Hello, moon" : "Hello, world");
   assert.equal(git("show", "main:farewell.txt"), both ? "Goodbye" : "Bye");
   if (both)
-    assert.match((await factory(["status", item])).text, /^Tokens: 60 new input, 4,000 cached input, 80 output/m);
+    assert.match(
+      (await factory(["status", item])).text,
+      parallel
+        ? /^Tokens: 75 new input, 5,000 cached input, 100 output/m
+        : /^Tokens: 60 new input, 4,000 cached input, 80 output/m,
+    );
   stop.abort();
   assert.equal(await ended, "stopped");
   assertNoSecrets(home, [token, issued.token, issued.boardToken], [key], output);

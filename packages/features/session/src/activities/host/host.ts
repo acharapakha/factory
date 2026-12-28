@@ -23,6 +23,7 @@ import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
 import { liveOutput } from "./live-output.ts";
+import { CompositionUnavailable } from "./materialize.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
@@ -172,6 +173,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       return run.active.ready;
     } catch (error) {
       if (active && (await active.resources.programFailed(error))) await cleanup(run, active.resources);
+      if (error instanceof CompositionUnavailable) throw error;
       return failed(error);
     }
   }

@@ -1,8 +1,15 @@
 import fs, { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { type Digest, foldPlainPath, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import {
+  type Digest,
+  foldPlainPath,
+  type SettingsValues,
+  validateDigest,
+  validateId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { compile } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import { MissingObject, mirror, objectId, ScanOverflow, TooLarge, Unsupported } from "./git.ts";
 import { compositionPath, mirrorPath } from "./mirrors.ts";
@@ -23,6 +30,11 @@ export interface CompositionRequest {
   /** Each selected change once. Its sealed mirror must include the pinned start. */
   readonly contributions: readonly (Sealed & { readonly index: number; readonly startHead: string })[];
   readonly maxBytes?: number;
+}
+
+/** Keep the same protected floor as a turn, plus paths added since stage selection. */
+export function compositionPaths(values: SettingsValues, protectedPaths: readonly string[]) {
+  return compile(values, { hardDeny: [], protectedPaths }).protectedPaths;
 }
 
 export interface CompositionHost extends Omit<PushHost, "stage"> {

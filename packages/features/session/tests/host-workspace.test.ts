@@ -4,9 +4,9 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symli
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, validateItemId, validateRunId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { removeEndedMirrors } from "../src/activities/host/index.ts";
+import { compositionPath, removeEndedMirrors } from "../src/activities/host/index.ts";
 import { askTools, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 export function git(cwd: string, ...args: string[]) {
@@ -588,6 +588,60 @@ test("a closing run adopts an unchanged in-pass head with its own mirror and sum
   assert.ok(saved && existsSync(saved.mirror));
 });
 
+// Why: the closing writer may adopt the last accepted helper head unchanged as the stage's single final change.
+test("a resumed closing writer reads its own journal before the original composition", async (t) => {
+  const parent = await prepareParentHead(t);
+  const f = delegatedHost(t, parent, { variant: "closing", parentRunId }, () => {});
+  assert.ok(f.launch.workspace);
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  f.launch.workspace.composed = { itemId, key: hash("absent"), headRevision: "b".repeat(40) };
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  await a.end();
+  assert.equal(result.wipCommit, parent.parentHead);
+});
+
+for (const again of [false, true])
+  test(`a closing run ${again ? "delegates again on" : "adopts"} a composed head with its own mirror and summary`, async (t) => {
+    const parent = await prepareParentHead(t);
+    const f = delegatedHost(t, parent, { variant: "closing", parentRunId }, () => {});
+    const key = hash("inputs");
+    const itemId = "item";
+    assert.ok(validateItemId(itemId));
+    const path = compositionPath(f.root, itemId, key);
+    cpSync(parent.mirror, path, { recursive: true });
+    f.launch.workspace = {
+      repository: "repo",
+      baseRevision: parent.baseRevision,
+      composed: { headRevision: parent.parentHead, itemId, key },
+    };
+    const prepare = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (request) => {
+      assert.deepEqual(request.repository, { path, baseRevision: parent.parentHead });
+      return prepare(request);
+    };
+    let saved: { summary: ChangeSummary; mirror: string } | undefined;
+    f.options.stage = async (_id, summary, _diff, mirror) => {
+      saved = { summary, mirror };
+    };
+    const staged = [{ logicalTurn: execution.logicalTurn, publicationSlot: 1 }];
+    if (again) f.options.facts = async () => ({ stagedRequests: staged, failureObservations: [] });
+    const a = await f.open();
+    await a.ready();
+    const result = await a.run(execution);
+    await a.end();
+    assert.equal(result.variant, "completed");
+    if (again) assert.deepEqual(result.stagedRequests, staged);
+    assert.equal(result.wipCommit, parent.parentHead);
+    assert.equal(saved?.summary.baseRevision, parent.baseRevision);
+    assert.equal(saved?.summary.headRevision, parent.parentHead);
+    assert.ok(saved && existsSync(saved.mirror));
+    assert.equal(saved.mirror, join(f.root, `${result.journalRef}.git`));
+    assert.equal(git(saved.mirror, "cat-file", "-t", parent.parentHead), "commit");
+  });
+
 // Why: an existing symlink in the commit tree must not let a helper link escape scope, and symlink cycles must fail.
 test("helper symlink traversal through an existing tree link or cycle is refused while a plain link passes", async (t) => {
   const parent = await prepareParentHead(t);
@@ -816,4 +870,54 @@ test("report-only helper refuses blank text while a committed helper allows empt
     reportDigest?: string;
   };
   assert.equal(j.reportDigest, hash(""));
+});
+
+const combinedLaunch = (t: TestContext) => {
+  const f = fixtureHost(t);
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  f.launch.writer = true;
+  f.launch.delegation = { variant: "closing", parentRunId };
+  f.launch.workspace = {
+    repository: "repo",
+    baseRevision: "a".repeat(40),
+    composed: { itemId, key: hash("missing"), headRevision: "b".repeat(40) },
+  };
+  return f;
+};
+
+test("an ordinary writer cannot use a combined copy", async (t) => {
+  const f = combinedLaunch(t);
+  delete f.launch.delegation;
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "launch_content_mismatch");
+  assert.equal(f.sandboxes.length, 0);
+});
+
+test("an unreadable combined copy allows provisioning to be repeated", async (t) => {
+  const f = combinedLaunch(t);
+  const a = await f.open();
+  const copy = f.launch.workspace?.composed;
+  assert.ok(copy);
+  const path = compositionPath(f.root, copy.itemId, copy.key);
+  mkdirSync(path, { recursive: true });
+  const stat = fs.lstat;
+  t.mock.method(fs, "lstat", async (...args: Parameters<typeof stat>) => {
+    if (args[0] === path) throw Object.assign(new Error("disk"), { code: "EIO" });
+    return stat(...args);
+  });
+  await assert.rejects(a.calls["session.provision.v1"](f.receipt), /composition_unavailable/);
+  assert.equal(f.sandboxes.length, 0);
+  t.mock.restoreAll();
+  await a.ready();
+  await a.end();
+});
+
+test("a missing combined copy refuses provisioning before a workspace is made", async (t) => {
+  const f = combinedLaunch(t);
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "composition_missing");
+  assert.equal(f.sandboxes.length, 0);
 });

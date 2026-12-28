@@ -33,6 +33,8 @@ Intake stores the ticket text. A return from shipping names either a citation of
 
 `./activities` exports `messagingActivities({ context, files })` for one project's control worker.
 
+The closing objective names the same stored head as assembly, including a continuation of that run.
+
 The closing writer reads each helper report as quoted, untrusted text. The objective includes the artifact and its labels only after matching the report to the completed helper's checkpoint. It adds no untrusted source for the report itself.
 
 - `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order. The objective includes the item's newest ticket text and quotes all owner return notes in order. It quotes program reports separately as untrusted evidence and keeps their labels. An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels. The bug reproducer gets the triage finding. The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report. A finding before shipping explains one more pass of that assignment, even if the owner or a failed check also sent the change back. Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number. Only an automatic return proves a push. A later ordinary finding gets the usual wording. A review counts all returns and its own findings, but quotes no finding.

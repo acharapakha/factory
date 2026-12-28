@@ -103,7 +103,7 @@ export const definitions = [
   {
     name: "delegate",
     description:
-      "Stage parts of one change in order. Each helper uses a separate run and counts against this ticket's limits. Commit your changes and end the turn. Only a final result submits the plan for a decision.",
+      "Stage parts of one change. Independent helpers may run together. Use dependsOn for every earlier part whose changes a helper needs. Each helper uses a separate run and counts against this ticket's limits. Commit your changes and end the turn. Only a final result submits the plan for a decision.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

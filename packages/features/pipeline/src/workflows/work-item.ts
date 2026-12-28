@@ -264,7 +264,8 @@ async function finishCancel(run: ItemRun): Promise<void> {
   const underWay = operation?.tag === "in_progress" || operation?.tag === "needs_owner";
   // A merge that ends the item delivers it. Here stages were left to do after it.
   const merged = shipPhase === "shipped" ? "cancelled_after_merge" : null;
-  await run.finishCancel(run.shown() ?? (underWay ? "cancelled_with_ship_operation_in_progress" : merged));
+  const safety = run.helperPass.indexed ? state.unfinishable : run.shown();
+  await run.finishCancel(safety ?? (underWay ? "cancelled_with_ship_operation_in_progress" : merged));
 }
 
 /** Takes the item from its intake signal to its first stage; false when intake turns it away. */

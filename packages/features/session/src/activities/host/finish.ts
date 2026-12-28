@@ -240,20 +240,20 @@ async function standing(
   let helperStartHead: string | undefined;
   // A question comes before the work. The writer starts again with the answer, so a commit made too early is dropped.
   if (content.workspace && turnOutcome !== "waiting_for") {
-    const { baseRevision: base, start, continueFrom } = content.workspace;
+    const { baseRevision: base, start, composed, continueFrom } = content.workspace;
     const revision = await head(box, base);
     if (isHelper) {
       helperStartHead =
         content.delegation?.variant === "helper"
-          ? (content.delegation.startHead ?? (continueFrom ?? start)?.headRevision ?? base)
+          ? (content.delegation.startHead ?? (continueFrom ?? composed ?? start)?.headRevision ?? base)
           : undefined;
       if (revision !== helperStartHead) {
         requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
         wipCommit = revision;
       }
     } else if (delegating) {
-      const startHead = (continueFrom ?? start)?.headRevision ?? base;
-      if (revision !== base && revision !== startHead) {
+      const startHead = (continueFrom ?? composed ?? start)?.headRevision ?? base;
+      if (revision !== base && (revision !== startHead || (composed && !continueFrom))) {
         requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
         wipCommit = revision;
       }

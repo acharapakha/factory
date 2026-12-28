@@ -6,6 +6,8 @@ import type { CheckInTurnClosedSignal } from "../types/pipeline/CheckInTurnClose
 import type { DelegationNext } from "../types/pipeline/DelegationNext.ts";
 import type { DelegationProgress } from "../types/pipeline/DelegationProgress.ts";
 import type { DirectionReceived } from "../types/pipeline/DirectionReceived.ts";
+import type { IndexedDelegationNext } from "../types/pipeline/IndexedDelegationNext.ts";
+import type { IndexedDelegationProgress } from "../types/pipeline/IndexedDelegationProgress.ts";
 import type { ItemState } from "../types/pipeline/ItemState.ts";
 import type { LinkedOutcomeSignal } from "../types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../types/pipeline/MigrationRequiredSignal.ts";
@@ -38,6 +40,8 @@ export declare const validateCheckInTurnClosedSignal: Validator<CheckInTurnClose
 export declare const validateDelegationNext: Validator<DelegationNext>;
 export declare const validateDelegationProgress: Validator<DelegationProgress>;
 export declare const validateDirectionReceived: Validator<DirectionReceived>;
+export declare const validateIndexedDelegationNext: Validator<IndexedDelegationNext>;
+export declare const validateIndexedDelegationProgress: Validator<IndexedDelegationProgress>;
 export declare const validateItemState: Validator<ItemState>;
 export declare const validateLinkedOutcomeSignal: Validator<LinkedOutcomeSignal>;
 export declare const validateMigrationRequiredSignal: Validator<MigrationRequiredSignal>;

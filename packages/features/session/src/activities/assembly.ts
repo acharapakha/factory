@@ -4,6 +4,7 @@ import {
   type AssemblyRequest,
   type CommonPackDefaults,
   type ComponentRef,
+  type Digest,
   implementActivity,
   type LaunchContent,
   type RoleDefinition,
@@ -138,7 +139,7 @@ function rulesFor(
               "Your delegation request was refused; the delegate tool is not available. Finish the ticket alone, or end your turn without adding a commit to adopt your earlier commit unchanged if it is complete.",
             ]
           : []),
-    ...(workspace?.start || workspace?.continueFrom
+    ...(workspace?.start || workspace?.composed || workspace?.continueFrom
       ? [
           `The workspace already holds ${delegation ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it.`,
           "What the owner wrote about it is for you alone. Don't quote it or speak of it in a commit message, a file or a branch name. Describe the change itself.",
@@ -318,7 +319,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const delegationEnabled = host.helpers === true;
   let assignment: AssemblyInput["delegation"];
   let launchDelegation: LaunchContent["delegation"];
-  let delegatedHead: { headRevision: string; journalId?: string } | undefined;
+  let delegatedHead: { headRevision: string; journalId?: string; compositionKey?: Digest } | undefined;
   const { delegation: requested } = request;
   if (requested) {
     const allowed = delegationStage(workType, stageId);
@@ -327,6 +328,9 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     const parent = await stored(readTogether(context, (read) => read.delegation(requested.parentRunId)));
     if (!parent?.completed || parent.itemId !== itemId || parent.traversalId !== traversalId)
       refuse("The parent delegation is not available for this traversal");
+    if (parent.indexed?.compositionRefusal) refuse(`composition_refused:${parent.indexed.compositionRefusal}`);
+    if (parent.indexed && (parent.replaced || parent.profileId !== profileId))
+      refuse("The indexed writer is not available on this profile");
     const foldHead = (ends: typeof parent.ends) => {
       let current = parent.head;
       for (const end of ends) if (end.outcome === "done" && end.head) current = end.head;
@@ -337,10 +341,24 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (provider !== parent.decision.provider) refuse("Helper provider does not match the delegation decision");
       const { partIndex, parentRunId } = requested;
       const part = parent.plan.parts[partIndex];
-      if (!part || parent.ends.length !== partIndex) refuse("Unexpected helper part index");
-      if (part.dependsOn?.some((dep) => parent.ends[dep]?.outcome !== "done"))
+      if (!part) refuse("Unexpected helper part index");
+      const ends = parent.indexed?.ends ?? parent.ends;
+      if (part.dependsOn?.some((dep) => ends[dep]?.outcome !== "done"))
         refuse("A dependency of this helper part did not succeed");
-      delegatedHead = foldHead(parent.ends.slice(0, partIndex));
+      if (parent.indexed) {
+        const pin = parent.indexed.pins[partIndex];
+        if (
+          !pin ||
+          pin.runId !== fence.runId ||
+          ends[partIndex] ||
+          assignmentId !== `helper-${parentRunId}-${partIndex}`
+        )
+          refuse("Missing live helper pin");
+        delegatedHead = pin.head;
+      } else {
+        if (parent.ends.length !== partIndex) refuse("Unexpected helper part index");
+        delegatedHead = foldHead(parent.ends);
+      }
       launchDelegation = {
         variant: "helper",
         parentRunId,
@@ -351,8 +369,15 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       assignment = { stageId: allowed.stageId, role: "helper" };
     } else if (requested.variant === "closing") {
       if (parent.decision?.reason !== "accepted") refuse("The parent delegation was not accepted");
-      if (parent.ends.length !== parent.plan.parts.length) refuse("Not all helper parts have ended");
-      delegatedHead = foldHead(parent.ends);
+      if (!parent.closingHead) refuse("Missing settled closing head");
+      if (
+        parent.indexed &&
+        (parent.indexed.closing?.runId !== fence.runId ||
+          provider !== parent.decision.provider ||
+          assignmentId !== parent.identity.logicalTurn.assignmentId)
+      )
+        refuse("Unexpected closing writer");
+      delegatedHead = parent.closingHead;
       launchDelegation = { variant: "closing", parentRunId: requested.parentRunId };
       assignment = { stageId: allowed.stageId, role: delegationEnabled ? "writer" : "alone" };
     } else {
@@ -427,7 +452,12 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       : given;
   if (delegatedHead) {
     if (!workspace) refuse("Delegated runs require a workspace");
-    if (!delegatedHead.journalId && delegatedHead.headRevision !== workspace.baseRevision)
+    if (delegatedHead.compositionKey)
+      workspace = {
+        ...workspace,
+        composed: { itemId, key: delegatedHead.compositionKey, headRevision: delegatedHead.headRevision },
+      };
+    else if (!delegatedHead.journalId && delegatedHead.headRevision !== workspace.baseRevision)
       refuse("Delegated start head has no journal");
     if (
       !workspace.continueFrom &&

@@ -34,6 +34,7 @@ import { calledActivities, clock, controlActivities } from "./activities.ts";
 import { accountEmails, type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
+import { helperComposer } from "./helpers.ts";
 import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
@@ -162,6 +163,16 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       packs,
       defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),
       files,
+      compose: helperComposer({
+        context,
+        projectId,
+        dataRoot,
+        repoId,
+        scanner: scanner.value,
+        report,
+        secretsRoot: config.database.secretsRoot,
+        accounts: () => accountEmails(config.accountFile, repository.providers),
+      }),
       scanner: scanner.value,
       accountEmails: () => accountEmails(config.accountFile, repository.providers),
       report,

@@ -124,6 +124,7 @@ async function act(): Promise<void> {
   const { helpers } = control;
   if (helpers) {
     const { folder, scenario } = helpers;
+    const parallel = scenario === "restart";
     const mark = (what: string) => appendFileSync(join(folder, "agents"), `${what}\n`);
     const frame: { message: { content: { text: string }[] } } = JSON.parse(input);
     const objective = frame.message.content.find(({ text }) => text.startsWith("Objective:"))?.text ?? "";
@@ -146,10 +147,22 @@ async function act(): Promise<void> {
       if (tools.has(delegate)) throw new Error("a helper got a writer tool");
       const { partIndex } = JSON.parse(quoted());
       mark(`helper ${partIndex + 1}`);
-      if (partIndex === 2) return end("The wording is clear.");
+      if (parallel && partIndex < 2) {
+        writeFileSync(join(folder, `started-${partIndex}`), "");
+        while (!existsSync(join(folder, `started-${1 - partIndex}`))) await pause(100);
+      }
+      if (partIndex === 2) {
+        if (parallel) {
+          const greeting = await use("mcp__sandbox__read_file", { path: work.path });
+          const farewell = await use("mcp__sandbox__read_file", { path: "farewell.txt" });
+          if (!greeting.includes(work.new_text) || !farewell.includes("Goodbye"))
+            throw new Error("incomplete combination");
+        }
+        return end("The wording is clear.");
+      }
       if (partIndex === 1) {
         const first = await use("mcp__sandbox__read_file", { path: work.path });
-        if (!first.includes(work.new_text)) throw new Error("missing the first helper's change");
+        if (first.includes(work.new_text) === parallel) throw new Error("wrong starting greeting");
         writeFileSync(join(folder, "second.ready"), "");
         while (scenario === "timeout" || scenario === "cancel" || existsSync(join(folder, "second"))) await pause(100);
         work =
@@ -161,8 +174,9 @@ async function act(): Promise<void> {
       mark("writer");
       const parts = [
         { objective: "Extend the greeting", paths: [work.path] },
-        { objective: "Improve the farewell", paths: ["farewell.txt"] },
+        { objective: "Improve the farewell", paths: ["farewell.txt"], dependsOn: parallel ? [] : [0] },
       ];
+      if (parallel) parts.push({ objective: "Check both changes", paths: ["notes"], dependsOn: [0, 1] });
       if (scenario === "scope") parts.push({ objective: "Check the wording", paths: ["notes"] });
       if (scenario === "limit")
         for (const path of ["notes", "guide", "examples"]) parts.push({ objective: "Read the text", paths: [path] });

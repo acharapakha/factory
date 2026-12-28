@@ -586,6 +586,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       returns,
       reviewing,
       delegation: launch.delegation,
+      continuation: launch.workspace?.continueFrom?.headRevision,
     };
   });
 }

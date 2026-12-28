@@ -1,0 +1,48 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:IndexedDelegationNext:1
+title: IndexedDelegationNext
+$comment: "lifecycle: draft."
+description: The next run on the writer's provider. Plans and reports stay in storage.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: done }
+  - type: object
+    additionalProperties: false
+    required: [variant, provider, profileId, starts, width, count, timeLimitMs]
+    properties:
+      variant: { const: helpers }
+      provider: { $ref: "urn:factory:common:Id:1" }
+      profileId: { $ref: "urn:factory:common:Id:1" }
+      width: { type: integer, minimum: 1, maximum: 64 }
+      starts:
+        type: array
+        maxItems: 64
+        items:
+          type: object
+          additionalProperties: false
+          required: [index, runId]
+          properties:
+            index: { type: integer, minimum: 0, maximum: 63 }
+            runId: { $ref: "urn:factory:common:RunId:1" }
+      count: { type: integer, minimum: 1, maximum: 64 }
+      timeLimitMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant, provider, profileId, runId]
+    properties:
+      variant: { const: closing }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      provider: { $ref: "urn:factory:common:Id:1" }
+      profileId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, provider, profileId]
+    properties:
+      variant: { const: alone }
+      provider: { $ref: "urn:factory:common:Id:1" }
+      profileId: { $ref: "urn:factory:common:Id:1" }

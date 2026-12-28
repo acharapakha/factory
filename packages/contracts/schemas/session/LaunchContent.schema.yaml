@@ -27,6 +27,15 @@ properties:
         properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+      composed:
+        description: Private helper union for this item. A continuation of this run takes precedence.
+        type: object
+        additionalProperties: false
+        required: [itemId, key, headRevision]
+        properties:
+          itemId: { $ref: "urn:factory:common:ItemId:1" }
+          key: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+          headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       continueFrom:
         description: A sealed change of this run. Keep start as the earlier pass for comparison.
         type: object

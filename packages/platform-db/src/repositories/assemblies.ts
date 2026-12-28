@@ -32,6 +32,10 @@ function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshot
     (!request.resumeFromDigest && a.attemptId !== fence.attemptId) ||
     !C.validateLaunchContent(content) ||
     C.checkRules(content, { schemaId: "urn:factory:session:LaunchContent:1" }).length ||
+    (content.workspace?.composed &&
+      (content.workspace.composed.itemId !== request.itemId ||
+        !content.delegation ||
+        content.delegation.variant === "alone")) ||
     (content.research &&
       (content.research.itemId !== request.itemId ||
         content.research.traversalId !== request.traversalId ||
