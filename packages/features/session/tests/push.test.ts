@@ -378,12 +378,12 @@ const scanCases: [name: string, before: string, pushes: Record<string, string | 
     "secret_detected",
   ],
   ["a new value ends the file", "key =\nnone", [{ file: "key =\nfake-2" }], "secret_detected"],
-  [
-    "a new value follows an old name on a line with deep text",
-    `${DEEP}, key =\nnone\n`,
-    [{ file: `${DEEP}, key =\nfake-2\n` }],
+  ...[", ", "&", "_"].map((between): (typeof scanCases)[number] => [
+    `a new value follows an old name behind deep text and "${between}"`,
+    `${DEEP}${between}key =\nnone\n`,
+    [{ file: `${DEEP}${between}key =\nfake-2\n` }],
     "secret_detected",
-  ],
+  ]),
   [
     "a new name beside deep text gets an old value",
     `${DEEP}\nx\nfake-1\n`,

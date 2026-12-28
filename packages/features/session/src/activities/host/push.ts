@@ -399,9 +399,18 @@ function scanInterruption(error: ScanError): string | undefined {
 
 const linesOf = (bytes: Buffer) => bytes.toString("latin1").split("\n");
 
-/** The line without the words that alone are encoded too deeply for a scan. */
+/**
+ * The line with only the end of each word that is encoded too deeply for a scan, as much of it as can be scanned. The
+ * end of an old line stays because it can name a value on the next line.
+ */
 const shallow = (line: string) =>
-  line.replace(/[^\s"'`,;:(){}[\]<>]+/g, (word) => (exceedsDecodeDepth(Buffer.from(word, "latin1")) ? "" : word));
+  line.replace(/\S+/g, (word) => {
+    const deep = (text: string) => exceedsDecodeDepth(Buffer.from(text, "latin1"));
+    if (!deep(word)) return word;
+    let end = word.slice(-200);
+    while (deep(end)) end = end.slice(1);
+    return end;
+  });
 
 /** Tells the lines that a part only repeats. Every commit is scanned, so what stood there before one is known already. */
 async function oldLines({ git }: Collected, part: Part): Promise<(line: string) => boolean> {
@@ -435,7 +444,6 @@ async function scanPush(
     let isOld = (_line: string) => false;
     if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length)))
       isOld = await oldLines(collected, part);
-    // Only the encoded text itself goes. What stands beside it can name a value on the next line.
     if (tooDeep)
       result = await scanRules(Buffer.from(lines.map((l) => (isOld(l) ? shallow(l) : l)).join("\n"), "latin1"));
     if (result?.ok !== true) {
