@@ -121,10 +121,19 @@ test("only the current sealed source reaches the reproduction runner", async (t)
   const waiting = reproduce(request);
   await pause(50);
   assert.equal(seen.length, 1);
-  f.options.workspace.remove = async () => err({ kind: "io", code: "EBUSY" });
-  await assert.rejects(host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence }), {
+  const removal = Promise.withResolvers<void>();
+  f.options.workspace.remove = async () => {
+    await removal.promise;
+    return err({ kind: "io", code: "EBUSY" });
+  };
+  const failed = assert.rejects(host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence }), {
     type: "cleanup_failed",
   });
+  // Longer than the host's own pause between two looks.
+  await pause(700);
+  assert.equal(seen.length, 1, "the sandbox was still being removed");
+  removal.resolve();
+  await failed;
   assert.deepEqual((await waiting).outcome, { variant: "refused", reason: "already_passes" });
   assert.equal(seen.length, 2);
 });

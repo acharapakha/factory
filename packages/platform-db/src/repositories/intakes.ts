@@ -92,7 +92,9 @@ export async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
   return (await tx.query(sql.admissionPolicy))[0] ?? { mode: "manual", maxOpen: 1, revision: 0, draining: false };
 }
 
-export const agentLimit = (maxOpen: number) => Math.min(maxOpen, 2);
+/** The session host of a project has as many places. */
+export const MAX_AGENTS = 2;
+export const agentLimit = (maxOpen: number) => Math.min(maxOpen, MAX_AGENTS);
 
 async function agentPlaces(tx: Tx, active: Awaited<ReturnType<typeof activeTries>>, maxOpen: number) {
   const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);

@@ -305,21 +305,23 @@ export async function createSessionHost(options: SessionHostOptions) {
   /** Waits for a place beside the sessions. It holds nothing meanwhile, so no session can wait for it in turn. */
   async function placeToReproduce(signal?: AbortSignal) {
     const until = Date.now() + PLACE_MS;
-    // What a failed cleanup left belongs to its own run and doesn't stop the test.
-    while ([...occupied].filter((run) => !run.pending).length >= maxSessions) {
+    // What a failed cleanup left belongs to its own run and doesn't stop the test. A cleanup that still runs does.
+    while ([...occupied].filter((run) => !run.pending || run.queued).length >= maxSessions) {
       if (signal?.aborted || Date.now() >= until) return;
       await pause(500);
     }
+    if (signal?.aborted) return;
     reproducing = Promise.withResolvers();
     return reproducing;
   }
   const activities = [
-    implementActivity("session.reproduce.v1", (request) =>
-      reproductions(async () => {
+    implementActivity("session.reproduce.v1", (request) => {
+      const context = asyncLocalStorage.getStore();
+      // From the start: it can wait for another reproduction as well as for a place.
+      const heartbeat = context && setInterval(() => context.heartbeat(), 5000);
+      return reproductions(async () => {
         const { projectId, hostId, itemId, traversalId, resultDigest, repository } = request;
         if (host.projectId !== projectId || host.hostId !== hostId) throw failure("access_denied");
-        const context = asyncLocalStorage.getStore();
-        const heartbeat = context && setInterval(() => context.heartbeat(), 5000);
         const unavailable = { resultDigest, outcome: { variant: "refused", reason: "unavailable" } } as const;
         let place: PromiseWithResolvers<void> | undefined;
         try {
@@ -349,10 +351,9 @@ export async function createSessionHost(options: SessionHostOptions) {
         } finally {
           if (place) reproducing = undefined;
           place?.resolve();
-          clearInterval(heartbeat);
         }
-      }),
-    ),
+      }).finally(() => clearInterval(heartbeat));
+    }),
     implementActivity("session.probe.v1", (request) =>
       checkProgram(async () => {
         const { requestId, projectId, profileId, probeGeneration } = request;

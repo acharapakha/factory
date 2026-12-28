@@ -7,6 +7,7 @@ import { validateAssemblyReceipt, validateItemId, validateTurnExecution } from "
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { aFence } from "@acharapakha/factory-testkit";
 import { CancelledFailure } from "@temporalio/activity";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { canAbandonTurn, hostClean } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, lookup, teardown } from "./host-fixture.ts";
 
@@ -146,6 +147,49 @@ test("a reproduction takes a place beside one session, and the next run waits fo
   assert.equal(await next, "ready");
   const { assignmentId, sessionId, runId } = third;
   await a.calls["session.teardown.v1"]({ ...teardown, assignmentId, sessionId, runId, fence: aFence({ runId }) });
+});
+
+// Why: without a sign of life the workflow gives a waiting reproduction up after 30 seconds, and that ends the ticket.
+test("a reproduction that waits for another one is alive, and never starts once it is cancelled", async (t) => {
+  const f = pair(t);
+  const began = Promise.withResolvers<void>();
+  const over = Promise.withResolvers<void>();
+  let reads = 0;
+  f.options.reproduction = {
+    async read() {
+      reads++;
+      began.resolve();
+      await over.promise;
+      return undefined;
+    },
+    open: () => assert.fail(),
+  };
+  const { calls } = await f.restart();
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  const request = {
+    projectId: f.receipt.projectId,
+    itemId,
+    hostId: f.options.hostId,
+    resultDigest: hash("test"),
+    traversalId: "visit",
+    repository: "repo",
+  };
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const first = calls["session.reproduce.v1"](request);
+  await began.promise;
+  const activity = new MockActivityEnvironment();
+  let beats = 0;
+  activity.on("heartbeat", () => beats++);
+  const second = activity.run(calls["session.reproduce.v1"], request);
+  await setImmediate();
+  t.mock.timers.tick(5000);
+  assert.equal(beats, 1);
+  activity.cancel("CANCELLED");
+  over.resolve();
+  await first;
+  assert.deepEqual((await second).outcome, { variant: "refused", reason: "unavailable" });
+  assert.equal(reads, 1);
 });
 
 test("each running program's token digest is withheld after another program starts", { timeout: 5000 }, async (t) => {

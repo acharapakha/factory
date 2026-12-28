@@ -257,7 +257,17 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
     })),
   };
   const review = { ...choice, role: "validator", workerStatus };
-  return { context, pool, limit, run, attempt, pause, cancel, choice, call, review, writer };
+  /** Revokes the attempt, as the end of every run does, also of one that stores no final state. */
+  const revoke = (runId: string) =>
+    fenceAttempt(
+      context,
+      { projectId, runId: run(runId).runId, variant: "stop", requestId: `stop-${runId}` },
+      testRunRules,
+    );
+  /** The run had a session for the item. */
+  const worked = (runId: string) =>
+    asOwner("insert into public.runs values ($1,$2,$3,'stage','assignment','claude',null)", [projectId, runId, itemId]);
+  return { context, pool, limit, revoke, worked, run, attempt, pause, cancel, choice, call, review, writer };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
@@ -356,6 +366,57 @@ test("with a limit of one a waiting writer keeps its place, and its end makes ro
   assert.deepEqual(await admit(review), full("helper"));
   await cancel("helper");
   assert.equal((await admit(review)).variant, "granted");
+});
+
+// Why: a run that hits a plan limit for too long fails without a final state. Its next helper would wait for it for hours.
+test("a waiting run that was stopped or failed leaves its place, and a resume asks for one again", async (t) => {
+  const { call, attempt, pool, limit, revoke } = await setup(t, ["main"]);
+  await limit(2);
+  await pool("main", 2);
+  const admit = call["scheduling.admit.v1"];
+  const ask = async (runId: string, generation = 1) => ({
+    ...(await attempt(runId, generation)),
+    requestId: `${runId}-${generation}`,
+    profileId: "main",
+  });
+  const waits = ({ projectId, runId, requestId, fence }: Awaited<ReturnType<typeof ask>>) =>
+    call["scheduling.release.v1"]({ projectId, runId, requestId, fence, reason: "limit" });
+  const one = await ask("one");
+  const two = await ask("two");
+  const three = await ask("three");
+  for (const request of [one, two]) {
+    assert.equal((await admit(request)).variant, "granted");
+    await waits(request);
+  }
+  assert.equal((await admit(three)).variant, "unavailable");
+  await revoke("one");
+  assert.equal((await admit(three)).variant, "granted");
+  await waits(three);
+  // Its sandbox is gone, so the resumed run has no place of its own although it once waited with one.
+  const resumed = await ask("one", 3);
+  assert.deepEqual(await admit(resumed), { variant: "unavailable", reason: "no_slot", heldBy: ["three", "two"] });
+  await revoke("two");
+  assert.equal((await admit(resumed)).variant, "granted");
+});
+
+// Why: an answer of the owner can take days, and the review of the other ticket has a time limit.
+test("after the limit is lowered, a waiting agent doesn't block the next run of another ticket at work", async (t) => {
+  const { call, attempt, pool, limit, worked } = await setup(t, ["main"]);
+  await limit(2);
+  await pool("main", 2);
+  const admit = call["scheduling.admit.v1"];
+  const waiting = { ...(await attempt("waiting")), requestId: "waiting", profileId: "main" };
+  const review = { ...(await attempt("review")), requestId: "review", profileId: "main" };
+  assert.equal((await admit(waiting)).variant, "granted");
+  const { projectId, runId, requestId, fence } = waiting;
+  await call["scheduling.release.v1"]({ projectId, runId, requestId, fence, reason: "wait" });
+  await limit(1);
+  assert.deepEqual(await admit(review), { variant: "unavailable", reason: "no_slot", heldBy: ["waiting"] });
+  await attempt("writer");
+  await worked("writer");
+  assert.equal((await admit(review)).variant, "granted");
+  // Still one turn at a time.
+  assert.equal((await admit({ ...waiting, requestId: "next" })).variant, "unavailable");
 });
 
 test("after the limit is lowered to one, both agents finish and no other starts before", async (t) => {

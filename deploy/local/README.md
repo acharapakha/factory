@@ -299,7 +299,7 @@ A project has one limit: the number of its open tickets. `admission status` show
 There are never more than two agents in a project, whatever the limit. An automatic start waits until an agent is free. A ticket that you start above that waits for its agent. Each agent has its own sandbox and copy of the repository, but agents of the same provider share its login and its plan.
 
 - An agent that waits for your answer or for its plan keeps its sandbox and so its place. Two of them keep every other agent waiting. Answer them, or `stop` or `cancel` the ticket.
-- **You lower the limit from 2 to 1 while two agents work:** both tickets go on to their end, and their agents take turns. No other ticket starts before both have made room.
+- **You lower the limit from 2 to 1 while two agents work:** both tickets go on to their end, and only one of their agents works at a time. No other ticket gets an agent before both have made room.
 - **You drain while two agents work:** both go on to their end, and nothing new starts.
 - The limit stays as it is when you update the factory. If an earlier version stored `auto` with a limit of 2 or more, two agents work at once from the first start of this version on. Set the limit to 1 before the update if you don't want that.
 

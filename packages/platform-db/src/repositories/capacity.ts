@@ -14,7 +14,7 @@ import * as quota from "../statements/quota.ts";
 import { shareFence } from "../statements/runs.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
-import { agentLimit, policy } from "./intakes.ts";
+import { agentLimit, MAX_AGENTS, policy } from "./intakes.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { assertFence } from "./runs.ts";
@@ -156,9 +156,12 @@ export async function admitCapacitySlot(
     const [pool] = await tx.query(sql.available, profileId, host);
     if (!pool) return heldBy.length ? { ...unavailable, heldBy } : unavailable;
 
-    // After lowering the limit, let existing residents finish one turn at a time.
+    // After lowering the limit, the items at work finish one turn at a time. One that waits must not keep the next run
+    // of another from starting, as long as the host has room for both.
     const residents = await tx.query(sql.residents);
-    if (!residents.includes(runId) && residents.length + running.length >= limit)
+    const taken = residents.length + running.length;
+    const room = taken < limit || (taken < MAX_AGENTS && (await tx.query(sql.continuesItem, runId))[0]);
+    if (!residents.includes(runId) && !room)
       return { ...unavailable, heldBy: [...residents, ...running.map((h) => h.runId)] };
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };
