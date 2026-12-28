@@ -121,7 +121,7 @@ Not quite right? `send-back <approval> "<what should be different>"` closes the 
 
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical, also for a program. This is a promise of the program that asks: whoever has your login can leave the option out.
 
-To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons. When you add one of its files, a program can't approve that card any more, and you still can. If a program or a review approved it before and the factory has not begun to push, it asks again. Once it has begun, the merge is held until you take the path out again and restart the factory, and `status` says so:
+To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A change to such a file is then critical. No setting reserves a file for you: a program that may approve can also approve such a change, once it names the rule `project_path`. A card that is already open keeps its reasons. When you add one of its files, a program can't approve that card any more, and you still can. If a program approved it before and the factory has not begun to push, it asks again. Once it has begun, the merge is held until you take the path out again and restart the factory, and `status` says so:
 
 ```yaml
 criticalPaths: ["infra/**", "src/billing/**"]
@@ -135,13 +135,9 @@ With `approvalCode: false`, **a passed review approves the finished change witho
 
 The reviewer must use a different provider from every writer, including helpers and earlier passes. Its approval covers the exact commit and diff it read on this pass. It can approve critical changes too, **including changes to the approval rules themselves**. The card's title says `Approved without you by an independent review`. The repository's checks still have to pass.
 
-If the target branch moves, the factory joins it with the change and judges the joined commit again. The review still counts if the diff is identical and the two sides changed separate files since the base the reviewer read. A moved file counts under both names, and names that differ only in case count as one. The card names the commit the reviewer read. An approval from you or a program applies only to the commit it covered.
+If the target branch moves after the review, the factory joins it with the change and has the joined commit reviewed again, up to three times per ticket. After that the change waits for another approval.
 
-When a join displaces a passed review, the factory sends the joined commit straight to review before asking for approval. It can do this three times per ticket. Each review uses the ticket's budget and may use the same reviewer. If the branch moves again, the factory compares against the latest reviewed version.
-
-If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. An objection to a commit that was joined with the target branch waits for your answer instead. After such a return only a new passed review of the corrected version lets a review or a program approve it.
-
-After three returns to review, a join that loses the review leaves approval waiting. So does any other doubt, a failed or missing review, a spending refusal or a reviewer sharing a provider with any writer. A decision only you can make goes straight to you. These include private text, an earlier refusal or withdrawal, instructions you sent back and an open question.
+If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 

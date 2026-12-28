@@ -28,6 +28,7 @@ import {
   type CheckProjectChange,
   type ProjectChangeProof,
   type ProjectChangeRequest,
+  type QuestionGuard,
 } from "./project-change.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
@@ -233,6 +234,7 @@ export function openDirectory(options: Options) {
       request: ProjectChangeRequest,
       proof: ProjectChangeProof,
       check: CheckProjectChange,
+      guard?: QuestionGuard,
     ) {
       const { projectId } = ctx;
       const { owner, client } = repository(ctx);
@@ -247,7 +249,7 @@ export function openDirectory(options: Options) {
         await verify(run, projectId, key, []);
         const [row] = await run(sql.projectRow, projectId);
         if (!row?.standard) throw new ProvisionError("not_available");
-        return applyChange({ query: run }, ctx, client, row, input.request, input.proof, check);
+        return applyChange({ query: run }, ctx, client, row, input.request, input.proof, check, guard);
       });
     },
 

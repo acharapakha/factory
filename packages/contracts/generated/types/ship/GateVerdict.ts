@@ -25,7 +25,7 @@ export type GateVerdict =
        */
       reasons: GateOwnerReason[];
       /**
-       * A join displaced a completed review and no rule requires the owner.
+       * The review was of the commit before a join, and it raised no objection.
        */
       reviewAfterJoin?: boolean;
       approvalScope: ApprovalScope;

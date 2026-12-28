@@ -135,3 +135,28 @@ test("an approval answer or a five-minute wait cannot confirm the preview", asyn
   for (const options of [{ approval: true }, { delay: 300_000 }])
     assert.equal((await confirmProjectChange(change, terminal(options).host)).ok, false);
 });
+
+test("allowing questions binds the exact removal to its setup, login, command and revision", async () => {
+  const { host, preview } = terminal();
+  const allow = { ...change, operation: "allow_questions", prior: ["first", "tool:pipeline_ask", "last"] } as const;
+  const result = await confirmProjectChange(allow, host);
+  assert.ok(result.ok);
+  assert.match(preview(), /Open tickets.*without.*\nProject revision 3 → 4/);
+  const proof = result.value;
+  const checked = (input: ProjectChange) => checkedProjectChange(input, proof, proof.verifiedAt)?.subject;
+  const subject = checked(allow);
+  assert.ok(subject?.operation === "allow_questions");
+  assert.deepEqual(subject.patch, { "policy.hard_deny": ["first", "last"] });
+  for (const other of [
+    change,
+    { ...allow, prior: ["tool:pipeline_ask"] },
+    { ...allow, commandId: "other" },
+    { ...allow, setupDigest: digest("other") },
+    { ...allow, principal: { ...principal, sessionId: "other" } },
+    { ...allow, expectedRevision: 4 },
+  ])
+    assert.equal(checked(other), undefined);
+  for (const code of ["yes", "recovery-code", ""])
+    assert.equal((await confirmProjectChange(allow, terminal({ code }).host)).ok, false);
+  assert.equal(checkedProjectChange(allow, proof, proof.challenge.expiresAt), undefined);
+});

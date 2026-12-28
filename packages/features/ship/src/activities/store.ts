@@ -17,7 +17,6 @@ import {
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { joinWriter } from "@acharapakha/factory-domain/policy";
 import {
   keepShipRecord,
   type ProjectContext,
@@ -29,7 +28,7 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange } from "./join.ts";
+import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange, writerOf } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -175,14 +174,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
     const previous = item.route.at(-2);
     const reviewer =
-      previous?.stageId === "review"
-        ? {
-            traversalId: previous.traversalId,
-            route: item.route,
-            run: await read.review(itemId),
-            joins: await read.shipRecords("joined", itemId),
-          }
-        : null;
+      previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
     const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
@@ -256,8 +248,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
-          const item = await atStage(activity, input, read, true);
-          const writerTraversalId = item && joinWriter(item.route);
+          const writerTraversalId = writerOf(await atStage(activity, input, read, true));
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)
             return { body: joinRecord(input, unproved), subjectId: input.itemId };

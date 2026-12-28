@@ -3,14 +3,13 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { ChangeSummary, Labels, ProjectId } from "@acharapakha/factory-contracts";
+import type { Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { IntakeOptions } from "@acharapakha/factory-features/intake/activities";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
 import { type JoinRequest, joinBase } from "@acharapakha/factory-features/session/activities/host";
-import { clashReason, type JoinedChange, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
+import { clashReason, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
-import type { Reads } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 
 export interface JoiningOptions {
@@ -30,13 +29,12 @@ export interface FinishedChange {
   readonly branch: string;
   readonly mirrorPath: string;
   readonly from: string;
-  readonly reviewed?: JoinRequest["reviewed"];
   readonly pushed: boolean;
   readonly baseRevision: string;
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
-  /** Whether this writer’s change has been joined already. */
+  /** Whether this pass has joined the change already. */
   readonly joined?: boolean;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
@@ -109,45 +107,6 @@ export function endedCopies({
   };
 }
 
-/**
- * What the last review of the item read. A later move may follow several joins since then, and only a comparison with
- * the copy that this run read can keep its approval.
- */
-export async function reviewedRange(
-  folder: string,
-  {
-    item,
-    itemId,
-    headRevision: written,
-    summary: own,
-    mirrorPath,
-  }: {
-    readonly item: { readonly route: readonly { readonly stageId: string; readonly traversalId: string }[] };
-    readonly itemId: string;
-    readonly headRevision: string;
-    readonly summary: ChangeSummary;
-    readonly mirrorPath: string;
-  },
-  joins: readonly JoinedChange[],
-  read: Pick<Reads, "review" | "changeSummary">,
-): Promise<JoinRequest["reviewed"]> {
-  const stage = item.route.at(-2);
-  if (stage?.stageId !== "review") return undefined;
-  const run = await read.review(itemId);
-  if (
-    run?.traversalId !== stage.traversalId ||
-    run.phase !== "completed" ||
-    run.answer?.answer !== "approve" ||
-    run.answer.headRevision !== run.headRevision
-  )
-    return undefined;
-  const { headRevision } = run;
-  const prior = joins.find((j) => j.from === written && j.headRevision === headRevision);
-  const summary = headRevision === written ? own : prior && (await read.changeSummary(itemId, headRevision));
-  if (!summary || summary.truncated || summary.diffDigest !== run.answer.diffDigest) return undefined;
-  return { path: prior ? join(folder, prior.mirror) : mirrorPath, headRevision, baseRevision: summary.baseRevision };
-}
-
 /** An error without a stack, which would name folders of this machine. */
 function plain(message: string) {
   const error = new Error(message);
@@ -195,7 +154,6 @@ export async function joinChange(
       repository: repoId,
       branch,
       pushed: change.pushed,
-      ...(change.reviewed && { reviewed: change.reviewed }),
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
@@ -212,7 +170,6 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
-        ...(made.apart && { apart: made.apart }),
         // The other try's commit counts already. A copy that stays is removed with the next join.
         discard: () => rm(join(folder, mirror), { recursive: true, force: true }).catch(() => {}),
       };

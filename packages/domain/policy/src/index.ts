@@ -135,7 +135,6 @@ export {
   rememberRuleTransition,
 } from "./remember-rule.ts";
 export { MAX_RETURNS } from "./returns.ts";
-export { joinWriter, latestJoin, reviewAfterJoin } from "./review-after-join.ts";
 export {
   checkSettingsWrite,
   isProtectedPathAddition,

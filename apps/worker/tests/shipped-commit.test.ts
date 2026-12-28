@@ -202,8 +202,9 @@ test("an ambiguous change has no writer for review", () => {
   assert.deepEqual(found, { ships: null, reviewed: null });
 });
 
-// Why: a legacy join has no writer visit. It applies only to its ship pass.
-test("a legacy join ships without changing what the first review read", () => {
+// Why: a joined commit is made while the change ships, so no agent has read it. If the review were told that it is about
+// that commit, the owner would be shown an answer about other people's work that nobody looked at.
+test("a change that was joined with its target branch ships joined, and its review stays about the agent's own commit", () => {
   const [moved, joined] = [commit("e"), commit("f")];
   const stages: Stage[] = [
     ["implement", ended("completed", built)],
@@ -524,7 +525,7 @@ const REVIEW_ACCESS = `
       { variant: "diff", digest: answer.diffDigest, ref: { kind: "diff" } },
     ] },
   });
-  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", headRevision: head, answer });
+  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
   read.itemAttemptUsage = async () => [
     { runId: ref.id, review: true, provider: "second" },
     { runId: "writer", review: false, provider: "first" },
@@ -564,11 +565,7 @@ const JOIN_PUSHED = `
   cpSync(mirror, join(root,projectId,"joined","first"), {recursive:true});
   history.length = 0;
   const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
-  // The pushed join came from a ship visit that a return to review has since removed.
-  read.item = async () => ({ route: [{ ...writer, stageId: "work" }, { ...scope, stageId: "ship" }] });
-  const writerTraversalId = writer.traversalId;
-  const joins = [{ writerTraversalId, request:{itemId,traversalId:"earlier",number:1},
-    result:{variant:"joined",headRevision:pushed},joined:first }];
+  const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
   const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
   const files = ["old.test.ts", "source.ts"].map((path, additions) => ({ path, additions, deletions: 0 }));
   const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels,files}]]);
@@ -586,7 +583,7 @@ const JOIN_PUSHED = `
   assert.equal(made.from,head);
   const {headRevision,baseRevision} = made.summary;
   summaries.set(headRevision,made.summary);
-  joins.push({writerTraversalId,request,result:{variant:"joined",headRevision},joined:{...made,headRevision,baseRevision,pushed:evidence}});
+  joins.push({request,result:{variant:"joined"},joined:{...made,headRevision,baseRevision,pushed:evidence}});
   const after = await resolves();
   assert.equal(after.expectedOldRevision,pushed);
   assert.equal(after.openPr,7);

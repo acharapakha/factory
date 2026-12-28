@@ -64,12 +64,7 @@ export interface ShipSnapshot {
   settings: { snapshotId: string; policy: GateFacts["policy"]; mergePolicy: GateFacts["mergePolicy"] } | null;
   validation: GateFacts["validation"];
   /** Null only on a route without a review stage. */
-  reviewer: {
-    route?: readonly { stageId: string; traversalId: string }[];
-    traversalId: string;
-    run: Awaited<ReturnType<Reads["review"]>>;
-    joins?: readonly unknown[];
-  } | null;
+  reviewer: { traversalId: string; run: Awaited<ReturnType<Reads["review"]>> } | null;
   declaredScope: { globs: string[]; contractTests: string[]; evidenceRefs: string[] } | null;
   /** All owner citations on the item, including those received in earlier passes. */
   ownerInput: (

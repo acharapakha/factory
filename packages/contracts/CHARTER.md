@@ -65,8 +65,6 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
-- The ship gate may return `reviewAfterJoin` alongside an approval scope. The pipeline can route the finding `review_after_join` to review. The review launch can name a checked `joinedMirror` alongside the writer's journal ID. The shared status words recognise the same wait in work progress.
-
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
 - The `attach-display-command` rule requires `displayCommand` to match the canonical attach arguments joined by spaces.

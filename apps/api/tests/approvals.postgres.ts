@@ -1043,7 +1043,7 @@ test("the owner sees the changes after a red check before other warnings", async
 });
 
 // Why: the owner said yes to nearly the same change a moment ago. Without a word they would take the question for a repeat.
-test("the card of a joined change names both states of the target branch", async (t) => {
+test("the card of a joined change says why it is asked again and names both states of the target branch", async (t) => {
   const { as, ask, ctx } = await open(t);
   const previousBase = "7".repeat(40);
   const cardOf = async (name: string, result: object, joined?: object) => {
@@ -1064,11 +1064,11 @@ test("the card of a joined change names both states of the target branch", async
   });
   const card = await cardOf("joined", result, { previousBase, baseRevision: base, from });
   assert.deepEqual(card.slice(1, 4), [
-    'The target branch "main" has moved. The factory joined it with this change.',
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
     `  before: ${previousBase}`,
     `  now:    ${base}`,
   ]);
-  assert.ok(card.some((line) => line.includes("tests were not run again")));
+  assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
   const heading = card.indexOf(
     "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
   );
@@ -1076,7 +1076,7 @@ test("the card of a joined change names both states of the target branch", async
   assert.equal(card[heading + 1], '  passed: "pnpm test"');
   assert.ok(!card.some((line) => line.startsWith("The factory ran none")));
   // The earlier commit is stale. A damaged record hides what the owner must know.
-  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase, from });
+  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
   assert.match(other.join("\n"), /has since been joined/);
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
 });
@@ -1446,55 +1446,6 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
       await assert.rejects(client.getApproval(asked.approvalId), refused("access_denied"));
   } finally {
     await installation(1);
-  }
-});
-
-// A gate that bound a review is insufficient by itself. The desk must find the proof at approval time.
-test("only a join of separate paths can use the earlier review, once, and names both commits", async (t) => {
-  const { admin, ctx, ask, as, reviewActivity, signals, state } = await open(t, { approvalCode: false });
-  const headRevision = "8".repeat(40);
-  for (const mode of ["missing", "proved", "correction"]) {
-    const apart = mode === "proved";
-    const asked = await ask(`joined-review-${mode}`, true, undefined, undefined, harmless, undefined, {
-      reviewed: true,
-      head: headRevision,
-    });
-    const { id, itemId, approvalId, input } = asked;
-    const joined = {
-      from: revision,
-      previousBase: "7".repeat(40),
-      baseRevision: base,
-      headRevision,
-      mirror: id,
-      ...(mode !== "missing" && { apart: revision }),
-    };
-    await keepShipRecord(ctx, "joined", `join.3.${id}`, async () => ({
-      body: {
-        writerTraversalId: mode === "correction" ? "earlier-writer" : `traversal-${id}`,
-        request: { itemId, traversalId: `earlier-${id}`, number: 3 },
-        result: { variant: "joined", headRevision, baseRevision: base },
-        joined,
-      },
-      subjectId: itemId,
-    }));
-    await reviewActivity.run(input);
-    await reviewActivity.run(input);
-    assert.equal(await state(asked), apart ? "approved" : "pending");
-    assert.equal((await signals(asked)).length, apart ? 1 : 0);
-    const { rows } = await admin.query(
-      `select body->>'statement' as said from public.ledger_entries
-       where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,
-      [p1, approvalId],
-    );
-    assert.equal(rows.length, apart ? 1 : 0);
-    if (!apart) continue;
-    assert.equal(
-      rows[0]?.said,
-      `Approval ${approvalId} approved for ${asked.scopeDigest}, without the owner, because the review run run-review-${id} approved commit ${revision}. The review counts for the joined commit ${headRevision} and no rule calls the change critical`,
-    );
-    const text = (await as("owner").getApproval(approvalId)).consequences.approve;
-    assert.ok(text.includes(`The review of ${revision} counts on, only "main" was joined.`));
-    assert.doesNotMatch(text, /asked again|no second agent has read it/);
   }
 });
 

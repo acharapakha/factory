@@ -62,7 +62,7 @@ async function programHits(
   for (const { kind, program } of history) {
     if (kind === "automatic_return" && !hits.some(({ rule }) => rule === "changed_after_red_check")) return null;
     // The reviewer read the correction. Only its yes to exactly this change says that the mistake is gone.
-    if (kind === "review_return" && (review ?? (await agentReview(read, stored))).verdict !== "approve") return null;
+    if (kind === "review_return" && (review ?? (await agentReview(read, stored))) !== "approve") return null;
     if (kind === "sent_back" && !program) return null;
   }
   return hits.map(({ rule }) => rule);
@@ -90,7 +90,7 @@ export async function programApprovalHolds(read: Reads, stored: StoredApproval, 
 async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly string[], given: boolean) {
   const review = await agentReview(read, stored, undefined, given);
   const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
-  if (review.verdict !== "approve" || !reviewRunId) return null;
+  if (review !== "approve" || !reviewRunId) return null;
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
   const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
   const provider = reviewers[0]?.provider;
@@ -99,7 +99,7 @@ async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly
   const writers = attempts.filter(({ review }) => !review);
   if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
   const rules = await programHits(read, stored, paths, review);
-  return rules && { reviewRunId, rules: [...new Set(rules)], ...(review.join && { join: review.join }) };
+  return rules && { reviewRunId, rules: [...new Set(rules)] };
 }
 
 /** Whether the review may answer now. `paths` are those that the project calls critical now. */

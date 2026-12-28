@@ -161,12 +161,6 @@ function situations(): Map<string, Case> {
   all.set("mainRepair", { ...running, waitsFor: { kind: "main_repair", reason: "main_repair:unit" } });
   all.set("workflowMissing", { ...running, waitsFor: { kind: "workflow_missing" } });
   all.set("delivered.unproven", { status: "closed", endReason: "workflow_end_unproven", openApprovals: 0 });
-  all.set("reviewAfterJoin", {
-    ...running,
-    stage: "review",
-    waitsFor: { kind: "review_after_join" },
-    tasks: [{ state: "running", phase: "in_turn" }],
-  });
   all.set("slot", { ...running, waitsFor: { kind: "run_slot" } });
   waits("checkFailed", "checks", "ci_failed");
   waits("checkFailed.named", "checks", "ci_failed:{names}");

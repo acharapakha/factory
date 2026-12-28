@@ -177,32 +177,14 @@ export async function ship(
     }
 
     if (verdict.variant === "owner_required" && verdict.reviewAfterJoin && patched("review-after-join")) {
-      // Preview the actual route. Taking its on-cap edge would end the item instead of asking for approval.
-      const next = route({
-        def,
-        stageId: state.nextStageId,
-        outcome: "review_after_join",
-        counters: state.edgeCounters,
-        extensions: [],
-      });
-      if (
-        next.ok &&
-        next.value.decision === "take" &&
-        next.value.chosenBy === "only_edge" &&
-        next.value.edge.to.variant === "stage" &&
-        next.value.edge.to.stageId === "review"
-      ) {
+      // Past the limit the edge would end the ticket. An approval loses nothing.
+      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
-        // A revoked runtime can leave an open request. The desk must replace it before we leave delivery.
-        if (!state.usedApprovals.some(({ answer }) => answer?.state === "pending" || answer?.state === "approved")) {
-          state.reviewingJoin = true;
-          return leave(run, "review_after_join", {
-            result: "finding",
-            findingId: verdict.assessmentRef,
-            kind: "review_after_join",
-          });
-        }
+        state.reviewingJoin = true;
+        const findingId = verdict.assessmentRef;
+        return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
     }
 

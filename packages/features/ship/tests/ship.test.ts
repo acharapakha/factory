@@ -942,7 +942,7 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
 });
 
-// Why: a return can reproduce the very same diff. Only a proven join of this writer’s change can keep a favourable review.
+// Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
 test("only a completed answer for this review pass, head and diff counts", async () => {
   const { snapshot, assess, store } = await fixture();
   for (const item of snapshot.evidence)
@@ -977,72 +977,19 @@ test("only a completed answer for this review pass, head and diff counts", async
     { ...run, traversalId: "before" },
     { ...run, phase: "cancelled" },
     { ...run, headRevision: merged },
+    { ...run, headRevision: merged, answer: { ...answer, headRevision: merged } },
     { ...run, answer: { ...answer, headRevision: merged } },
     { ...run, answer: { ...answer, diffDigest: digest("before") } },
   ]) {
     const { verdict, record, named } = await check({ traversalId, run: other });
     assert.ok(verdict.reasons.includes("abstention"));
+    // The review of a commit before a join is made again. No other missing one is.
+    const joined = other.traversalId === traversalId && other.headRevision === merged;
+    assert.equal(verdict.reviewAfterJoin, joined || undefined);
     assert.ok(record.mark?.hits.some((hit) => hit.rule === "missing_review"));
     assert.equal(named, undefined);
     assert.notEqual(verdict.approvalScope.scopeDigest, first.verdict.approvalScope.scopeDigest);
   }
-  const joined = { from: merged, headRevision: head, apart: merged };
-  const join = { request: { ...stage, number: 3 }, result: { variant: "joined", headRevision: head }, joined };
-  const reader = { ...run, headRevision: merged, answer: { ...answer, headRevision: merged } };
-  const later = { ...join, request: { ...stage, number: 8 }, result: { ...join.result, headRevision: base } };
-  const kept = await check({ traversalId, run: reader, joins: [join] });
-  assert.deepEqual(kept.named, { ...first.named, digest: digest(reader.answer) });
-  assert.equal(kept.record.facts?.review, "approve");
-  assert.equal(kept.record.facts?.reviewedChange?.headRevision, merged);
-  assert.deepEqual(kept.record.mark?.hits, []);
-  // A further move must be compared with the join that was reviewed, even if the writer's diff also matches.
-  const route = [{ stageId: "implement", traversalId: "writer" }];
-  const previous = {
-    writerTraversalId: "writer",
-    request: { ...stage, traversalId: "earlier", number: 1 },
-    result: { variant: "joined", headRevision: merged },
-    joined: { from: base, headRevision: merged },
-  };
-  for (const apart of [merged, base, null]) {
-    const next = {
-      ...join,
-      writerTraversalId: "writer",
-      joined: { from: base, headRevision: head, ...(apart && { apart }) },
-    };
-    const again = await check({ traversalId, run: reader, route, joins: [next, previous] });
-    assert.equal(again.named?.digest, apart === merged ? digest(reader.answer) : undefined);
-    assert.equal(again.verdict.reviewAfterJoin, apart === merged ? undefined : true);
-  }
-  const legacy = { ...join, joined: { ...joined, apart: true } };
-  for (const unproved of [legacy, { ...join, joined: { from: merged, headRevision: head } }]) {
-    const missed = await check({ traversalId, run: reader, joins: [unproved] });
-    assert.equal(missed.verdict.reviewAfterJoin, true);
-    assert.equal(missed.named, undefined);
-    for (const stopped of [
-      { ...reader, phase: "failed" },
-      { ...reader, answer: null },
-      { ...reader, refusal: { decision: "spend_limit" as const, diffDigest } },
-    ])
-      assert.equal((await check({ traversalId, run: stopped, joins: [unproved] })).verdict.reviewAfterJoin, undefined);
-  }
-  for (const joins of [
-    [{ ...join, joined: { ...joined, from: base } }],
-    [later, join],
-    [{ ...join, request: { ...join.request, traversalId: "earlier" } }],
-    [{ ...join, request: { ...join.request, itemId: "other" } }],
-  ]) {
-    const refused = await check({ traversalId, run: reader, joins });
-    assert.equal(refused.named, undefined);
-    assert.equal(refused.verdict.reviewAfterJoin, undefined);
-  }
-  // An owner decision cannot be settled by a better review.
-  const critical = snapshot.critical;
-  assert.ok(critical);
-  snapshot.critical = { ...critical, takenBack: true };
-  assert.equal((await check({ traversalId, run: reader, joins: [legacy] })).verdict.reviewAfterJoin, undefined);
-  snapshot.critical = critical;
-  const different = { ...reader, answer: { ...reader.answer, diffDigest: digest("different") } };
-  assert.equal((await check({ traversalId, run: different, joins: [join] })).named, undefined);
   // An answer completed before cancellation stays an objection even if a later call was refused.
   const objection: ReviewAnswer = {
     ...answer,
@@ -1062,10 +1009,7 @@ test("only a completed answer for this review pass, head and diff counts", async
     const found = await check({
       traversalId,
       run: { ...run, headRevision, answer: { ...leak, headRevision } },
-      joins: [join],
     });
-    assert.equal(found.verdict.reviewAfterJoin, undefined);
-    if (headRevision === merged) assert.equal(found.named, undefined);
     assert.deepEqual(marked(found), [
       ["private_text", "The reviewer found private text in the change."],
       ["review_objection", "private_text"],
@@ -1265,7 +1209,7 @@ test("a join that takes long shows every ten seconds that it is alive", async (t
 });
 
 // Why: a ticket can pass the ship stage more than once. A join of an earlier pass is of work that was done again since.
-test("a pass ships its own last join, and an earlier pass counts only for the number", async () => {
+test("a pass ships its own last join, also after a review of it, and an earlier pass counts only for the number", async () => {
   const [from, before, now] = ["a", "b", "c"].map((digit) => digit.repeat(40));
   assert.ok(from && before && now);
   const body = (number: number, traversalId: string, headRevision: string) => ({
@@ -1274,10 +1218,14 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
     joined: { from, previousBase: before, baseRevision: now, headRevision, mirror: `item.${number}` },
   });
   const unmoved = { request: { traversalId: "second", number: 4 }, result: { variant: "unmoved" } };
-  const records = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
+  const records: object[] = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
+  const route = [
+    { stageId: "implement", traversalId: "writer" },
+    { stageId: "review", traversalId: "again" },
+  ];
   const last = (traversalId: string) =>
     lastJoin(
-      { item: async () => null, shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
+      { item: async () => ({ route }), shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
       {
         itemId: "item",
         traversalId,
@@ -1286,6 +1234,11 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
   assert.equal((await last("second"))?.headRevision, "3");
   assert.equal((await last("first"))?.headRevision, "1");
   assert.equal(await last("third"), null);
+  records.push(
+    { ...body(5, "gone", "5"), writerTraversalId: "writer" },
+    { ...body(6, "gone", "6"), writerTraversalId: "x" },
+  );
+  assert.equal((await last("third"))?.headRevision, "5");
 });
 
 // Why: the reason is the only place where status names the files, and it must stay a valid identifier for any name.

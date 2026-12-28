@@ -66,10 +66,10 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   The store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
-  The pipeline numbers joins over the whole item. Each join records the writer's traversal, which stays on the route through a return to review.
-  Each joined commit needs its own assessment and approval. The ticket's tests stay tied to the writer's commit.
-  A reviewer's objection keeps its reasons. A favourable review can count again under `reviewAfterJoin`,
-  also exported for the worker. The record keeps the reviewed commit in `apart` only when the host proved the paths separate.
+  The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
+  A joined commit is a new change. Whatever spoke for the earlier commit, its own tests, a favourable
+  review or an approval, does not count for it: bind any such answer to the head revision. A reviewer's
+  objection goes on as a warning with its reasons, because the join didn't answer it.
   A clash names its files in the reason as far as they fit; the record has all of them.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
   scope for owner review. Publication and merge each require their own assessment and approval. The stored findings name unresolved inputs. With the scope it
@@ -77,9 +77,7 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   that the approval covers names that mark. Every assessment binds the item's owner citations and
   their digests, including the question and option IDs for answers. A remark stays open for O6
   after delivery. Either a remark or an answer is a reason to check on every later head.
-  The newest join since the writer finished can keep the last review only with that proof and the same diff digest.
-  The optional `reviewAfterJoin` flag offers another review when a join alone displaced a completed yes and every rule is a check.
-  The evidence and `reviewedChange` still name the original answer and commit. The gate judges the joined files anew.
+  A review counts only for its pass, commit and diff. The evidence names the completed answer.
   A missing answer or an objection is a reason to check, and an objection about private text is the owner's. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
   later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts

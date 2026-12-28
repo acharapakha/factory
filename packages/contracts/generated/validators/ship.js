@@ -7076,7 +7076,7 @@ const schema87 = {
           items: { $ref: "urn:factory:ship:GateOwnerReason:1" },
         },
         reviewAfterJoin: {
-          description: "A join displaced a completed review and no rule requires the owner.",
+          description: "The review was of the commit before a join, and it raised no objection.",
           type: "boolean",
         },
         approvalScope: { $ref: "urn:factory:security:ApprovalScope:1" },

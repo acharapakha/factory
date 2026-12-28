@@ -28,13 +28,12 @@ import {
   joinLabels,
   joinsOf,
   lastJoin,
-  reviewAfterJoin,
   type ShipResolver,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
-import { copies, copiesOf, type JoiningOptions, joinChange, reviewedRange } from "./joining.ts";
+import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
 
@@ -95,7 +94,7 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** The writer's finished change or the latest checked join of it. */
+  /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
 
@@ -204,7 +203,8 @@ export function shipping({
     return null;
   }
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
-  type Change = Finished & { joinedMirror?: string } & Pick<JoinedChange, "pushed"> & { readonly joined?: Finished };
+  type Change = Finished &
+    Pick<JoinedChange, "pushed"> & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -338,7 +338,6 @@ export function shipping({
       read,
     );
   }
-
   /** Read the frozen mirror again each time, so the approval covers what is pushed. */
   async function rangeOf(
     change: Change,
@@ -359,7 +358,7 @@ export function shipping({
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // The proposed pull request describes the review by the same rule as the gate.
+  // A join keeps the warning about the writer's commit, never its approval.
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -370,20 +369,7 @@ export function shipping({
       run.answer?.headRevision !== run.headRevision
     )
       return "missing" as const;
-    if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
-    const traversalId = item.route.at(-1)?.traversalId;
-    if (
-      joined &&
-      traversalId &&
-      reviewAfterJoin(
-        await read.shipRecords("joined", itemId),
-        { itemId, traversalId },
-        summary,
-        run.answer,
-        item.route,
-      )
-    )
-      return "approve" as const;
+    if (joined?.headRevision === run.headRevision && run.answer.answer === "ask_owner") return "ask_owner" as const;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
@@ -501,11 +487,9 @@ export function shipping({
       const { headRevision, baseRevision } = parent ?? finished;
       const afterPush = !!(pushed || carried);
       const onto = afterPush ? null : await lastPush(itemId, read);
-      const reviewed = await reviewedRange(copiesOf(dataRoot, projectId), finished, joins, read);
       const change = {
         itemId,
         from: finished.headRevision,
-        ...(reviewed && { reviewed }),
         pushed: afterPush,
         branch: branchOf(itemId),
         mirrorPath: parent ? join(copiesOf(dataRoot, projectId), parent.mirror) : finished.mirrorPath,
@@ -540,18 +524,13 @@ export function shipping({
     async reviewed(itemId, traversalId, read) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
-      const { headRevision, baseRevision, journalId, summary } = change;
+      const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
       return {
         writers,
         workspace: { repository: repoId, baseRevision: headRevision },
-        review: {
-          baseRevision,
-          diffDigest: summary.diffDigest,
-          journalId,
-          ...(change.joinedMirror && { joinedMirror: change.joinedMirror }),
-        },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };
     },
     async source({ itemId, traversalId }, read) {

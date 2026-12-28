@@ -1,7 +1,7 @@
 import fs, { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { type ChangeSummary, foldPlainPath, type Labels } from "@acharapakha/factory-contracts";
-import { bare, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow, TooLarge } from "./git.ts";
+import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
+import { bare, filesystemFailure, GitFailed, Interrupted, mirror, ScanOverflow, TooLarge } from "./git.ts";
 import { checkJoin, type PushHost } from "./push.ts";
 
 export interface JoinRequest {
@@ -13,8 +13,6 @@ export interface JoinRequest {
   readonly branch: string;
   /** The finished change in its sealed mirror, and where it began. */
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
-  /** The exact copy, base and commit of the latest completed review. */
-  readonly reviewed?: JoinRequest["change"];
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
   /** A verified push must stay the first parent so the next push is a fast-forward. */
@@ -40,33 +38,13 @@ export interface JoinRequest {
 const MAX_BYTES = 4 * 1024 ** 3;
 
 export type Join =
-  | { readonly variant: "joined"; readonly summary: ChangeSummary; readonly apart?: string }
+  | { readonly variant: "joined"; readonly summary: ChangeSummary }
   | { readonly variant: "clash"; readonly files: readonly string[] }
   /** The target branch already holds everything that the change does. */
   | { readonly variant: "contained" }
   /** The target branch dropped commits that the change is built on. A join would bring them back. */
   | { readonly variant: "rewritten" }
   | { readonly variant: "refused"; readonly kind: string };
-
-/** The reviewed commit can be an unsent join, absent from both parents. Read it only for the proof. */
-async function apart(git: ReturnType<typeof mirror>, { reviewed, change, main }: JoinRequest, remaining: number) {
-  if (!reviewed) return undefined;
-  const { baseRevision, headRevision, path } = reviewed;
-  if (!objectId(baseRevision, main.revision.length) || !objectId(headRevision, main.revision.length)) return undefined;
-  try {
-    if (headRevision !== change.headRevision) await git.take(path, headRevision, remaining);
-    if (!(await git.descends(baseRevision, main.revision))) return undefined;
-    const ours = await git.changes(baseRevision, headRevision);
-    // On a disk that ignores case two names can be one file. A name without a folded form proves nothing.
-    const paths = new Set(ours.files.map(({ path }) => foldPlainPath(path)));
-    if (paths.has(undefined)) return undefined;
-    const theirs = await git.changes(baseRevision, main.revision);
-    const free = (path: string | undefined) => path !== undefined && !paths.has(path);
-    if (theirs.files.every(({ path }) => free(foldPlainPath(path)))) return headRevision;
-  } catch {
-    // A missing copy or an unreadable comparison leaves the join without proof.
-  }
-}
 
 /**
  * Joins a finished change with a target branch that has moved, as one commit on top of the branch. Both sides are data:
@@ -100,8 +78,8 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     const git = mirror(dir, headRevision.length);
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);
-    let both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
-    if (onto?.path) both += await git.take(onto.path, onto.headRevision, maxBytes - both);
+    const both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
+    if (onto?.path) await git.take(onto.path, onto.headRevision, maxBytes - both);
     else if (onto && !(await git.isAncestor(onto.headRevision, headRevision)))
       return { variant: "refused", kind: "non_fast_forward" };
     for (const began of [baseRevision, ...(onto ? [onto.baseRevision] : [])])
@@ -152,8 +130,7 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     );
     if (!checked.ok) return { variant: "refused", kind: checked.error.kind };
     if (!summary) throw new Error("The joined change has no summary");
-    const proof = await apart(git, request, maxBytes - both);
-    return { variant: "joined", summary, ...(proof && { apart: proof }) };
+    return { variant: "joined", summary };
   } catch (error) {
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
     if (error instanceof Interrupted) throw error;

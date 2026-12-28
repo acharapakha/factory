@@ -35,15 +35,6 @@ test("an approval by the review names the run that approved", () => {
   );
 });
 
-// The joined commit was never shown to the reviewer.
-test("the fact distinguishes the reviewed commit from the one approved for shipping", () => {
-  const join = { from: "before", headRevision: "after" };
-  assert.equal(
-    statement({ actor: review, reviewRunId: "run-7", join }),
-    `${approved}, without the owner, because the review run run-7 approved commit before. The review counts for the joined commit after and no rule calls the change critical`,
-  );
-});
-
 // The reviewer approved a commit. Only the gate named the rules.
 test("a review of a critical change names its rules without claiming the reviewer checked them", () => {
   assert.equal(

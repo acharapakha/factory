@@ -1469,7 +1469,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:b44fe50d65d3c1fdf5f0811a0d38edd99f0ac525dc5c9b122cf85367019651c2"
+      "digest": "sha256:b251b18b36174a6fdca6d4322aef1f7e397d159b76ef0c1a25bab1c93e75e66d"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -2795,7 +2795,7 @@
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:cf1e75195786a2be405a2cbe74e70d59ad7acf190720f953f320a9634da0625b"
+      "digest": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
     },
     "urn:factory:ship:MainVerification:1": {
       "family": "ship",
@@ -3626,7 +3626,7 @@
       "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:cf1e75195786a2be405a2cbe74e70d59ad7acf190720f953f320a9634da0625b"
+        "urn:factory:ship:GateVerdict:1": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
       },
       "identity": "operationKey",
       "authority": "policyDecision",
@@ -7918,7 +7918,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:b44fe50d65d3c1fdf5f0811a0d38edd99f0ac525dc5c9b122cf85367019651c2"
+      "outputDigest": "sha256:b251b18b36174a6fdca6d4322aef1f7e397d159b76ef0c1a25bab1c93e75e66d"
     },
     {
       "operationId": "ListLeases",

@@ -62,6 +62,7 @@ export type ProjectRequestFound = {
   workType: string;
   allowedHosts: readonly [];
   skippedPaths: readonly string[];
+  questionNotice?: string;
 };
 
 const states = ["checking", "setting_up", "starting", "ready", "down", "refused"] as const;
@@ -218,7 +219,7 @@ const isTeam = (value: unknown) => fields(value, ["key", "name"]);
 /** The contract lets clients pass over what is new. The launcher's own records have nothing that isn't named here. */
 function isClosedFound(value: unknown): boolean {
   const own = ["repository", "account", "baseBranch", "team", "profile", "model", "effort", "workType"];
-  return fields(value, [...own, "allowedHosts", "skippedPaths"]) && isTeam(value.team);
+  return fields(value, [...own, "allowedHosts", "skippedPaths"], ["questionNotice"]) && isTeam(value.team);
 }
 function isClosedProblem(value: unknown): value is Record<string, unknown> {
   return (

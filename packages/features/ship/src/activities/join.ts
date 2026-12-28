@@ -1,5 +1,5 @@
 // A finished change whose target branch moved before the push or merge is joined with it. The result is another commit, so the
-// next plan, assessment and approval are new.
+// next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
 import {
   type BaseJoin,
   type BaseJoinRequest,
@@ -8,7 +8,6 @@ import {
   validateDigest,
   validateId,
 } from "@acharapakha/factory-contracts";
-import { latestJoin } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
@@ -24,7 +23,6 @@ export type JoinOutcome =
       /** The name of the checked copy that holds the joined commit. */
       readonly mirror: string;
       readonly summary: ChangeSummary;
-      readonly apart?: string;
       /** Removes the copy when another attempt's join was stored instead. */
       discard(): Promise<void>;
     }
@@ -41,7 +39,6 @@ export interface PushedChange {
 /** The change that ships instead of the finished one. */
 export interface JoinedChange {
   readonly number: number;
-  readonly apart?: string;
   readonly pushed?: PushedChange;
   readonly from: string;
   readonly previousBase: string;
@@ -51,7 +48,6 @@ export interface JoinedChange {
 }
 
 export interface JoinRecord {
-  readonly writerTraversalId?: string;
   readonly request: BaseJoinRequest;
   readonly result: BaseJoin;
   readonly joined?: Omit<JoinedChange, "number">;
@@ -80,15 +76,7 @@ function joinedIn(body: unknown): JoinedChange | null {
     !validateId(mirror)
   )
     throw new Error("Invalid join");
-  const change: JoinedChange = {
-    number,
-    from,
-    previousBase,
-    baseRevision,
-    headRevision,
-    mirror,
-    ...(typeof joined.apart === "string" && { apart: joined.apart }),
-  };
+  const change = { number, from, previousBase, baseRevision, headRevision, mirror };
   const { pushed } = joined;
   if (!request.pushed && pushed === undefined) return change;
   if (!record(pushed)) throw new Error("Invalid pushed change");
@@ -107,15 +95,30 @@ function joinedIn(body: unknown): JoinedChange | null {
   return { ...change, pushed: { headRevision: head, prNumber, representationDigest, baseSha } };
 }
 
-/** The newest join since the writer finished. A review keeps that writer on the active route. */
+type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
+
+/** A return trims the route up to the stage it repeats. Only a new writer replaces this visit. */
+export function writerOf(item: Pick<Item, "route"> | null | undefined) {
+  return item?.route.findLast(({ stageId }) => stageId !== "review" && stageId !== "ship")?.traversalId;
+}
+
+/**
+ * The last join of this change, also when the joined commit was reviewed since. An earlier pass of the writer shipped
+ * another change of the item. Its joins count only for the number, which goes on over the whole item.
+ */
 export async function lastJoin(
-  read: Pick<Reads, "shipRecords" | "item">,
+  read: Pick<Reads, "shipRecords"> & { item(itemId: string): Promise<Pick<Item, "route"> | null | undefined> },
   { itemId, traversalId }: { readonly itemId: string; readonly traversalId: string },
 ): Promise<JoinedChange | null> {
-  const route = (await read.item(itemId))?.route;
-  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId, route);
-  if (latest === "unreadable") throw new Error("Invalid join");
-  return latest && joinedIn(latest.body);
+  const writer = writerOf(await read.item(itemId));
+  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => {
+    const joined = joinedIn(body);
+    if (!joined || !record(body) || !record(body.request)) return [];
+    // A join from before the writer was stored counts for its own pass.
+    const own = body.request.traversalId === traversalId || (writer && body.writerTraversalId === writer);
+    return own ? [joined] : [];
+  });
+  return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
 }
 
 /** Every commit that a join of the item made, over all its passes. */
@@ -168,15 +171,7 @@ export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome, pushe
   return {
     request,
     result: { variant: "joined", headRevision, baseRevision },
-    joined: {
-      from,
-      previousBase,
-      baseRevision,
-      headRevision,
-      mirror,
-      ...(outcome.apart && { apart: outcome.apart }),
-      ...(pushed && { pushed }),
-    },
+    joined: { from, previousBase, baseRevision, headRevision, mirror, ...(pushed && { pushed }) },
   };
 }
 

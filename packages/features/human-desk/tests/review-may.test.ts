@@ -28,8 +28,6 @@ function given({
   files = [],
   projectPaths = [],
   paths = [],
-  joins = [],
-  summaryDigest = diffDigest,
   action = "merge",
 }: {
   answer?: string | null;
@@ -46,8 +44,6 @@ function given({
   files?: string[];
   projectPaths?: string[];
   paths?: string[];
-  joins?: object[];
-  summaryDigest?: string;
   action?: string;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
@@ -58,25 +54,13 @@ function given({
   const mark = { hits: rules.map((rule) => ({ rule, reason: "Look here.", subjects: ["a"], subjectCount: 1 })) };
   const read = {
     item: async () => ({
-      route: [
-        { stageId: "implement", traversalId: "writer-pass" },
-        ...(stage ? [{ stageId: "review", traversalId: "visit" }] : []),
-        { stageId: "ship", traversalId: "shipping" },
-      ],
+      route: [...(stage ? [{ stageId: "review", traversalId: "visit" }] : []), { stageId: "ship" }],
     }),
     review: async (_: string, evenRevoked = false) =>
-      revoked && !evenRevoked
-        ? null
-        : { runId: reviewer.runId, phase, traversalId, headRevision: head, answer: review },
-    changeSummary: async () => ({
-      headRevision,
-      diffDigest: summaryDigest,
-      files: files.map((path) => ({ path })),
-      truncated: false,
-    }),
+      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review },
+    changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
     itemAttemptUsage: async () => attempts,
-    shipRecords: async (kind: string) =>
-      kind === "joined" ? joins : marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : [],
+    shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
     returns: async () => returns,
@@ -117,50 +101,6 @@ test("only a completed yes on this pass and this exact change can answer", async
     { evidence: false, rules: ["missing_review"] },
   ])
     assert.equal(await judge(change), null, JSON.stringify(change));
-});
-
-// Why: the gate's evidence alone can't show that the writer's change survived the latest join.
-test("the desk verifies the join again both when answering and at dispatch", async () => {
-  const from = "b".repeat(40);
-  const request = { itemId: "item", traversalId: "shipping", number: 2 };
-  const joined = { from, headRevision, apart: from };
-  const join = { request, result: { variant: "joined", headRevision }, joined };
-  const later = { ...join, request: { ...request, number: 7 }, joined: { ...joined, headRevision: "later" } };
-  const change = { head: from, joins: [join] };
-  assert.deepEqual(await judge(change), { reviewRunId: reviewer.runId, rules: [], join: { from, headRevision } });
-  assert.equal(await judge({ ...change, holds: true }), true);
-  assert.equal(await programHolds(change), true);
-  for (const bad of [
-    { joins: [{ ...join, joined: { from, headRevision, apart: true } }] },
-    { joins: [{ ...join, joined: { from, headRevision } }] },
-    { joins: [{ ...join, joined: { ...joined, from: "other" } }] },
-    { joins: [{ ...join, request: { ...request, traversalId: "earlier" } }] },
-    { joins: [later, join] },
-    { summaryDigest: digest("different") },
-    { answer: "ask_owner", rules: ["review_objection"] },
-    { ownerInput: [{ kind: "remark" }] },
-    { attempts: [writer, { ...reviewer, provider: writer.provider }] },
-  ]) {
-    const input = { ...change, ...bad };
-    assert.equal(await judge(input), null, JSON.stringify(bad));
-    assert.equal(await judge({ ...input, holds: true }), false, JSON.stringify(bad));
-  }
-  assert.equal(await programHolds({ ...change, joins: [] }), false);
-  // A later join can carry the review of a join, even with the same reviewer as before.
-  const earlier = {
-    writerTraversalId: "writer-pass",
-    request: { ...request, traversalId: "previous", number: 1 },
-    result: { variant: "joined", headRevision: from },
-    joined: { from: "writer", headRevision: from },
-  };
-  const next = { ...join, writerTraversalId: "writer-pass", joined: { ...joined, from: "writer" } };
-  const again = { ...change, attempts: [writer, { ...reviewer, runId: "first-review" }, reviewer] };
-  assert.ok(await judge({ ...again, joins: [next, earlier] }));
-  assert.equal(await judge({ ...again, joins: [next, { ...earlier, writerTraversalId: "old" }] }), null);
-  assert.equal(
-    await judge({ ...again, joins: [earlier, { ...next, joined: { ...next.joined, apart: "writer" } }] }),
-    null,
-  );
 });
 
 // Scheduling can allow the same provider. Every helper and earlier pass matters, even with no token counts.

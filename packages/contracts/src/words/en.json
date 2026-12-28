@@ -70,7 +70,6 @@
     "nothing_to_ship": "The work left no commit to ship.",
     "no_change_summary": "The agent ended without a stored change.",
     "rejected": "You rejected the change. Nothing was merged.",
-    "review_after_join": "The target branch moved. The joined change needs another review.",
     "sent_back": "You sent the change back more often than this ticket allows. Nothing was merged.",
     "approval_expired": "The approval expired before it was answered.",
     "approval_lost_midway": "The approval was withdrawn after shipping had begun.",
@@ -236,7 +235,6 @@
       },
       "review": {
         "work": "the review of the change",
-        "joined": "another review because the target branch moved",
         "next": "an approval is asked for, whatever the review says."
       },
       "other": {

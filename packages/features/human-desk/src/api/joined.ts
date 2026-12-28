@@ -1,15 +1,16 @@
 // Whether the change behind an approval was joined with a target branch that moved, as the ship stage stored it.
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
-import { latestJoin } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
 export interface Joined {
-  readonly reviewed?: string;
   readonly previousBase: string;
   readonly baseRevision: string;
   /** How the commands that the ticket names ended on the agent's own commit, before any join. */
   readonly checks: ChangeSummary["checks"];
 }
+
+type Node = Readonly<Record<string, unknown>>;
+const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null;
 
 /** Null when this commit is the agent's own. The owner must learn of a join, so a record nobody can read counts. */
 export async function joinedOf(
@@ -17,14 +18,19 @@ export async function joinedOf(
   itemId: string | undefined,
   headRevision: string,
   traversalId: string | undefined,
-  route: Parameters<typeof latestJoin>[2],
 ): Promise<Joined | null | "unreadable" | "stale"> {
   if (itemId === undefined) return null;
-  const latest = latestJoin(await read.shipRecords("joined", itemId), traversalId, route);
-  if (latest === "unreadable") return latest;
+  let latest: { number: number; head: unknown; joined: unknown } | undefined;
+  for (const body of await read.shipRecords("joined", itemId)) {
+    if (!isNode(body) || !isNode(body.result) || !isNode(body.request)) return "unreadable";
+    if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) continue;
+    const { number } = body.request;
+    if (typeof number !== "number") return "unreadable";
+    if (!latest || number > latest.number) latest = { number, head: body.result.headRevision, joined: body.joined };
+  }
   if (!latest) return null;
   if (latest.head !== headRevision) return "stale";
-  const { previousBase, baseRevision, from } = latest.joined;
+  const { previousBase, baseRevision, from } = isNode(latest.joined) ? latest.joined : {};
   if (typeof previousBase !== "string" || typeof baseRevision !== "string") return "unreadable";
   // Missing results must not block the approval. The card then says that none of the commands was run.
   const before = typeof from === "string" ? await read.changeSummary(itemId, from) : undefined;
@@ -32,15 +38,13 @@ export async function joinedOf(
 }
 
 export const joinLines = (
-  { previousBase, baseRevision, reviewed }: Joined,
+  { previousBase, baseRevision }: Joined,
   baseBranch: string,
   quoted: (text: string) => string,
 ) => [
-  `The target branch ${quoted(baseBranch)} has moved. The factory joined it with this change.`,
+  `The target branch ${quoted(baseBranch)} has moved. This is the same work on the new ${quoted(baseBranch)}, so you are asked again:`,
   `  before: ${previousBase}`,
   `  now:    ${baseRevision}`,
   "An approval of the earlier commit doesn't count here. Look at the list of files and the diff again: a file that was moved in the meantime can be another one now.",
-  reviewed
-    ? `The review of ${reviewed} counts on, only ${quoted(baseBranch)} was joined.`
-    : "The agent's tests were not run again on this commit. The repository's checks still apply.",
+  "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
 ];

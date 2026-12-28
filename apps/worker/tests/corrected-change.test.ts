@@ -61,7 +61,7 @@ const STEPS = `
     if (made.variant !== "joined") return made;
     const { headRevision, baseRevision } = made.summary;
     summaries.set(headRevision, made.summary);
-    joins.push({ writerTraversalId: writerVisit, request, result: { variant: "joined", headRevision, baseRevision }, joined: { ...made, headRevision, baseRevision, pushed } });
+    joins.push({ writerTraversalId: writerVisit, request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
     // Neither what the owner reads nor what is scanned names a file that only main changed.
     assert.deepEqual(made.summary.files.map(({ path }) => path), ["ours"]);
     const input = await resolves();
@@ -144,27 +144,20 @@ for (const [name, script] of [
     `
   [main, head, pass] = [mains[0], works[1], "first"];
   const stage = { stageId: "review", traversalId: "reviewed" };
-  read.item = async () => ({ route: [{ stageId: "work", traversalId: writerVisit }, stage, { stageId: "ship", traversalId: pass }] });
+  read.item = async () => ({ route: [{ stageId: "work", traversalId: "w" }, stage, { stageId: "ship", traversalId: pass }] });
   const answer = { headRevision: head, diffDigest: digest("diff"), answer: "ask_owner" };
   read.review = async () => ({ ...stage, phase: "completed", headRevision: answer.headRevision, answer });
   const first = await joined();
   assert.match(first.body, /A second agent raised an objection/);
   answer.answer = "approve";
   assert.match((await resolves()).body, /No valid second review/);
-  // A later answer cannot create a path proof retroactively. A fresh review reads the actual checked copy.
-  stage.traversalId = "again";
+  // The next review reads the checked copy of the join, and its yes is about that commit.
+  Object.assign(stage, { traversalId: "again" });
   pass = "second";
-  const launch = await resolver.reviewed("item", stage.traversalId, read);
-  assert.equal(launch.workspace.baseRevision, first.headRevision);
-  assert.equal(launch.review.baseRevision, main);
-  assert.equal(launch.review.diffDigest, summaries.get(first.headRevision).diffDigest);
-  assert.equal(join(root, ids.projectId, "joined", launch.review.joinedMirror), first.mirror.path);
-  assert.equal((await resolver.source(scope(), read)).headRevision, first.headRevision);
-  answer.headRevision = first.headRevision;
-  answer.diffDigest = launch.review.diffDigest;
-  main = mains[1];
-  await joined();
-  assert.equal(joins.at(-1).joined.apart, first.headRevision);
+  const { workspace, review } = await resolver.reviewed("item", "again", read);
+  assert.equal(workspace.baseRevision, first.headRevision);
+  assert.equal(join(root, ids.projectId, "joined", review.joinedMirror), first.mirror.path);
+  Object.assign(answer, { headRevision: first.headRevision, diffDigest: review.diffDigest });
   assert.match((await resolves()).body, /A second agent reviewed this change/);
 `,
   ],
@@ -177,18 +170,6 @@ for (const [name, script] of [
   const after = await joined({ ...proofOf(first), baseSha: first.baseRevision });
   assert.equal(after.body, first.body);
   assert.match(first.body, /## Summary\\n\\n> The final explanation\\.\\n>\\n> - Keep both parts/);
-`,
-  ],
-  [
-    "a pushed join whose writer returns the very same commit",
-    `
-  [main, head, pass] = [mains[0], works[0], "first"];
-  const first = await joined();
-  await returned(first);
-  await corrects(head);
-  // A real first join sees no change over the push. Reusing the earlier join would answer unmoved.
-  assert.deepEqual(await joined(), { variant: "refused", reason: "nothing_to_ship" });
-  await assert.rejects(resolves(), /does not match the returned work/);
 `,
   ],
   [

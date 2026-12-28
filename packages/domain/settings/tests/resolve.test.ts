@@ -21,6 +21,8 @@ import {
   type ResolutionInputs,
   type Resolved,
   resolve,
+  resolveQuestionChange,
+  settingsApplyTransition,
 } from "../src/index.ts";
 import { COMMON_DEFAULTS, CORE_ROLES, HOST_DEFAULTS, PRESETS, SAMPLE_WORK_TYPE } from "./fixtures.ts";
 
@@ -808,10 +810,73 @@ test("the entry exposes the rules and no helper", async () => {
     "packOverrideTransition",
     "projectTransition",
     "resolve",
+    "resolveQuestionChange",
     "settingsApplyTransition",
     "settingsRevisionTransition",
     "validateBindingChains",
     "validateBindingChange",
     "validatePackOverrides",
   ]);
+});
+
+test("allowing questions matches setup with the original defaults and the next project revision", () => {
+  const deny = "policy.hard_deny";
+  const tools = "session.tools";
+  const installed = { ...BASE.pack, common: { ...COMMON_DEFAULTS, commonTools: ["other", "pipeline_ask"] } };
+  for (const source of ["project", "user", "neither"]) {
+    const user = { revision: 3, values: source === "user" ? { [tools]: ["pipeline_ask"] } : {} };
+    const values = {
+      [deny]: ["other", "tool:pipeline_ask"],
+      [tools]: source === "project" ? ["pipeline_ask", "usage_get"] : ["usage_get"],
+      "decide.thresholds.{kind}": { triage: 0.7 },
+    };
+    const layers = { user, project: { revision: 4, values } };
+    const before = mustResolve(withLayers(layers));
+    const project = { revision: 5, values: { ...values, [deny]: ["other"] } };
+    const { values: expected, provenance } = mustResolve(withLayers({ user, project }));
+    assert.deepEqual(resolveQuestionChange(before, layers, installed), {
+      ok: true,
+      value: { values: expected, provenance },
+    });
+  }
+});
+
+test("a denial from the stored pack, the user or an installed preset still holds", () => {
+  const values = { "policy.hard_deny": ["tool:pipeline_ask"] };
+  const project = { revision: 2, values: { ...values, "policy.preset": "observe" as const } };
+  const layers = { project, user: { revision: 1, values: {} } };
+  const before = mustResolve(withLayers(layers));
+  const common = { ...COMMON_DEFAULTS, hardDenyFloor: [...COMMON_DEFAULTS.hardDenyFloor, "tool:pipeline_ask"] };
+  const fromPack = mustResolve(withPack({ common }));
+  assert.equal(resolveQuestionChange(fromPack, layers, BASE.pack).ok, false);
+  assert.equal(resolveQuestionChange(before, { project, user: { revision: 1, values } }, BASE.pack).ok, false);
+  for (const id of ["observe", "supervised"]) {
+    const presets = PRESETS.map((p) => (p.presetId === id ? { ...p, extraHardDeny: ["tool:pipeline_ask"] } : p));
+    assert.equal(resolveQuestionChange(before, layers, { ...BASE.pack, presets }).ok, false);
+  }
+});
+
+test("a deny removal queues for new tickets and shows the tool it releases", () => {
+  const key = "policy.hard_deny";
+  const values = { [key]: ["tool:pipeline_ask"], "session.tools": ["pipeline_ask"] };
+  const before = mustResolve(withLayers(project(values)));
+  const after = mustResolve(withLayers(project({ ...values, [key]: [] })));
+  assert.equal(applyLayerPatch("project", values, { [key]: [] }).ok, false);
+  for (const [from, to, point, tag] of [
+    [before, after, "new_items", "queued"],
+    [after, before, "immediate", "applied_live"],
+  ] as const) {
+    const changes = diff(from, to);
+    const deny = changes.find((c) => c.path.key === key);
+    assert.ok(deny);
+    assert.deepEqual(deny.applyPoints, [point]);
+    assert.ok(deny.direction !== "mixed");
+    const applied = settingsApplyTransition(
+      { tag: "pending", key, point },
+      { type: "apply_classified", direction: deny.direction },
+    );
+    assert.ok(applied.ok);
+    assert.equal(applied.value.state.tag, tag);
+    assert.deepEqual(changes.find((c) => c.path.key === "session.tools")?.next, to.values["session.tools"]);
+  }
 });

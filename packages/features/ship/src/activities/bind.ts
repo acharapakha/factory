@@ -11,14 +11,7 @@ import {
   validateReviewAnswer,
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
-import {
-  joinLabels,
-  latestJoin,
-  matchProtected,
-  outsideScope,
-  reviewAfterJoin,
-  STORED_DATA,
-} from "@acharapakha/factory-domain/policy";
+import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapakha/factory-domain/policy";
 import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
 import { type MarkInputs, markInputs, ownerFacts } from "./mark.ts";
@@ -121,41 +114,28 @@ async function observe(
   };
 }
 
-/** A return can reproduce the same bytes. Only a join since the writer finished can keep a review of another commit. */
+/** A return can produce the same bytes. A join can keep the diff but change the commit. Neither inherits a vote. */
 function reviewOf(
-  { traversalId, run, joins = [], route }: NonNullable<ShipSnapshot["reviewer"]>,
+  { traversalId, run }: NonNullable<ShipSnapshot["reviewer"]>,
   { headRevision, diffDigest }: ChangeSummary,
   bundle: ApprovalEvidenceBundle,
-  scope: GateAssessmentInput["scope"],
+  projectId: GateAssessmentInput["scope"]["projectId"],
 ): Pick<AssessmentFacts, "reviewedChange" | "review" | "reviewReasons"> {
-  const { projectId } = scope;
   const current = run?.traversalId === traversalId ? run : null;
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
   if (!current) return { reviewedChange, review: "not_started" };
   const { answer, phase, refusal, runId } = current;
-  const same = current.headRevision === headRevision;
-  if (!same && !(answer && reviewAfterJoin(joins, scope, { headRevision, diffDigest }, answer, route))) {
-    // Even when the review no longer counts, the join hasn't answered an objection.
+  if (current.headRevision !== headRevision) {
+    // A join keeps the warning about the earlier commit, never its approval evidence.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
     if (objected) return { reviewedChange, review: "ask_owner", reviewReasons: answer.reasons.map(({ code }) => code) };
-    if (refusal) return { reviewedChange, review: refusal.decision };
-    const last = latestJoin(joins, scope.traversalId, route);
-    const displaced =
-      phase === "completed" &&
-      validateReviewAnswer(answer) &&
-      answer.answer === "approve" &&
-      answer.reasons.length === 0 &&
-      answer.headRevision === current.headRevision &&
-      last &&
-      last !== "unreadable" &&
-      last.replaces(scope.itemId, headRevision, answer.headRevision);
-    return { reviewedChange, review: displaced ? "joined" : "unanswered" };
+    return { reviewedChange, review: refusal?.decision ?? "joined" };
   }
   if (
     phase === "completed" &&
     validateReviewAnswer(answer) &&
-    answer.headRevision === current.headRevision &&
+    answer.headRevision === headRevision &&
     answer.diffDigest === diffDigest &&
     (answer.answer === "approve") === (answer.reasons.length === 0)
   ) {
@@ -172,11 +152,7 @@ function reviewOf(
       },
     });
     const reviewReasons = answer.reasons.map(({ code }) => code);
-    return {
-      reviewedChange: { ...reviewedChange, headRevision: answer.headRevision },
-      review: answer.answer,
-      ...(reviewReasons.length && { reviewReasons }),
-    };
+    return { reviewedChange, review: answer.answer, ...(reviewReasons.length && { reviewReasons }) };
   }
   return { reviewedChange, review: refusal?.diffDigest === diffDigest ? refusal.decision : "unanswered" };
 }
@@ -292,7 +268,7 @@ export async function bindInputs(
     return "evidence";
 
   if (data.reviewer !== null && !validateId(data.reviewer?.traversalId)) return "reviewer";
-  const review = data.reviewer && reviewOf(data.reviewer, summary, bundle, scope);
+  const review = data.reviewer && reviewOf(data.reviewer, summary, bundle, scope.projectId);
   const ownerInput = ownerFacts(data.ownerInput);
   if (!ownerInput) return "ownerInput";
   const observed = await observe(host, data, mode);

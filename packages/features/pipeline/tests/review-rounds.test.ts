@@ -38,7 +38,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
       ({ to, payload }) => to === `run/${runId}` && JSON.stringify(payload).includes("stage_time_over"),
     ).length;
 
-  // Why: the gate can still prove an unchanged diff with separate paths. That review costs no extra turn.
+  // Why: only the gate knows whether the review was of an earlier commit. Without its word nothing is reviewed again.
   test("reviewed, joined, approved and shipped: the join starts no second review", async () => {
     const { host, fakes } = restless(1, "gate");
     await lab.item(reviewed(), fakes, async (item) => {

@@ -101,7 +101,6 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "approval":
       return { now: now.approvalHeld, next: next.approvalHeld, action: "end" };
     case undefined:
-    case "review_after_join":
     case "resume": // The stopped run says it below.
       break;
     default:
@@ -126,9 +125,9 @@ export function agentTask({ tasks }: Work) {
   );
 }
 
-function agent(item: Work, stage: string, nobody: string, reviewingJoin: boolean): Sentence {
+function agent(item: Work, stage: string, nobody: string): Sentence {
   const step = stage === "implement" || stage === "validate" || stage === "review" ? stages[stage] : stages.other;
-  const work = reviewingJoin && stage === "review" ? stages.review.joined : fill(step.work, { stage });
+  const work = fill(step.work, { stage });
   const then = step.next + nobody;
   const task = agentTask(item);
   if (!task) return { now: fill(now.noAgent, { work }), next: fill(next.noAgent, { nobody }) };
@@ -171,7 +170,7 @@ function running(facts: Facts, at: number, nobody: string): Sentence {
   const stage = facts.work.stage?.stageId;
   if (stage === undefined) return { now: now.noStage, next: next.noStage };
   if (stage === "ship") return { now: now.ship, next: fill(next.ship, { nobody }) };
-  return agent(facts.work, stage, nobody, facts.progress.waitsFor?.kind === "review_after_join");
+  return agent(facts.work, stage, nobody);
 }
 
 /** A worker that is off records nothing. After this long it is more likely off than busy. */

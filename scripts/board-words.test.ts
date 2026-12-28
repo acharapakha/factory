@@ -47,14 +47,14 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["CHANGED AFTER A RED CHECK", "", "box"],
   [
     null,
-    "  check changed_after_red_check: Checks first failed on 01, and the change was corrected since. Changed paths: 1.",
+    "  check changed_after_red_check: Only you can approve this change. Checks first failed on 01. Changed paths: 1.",
     "box",
   ],
   [null, '    "test.ts"', "box"],
   // The owner said yes to nearly the same change a moment ago, so they have to notice what is different.
   [
-    "The target branch … has moved. The factory joined it with this change.",
-    'The target branch "main" has moved. The factory joined it with this change.',
+    "The target branch … has moved. This is the same work on the new …, so you are asked again:",
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
     "box",
   ],
   ["  before: …", "  before: 01", "box"],
@@ -64,7 +64,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "",
     "box",
   ],
-  ["The agent's tests were not run again on this commit. The repository's checks still apply.", "", "box"],
+  [
+    "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
+    "",
+    "box",
+  ],
   // The board has a box of its own for a critical change, so this is no second warning.
   ["MAKE A CRITICAL CHANGE. Review each reason below.", "", "text"],
   ["  … …: …", "  check stored_data: A revert does not bring the data back.", "text"],
@@ -159,7 +163,6 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["No valid review of this change is available.", "", "box"],
   ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
   ["A second agent reviewed this change and raised no objection.", "", "box"],
-  ["The review of … counts on, only … was joined.", 'The review of 01 counts on, only "main" was joined.', "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
@@ -205,7 +208,6 @@ function saysFor(kind: string | undefined, stage = "ship") {
     status: "running",
     stage,
     ...(kind && { waitsFor: { kind } }),
-    ...(kind === "review_after_join" && { stage: "review", tasks: [{ state: "running", phase: "in_turn" }] }),
     // Only an agent's run can be stopped, and shipping has none.
     ...(kind === "resume" && { stage: "implement", tasks: [{ state: "running", phase: "stopped" }] }),
     openApprovals: 0,
@@ -219,7 +221,6 @@ test("the clients recognise every kind of wait that the factory gives", () => {
     workflow_missing: reasonText("workflow_missing"),
     main_repair: reasonText("main_repair"),
     run_slot: "Waiting for a free run slot.",
-    review_after_join: "An agent is working on another review because the target branch moved.",
     checks: "Waiting for the checks on the pull request.",
     resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
     code_host: "Waiting for the code host, which can't be read at the moment.",
