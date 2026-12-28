@@ -73,7 +73,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   const failed = await f.launch("up");
   assert.match(failed.text(), /gpt-6\.2-sol/);
   assert.ok(failed.ended());
-  f.putJson("inventory", { state: "complete", ...f.snapshot({ projectId: PROJECT }) });
+  f.putJson("inventory", f.snapshot({ projectId: PROJECT }));
   f.put("mounted", "");
   assert.deepEqual(await start("resume"), now("6.1"));
   f.remove("mounted");
