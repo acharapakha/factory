@@ -6,7 +6,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "ci": {
-    "testShards": 2
+    "testShards": 4
   },
   "bin": {
     "factory": "./src/main.ts",

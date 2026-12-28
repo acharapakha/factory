@@ -14,7 +14,7 @@ const liveRuns = everything.filter((name) => name.startsWith("live-path "));
 
 // Why: a wait of minutes for jobs that a change can't break holds up every delivery.
 test("a change of the terminal program runs its proofs against the real API and no live run", () => {
-  const proofs = ["isolation features", "isolation sessions", "isolation setup"];
+  const proofs = ["approvals", "items", "sessions", "setup", "projects"].map((part) => `isolation ${part}`);
   assert.deepEqual(chosen("apps/cli/src/guide.ts", "apps/cli/tests/guide.test.ts"), proofs);
   // The MCP server and the program that shows an agent are started by it.
   for (const path of ["apps/cli/src/main.ts", "apps/cli/src/mcp.ts", "apps/viewer/src/main.ts"])
@@ -52,7 +52,7 @@ test("a change runs every job that starts, imports or reads it", () => {
       "isolation storage",
     ],
     // A program that the proof writes imports it by its path from the package.
-    "apps/api/tests/fixtures/items-service.ts": ["isolation features"],
+    "apps/api/tests/fixtures/items-service.ts": ["isolation items", "isolation approvals"],
     // An agent installs this repository in the sandbox, and that runs the root's own script.
     "scripts/git-hooks.ts": ["images"],
     "images/sandbox-base/Dockerfile": ["images", "container-runtime", ...liveRuns],
@@ -65,8 +65,16 @@ test("a change runs every job that starts, imports or reads it", () => {
   }
 });
 
+// Why: a proof that no job starts would be left out without a word.
+test("each proof of the helpers has a job", () => {
+  const script = readFileSync("scripts/first-ticket-helpers.live.ts", "utf8");
+  const proofs = [...script.matchAll(/^ {2}(\w+): \["/gm)].map(([, name]) => name);
+  const parts = live.filter(({ test }) => test === "first-ticket-helpers").map(({ part }) => part);
+  assert.deepEqual(parts.toSorted(), proofs.toSorted());
+});
+
 test("what can change every job runs every job", () => {
-  assert.equal(new Set(everything).size, live.length + 10);
+  assert.equal(new Set(everything).size, live.length + 13);
   for (const path of [
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml",
@@ -118,7 +126,7 @@ test("a new file that nothing names runs every job, and a new one of the images 
   for (const path of [data, helper, other, code]) assert.deepEqual(seen(path), everything, path);
   assert.deepEqual(seen(image), ["images"]);
   assert.deepEqual(seen(own), []);
-  assert.deepEqual(seen(terminal), ["isolation features", "isolation sessions", "isolation setup"]);
+  assert.deepEqual(seen(terminal), chosen("apps/cli/src/guide.ts"));
   // Only a pull request needs the list of changed files.
   assert.deepEqual(seen("", "push"), everything);
 });

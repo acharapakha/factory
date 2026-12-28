@@ -11,6 +11,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import { createCommands, createRegistry } from "../src/index.ts";
+import { compiled } from "./terminal-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 type InstanceProjects = Awaited<ReturnType<ReturnType<typeof createClient>["listInstanceProjects"]>>;
@@ -153,6 +154,7 @@ async function api(
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const env = {
+    ...compiled,
     FACTORY_API_URL: `http://127.0.0.1:${address.port}`,
     FACTORY_STATE_DIR: state,
     FACTORY_TOKEN_FILE: login,
