@@ -31,6 +31,7 @@ import {
   invalidate,
   noteFailure,
   reservation,
+  ruledOut,
   settleInvocation,
   targetChanged,
 } from "./authority.ts";
@@ -195,12 +196,14 @@ async function reserve(
   const prior = op.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
   if (prior) {
     if (!isDeepStrictEqual(prior.request, request)) throw new Refusal("idempotency_conflict");
-    // The sender died or is still at work, so nobody knows whether the call left.
-    return prior.answer ?? answer(request, "uncertain");
+    // The sender died or is still at work, so nobody knows whether the call left. A held attempt is only looked at again,
+    // so a long hold leaves one attempt behind. It never sends: that takes a new one.
+    if (prior.reason !== APPROVAL_HELD) return prior.answer ?? answer(request, "uncertain");
+    delete prior.snapshot;
   }
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
-  const attempt: Attempt = { request };
-  op.attempts.push(attempt);
+  const attempt: Attempt = prior ?? { request };
+  if (!prior) op.attempts.push(attempt);
   const refuse = (reason: string, recoveryRef = denialOf(reason)) => {
     attempt.reason = reason;
     attempt.answer = { ...answer(request, "denied"), recoveryRef };
@@ -243,30 +246,40 @@ async function reserve(
     invalidate(grant, "digest_changed");
     return refuse("digest_changed");
   }
-  if (!resolved) return wait(attempt, HOST_UNREADABLE);
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
-  if (!attempt.snapshot) {
+  const current = attempt.snapshot;
+  if (resolved && !current) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
-  if (unread(attempt.snapshot, planned, op.source) && !targetChanged(op, planned, attempt.snapshot))
-    return wait(attempt, HOST_UNREADABLE);
-  const merged = hasMerged(op, planned, attempt.snapshot);
-  const access = merged ? forDone(grant) : await tx.access(request, attempt.snapshot.decision);
+  const readable = current && (!unread(current, planned, op.source) || targetChanged(op, planned, current));
+  const merged = current !== undefined && hasMerged(op, planned, current);
+  const access = merged ? forDone(grant) : await tx.access(request, (current ?? planned).decision);
   const { identity, access: right, revocationClear, approverEligible } = access;
-  if (identity === "valid" && right === "allow" && revocationClear && !approverEligible) {
+  const onlyApprover = identity === "valid" && right === "allow" && revocationClear && !approverEligible;
+  const stops = access.policyRevision !== grant.state.scope.policyRevision || (readable && ruledOut(op, current));
+  if (onlyApprover && !stops) {
     // The change is still good, so the item doesn't end. Before the first push it is simply asked about again, with the
     // reasons of now. After it no other approval can take over, so the step waits until this one counts again.
     if (op.approvalId !== undefined || op.plan.tag !== "planned") return wait(attempt, APPROVAL_HELD);
     invalidate(grant, "policy_tightened");
     return refuse("no_approver", APPROVAL_WITHDRAWN);
   }
-  const reason = check(op, attempt, grant, access, attempt.snapshot);
-  if (reason && reason === awaitedChecks(op, attempt.snapshot)) return wait(attempt, reason);
+  if (!readable && !(onlyApprover && stops)) return wait(attempt, HOST_UNREADABLE);
+  if (prior && !stops) return wait(attempt, CI_PENDING);
+  // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
+  const reason = check(
+    op,
+    attempt,
+    grant,
+    onlyApprover ? { ...access, approverEligible: true } : access,
+    current ?? planned,
+  );
+  if (reason && current && reason === awaitedChecks(op, current)) return wait(attempt, reason);
   if (reason) {
-    const { live } = attempt.snapshot;
+    const live = current?.live;
     const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
-    const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
+    const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);

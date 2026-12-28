@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
-import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
+import { type ChecksSummary, type CodeHostLiveFacts, host_unreadable } from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { brokerActivities, closeForJoin, readFailedMerge } from "../src/activities/index.ts";
@@ -364,6 +364,17 @@ test("live authority is required under the lock", async () => {
   }
 });
 
+test("an approver who no longer counts is found before the first push also while the code host can't be read", async () => {
+  const f = fixture();
+  await f.ready();
+  f.store.access.approverEligible = false;
+  f.store.unreadable = new host_unreadable("down");
+  const { receiptState, recoveryRef } = await f.dispatch(f.request());
+  assert.deepEqual([receiptState, recoveryRef], ["denied", "approval_withdrawn"]);
+  assert.partialDeepStrictEqual(f.store.grant?.state, { tag: "voided", cause: "policy_tightened" });
+  assert.equal(f.store.op.plan.tag, "planned");
+});
+
 // Scope and dependency checks keep out-of-order and cross-item attempts from consuming authority.
 test("no PR before a verified push and no dispatch for a foreign item", async () => {
   const f = fixture();
@@ -698,16 +709,83 @@ test("a merge that the broker denies itself says why", async () => {
 test("a merge whose approver no longer counts is held until they do", async () => {
   const f = await atMerge();
   Object.assign(f.store.access, { approverEligible: false });
-  for (let ask = 0; ask < 2; ask += 1) {
-    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+  const held = f.request("merge");
+  const sizes = new Set<number>();
+  for (let ask = 0; ask < 48; ask += 1) {
+    // A code host that can't be read meanwhile doesn't turn it into a wait that ends.
+    if (ask === 20) f.store.unreadable = new host_unreadable("down");
+    if (ask === 30) delete f.store.unreadable;
+    const { receiptState, recoveryRef } = await f.dispatch(held);
     assert.deepEqual([receiptState, recoveryRef], ["proposed", "approval_held"]);
     assert.deepEqual(readChange(f.store.op).wait, { step: "proposed", kind: "approval" });
+    if (ask < 20 || ask >= 30) sizes.add(JSON.stringify(f.store.op).length);
   }
+  assert.equal(sizes.size, 1, "the stored operation doesn't grow");
   assert.equal(f.store.grant?.state.tag, "approved");
   assert.equal(f.sends.length, 2);
   Object.assign(f.store.access, { approverEligible: true });
+  // The held attempt only says that the hold is over. A new one sends.
+  const over = await f.dispatch(held);
+  assert.deepEqual([over.receiptState, over.recoveryRef], ["proposed", undefined]);
+  assert.deepEqual(await f.dispatch(held), over);
+  assert.equal(f.sends.length, 2);
   assert.equal((await f.dispatch(f.request("merge"))).receiptState, "observed");
   assert.equal(f.sends.length, 3);
+});
+
+// Why: a change that is ruled out while its approver is missing must not be merged later under the same approval, only
+// because it was put back in the meantime. The hold must not hide a failure that the agent can repair either.
+test("a hold still ends for what rules the change out, and putting it back doesn't revive the approval", async () => {
+  type Fixture = Awaited<ReturnType<typeof atMerge>>;
+  const moved: CodeHostLiveFacts["base_ref"] = { status: "known", state: "present", sha: old };
+  const cases: [string, string, (f: Fixture) => void, (f: Fixture) => void][] = [
+    [
+      "the target moved",
+      "base_moved",
+      (f) => Object.assign(f.remote.facts, { base_ref: moved }),
+      (f) => delete f.remote.facts.base_ref,
+    ],
+    ["a draft", "approval_outdated", (f) => (f.remote.draft = true), (f) => (f.remote.draft = false)],
+    [
+      "other settings",
+      "policy_changed",
+      (f) => (f.store.access.policyRevision = "next"),
+      (f) => (f.store.access.policyRevision = "policy"),
+    ],
+    [
+      "other settings and no code host",
+      "policy_changed",
+      (f) => {
+        f.store.access.policyRevision = "next";
+        f.store.unreadable = new host_unreadable("down");
+      },
+      (f) => {
+        f.store.access.policyRevision = "policy";
+        delete f.store.unreadable;
+      },
+    ],
+  ];
+  for (const [name, reason, change, undo] of cases) {
+    const f = await atMerge();
+    f.store.access.approverEligible = false;
+    const held = f.request("merge");
+    assert.equal((await f.dispatch(held)).recoveryRef, "approval_held", name);
+    change(f);
+    const { receiptState, recoveryRef } = await f.dispatch(held);
+    assert.deepEqual([receiptState, recoveryRef], ["denied", reason], name);
+    assert.equal(f.store.grant?.state.tag, "voided", name);
+    undo(f);
+    f.store.access.approverEligible = true;
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", name);
+    assert.equal(f.sends.length, 2, name);
+  }
+  const f = await atMerge();
+  f.store.access.approverEligible = false;
+  f.remote.ci = "failed";
+  const held = f.request("merge");
+  assert.equal((await f.dispatch(held)).recoveryRef, "approval_held");
+  f.time.value += minutes(5);
+  assert.deepEqual((await f.dispatch(held)).recoveryRef, "ci_failed:test");
 });
 
 const proofRequest = (operationId: string, dispatchAttemptId: string) => ({

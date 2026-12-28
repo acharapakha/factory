@@ -66,8 +66,13 @@ const MAX_JOINS = 5;
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
  */
 const ANSWER_POLL_MS = 6 * 60 * 60_000;
-/** Only a person can end this wait, so it is asked about seldom. Letting a paused item go on asks at once. */
+/**
+ * Only a person can end this wait, so it is asked about every hour of the first day and then once a day. The history of
+ * the workflow then has room for years of it. Letting a paused item go on asks at once.
+ */
 const HELD_POLL_MS = 60 * 60_000;
+const HELD_POLLS = 24;
+const HELD_LATER_MS = 24 * 60 * 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -483,6 +488,8 @@ async function dispatchAll(
   let awaited: Id | undefined;
   // Until when the step may wait. It also holds when a call turns out never to have happened.
   let deadline: { readonly stepId: Id; readonly at: Instant } | undefined;
+  // The attempt that is held for its approval, and how often it was. It is asked about again under the same ID.
+  let held: { readonly attemptId: Id; readonly times: number } | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -499,7 +506,7 @@ async function dispatchAll(
     // Stored again after a call that never left: the broker reads there until when it may send.
     if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
-    const dispatchAttemptId = uuid4();
+    const dispatchAttemptId = held?.attemptId ?? uuid4();
     const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
@@ -533,11 +540,14 @@ async function dispatchAll(
         // No time ends this one: the change is good, and what holds it can be undone. The wait for CI begins again after it.
         deadline = undefined;
         await run.waitsForCi(null);
+        held = { attemptId: dispatchAttemptId, times: (held?.times ?? 0) + 1 };
         const { pauses } = run;
-        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, HELD_POLL_MS);
+        const wait = held.times <= HELD_POLLS ? HELD_POLL_MS : HELD_LATER_MS;
+        await run.waitUntil(() => state.approval?.state !== "approved" || run.pauses !== pauses, wait);
         move(run, "wait_ended");
         continue;
       }
+      held = undefined;
       awaited = answer.recoveryRef;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
