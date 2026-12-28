@@ -2,7 +2,7 @@
 
 import { faultsOf, HostProblem } from "@acharapakha/factory-platform/host-program";
 import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { ask, checkUserPrograms, userHome } from "./program.ts";
+import { ask, checkUserPrograms, readVersion, userHome } from "./program.ts";
 
 const FAMILIES: Readonly<Record<string, Pick<PoolModel, "tier" | "effort" | "strengths">>> = {
   neon: { tier: "deep", effort: "high", strengths: ["research"] },
@@ -13,6 +13,8 @@ const TIMEOUT_MS = 20_000;
 
 export const readModels: ProviderConnector["models"] = (path, signal) =>
   faultsOf(RuntimeFault).outward(async () => {
+    // Before it may touch the user's login. An old one could delete that.
+    if (!(await readVersion(path, TIMEOUT_MS, signal))) throw new HostProblem("transient", "no_answer");
     const home = userHome();
     // Even this question starts the tool servers of the user.
     await checkUserPrograms({ path }, home, TIMEOUT_MS, signal);

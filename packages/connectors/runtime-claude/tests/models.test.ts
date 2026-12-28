@@ -17,13 +17,19 @@ function install(t: TestContext) {
       `model ${family}`,
       JSON.stringify({ is_error: false, result: `Set model to \`${name}\` for this session only${more}` }),
     );
-  says("login", '{"loggedIn":true,"email":"someone@example.com"}');
+  says("login", '{"loggedIn":true,"email":"someone@example.com","subscriptionType":"max"}');
   model("fable", "Fable 5.2", " · Draws from usage credits");
   model("opus", "Opus 5.6");
   model("haiku", "Haiku 5.5");
   const script = `#!/bin/sh\ncd '${root}'\nif [ "$1" = auth ]; then cat login; else cat "\${2#/}"; fi\n`;
   writeFileSync(join(root, "claude"), script, { mode: 0o700 });
-  return { connector: claudeProvider, env: { PATH: root }, model, signOut: () => says("login", '{"loggedIn":false}') };
+  return {
+    connector: claudeProvider,
+    env: { PATH: root },
+    model,
+    says,
+    signOut: () => says("login", '{"loggedIn":false}'),
+  };
 }
 
 providerConformance("claude", install);
@@ -36,4 +42,11 @@ test("only a model that the plan covers is named, by the version that the progra
   assert.deepEqual(await names(), ["claude-opus-5-6", "claude-haiku-5-5"]);
   model("fable", "Fable 6");
   assert.deepEqual(await names(), ["claude-fable-6", "claude-opus-5-6", "claude-haiku-5-5"]);
+});
+
+// Why: a key bills each token beyond the plan.
+test("a login without a plan joins no pool", async (t) => {
+  const { env, says } = install(t);
+  says("login", '{"loggedIn":true,"email":"someone@example.com"}');
+  await assert.rejects(claudeProvider.models(claudeProvider.find(env) ?? "", t.signal), { reason: "login_missing" });
 });

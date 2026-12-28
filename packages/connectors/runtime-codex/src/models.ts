@@ -11,7 +11,7 @@ import {
   removeFolder,
 } from "@acharapakha/factory-platform/host-program";
 import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { modelList, newestOf, quotaHome } from "./program.ts";
+import { newestOf, quotaHome, reviewerProgram } from "./program.ts";
 import { ask } from "./quota.ts";
 
 const FAMILIES: Readonly<Record<string, Pick<PoolModel, "tier" | "effort" | "strengths">>> = {
@@ -37,7 +37,7 @@ async function checkPlan(path: string, signal: AbortSignal): Promise<void> {
 export const readModels: ProviderConnector["models"] = (program, stop) =>
   faultsOf(RuntimeFault).outward(async () => {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(TIMEOUT_MS)]);
-    const { path, list } = await modelList(program, TIMEOUT_MS, signal);
+    const { path, list } = await reviewerProgram(program, TIMEOUT_MS, signal);
     await checkPlan(path, signal);
     return Object.entries(FAMILIES).flatMap(([family, facts]) => {
       const newest = newestOf(list, family, facts.effort);

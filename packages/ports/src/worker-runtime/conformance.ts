@@ -523,7 +523,10 @@ export function providerConformance(label: string, open: (t: TestContext) => Con
     test("a signed-out program names no model and says why", async (t) => {
       const { connector, env, signOut } = open(t);
       signOut();
-      await assert.rejects(connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)), RuntimeFault);
+      await assert.rejects(
+        connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)),
+        (error) => error instanceof RuntimeFault && error.errorClass === "auth",
+      );
     });
   });
 }

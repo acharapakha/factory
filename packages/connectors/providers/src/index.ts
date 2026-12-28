@@ -27,10 +27,11 @@ export async function findModels({
   readonly providers?: readonly ProviderConnector[];
 }): Promise<readonly FoundProvider[]> {
   const found = await Promise.all(
-    providers.map(async ({ id, title, ...provider }) => {
-      const program = provider.find(env);
-      if (!program) return [];
+    providers.map(async (provider) => {
+      const { id, title } = provider;
       try {
+        const program = provider.find(env);
+        if (!program) return [];
         const models = await provider.models(program, signal);
         if (models.length > 0) return [{ id, title, program, models }];
         report(`${title} takes no work: its plan covers no model that the factory knows.`);

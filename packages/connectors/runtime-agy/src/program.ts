@@ -70,6 +70,9 @@ export async function ask(
   }
 }
 
+export const readVersion = async (path: string, timeoutMs: number, signal?: AbortSignal) =>
+  checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION));
+
 /** Reads the program behind `launcher`. Unchanged files are hashed once per process. */
 export const programReader = (
   launcher: string,
@@ -79,7 +82,7 @@ export const programReader = (
   readerOf(launcher, {
     files,
     digest: filesDigest,
-    version: async (path, signal) => checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION)),
+    version: (path, signal) => readVersion(path, timeoutMs, signal),
     complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
   });
 

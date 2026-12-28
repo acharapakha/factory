@@ -34,3 +34,12 @@ test("only the program's Gemini models are named, each at the effort in its name
     ],
   );
 });
+
+// Why: an old program can delete the login of the whole machine.
+test("a program that is too old is never asked with the user's login", async (t) => {
+  const fake = install();
+  t.after(() => fake.dispose());
+  fake.set({ models: LIST, version: "1.6.0" });
+  await assert.rejects(agyProvider.models(fake.launcher, t.signal), { reason: "program_too_old" });
+  assert.ok(fake.launches().every(({ env }) => env.HOME !== fake.home));
+});

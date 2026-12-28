@@ -27,7 +27,10 @@ export const readModels: ProviderConnector["models"] = (path, signal) =>
       const name = isFields(answer) && typeof answer.result === "string" ? COVERED.exec(answer.result)?.[1] : undefined;
       return name && `claude-${name.toLowerCase().replace(/[ .]/g, "-")}`;
     };
-    if ((await readClaudeAccount(path)).state === "signed_out") throw new HostProblem("auth", "login_missing");
+    const account = await readClaudeAccount(path);
+    if (account.state === "unreadable") throw new HostProblem("transient", "no_answer");
+    // An API key bills each token, so only a plan counts.
+    if (account.state === "signed_out" || !account.subscriptionKind) throw new HostProblem("auth", "login_missing");
     const found = await Promise.all(
       Object.entries(FAMILIES).map(async ([family, facts]) => {
         const model = await ask(family);
