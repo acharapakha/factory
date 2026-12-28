@@ -43,15 +43,15 @@ export const providerEntry = (provider: ProviderConnector): Connector => ({
         return { state: "unclear", detail: "its login offers no model that the factory can use within the plan" };
       const plan = await provider.quota(program, signal);
       if (plan.variant === "unavailable") return { state: "ready", detail: "how much of its plan is left is unknown" };
-      const used = plan.windows.filter(({ limitReached }) => limitReached);
-      if (used.length === 0) return { state: "ready" };
-      const until = used.flatMap(({ resetsAt }) => resetsAt ?? []).toSorted();
-      return { state: "used_up", ...(until.length > 0 && { detail: `until ${until.at(-1)}` }) };
+      return { state: plan.windows.some(({ limitReached }) => limitReached) ? "used_up" : "ready" };
     } catch (error) {
       // Never the text of another error: it could quote the program's answer.
       const reason = error instanceof RuntimeFault ? error.reason : "no_answer";
       if (reason === "login_missing") return { state: "signed_out", next: signIn };
-      return { state: "unclear", detail: `its check ended with ${reason}`, next: `If it isn't signed in: ${signIn}` };
+      // An old program can harm the login, so nobody is told to sign in to it.
+      const old = error instanceof RuntimeFault && error.errorClass === "adapter_incompatible";
+      const next = old ? `Update ${provider.title}.` : `If it isn't signed in: ${signIn}`;
+      return { state: "unclear", detail: `its check ended with ${reason}`, next };
     }
   },
 });
@@ -66,7 +66,7 @@ export const githubEntry = (find: () => Promise<{ readonly ok: boolean }> = find
       : {
           state: "unclear",
           detail: "its program gh gave no answer from GitHub",
-          next: "Install gh if it is missing. If it isn't signed in, run gh auth login. Otherwise check the network.",
+          next: "If gh is missing, install it, on a Mac with brew install gh. If it isn't signed in, run gh auth login. Otherwise check the network.",
         },
 });
 
@@ -137,8 +137,15 @@ export async function connectorCommand(
     allowPositionals: true,
   });
   if (positionals.length !== 1 || positionals[0] !== "list") throw new Error("Use factory.ts connector list [--json].");
+  // An error's own text can hold a path, and one broken check must not hide the others.
+  const failed = (): Found => ({ state: "unclear", detail: "its check failed" });
   const list = await Promise.all(
-    connectors.map(async ({ id, name, purpose, check }) => ({ id, name, purpose, ...(await check(env)) })),
+    connectors.map(async ({ id, name, purpose, check }) => ({
+      id,
+      name,
+      purpose,
+      ...(await check(env).catch(failed)),
+    })),
   );
   if (values.json) return JSON.stringify({ connectors: list }, null, 2);
   return list

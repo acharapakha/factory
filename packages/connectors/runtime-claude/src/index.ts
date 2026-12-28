@@ -219,7 +219,7 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
 export const claudeProvider: ProviderConnector<typeof claudeRuntime> = {
   id: "claude",
   title: "Claude",
-  install: "Install Claude Code.",
+  install: "Run npm install -g @anthropic-ai/claude-code.",
   signIn: "Run claude and enter /login.",
   find: (env) => findProgram("claude", env),
   models: readModels,

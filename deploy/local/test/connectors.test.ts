@@ -65,25 +65,27 @@ test("each connector says whether it is ready and what to do, as text and as JSO
 
 // Why: an agent would give work to a provider that has nothing left, or tell a signed-in user to sign in again.
 test("only what is certain counts as ready or as signed out, and no error's own text is shown", async () => {
-  const resetsAt = "2030-01-01T00:00:00.000Z";
   const text = await connectorCommand(["list"], {}, [
-    provider(
-      "Empty",
-      quota({ variant: "observed", windows: [{ limitReached: false }, { limitReached: true, resetsAt }] }),
-    ),
+    provider("Empty", quota({ variant: "observed", windows: [{ limitReached: false }, { limitReached: true }] })),
     provider("Silent", quota({ variant: "unavailable" })),
     provider("Paid", { models: async () => [{ ...model, beyondPlan: true }] }),
     provider("Old", fails(new RuntimeFault("adapter_incompatible", "program_too_old"))),
     provider("Broken", fails(new Error("private text"))),
+    provider("Lost", {
+      find: () => {
+        throw new Error("/private/path");
+      },
+    }),
     githubEntry(async () => ({ ok: false })),
   ]);
-  const [empty, silent, paid, old, broken, github, ...more] = text.split("\n");
+  const [empty, silent, paid, old, broken, lost, github, ...more] = text.split("\n");
   assert.deepEqual(more, []);
-  assert.equal(empty, `Empty, ${work}: nothing left of its plan (until ${resetsAt}).`);
+  assert.equal(empty, `Empty, ${work}: nothing left of its plan.`);
   assert.equal(silent, `Silent, ${work}: ready (how much of its plan is left is unknown).`);
   assert.match(paid ?? "", /not known to be ready \(its login offers no model/);
-  assert.match(old ?? "", /not known to be ready \(its check ended with program_too_old\)/);
+  assert.match(old ?? "", /not known to be ready \(its check ended with program_too_old\)\. Update Old\.$/);
   assert.match(broken ?? "", /not known to be ready \(its check ended with no_answer\)/);
+  assert.equal(lost, `Lost, ${work}: not known to be ready (its check failed).`);
   assert.match(github ?? "", /not known to be ready .*gh auth login.*network/);
   assert.doesNotMatch(text, /private|not signed in/);
 });

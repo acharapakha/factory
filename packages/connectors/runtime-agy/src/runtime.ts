@@ -248,7 +248,7 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
 export const agyProvider: ProviderConnector<typeof agyRuntime> = {
   id: "agy",
   title: "Antigravity",
-  install: "Install Antigravity's command-line program agy.",
+  install: "Install Antigravity's program agy, on a Mac with brew install --cask antigravity-cli.",
   signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),
   models: readModels,

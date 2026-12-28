@@ -231,10 +231,7 @@ export interface PoolModel {
 /** How much of the login's plan is left. `unavailable`: the program gave no answer, for example because nobody is signed in. */
 export type PlanReading =
   | { readonly variant: "unavailable" }
-  | {
-      readonly variant: "observed";
-      readonly windows: readonly { readonly limitReached: boolean; readonly resetsAt?: string }[];
-    };
+  | { readonly variant: "observed"; readonly windows: readonly { readonly limitReached: boolean }[] };
 
 /**
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
