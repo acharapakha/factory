@@ -622,6 +622,8 @@ async function failedCheck(
   if (answer.variant === "exhausted") return stop("ci_returns_exhausted");
   if (answer.variant === "ineligible") return stop(answer.reason);
   state.pushTried = true;
+  // Also after a retry of a push that was proved absent: each push names the commit it expects on the branch, and the host
+  // compares it in the same step, so a late first attempt is refused once the retry has landed.
   if (patched("join-after-return")) state.pushProved = true;
   return leave(run, "sent_back", { result: "finding", findingId: answer.ref, kind: "sent_back" });
 }
