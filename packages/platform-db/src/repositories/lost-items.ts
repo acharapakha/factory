@@ -314,6 +314,8 @@ export async function recoverStageTurns(
     try {
       const { state } = await inspect({ kind: "work_item", itemId });
       if (state === "open") continue;
+      // The workflow can have stored its end and closed since the list was read.
+      if (!(await run((tx) => tx.query(mergedAtWork))).includes(itemId)) continue;
       options.report(state === "closed" ? closedWhileOpen(itemId) : unconfirmedClosure(itemId));
     } catch (error) {
       rethrowInterruption(error, options.signal);

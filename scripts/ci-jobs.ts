@@ -2,9 +2,9 @@
 //   node scripts/ci-jobs.ts select <event> <file>   prints the jobs as JSON
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
-// The file holds the changed paths, each ended by NUL. Only a pull request needs it.
-// What a job depends on is read from the job itself: the files that its steps name, what those import and start, and so
-// on. No list has to be kept up to date by hand. A change that this can't place runs everything, and so does main.
+//   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
+// The event is pull_request, draft, merge_group or push. The file holds the changed paths, each ended by NUL. A push to
+// main needs none, because it runs everything.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
@@ -36,14 +36,6 @@ export const live: readonly Entry[] = [
   { test: "projects", part: "update" },
 ];
 
-/**
- * The live runs type their commands into the terminal program. It speaks to the factory only through the API's contract,
- * whose change runs everything. Its proofs against the real API and database are in isolation, which follows it as it
- * follows everything else. So a change of the terminal program alone runs those proofs and the program's own tests, and
- * not each live run that types into it. main runs them all after the merge, so nothing may be
- * installed from a main whose ci-ok did not pass.
- */
-const TERMINAL = "apps/cli/src/";
 /** These start stand-ins for the factory's programs, so a program that they only name isn't a part of them. */
 const STAND_INS = ["local-stack", "launcher-tests", "trace-storage"];
 /** The step that starts the live run of the entry. Each entry adds its own script. */
@@ -54,17 +46,18 @@ const unique = <T>(all: Iterable<T>) => [...new Set(all)];
 const isTest = (path: string) => /(^|\/)tests?\/|\.(test|live|postgres|conformance|sandbox)\.\w+$/.test(path);
 const isCode = (path: string) => /\.(ts|mts|mjs|js|sh|py|ya?ml)$|(^|\/)Dockerfile$|\/[\w-]+$/.test(path);
 
+let paths: string[] | undefined;
 const tracked = () =>
-  execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+  (paths ??= execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     encoding: "utf8",
     maxBuffer: 1e8,
   })
     .split("\0")
-    .filter((path) => path && existsSync(path) && statSync(path).isFile());
+    .filter((path) => path && existsSync(path) && statSync(path).isFile()));
 
-/** What each file names, and what can be reached from there. */
-function graph() {
-  const files = new Set(tracked());
+/** What each file names, and what can be reached from there. Whoever names a file that is gone still counts. */
+function graph(gone: readonly string[] = []) {
+  const files = new Set([...tracked(), ...gone]);
   const all = [...files];
   const units = all.filter((path) => path.endsWith("/CHARTER.md")).map((path) => dirname(path));
   const holders = new Set(units);
@@ -101,8 +94,11 @@ function graph() {
 
   const read = new Map<string, { imports: string[]; starts: string[] }>();
   /** The files that a text names. A folder stands for all files in it, and a variable for any name. */
-  function named(text: string, folder: string, script = false, precise = false): string[] {
+  function named(text: string, folder: string, script = false, mode?: "precise" | "reader"): string[] {
     const found: string[] = [];
+    const reader = mode === "reader";
+    const precise = mode === "precise";
+    const owner = packageOf(folder);
     // A program that reads a folder doesn't start the tests and commands in it. A command does.
     // Whoever names a whole unit or package says nothing about one file in it.
     const vague = (path: string) => precise && (holders.has(path) || holding.has(path) || path.split("/").length < 3);
@@ -116,10 +112,13 @@ function graph() {
       if (!token.includes("/")) {
         // A name alone is a file beside the one that names it.
         if (token.includes(".") && files.has(join(folder, token))) found.push(join(folder, token));
+        if (!script && token.startsWith("*."))
+          found.push(...below(folder).filter((file) => matchesGlob(file, join(folder, token))));
         continue;
       }
       const workspace = /^@acharapakha\/factory-[^/]+/.exec(token)?.[0];
       if (workspace !== undefined) {
+        if (reader) continue;
         const file = names.get(token);
         const whole = packages.get(workspace);
         // A name that no export explains could be any file of the package.
@@ -130,13 +129,14 @@ function graph() {
       const path = token.replace(/^(\*?\/)+/, "");
       const start = path.replace(/[^/]*\*.*$/, "");
       // A test starts a program in its package, and names a file from there.
-      const home = normalize(join(/^(apps|packages)\/[^/]+/.exec(folder)?.[0] ?? ".", path));
+      const home = normalize(join(owner ?? ".", path));
       if (files.has(home)) found.push(home);
-      for (const base of unique([".", folder])) {
+      for (const base of unique(reader && owner ? [".", folder, owner] : [".", folder])) {
         const plain = normalize(join(base, start)).replace(/\/$/, "");
         // The folder that a program works in, or one above it, says nothing about what it reads there.
-        if (/^[./]*$/.test(start) || plain.startsWith("..")) continue;
+        if (/^[./]*$/.test(normalize(start)) || plain.startsWith("..")) continue;
         if (files.has(plain)) found.push(plain);
+        else if (reader && plain.includes("/") && below(plain).length) found.push(plain);
         else if (path !== start) {
           const pattern = normalize(join(base, path)).replace(/\/$/, "/**");
           found.push(...inside(plain).filter((each) => matchesGlob(each, pattern)));
@@ -150,25 +150,55 @@ function graph() {
       .split("\n")
       .filter((line) => !(/\.[mc]?[jt]s$/.test(path) ? /^\s*(\/\/|\/?\*)/ : /^\s*#/).test(line))
       .join("\n");
+  const imports = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'`][^"'`]+["'`]/g;
   function edges(path: string) {
     const known = read.get(path);
     if (known) return known;
     const script = /\.[mc]?[jt]s$/.test(path);
     const text = textOf(path);
-    const imported = script ? (text.match(/(?:\bfrom|\bimport)\s*\(?\s*["'][^"']+["']/g) ?? []).join("\n") : "";
+    const imported = script ? (text.match(imports) ?? []).join("\n") : "";
     const made = { imports: named(imported, dirname(path), script), starts: named(text, dirname(path), script) };
     read.set(path, made);
     return made;
   }
 
+  // Follow helpers, but an import alone does not make a test a reader.
+  const helpers = new Map<string, { paths: string[]; imports: string[]; lists: boolean }>();
+  function readsOutside(test: string): boolean {
+    const owner = packageOf(test);
+    const next = new Set([test]);
+    for (const path of next) {
+      let helper = helpers.get(path);
+      if (!helper) {
+        const text = textOf(path).replace(/\bimport\s+type\s+[^;]+;/g, "");
+        const body = text.replace(imports, "");
+        helper = {
+          paths: named(body, dirname(path), true, "reader"),
+          imports: named((text.match(imports) ?? []).join("\n"), dirname(path), true),
+          lists: /\bls-files\b|\bglobSync\([^;]*(?:cwd:|\.\.\/|packages\/|apps\/)/.test(body),
+        };
+        helpers.set(path, helper);
+      }
+      if (helper.lists || helper.paths.some((file) => packageOf(file) !== owner)) return true;
+      // A program that the test starts reads files for it, too.
+      for (const file of helper.paths) if (existsSync(file) && /\.[mc]?[jt]s$/.test(file)) next.add(file);
+      for (const file of helper.imports) {
+        if (!existsSync(file) || !/\.[mc]?[jt]s$/.test(file)) continue;
+        // Code that finds the root of the repository reads files there for whoever calls it.
+        if (!isTest(file) && /new URL\(\s*["'](\.\.\/){3,}/.test(textOf(file))) return true;
+        if (isTest(file) || file.startsWith("packages/testkit/") || !/\/(src|generated)\//.test(file)) next.add(file);
+      }
+    }
+    return false;
+  }
   /** Everything that a change could reach these files through. */
-  function reach(roots: readonly string[], options: { terminal: boolean; standIns: boolean }): Map<string, string> {
+  function reach(roots: readonly string[], standIns = false): Map<string, string> {
     const reached = new Map<string, string>();
     const widened = new Set<string>();
     const next = roots.map((path) => ({ path, from: "" }));
     // The list grows while it is read.
     for (const { path, from } of next) {
-      if (reached.has(path) || path === SHELL || (!options.terminal && path.startsWith(TERMINAL))) continue;
+      if (reached.has(path) || path === SHELL) continue;
       reached.set(path, from);
       const program = /\.[mc]?[jt]s$/.test(path);
       const add = (paths: readonly string[]) => {
@@ -178,7 +208,7 @@ function graph() {
             next.push({ path: each, from: path });
       };
       const unit = unitOf(path);
-      if (unit !== undefined && !options.standIns) {
+      if (unit !== undefined && !standIns) {
         // A unit reads its own files in ways that no import shows. A test's helpers are named, its data often isn't.
         const tests = path.startsWith(`${unit}/tests/`);
         const part = tests ? `${unit}/tests` : unit;
@@ -193,7 +223,7 @@ function graph() {
       const pure = /^packages\/(domain|contracts|features)\//.test(path) && !path.includes("/tests/");
       const { imports, starts } = edges(path);
       // A shell script starts what it names, and so does the program that it starts. A test names a stand-in's original.
-      const real = !options.standIns || !program || (from.endsWith(".sh") && !isTest(path));
+      const real = !standIns || !program || (from.endsWith(".sh") && !isTest(path));
       add(pure ? imports : real ? starts : [...imports, ...starts.filter((each) => !each.endsWith(".ts"))]);
     }
     return reached;
@@ -203,13 +233,13 @@ function graph() {
     const found = new Set<string>();
     // The test of this choice names paths as examples and reads none of them.
     for (const path of all.filter((each) => isCode(each) && each !== "scripts/ci-jobs.test.ts"))
-      for (const each of named(textOf(path), dirname(path), /\.[mc]?[jt]s$/.test(path), true))
+      for (const each of named(textOf(path), dirname(path), /\.[mc]?[jt]s$/.test(path), "precise"))
         if (each !== path) found.add(each);
     // The test runner finds a snapshot by the name of its test.
     for (const path of all) if (path.endsWith(".snapshot") && files.has(path.slice(0, -9))) found.add(path);
     return found;
   }
-  return { files, named, reach, used, below };
+  return { files, named, reach, used, unitOf, readsOutside };
 }
 
 /** The text of one job in ci.yml, without its comments. */
@@ -221,7 +251,7 @@ function job(ci: string, name: string): string {
 
 /** What the steps of a job name, but for what they only lint, with the scripts of the packages that they run. */
 function rootsOf(text: string, { named }: ReturnType<typeof graph>): string[] {
-  const roots = named(text.replace(/uses: .*|shellcheck .*/g, ""), ".");
+  const roots = named(text.replace(/uses: .*|shellcheck .*|pnpm --filter \S+ run \S+/g, ""), ".");
   for (const [, name = "", script = ""] of text.matchAll(/pnpm --filter (\S+) run (\S+)/g)) {
     const [manifest] = named(`${name}/package.json`, ".").filter((path) => path.endsWith("/package.json"));
     const command = manifest && JSON.parse(readFileSync(manifest, "utf8")).scripts?.[script];
@@ -231,8 +261,111 @@ function rootsOf(text: string, { named }: ReturnType<typeof graph>): string[] {
   return unique(roots);
 }
 
+type Subject = { proves: string; globs: string[] };
+const host = "packages/features/session/src/activities/host/**";
+const docker = "packages/connectors/container-docker/src/**";
+const migrate = "apps/migrate/src/**";
+const startup: Subject = {
+  proves: "The launcher brings up a migrated factory.",
+  globs: ["deploy/local/*.ts", "deploy/local/*.sh", "deploy/local/compose.yaml", migrate],
+};
+const recovery: Subject = {
+  proves: "A project survives a crash, restore or update.",
+  globs: [
+    "additions",
+    "addition-effects",
+    "changes",
+    "projects",
+    "launch",
+    "maintenance",
+    "recovery",
+    "update",
+    "factory",
+  ].map((file) => `deploy/local/${file}.ts`),
+};
+const subjects: Record<string, Subject> = {
+  "factory-up": startup,
+  "factory-up-tickets": startup,
+  "runner-session": {
+    proves: "The runner starts and recovers a session in its sandbox.",
+    globs: [
+      "apps/runner/src/**",
+      host,
+      docker,
+      "images/sandbox-base/**",
+      ...["runtime-claude", "runtime-codex", "runtime-agy", "workspace-clone", "artifacts-fs"].map(
+        (name) => `packages/connectors/${name}/src/**`,
+      ),
+    ],
+  },
+  "first-ticket-helpers": {
+    proves: "A session can delegate work and receive the answer.",
+    globs: [
+      "packages/features/messaging/src/**",
+      "packages/features/session/src/workflows/**",
+      "{apps,packages}/**/src/**/*{delegation,helper}*.ts",
+    ],
+  },
+  "first-ticket": {
+    proves: "Delivery resumes after the worker dies during shipping or joining.",
+    globs: [
+      "packages/features/ship/src/**",
+      "packages/features/pipeline/src/workflows/**",
+      "apps/worker/src/bindings/shipping*",
+      "apps/worker/src/bindings/joining*",
+      "packages/connectors/github/src/**",
+    ],
+  },
+  beside: {
+    proves: "A project can be added beside a running one.",
+    globs: [
+      ...recovery.globs,
+      "packages/features/projects/src/**",
+      "apps/api/src/bindings/project*",
+      "apps/api/src/bindings/instance-projects.ts",
+    ],
+  },
+  projects: recovery,
+  "local-stack": {
+    proves: "The stack starts and upgrades its database.",
+    globs: ["deploy/local/**/!(*.ts)", "deploy/local/.env.example", migrate, "packages/platform-db/schema/**"],
+  },
+  "launcher-tests": {
+    proves: "The launcher handles the owner's project requests.",
+    globs: ["deploy/local/**", "deploy/local/.env.example", "apps/api/src/bindings/project-requests.ts"],
+  },
+  "container-runtime": {
+    proves: "The Docker connector enforces the sandbox protections.",
+    globs: ["images/**", "packages/connectors/container-docker/**", "packages/ports/src/container-runtime/**"],
+  },
+  images: {
+    proves: "The sandbox runs the host, proxy and workspace tools, including the ports tests.",
+    globs: [
+      "images/**",
+      host,
+      "apps/proxy/src/**",
+      "apps/runner/src/**",
+      docker,
+      "scripts/session-host.live.ts",
+      "scripts/git-hooks.ts",
+      "packages/ports/**",
+    ],
+  },
+};
+
+export function validateSubjects(globs = unique(Object.values(subjects).flatMap(({ globs }) => globs))) {
+  const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1e8 }).split("\0");
+  for (const glob of globs)
+    if (!files.some((file) => matchesGlob(file, glob))) throw new Error(`No tracked file matches ${glob}`);
+}
+
 /** Each job and entry with everything that it depends on, and what anything at all is known to use. */
-type Dependencies = { jobs: { job: string; entry: Entry; files: Map<string, string> }[]; used: Set<string> };
+type Dependencies = {
+  jobs: { job: string; entry: Entry; files: Map<string, string> }[];
+  used: Set<string>;
+  proofs: string[];
+  owned: string[];
+};
 let read: Dependencies | undefined;
 export function dependencies(): Dependencies {
   if (read) return read;
@@ -245,98 +378,113 @@ export function dependencies(): Dependencies {
     .split("\n")
     .map((line) => line.split(" "));
   const proofs = parts.map(([, file = ""]) => file);
-  // What the script itself needs, such as the migration. The proofs that it lists belong to one part each.
+  // The script also names shared helpers. Each proof belongs only to its listed parts.
   const shared = all
     .named(readFileSync(SHELL, "utf8").replace(/^\s*#.*$/gm, ""), ".")
     .filter((path) => !proofs.includes(path));
-  for (const part of unique(parts.map(([name = ""]) => name)))
-    found.push({
-      job: "isolation",
-      entry: { part },
-      files: all.reach([...shared, ...parts.filter(([name]) => name === part).map(([, file = ""]) => file)], {
-        terminal: true,
-        standIns: false,
-      }),
-    });
+  for (const part of unique(parts.map(([name = ""]) => name))) {
+    const own = parts.filter(([name]) => name === part).map(([, file = ""]) => file);
+    found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]) });
+  }
 
   const start = rootsOf(job(ci, "live-path").replace(LIVE_SCRIPT, ""), all);
   const reached = new Map<string, Map<string, string>>();
   for (const entry of live) {
     const script = `scripts/${entry.test}.live.ts`;
     if (!all.files.has(script)) throw new Error(`${script} is missing`);
-    const files = reached.get(script) ?? all.reach([...start, script], { terminal: false, standIns: false });
+    const files = reached.get(script) ?? all.reach([...start, script]);
     reached.set(script, files);
     found.push({ job: "live-path", entry, files });
   }
-  // The job images checks the types of its whole folder, and an agent installs this repository there.
-  const { scripts = {} } = JSON.parse(readFileSync("package.json", "utf8"));
-  const installs = ["preinstall", "install", "postinstall", "prepare"].flatMap((name) => scripts[name] ?? []);
-  const own: Record<string, string[]> = { images: [...all.below("images"), ...all.named(installs.join("\n"), ".")] };
   for (const name of ["images", "container-runtime", ...STAND_INS])
-    found.push({
-      job: name,
-      entry: {},
-      files: all.reach([...rootsOf(job(ci, name), all), ...(own[name] ?? [])], {
-        terminal: false,
-        standIns: STAND_INS.includes(name),
-      }),
-    });
-  read = { jobs: found, used: all.used() };
+    found.push({ job: name, entry: {}, files: all.reach(rootsOf(job(ci, name), all), STAND_INS.includes(name)) });
+  const owned = readFileSync(".github/CODEOWNERS", "utf8")
+    .split("\n")
+    .flatMap((line) => /^(?!#)(\S+)\s/.exec(line)?.[1]?.replace(/^\//, "") ?? []);
+  read = { jobs: found, used: all.used(), proofs, owned };
   return read;
 }
 
+const isText = (path: string) => path.endsWith(".md");
+/** A proof, or a helper of proofs. A shared helper starts many jobs, but it seldom changes. */
+const proofFile = (path: string) =>
+  /^(scripts|deploy\/local\/test|images\/test)\/|^packages\/testkit\/src\/leftovers\.ts$|\/tests\/|\/conformance(\.ts$|\/)/.test(
+    path,
+  );
 /**
- * A unit's charter is protected, but no long job reads it. The job boundaries does, and it runs for every change. So a
- * charter needs the owner's approval as before, and starts no long job.
+ * Code that is gone: an import of it fails the types, and the test runner finds tests by their names. Data and helpers of
+ * a proof are read by path, so nothing shows any more who needs a deleted one.
  */
-const isCharter = (path: string) => /^(apps|packages)\/([\w-]+\/){1,2}CHARTER\.md$/.test(path) && existsSync(path);
+const deleted = (path: string) =>
+  /^(apps|packages|deploy)\/.*\.ts$/.test(path) && (!proofFile(path) || path.endsWith(".test.ts")) && !existsSync(path);
 
-/** Text for people. No job but lint reads it. */
-const isText = (path: string) => /^docs\/.*\.md$|^[^/]+\.md$|(^|\/)README\.md$/.test(path);
-
-/** A file that somebody must read, though nothing shows who. Its path may be put together while a program runs. */
+/** A file that somebody must read, though nothing shows who. */
 function isUnexplained(path: string): boolean {
   const { jobs, used } = dependencies();
-  if (used.has(path) || path.startsWith(TERMINAL)) return false;
-  // The test runner finds the tests of a package and of scripts/ by their names.
+  if (used.has(path)) return false;
   if (/^(apps|packages)\/.*\.(test|live|postgres|conformance|sandbox)\.ts$|^scripts\/[^/]+\.test\.ts$/.test(path))
     return false;
-  // The job images checks the types of each program in its folder.
   if (/^images\/.*\.ts$/.test(path)) return false;
-  // A job that reads the data of its own tests can hide that another one reads it, too.
   if (/(^|\/)tests?\//.test(path)) return true;
   return !jobs.some(({ files }) => files.has(path));
 }
 
-/** The reason why this change runs everything, if there is one. */
 export function wholeRun(event: string, changed: readonly string[]): string | undefined {
-  if (event !== "pull_request") return `a run for ${event}`;
+  if (!scoped(event)) return `a run for ${event}`;
   if (changed.length === 0) return "no changed file was found";
-  const owned = readFileSync(".github/CODEOWNERS", "utf8")
-    .split("\n")
-    .flatMap((line) => /^(?!#)(\S+)\s/.exec(line)?.[1]?.replace(/^\//, "") ?? []);
   for (const path of changed) {
-    if (isCharter(path)) continue;
-    if (/^(\.github|deploy|packages\/contracts|packages\/platform-db)\//.test(path)) return path;
-    if (/(^|\/)(package|tsconfig[\w.]*)\.json$/.test(path) || owned.some((glob) => matchesGlob(path, glob)))
-      return `${path} (protected)`;
-    if (isText(path)) continue;
-    // What used a deleted file can't be seen any more.
-    if (!existsSync(path)) return `${path} (deleted)`;
-    if (!/^(apps|packages)\/[^/]+\/|^(scripts|images)\//.test(path)) return path;
-    if (isUnexplained(path)) return `${path} (nothing shows who reads it)`;
+    if (path === ".github/dependabot.yml") continue;
+    if (
+      globalChange(path) ||
+      [SHELL, "scripts/isolation-reporter.ts", "packages/testkit/src/isolation-manifest.ts"].includes(path)
+    )
+      return path;
+    if (isText(path) || deleted(path)) continue;
+    if (!existsSync(path) || isUnexplained(path)) return `${path} (nothing shows who reads it)`;
   }
   return undefined;
 }
 
 export function select(event: string, changed: readonly string[]): Jobs {
   const whole = wholeRun(event, changed);
+  const { jobs: cases, owned, proofs } = dependencies();
   const jobs: Jobs = {};
-  for (const { job: name, entry, files } of dependencies().jobs) {
+  for (const { job: name, entry, files } of cases) {
     jobs[name] ??= [];
-    const why = whole ?? changed.find((path) => files.has(path) && !isCharter(path));
+    const key = entry.part === "beside" ? "beside" : (entry.test ?? name);
+    const subject = subjects[key];
+    function reason(path: string) {
+      if (path === ".github/dependabot.yml") return;
+      if (proofs.includes(path)) return name === "isolation" && files.get(path) === "" ? path : undefined;
+      // Only this job runs them. The launcher's tests leave them out by name.
+      if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
+        return name === "trace-storage" ? path : undefined;
+      const from = files.get(path);
+      if (isText(path)) return from && proofFile(from) && readFileSync(from, "utf8").includes(path) ? path : undefined;
+      if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
+      if (!/^deploy\/local\/test\/.*\.test\.\w+$/.test(path) && subject?.globs.some((glob) => matchesGlob(path, glob)))
+        return `${path} — ${subject.proves}`;
+      // The database holds what guards approvals, secrets, logins and merges, and a proof of that can depend on any
+      // package. They are short, so all of them run for everything but texts and tests.
+      if (name === "isolation" && packageOf(path) && !/\/tests\/|\.test\.\w+$/.test(path)) return path;
+      if (
+        entry["worker-dies"] === "during the join" &&
+        (deleted(path) ||
+          (!proofFile(path) &&
+            (files.has(path) ||
+              /^packages\/(contracts|platform-db)\//.test(path) ||
+              owned.some((glob) => matchesGlob(path, glob)))))
+      )
+        return `${path} (representative)`;
+      return;
+    }
+    let why = event === "draft" ? undefined : whole;
+    for (const path of event === "draft" ? [] : changed) {
+      if (why) break;
+      why = reason(path);
+    }
     console.error(
-      `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${why}`}`,
+      `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
     );
     if (why !== undefined) jobs[name].push(entry);
   }
@@ -345,12 +493,72 @@ export function select(event: string, changed: readonly string[]): Jobs {
 
 type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
 
-/** The folders of the packages whose own tests must run at least: all, or each one with a changed file. */
+/** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
+const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
+const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
+const globalChange = (path: string) =>
+  path === "scripts/ci-jobs.ts" ||
+  /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
+  !/^(?:apps\/|packages\/|docs\/|deploy\/local\/|images\/|scripts\/|[^/]+\.md$|\.github\/dependabot\.yml$)/.test(path);
+
+/** Packages whose full scripts discover must request. */
 function packagesOf(event: string, changed: readonly string[]): string[] {
-  const all = tracked().filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path));
-  return all
+  const all = !scoped(event) || changed.some(globalChange);
+  const touched = new Set(changed.map(packageOf));
+  if (touched.has("apps/viewer")) touched.add("apps/cli");
+  return tracked()
+    .filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))
     .map((path) => dirname(path))
-    .filter((folder) => event !== "pull_request" || changed.some((path) => path.startsWith(`${folder}/`)));
+    .filter((dir) => all || touched.has(dir));
+}
+
+/** The packages that depend on these, directly or through others. Their types can break. */
+function dependentsOf(folders: readonly string[]): string[] {
+  const all = packagesOf("push", []).map((dir) => {
+    const { name, dependencies, devDependencies } = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
+    return { dir, name, needs: Object.keys({ ...dependencies, ...devDependencies }) };
+  });
+  const found = new Set(folders);
+  // The set grows while it is read.
+  for (const folder of found) {
+    const name = all.find(({ dir }) => dir === folder)?.name;
+    for (const { dir, needs } of all) if (needs.includes(name)) found.add(dir);
+  }
+  return [...found].filter((dir) => !folders.includes(dir));
+}
+
+/** Tests that need other packages in a way that their text doesn't show. */
+const READERS = [
+  // The worker runs nearly every workflow and activity together in one process.
+  "apps/worker/tests/whole-path/whole-path.test.ts",
+  // They start the contracts program, which puts the paths of the domains' machines together from parts.
+  "packages/contracts/tests/cli.test.ts",
+  "packages/contracts/tests/work-status.test.ts",
+];
+const crossPackage = new Map<string, string[]>();
+export function readers(event: string, changed: readonly string[]): string[] {
+  if (!scoped(event) || changed.some(globalChange)) return [];
+  const tested = new Set(packagesOf(event, changed));
+  const gone = changed.filter((path) => !existsSync(path));
+  const key = gone.join("\0");
+  let found = crossPackage.get(key);
+  if (!found) {
+    const lost = READERS.filter((path) => !existsSync(path));
+    if (lost.length > 0) throw new Error(`These cross-package tests are gone: ${lost.join(", ")}`);
+    const all = graph(gone);
+    found = tracked()
+      .filter(
+        (path) =>
+          packageOf(path) &&
+          // The CLI's own tests include this one. It starts the API from its files.
+          (path.endsWith(".test.ts") || path === "apps/cli/tests/terminal.live.ts") &&
+          !path.includes("/fixtures/") &&
+          (READERS.includes(path) || all.readsOutside(path)),
+      )
+      .sort();
+    crossPackage.set(key, found);
+  }
+  return found.filter((path) => !tested.has(packageOf(path) ?? ""));
 }
 
 /**
@@ -363,11 +571,24 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   const jobs = select(event, changed);
   if (!isDeepStrictEqual(JSON.parse(prepare.outputs.jobs || "{}"), jobs))
     return ["prepare did not ask for the jobs that this change needs"];
-  const packages: { dir: string }[] | null = JSON.parse(prepare.outputs.packages || "null");
-  const left = packagesOf(event, changed).filter((folder) => !packages?.some(({ dir }) => dir === folder));
+  if (!isDeepStrictEqual(JSON.parse(prepare.outputs.readers || "null"), readers(event, changed)))
+    return ["prepare did not ask for the cross-package tests that this change needs"];
+  const packages: { dir: string; scripts: string[]; testShards: string[] }[] | null = JSON.parse(
+    prepare.outputs.packages || "null",
+  );
+  const full = packagesOf(event, changed);
+  const left = [...full, ...dependentsOf(full)].filter((folder) => {
+    const entry = packages?.find(({ dir }) => dir === folder);
+    const { scripts = {}, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
+    const wanted = full.includes(folder) ? Object.keys(scripts) : scripts.typecheck ? ["typecheck"] : [];
+    if (!wanted.every((script) => entry?.scripts?.includes(script))) return true;
+    const count = ci?.testShards ?? 1;
+    const shards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
+    return wanted.includes("test") && !isDeepStrictEqual(entry?.testShards, shards);
+  });
   if (left.length > 0) return [`prepare left out ${left.join(", ")}`];
   const asked: Record<string, unknown[] | null | undefined> = { ...jobs, package: packages };
-  const always = ["prepare", "audit", "lint", "boundaries", "security"];
+  const always = ["prepare", "audit", "lint", "boundaries", "security", "cross-package"];
   const chosen = ["package", "isolation", "live-path", "images", "container-runtime", ...STAND_INS];
   const missing = [...always, ...chosen].filter((name) => !needs[name]).map((name) => `${name} is not a part of ci-ok`);
   return [
@@ -381,9 +602,8 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   ];
 }
 
-/** Only a pull request needs the changed files, so no other run can fail for want of them. */
 function changedFiles(event: string, file: string): string[] {
-  if (event !== "pull_request") return [];
+  if (!scoped(event)) return [];
   const text = readFileSync(file, "utf8");
   const changed = text.split("\0");
   if (changed.pop() !== "") throw new Error("The list of changed files is cut off");
@@ -393,10 +613,11 @@ function changedFiles(event: string, file: string): string[] {
 if (process.argv[1] === import.meta.filename) {
   const [command, event = "", list = ""] = process.argv.slice(2);
   if (command === "select") console.log(JSON.stringify(select(event, changedFiles(event, list))));
+  else if (command === "readers") console.log(JSON.stringify(readers(event, changedFiles(event, list))));
   else if (command === "gate") {
     const found = problems(JSON.parse(readFileSync(0, "utf8")), event, changedFiles(event, list));
     for (const problem of found) console.error(problem);
     if (found.length > 0) process.exitCode = 1;
     else console.log("PASSED");
-  } else throw new Error("Expected select or gate");
+  } else throw new Error("Expected select, readers or gate");
 }
