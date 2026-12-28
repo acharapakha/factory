@@ -4267,7 +4267,10 @@ test("approval reservations serialize per step and settle only on definite resul
     /operation_already_started/,
   );
   await settle("first", false);
+  const otherWrite = (id: string) => effectTransaction(ctx, id, decode, (tx) => tx.otherWrite());
+  assert.equal(await otherWrite("another"), false);
   await Promise.all([reserve("first"), reserve("second")]);
+  assert.deepEqual([await otherWrite("another"), await otherWrite("operation")], [true, false]);
   await assert.rejects(
     change((_, grant) => {
       grant.state = { tag: "consumed", scope };

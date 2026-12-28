@@ -135,6 +135,8 @@ export interface BrokerTransaction {
   access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
   /** Until when the item waits, as stored with it, or null while it doesn't wait. */
   waitsUntil(scope: Scope): Promise<string | null>;
+  /** Whether another operation has a write out. Until this transaction ends, no other one gets an answer. */
+  otherWrite(): Promise<boolean>;
 }
 
 export interface Snapshot {

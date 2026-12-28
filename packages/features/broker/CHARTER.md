@@ -67,6 +67,7 @@ After committing the reservation, the broker locks the approval again immediatel
 A withdrawal before that check stops the write. Once the check passes, the call is in flight.
 A withdrawal between the check and the host receiving the call cannot recall it.
 The item then stays in `stopping` until the result is known, and a merge that was done counts as delivered.
+A merge isn't sent while another operation of the project has a write out: it waits as for its checks, then reads the target again.
 The write runs outside the transaction. A lost result leaves the invocation reserved until proved.
 An attempt whose result is unknown is answered as `uncertain`, one that was seen to succeed as `observed`.
 An absence releases a reserved use only when the connector's probe read everything, its settle time for
