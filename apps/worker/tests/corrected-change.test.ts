@@ -284,6 +284,15 @@ for (const [name, script] of [
 `,
   ],
   [
+    "a pushed change joined after the host refreshed the pull request base",
+    `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const input = await joined({ ...proofOf({ headRevision: head }), baseSha: main });
+  assert.equal(input.previousBaseSha, main);
+  assert.deepEqual(await resolver.resolve({ scope: scope() }, read, input), input);
+`,
+  ],
+  [
     "a change joined after its push",
     `
   [main, head, pass] = [mains[0], works[0], "first"];

@@ -51,6 +51,7 @@ interface Operation {
   readonly openPr: number | null;
   readonly requiredChecks: readonly string[];
   readonly text: { title: string; body: string } | null;
+  readonly searchedText: boolean;
   readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
@@ -202,6 +203,9 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
       return null;
     text = { title: rendered.title, body: rendered.body };
   }
+  // The ticket search used the broker's source. A later host observation can prove different words.
+  const searchedTitle = kind !== "merge" || (text !== null && text.title === record.source.title);
+  const searchedBody = kind !== "merge" || (text !== null && text.body === record.source.body);
   return {
     kind,
     repository,
@@ -213,8 +217,11 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
     openPr,
     requiredChecks,
     text,
+    searchedText: searchedTitle && searchedBody,
     commits,
-    ticketNamed,
+    ticketNamed: ticketNamed.filter(
+      ({ place }) => (place !== "title" || searchedTitle) && (place !== "text" || searchedBody),
+    ),
     steps,
   };
 }
@@ -264,11 +271,11 @@ function describe(
   messageLimit: number,
 ): string {
   const { requiredChecks: names, openPr, kind } = op;
-  const pull = openPr === null ? "open a pull request" : `update pull request #${openPr}`;
-  const into = `into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`;
   const headline =
     kind === "publication"
-      ? `push a change and ${pull}. The merge needs a separate approval.`
+      ? openPr === null
+        ? "push a change and open a pull request. The merge needs a separate approval."
+        : `push a change and update pull request #${openPr}. The merge needs a separate approval.`
       : kind === "merge"
         ? `merge the open pull request #${openPr} of ${op.repository} at commit ${op.headRevision}.`
         : "push a change and merge it. First what the change says about itself, then what would be done.";
@@ -280,6 +287,9 @@ function describe(
     kind === "merge" && (place === "title" || place === "text")
       ? `  pull request ${place}`
       : `  ${place} ${quoted(name)}`,
+  );
+  const inHistory = op.ticketNamed.some(
+    ({ place }) => place === "commit message" || place === "file name" || place === "file",
   );
   const commits = op.commits.flatMap(({ id, message, declared }) => [
     `  ${id.slice(0, 12)} ${shortened(message, messageLimit)}`,
@@ -301,10 +311,12 @@ function describe(
     ...(named.length > 0
       ? [
           kind === "merge"
-            ? "THE PUBLISHED CHANGE NAMES ITS TICKET. It is in:"
+            ? inHistory
+              ? "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The merge puts the name in the target branch's history. It is in:"
+              : "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:"
             : "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
           ...named,
-          kind === "merge" ? "Approval would:" : "If that must not happen, reject this change. It would also:",
+          kind === "merge" ? "Specifically, it would:" : "If that must not happen, reject this change. It would also:",
         ]
       : []),
     headline,
@@ -320,13 +332,17 @@ function describe(
   const after = [
     "Do these steps, each at most once:",
     ...(kind === "merge"
-      ? [`1. Merge pull request #${openPr} ${into}`]
+      ? [
+          `1. Merge pull request #${openPr} into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
+        ]
       : [
           `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
           openPr === null
             ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
             : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
-          ...(kind === "ship" ? [`3. Merge it ${into}`] : []),
+          ...(kind === "ship"
+            ? [`3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`]
+            : []),
         ]),
     ...(kind === "publication"
       ? []
@@ -337,7 +353,11 @@ function describe(
     ...(joined ? checkLines(joined.checks, quoted, true) : checkLines(summary.checks, quoted)),
     ...(named.length > 0
       ? []
-      : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
+      : op.searchedText
+        ? ["The ticket's code and address were searched for in all of this and in every added line, and not found."]
+        : [
+            "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
+          ]),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     ...returns.flatMap(({ program }) => {
       if (!program) return [];
@@ -362,7 +382,7 @@ function describe(
 export const card = (ctx: ProjectContext, stored: StoredApproval): Promise<Card> =>
   readTogether(ctx, (read) => buildCard(read, stored));
 
-export async function buildCard(read: Reads, { state, waiter, bindingDigest, bundle }: StoredApproval): Promise<Card> {
+async function buildCard(read: Reads, { state, waiter, bindingDigest, bundle }: StoredApproval): Promise<Card> {
   const { scope } = state;
   const item = await read.item(waiter.itemId);
   if (item?.status !== "running" && item?.status !== "paused") return unshown("the work item is not running.");

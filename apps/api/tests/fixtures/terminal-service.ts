@@ -757,7 +757,7 @@ export function terminalFixture(scenario: string) {
     ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),
     // The other scenarios stand for a server from before a change could go back.
-    ...(scenario.startsWith("returns:") ? [] : ["GetApprovalReturns", "SendBackApproval"]),
+    ...(scenario.startsWith("returns:") || scenario === "merge-only" ? [] : ["GetApprovalReturns", "SendBackApproval"]),
   ]);
   const served = bindings.filter(([name]) => !missing.has(name));
   return { options, bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };

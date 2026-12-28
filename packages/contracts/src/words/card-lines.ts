@@ -8,7 +8,10 @@
  */
 export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^(If that must not happen, reject this change\. )?It would also:$/],
+  [/^Specifically, it would:$/],
   [/^push a change and merge it\. First what the change says about itself, then what would be done\.$/],
+  [/^push a change and (open a pull request|update pull request #[1-9]\d*)\. The merge needs a separate approval\.$/],
+  [/^merge the open pull request #[1-9]\d* of [A-Za-z0-9-]+\/[A-Za-z0-9._-]+ at commit [0-9a-f]{40}([0-9a-f]{24})?\.$/],
   [/^Pull request (title|text): "/],
   // A message whose own encoding can't be read has no quoted text at its end.
   [
@@ -21,6 +24,9 @@ export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
     /^ {2}The (push|pull request|merge):( none\.)?$|^ {4}"|^ {4}Workflow ".*" in ".*" may start after another workflow runs\.$/,
   ],
   [/^Do these steps, each at most once:$/],
+  [
+    /^1\. Merge pull request #[1-9]\d* into "([^"\\]|\\.)+" at [0-9a-f]{40}([0-9a-f]{24})? \(method: (merge|squash)\)\.$/,
+  ],
   [/^1\. Push commit |^2\. (Open a|Update) pull request |^3\. Merge it into /],
   [/^Checks before the merge: /],
   // Good news among the warnings teaches to skip them. Every other state of the checks is one.

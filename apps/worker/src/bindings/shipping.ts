@@ -293,6 +293,7 @@ export function shipping({
       return {
         headRevision,
         baseRevision: baseSha,
+        joinedHead: after.headRevision,
         prNumber,
         representationDigest,
         from,
@@ -307,6 +308,8 @@ export function shipping({
     const pushed = await lastPush(change.itemId, read);
     if (!pushed) return { publishedDigest: null, target: { expectedOldRevision: null, openPr: null } };
     const moved = pushed.baseRevision !== change.baseRevision;
+    // A stored approval of this join includes the host's base even if the host had already refreshed it.
+    const ownJoin = "joinedHead" in pushed && pushed.joinedHead === change.headRevision;
     if ((moved && !change.joined) || ("assignmentId" in pushed && pushed.assignmentId !== change.assignmentId))
       throw new StorageRefusal("invalid_request", "the change does not match the returned work");
     return {
@@ -316,7 +319,7 @@ export function shipping({
         expectedOldRevision: pushed.headRevision,
         openPr: pushed.prNumber,
         expectedPreviousRepresentationDigest: pushed.representationDigest,
-        ...(moved && { previousBaseSha: pushed.baseRevision }),
+        ...((moved || ownJoin) && { previousBaseSha: pushed.baseRevision }),
       },
     };
   }

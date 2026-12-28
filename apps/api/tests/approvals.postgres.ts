@@ -864,7 +864,13 @@ test("publication and merge cards allow separate decisions and refuse a changed 
     } else {
       assert.match(text, /1\. Merge pull request #7/);
       assert.match(text, /Checks now: passed/);
-      assert.doesNotMatch(text, /Push commit/);
+      assert.match(text, /The published text stands on the pull request\./);
+      assert.ok(
+        text.includes(
+          "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
+        ),
+      );
+      assert.doesNotMatch(text, /Push commit|in all of this/);
       await admin.query("update public.operations set binding_digest=$1 where project_id=$2 and operation_id=$3", [
         digest("changed"),
         p1,
