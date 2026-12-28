@@ -42,12 +42,14 @@ async function run(t: TestContext, mode: string, projects = [first]) {
       .join("")
       .split("\n")
       .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : [])),
-    lines: stderr.split("\n").filter((line) => /automatic|tickets to start/.test(line)),
+    lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself/.test(line)),
   };
 }
 
 const started = (key: string) => `Started ticket ${key} automatically as item item-${key}.`;
 const refused = (projectId: string, reason: string) => `No automatic start for ${projectId} (${reason}).`;
+const triedBefore = (projectId: string, key: string) =>
+  `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: node apps/cli/src/main.ts --project ${projectId} start ${key}`;
 const end = ["disposed", "closed"];
 /** The minute in which each event of this name came. */
 function minutesOf(events: string[], name: string) {
@@ -93,7 +95,14 @@ test("manual mode, a drain, a full project and a working agent leave the tracker
 test("after a refusal about one ticket the next one starts from the same read of the queue", async (t) => {
   const { events, lines } = await run(t, "earlier");
   assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
-  assert.deepEqual(lines, [refused(first, "earlier_try"), started("EX-2")]);
+  assert.deepEqual(lines, [triedBefore(first, "EX-1"), started("EX-2")]);
+});
+
+test("each ticket whose earlier try has ended is named once, with the command that starts it", async (t) => {
+  const { events, lines } = await run(t, "all-earlier");
+  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
+  assert.deepEqual(minutesOf(events, "submit EX-2"), [1, 6, 11]);
+  assert.deepEqual(lines, [triedBefore(first, "EX-1"), triedBefore(first, "EX-2")]);
 });
 
 test("a ticket that cannot be read is named as a reason and leaves the next one its turn", async (t) => {

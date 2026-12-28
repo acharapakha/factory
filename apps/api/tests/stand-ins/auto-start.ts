@@ -109,7 +109,8 @@ mock.module("@acharapakha/factory-platform-db", {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
       record(`submit ${identifier}`);
-      if (mode === "earlier" && identifier === "EX-1") return { variant: "refused", reason: "earlier_try" };
+      const refused = mode === "earlier" ? ["EX-1"] : mode === "all-earlier" ? ["EX-1", "EX-2"] : [];
+      if (refused.includes(identifier)) return { variant: "refused", reason: "earlier_try" };
       if (mode === "urgent") record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
       if (mode === "stop") {
         process.emit("SIGTERM", "SIGTERM");
@@ -248,7 +249,7 @@ async function play(baseUrl: string) {
     await minutes(1);
     agents = 0;
     await minutes(1);
-  } else if (mode === "nothing") await minutes(11);
+  } else if (mode === "nothing" || mode === "all-earlier") await minutes(11);
   else if (mode === "failure") {
     await minutes(11);
     broken = false;
