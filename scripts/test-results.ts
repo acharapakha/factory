@@ -35,9 +35,11 @@ const root = join(import.meta.dirname, "..");
 /** Whether the test itself decided its result. */
 function decided({ type, data }: Extract<TestEvent, { type: "test:pass" | "test:fail" }>) {
   if (data.skip !== undefined || data.todo !== undefined || data.details.type === "suite") return false;
-  // It failed with a test inside it, was cut off with another one, or its setup failed.
-  const reason = type === "test:fail" ? Object(data.details.error).failureType : undefined;
-  return !["subtestsFailed", "cancelledByParent", "hookFailed"].includes(reason);
+  if (type === "test:pass") return true;
+  // Not one that failed with a test inside it or in its setup, or that was cut off, perhaps before it began.
+  return ["testCodeFailure", "testTimeoutFailure", "uncaughtException", "unhandledRejection"].includes(
+    Object(data.details.error).failureType,
+  );
 }
 
 export default async function* testResults(source: AsyncIterable<TestEvent>): AsyncGenerator<string> {
@@ -61,8 +63,9 @@ export default async function* testResults(source: AsyncIterable<TestEvent>): As
   for await (const event of source) {
     if (event.type === "test:start") path = [...path.slice(0, event.data.nesting), event.data.name];
     if (event.type !== "test:pass" && event.type !== "test:fail") continue;
-    const { nesting, file } = event.data;
-    if (!file || !results) continue;
+    const { nesting, file, entryFile } = event.data;
+    // Without an entry file it is the result of a whole file, under the file's name.
+    if (!file || !entryFile || !results) continue;
     const to = results;
     const result: Result = {
       file: relative(root, file),

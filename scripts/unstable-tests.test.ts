@@ -20,6 +20,7 @@ const result = (name: string, passed: boolean | undefined, file = "a.test.ts", g
 });
 const job = (...results: Result[]): Tested => ({ job: "test-0", results });
 const [good, bad, out] = [result("one", true), result("one", false), result("one", undefined)];
+const group: Result = { file: "a.test.ts", path: ["group"] };
 const names = (runs: readonly Run[], tested: Record<number, readonly Tested[]>) =>
   unstable(runs, ({ id }) => tested[id] ?? assert.fail(`run ${id} is not needed`)).map(
     ({ path, times, runs }) => `${path.at(-1)} ${times} ${[...runs].map(({ id }) => id)}`,
@@ -43,6 +44,7 @@ test("a test is not named without a pass of its own on the same files", () => {
     ["another group", job(bad), job(result("one", true, "a.test.ts", "other"))],
     ["another job", job(bad), { job: "live-0", results: [good] }],
     ["two of one name", job(bad, good), job(good, good)],
+    ["in two groups of one name", job(bad, group, group), job(group, group, good)],
     ["two of one name, and one was left out", job(bad, out), job(out, good)],
   ] as const)
     assert.deepEqual(names(two, { 1: [first], 2: [second] }), [], what);
@@ -85,7 +87,7 @@ test("a test's name stays text", () => {
   const tests = unstable([run(1, "x", "success", 2)], () => [job(result(name, false)), job(result(name, true))]);
   assert.match(
     markdown(tests, 3),
-    /\n\| 1 \| `group > a {3,}@somebody \[x\]\(https:\/\/example\.test\)` \| `a\.test\.ts` \| `test-0` \|/,
+    /\n\| 1 \| `group > aˋ ¦ @somebody \[x\]\(https:\/\/example\.test\)` \| `a\.test\.ts` \| `test-0` \|/,
   );
   assert.match(markdown([], 3), /last 3 days\n\nNone\.\n$/);
 });

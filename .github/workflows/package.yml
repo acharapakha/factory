@@ -12,9 +12,6 @@ on:
         type: string
 permissions:
   contents: read
-env:
-  # The full run keeps the result of each test. scripts/unstable-tests.ts compares them. Elsewhere this is empty.
-  NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter=file://{0}/scripts/test-results.ts?to=/tmp/test-results --test-reporter-destination=stdout', github.workspace) || '' }}"
 jobs:
   typecheck:
     if: contains(fromJSON(inputs.package).scripts, 'typecheck')
@@ -46,8 +43,8 @@ jobs:
       matrix:
         shard: ${{ fromJSON(inputs.package).testShards }}
     runs-on: ubuntu-latest
-    # Leave time for Node's ten-minute test timeout to report after checkout and setup.
-    timeout-minutes: 12
+    # Leave time for Node's ten-minute test timeout to report after checkout and setup, and for keeping the results.
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -96,6 +93,8 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
+          # The full run keeps the result of each test, and scripts/unstable-tests.ts compares them. Else this is empty.
+          NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter=file://{0}/scripts/test-results.ts?to=/tmp/test-results --test-reporter-destination=stdout', github.workspace) || '' }}"
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 2

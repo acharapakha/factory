@@ -39,8 +39,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   TURBO_TELEMETRY_DISABLED: 1
-  # The full run keeps the result of each test. scripts/unstable-tests.ts compares them. Elsewhere this is empty.
-  NODE_OPTIONS: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter=file://{0}/scripts/test-results.ts?to=/tmp/test-results --test-reporter-destination=stdout', github.workspace) || '' }}"
 jobs:
   prepare:
     # Record the target even when GitHub later drops the link to the pull request.
@@ -58,6 +56,9 @@ jobs:
       proof: ${{ steps.proof.outputs.run }}
       packages: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
+      # The full run keeps the result of each test, and scripts/unstable-tests.ts compares them. For NODE_OPTIONS of the
+      # steps that start Node's test runner. Empty in every other run.
+      reporter: "${{ github.event_name == 'workflow_dispatch' && format('--test-reporter=spec --test-reporter-destination=stdout --test-reporter=file://{0}/scripts/test-results.ts?to=/tmp/test-results --test-reporter-destination=stdout', github.workspace) || '' }}"
       # For each job below that not every change needs: its matrix entries that must run.
       jobs: ${{ steps.jobs.outputs.jobs }}
       readers: ${{ steps.jobs.outputs.readers }}
@@ -134,7 +135,7 @@ jobs:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -154,6 +155,8 @@ jobs:
       - run: pnpm exec tsc -p scripts
       - run: pnpm exec tsc -p deploy/local
       - run: node --test 'scripts/*.test.ts'
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 2
@@ -256,22 +259,13 @@ jobs:
           scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
           SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
 
   cross-package:
     permissions:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 17
     strategy:
       fail-fast: false
       matrix:
@@ -292,6 +286,7 @@ jobs:
       - env:
           READERS: ${{ needs.prepare.outputs.readers }}
           SHARD: ${{ matrix.shard }}
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
         run: |
           node --input-type=module <<'JS'
@@ -326,7 +321,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs).isolation[0]
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
@@ -346,6 +341,7 @@ jobs:
           mode: restore
       - run: time bash packages/platform-db/tests/postgres.sh "$PART"
         env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
           PART: ${{ matrix.part }}
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
@@ -396,7 +392,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['launcher-tests'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -416,6 +412,7 @@ jobs:
           mode: restore
       - run: deploy/local/test/launcher.sh "$PART"
         env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
           PART: ${{ matrix.part }}
         timeout-minutes: 5
       - if: always() && github.event_name == 'workflow_dispatch'
@@ -460,7 +457,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['images'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -478,10 +475,18 @@ jobs:
       - run: pnpm exec tsc -p images
       - run: images/build.sh
       - run: node --test images/test/sandbox.test.ts
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - run: node --test images/test/workspace-tools.test.ts
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - run: node --test images/test/proxy.test.ts
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       # The session host with a stand-in for the provider's CLI: what a crash leaves is cleaned up.
       - run: node --test scripts/session-host.live.ts
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -503,7 +508,7 @@ jobs:
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -519,7 +524,11 @@ jobs:
           mode: restore
       - run: images/build.sh
       - run: pnpm --filter @acharapakha/factory-connectors run conformance
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - run: pnpm --filter @acharapakha/factory-connectors run sandbox
+        env:
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 2
@@ -542,7 +551,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.jobs)['live-path'] }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 22
     env:
       FIRST_TICKET_LOG: 1
       FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
@@ -585,6 +594,7 @@ jobs:
           if [ -n "$pulled" ]; then wait "$pulled"; fi
       - env:
           TEST: ${{ matrix.test }}
+          NODE_OPTIONS: ${{ needs.prepare.outputs.reporter }}
         run: node --test "scripts/${TEST}.live.ts"
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
@@ -768,7 +778,7 @@ jobs:
         release,
       ]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       # Expression comparisons ignore case.
       - run: test "$GITHUB_REF" = refs/heads/main

@@ -30,6 +30,9 @@ export interface Unstable extends Pick<Result, "file" | "path"> {
   readonly runs: ReadonlySet<Run>;
 }
 
+const keyOf = (job: string, { file, path }: Pick<Result, "file" | "path">, depth = path.length) =>
+  JSON.stringify([job, file, path.slice(0, depth)]);
+
 export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly Tested[]): Unstable[] {
   const found = new Map<string, Unstable>();
   for (const [tree, same] of Map.groupBy(runs, ({ tree }) => tree)) {
@@ -44,7 +47,7 @@ export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly 
       for (const { job, results } of testedIn(run)) {
         const here = new Set<string>();
         for (const result of results) {
-          const key = JSON.stringify([job, result.file, result.path]);
+          const key = keyOf(job, result);
           if (here.has(key)) shared.add(key);
           here.add(key);
           seen.set(key, [...(seen.get(key) ?? []), { result, run, job }]);
@@ -53,7 +56,9 @@ export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly 
     for (const [key, all] of seen) {
       const failed = all.filter(({ result }) => result.passed === false);
       const [first] = failed;
-      if (!first || !all.some(({ result }) => result.passed) || shared.has(key)) continue;
+      if (!first || !all.some(({ result }) => result.passed)) continue;
+      // Two groups of one name hide each other's tests as well.
+      if (first.result.path.some((_, at) => shared.has(keyOf(first.job, first.result, at + 1)))) continue;
       const before = found.get(key);
       const runs = new Set([...(before?.runs ?? []), ...failed.map(({ run }) => run)]);
       const { file, path } = first.result;
@@ -64,10 +69,11 @@ export function unstable(runs: readonly Run[], testedIn: (run: Run) => readonly 
 }
 
 /** A test's name can hold anything. In a code span it links and mentions nobody. */
-const code = (text: string) => {
-  const line = text.replace(/[`|\p{Cc}]/gu, " ").trim();
-  return `\`${line.length > 200 ? `${line.slice(0, 199)}…` : line}\``;
-};
+const code = (text: string) =>
+  `\`${text
+    .replaceAll("`", "ˋ")
+    .replaceAll("|", "¦")
+    .replace(/\p{Cc}/gu, "�")}\``;
 
 export function markdown(tests: readonly Unstable[], days: number): string {
   const lines = [`## Tests that failed and passed on the same files, last ${days} days`, ""];
