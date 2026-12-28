@@ -1,6 +1,6 @@
 // Which changes must wait for their owner, by fixed rules: above all what can't be taken back. Nothing here judges by
 // meaning, and what can't be read counts as critical.
-import type { CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
+import type { ChangeSummary, CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
 import { decidesWithin, MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
 import { reachesOut, unclear } from "./workflows.ts";
@@ -123,6 +123,14 @@ function releases({ change, before, after }: ChangedFile): boolean {
   return value === undefined || (now !== undefined && now !== release(parsed(before)));
 }
 
+/** What the package's commands run, and with which program. */
+function commandsOf(text: string | undefined): string {
+  const value = parsed(text);
+  return JSON.stringify(isObject(value) ? [value.scripts, value.packageManager] : [null, null]);
+}
+const changesCommands = ({ change, before, after }: ChangedFile) =>
+  change !== "added" && commandsOf(before) !== commandsOf(after);
+
 interface Rule {
   readonly rule: string;
   readonly reason: string;
@@ -144,6 +152,11 @@ const RULES: readonly Rule[] = [
     rule: "published_package",
     reason: "It gives a package a new name or version to publish. A published version can't be taken back.",
     find: (files) => pathsOf(among(files, PACKAGES).filter(releases)),
+  },
+  {
+    rule: "package_commands",
+    reason: "It changes the commands of a package, so the ticket's commands and the checks could pass without testing.",
+    find: (files) => pathsOf(among(files, PACKAGES).filter(changesCommands)),
   },
   {
     rule: "outside_effect",
@@ -193,6 +206,21 @@ export function criticalChange(
   return hits;
 }
 
+/** A command that the ticket names, and how it ended on the agent's finished commit. Without an end it was not run. */
+export interface TicketCommand {
+  readonly command: string;
+  readonly end?: NonNullable<ChangeSummary["checks"]>[number]["end"] | undefined;
+}
+/** So much of a command goes onto the card. A longer one must not make the card too large to be shown. */
+const COMMAND_LIMIT = 200;
+function notPassed({ command, end }: TicketCommand): string[] {
+  const signs = [...command];
+  const shown = signs.length > COMMAND_LIMIT ? `${signs.slice(0, COMMAND_LIMIT).join("")}...` : command;
+  if (!end) return [`NOT RUN: ${shown}`];
+  if (end.variant === "not_finished") return [`NOT FINISHED: ${shown}`];
+  return end.exitCode === 0 ? [] : [`FAILED with exit code ${end.exitCode}: ${shown}`];
+}
+
 export interface CriticalGateFacts {
   readonly findings: GateAssessment["findings"];
   readonly labels: Labels;
@@ -204,6 +232,8 @@ export interface CriticalGateFacts {
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
   readonly sentBack: boolean;
+  /** Every command that the ticket names, or `unreadable` when its text can't be read. A pass proves nothing against a hostile change. */
+  readonly commands: readonly TicketCommand[] | "unreadable";
   /** Questions the owner answered on this ticket, in conversation order. */
   readonly answered: readonly string[];
 }
@@ -215,7 +245,7 @@ const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
-  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, answered } = facts;
+  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, commands, answered } = facts;
   const reviews: CriticalHit[] = [];
   const steers: string[] = [];
   const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
@@ -269,6 +299,13 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "sent_back",
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
+    ),
+    ...hit(
+      "ticket_command",
+      commands === "unreadable"
+        ? "The ticket could not be read, so nobody knows which commands it names. Only you can approve this change."
+        : "A command that the ticket names did not pass on the agent's finished commit, so only you can approve this change.",
+      commands === "unreadable" ? ["The ticket's description"] : commands.flatMap(notPassed),
     ),
     ...reviews,
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),

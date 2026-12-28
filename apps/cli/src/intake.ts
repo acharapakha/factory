@@ -16,14 +16,19 @@ export function ticketBody(answer: Extract<Preview["answer"], { variant: "ticket
   ];
 }
 
-function commandLines(commands: string[]): string[] {
-  if (!commands.length)
+function commandLines({ run, rest }: ReturnType<typeof ticketCommands>): string[] {
+  if (!run.length && !rest.length)
     return [
       "The factory will run no command of this ticket. It takes commands in backticks in a checkbox (- [ ]) that start with pnpm or node --test.",
     ];
+  const listed = (heading: string, commands: string[]) =>
+    commands.length ? [heading, ...commands.map((command) => `  ${quoted(command)}`)] : [];
   return [
-    "The factory will run these commands of the ticket on the finished commit:",
-    ...commands.map((command) => `  ${quoted(command)}`),
+    ...listed("The factory will run these commands of the ticket on the finished commit:", run),
+    ...listed(
+      "The factory won't run these, because it runs at most 20 commands of up to 1,000 characters without control characters. So only you can approve the change:",
+      rest,
+    ),
   ];
 }
 
@@ -50,7 +55,8 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
-        const data = { ...preview, commands: ticketCommands(preview.answer.description) };
+        const { run, rest } = ticketCommands(preview.answer.description);
+        const data = { ...preview, commands: run, ...(rest.length && { commandsNotRun: rest }) };
         return { status: "ok", data, text: lines(preview).join("\n") };
       });
       if (outcome.status !== "refused" || outcome.code !== "quarantined") return outcome;

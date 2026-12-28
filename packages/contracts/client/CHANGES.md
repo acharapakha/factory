@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.1.1
+
+- The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
+
 ## 1.1.0
 
 - Owners can use the draft `getRunOutput(id)` to read scanned messages from the live turn. Show them as untrusted plain text with controls escaped.
