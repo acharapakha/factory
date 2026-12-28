@@ -144,7 +144,7 @@ export type CodexReviewer =
       state: "check_failed";
       reason: NonNullable<CredentialIsolationEvidence["failure"]> | "own_tools_on" | "timeout" | "unknown";
     }
-  | { state: "ready"; model: string; effort: "medium"; address?: string }
+  | { state: "ready"; model: string; effort: "medium" }
   | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
 
 export async function askReviewer({
@@ -172,7 +172,7 @@ export async function askReviewer({
       const { account, limits } = answer;
       if (account === null) return { state: "signed_out" };
       if (!isFields(account)) return unknown;
-      const { type, email } = account;
+      const { type } = account;
       if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
       if (type !== "chatgpt") return unknown;
       if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
@@ -183,7 +183,7 @@ export async function askReviewer({
       }
       const model = reviewModel(list, recorded);
       if (!model) return { state: "no_model" };
-      return { state: "ready", model, effort: "medium", ...(typeof email === "string" && { address: email }) };
+      return { state: "ready", model, effort: "medium" };
     } finally {
       await removeFolder({ root });
     }

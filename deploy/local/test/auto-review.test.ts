@@ -22,7 +22,6 @@ import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
 
 const address = "reviewer@example.invalid";
-const second = "second@example.invalid";
 const model = "codex-fixture";
 const bindings = "project.bindings.{role}";
 const read = (file: string) => readFileSync(file, "utf8");
@@ -37,7 +36,7 @@ async function fixture(t: TestContext) {
   const original = read(file);
   const first = read(account);
   mkdirSync(join(f.env.HOME, ".codex"), { mode: 0o700 });
-  const install = (signedIn = true, email: string | null = address) => {
+  const install = (signedIn = true) => {
     // The test's program is first on PATH. With none, keep the harness's explicit missing path.
     Reflect.deleteProperty(f.env, "FACTORY_CODEX_PROGRAM");
     f.put(
@@ -48,7 +47,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     f.putJson("answers", {
       version: "0.179.0",
       leaks: [],
-      account: signedIn ? { type: "chatgpt", email } : null,
+      account: signedIn ? { type: "chatgpt", email: address } : null,
       models: {
         models: [
           {
@@ -72,8 +71,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   };
   const start = async (verb = "up") => {
     const up = await launch(verb);
-    const safe = (text: string) =>
-      assert.ok(!text.includes(address) && !text.includes(second) && !text.includes(first));
+    const safe = (text: string) => assert.ok(!text.includes(address) && !text.includes(first));
     safe(up.text());
     assert.ok(!up.ended(), up.text());
     safe(read(join(home, "readiness.json")));
@@ -81,6 +79,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     assert.deepEqual(f.readiness().ready, [PROJECT]);
     await up.stop();
     safe(up.text());
+    assert.ok(!read(account).includes(address));
     return up.text();
   };
   const parsed = () => {
@@ -96,13 +95,11 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   return { ...f, launch, start, file, account, folder, record, original, first, install, parsed, unchanged };
 }
 
-test("keep other providers and a known address, and treat an unusable address as none", () => {
+test("an address that stands in the file stays, and a missing one repeats the Claude address", () => {
   const before = "agy: another@example.invalid\ncodex: prior@example.invalid\nclaude: primary@example.invalid\n";
-  assert.ok(reviewAccounts(before).next === before);
-  assert.ok(reviewAccounts(before, address).next === before.replace("prior@example.invalid", address));
-  assert.ok(reviewAccounts(before, `${address}\n`).next === before);
-  const alone = "primary@example.invalid\n";
-  assert.deepEqual(reviewAccounts(alone, "not an address"), reviewAccounts(alone));
+  assert.ok(reviewAccounts(before) === before);
+  const both = "claude: primary@example.invalid\ncodex: primary@example.invalid\n";
+  assert.ok(reviewAccounts("primary@example.invalid\n") === both);
 });
 
 test("even empty profiles are a choice, but an empty role chain is not", () => {
@@ -150,7 +147,7 @@ test("setup, runner and resume agree on the new reviewer and a second start writ
   });
   assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
   assert.ok(read(f.file).includes("# The Linear teams"));
-  assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${address}`);
+  assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${f.first}`);
   assert.deepEqual(
     f.lines("first-setup").map((line) => JSON.parse(line).review),
     [true],
@@ -235,9 +232,8 @@ test("no program, sign-out, open ticket, refused setup and chosen roles leave se
 test("withdrawal preserves later edits and the earlier work type, then retries", async (t) => {
   const f = await fixture(t);
   writeFileSync(f.file, f.original.replace("workType: ticket_without_validation", "workType: ticket_with_review"));
-  f.install(true, null);
-  assert.match(await f.start(), /Codex.*address/);
-  assert.ok(read(f.account).includes(`codex: ${f.first}`));
+  f.install();
+  await f.start();
   writeFileSync(f.file, read(f.file).replace("team1", "newteam"));
   f.install(false);
   await f.start();
@@ -261,7 +257,7 @@ test("the first replacement can survive a crash without looking like an owner op
   const up = await f.launch();
   assert.ok(up.ended());
   assert.equal(read(f.file), f.original);
-  assert.ok(read(f.account).includes(address));
+  assert.ok(read(f.account).includes(`codex: ${f.first}`));
   assert.equal(JSON.parse(read(f.record)).state, "applying");
   f.remove("crash-account");
   await f.clean();
@@ -269,33 +265,6 @@ test("the first replacement can survive a crash without looking like an owner op
   assert.ok(f.parsed().profiles);
   assert.equal(JSON.parse(read(f.record)).state, "applied");
   assert.equal(readdirSync(f.folder).length, 2);
-});
-
-test("an account change goes through setup before replacing the protected line", async (t) => {
-  const f = await fixture(t);
-  f.install();
-  await f.start();
-  const before = read(f.file);
-  f.putJson("rows", [{ ...f.rows()[0], ticket: "open" }]);
-  f.install(true, second);
-  f.put("fail-review", "");
-  const failed = await f.start();
-  assert.match(failed, /new Codex account is not protected yet/);
-  assert.doesNotMatch(failed, /stays as it is/);
-  assert.ok(read(f.account).includes(address) && !read(f.account).includes(second));
-  // Only a start that reached the check gets more than the usual twenty seconds.
-  const now = Date.now;
-  const clock = t.mock.method(Date, "now", () => now() + (existsSync(join(f.root, "answers.last")) ? 21_000 : 0));
-  const updated = await f.start();
-  clock.mock.restore();
-  assert.match(updated, /updated the protected Codex account/);
-  assert.doesNotMatch(updated, /stays as it is/);
-  assert.equal(read(f.file), before);
-  assert.deepEqual(JSON.parse(f.lines("first-setup").at(-1) ?? "{}"), { review: true, attempt: false, draft: true });
-  assert.ok(read(f.account).includes(second) && !read(f.account).includes(address));
-  f.install(true, null);
-  await f.start();
-  assert.ok(read(f.account).includes(second));
 });
 
 test("a project keeps its own Claude profile when Codex signs out, and gets the reviewer back", async (t) => {

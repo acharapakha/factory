@@ -27,7 +27,7 @@ test("only a plan can review, with the first visible model that can run closed",
     },
   });
   const ready = { state: "ready", model: model.slug, effort: "medium" };
-  assert.deepEqual(await read(), { ...ready, address });
+  assert.deepEqual(await read(), ready);
   fake.set({ account: { ...account, email: null }, frame: { id: 3, result: null } });
   assert.deepEqual(await read(), ready);
   fake.set({ account: { type: "chatgpt" } });
@@ -71,7 +71,7 @@ test("the recorded model must still be offered and pass the live check", async (
   fake.set({ account: { type: "chatgpt", email: address }, models: { models: [model] } });
   assert.deepEqual(await findCodexReviewer(options), { state: "no_model" });
   fake.set({ models: { models: [model, { ...model, slug: "recorded", priority: 8 }] } });
-  assert.deepEqual(await findCodexReviewer(options), { state: "ready", model: "recorded", effort: "medium", address });
+  assert.deepEqual(await findCodexReviewer(options), { state: "ready", model: "recorded", effort: "medium" });
   fake.set({ liveReplies: ["proven", "no-proof", "no-proof"] });
   assert.deepEqual(await findCodexReviewer(options), { state: "check_failed", reason: "tool_list_missing" });
 

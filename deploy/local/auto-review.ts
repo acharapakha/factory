@@ -10,7 +10,7 @@ import {
   reviewFile,
   servedTools,
 } from "../../packages/features/projects/src/api/index.ts";
-import { parseAccountEmails, validAddress } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { WORKSPACE_TOOL_NAMES } from "../../packages/features/session/src/activities/host/workspace-tools/index.ts";
 import { digestAt } from "./addition-effects.ts";
 import { fileProblem, folderProblem, type LocalProject, writePrivate } from "./factory.ts";
@@ -124,19 +124,16 @@ export function checkReviewRecords(
   }
 }
 
-/** An unusable address counts as none, so it doesn't keep Codex from reviewing. */
-export function reviewAccounts(text: string, given?: string) {
+/** Setup wants a line for Codex. Codex is never asked for its address, so a missing line repeats the Claude address. */
+export function reviewAccounts(text: string) {
   if (!parseAccountEmails(text).ok) throw new Error();
-  const address = given !== undefined && validAddress(given) ? given : undefined;
   const lines = text.trimEnd().split("\n");
   if (lines[0] && !lines[0].includes(":")) lines[0] = `claude: ${lines[0]}`;
-  const codex = lines.findIndex((line) => line.startsWith("codex: "));
-  const fallback = address === undefined && codex < 0;
-  if (codex < 0) lines.push(`codex: ${address ?? lines.find((line) => line.startsWith("claude: "))?.slice(8)}`);
-  else if (address) lines[codex] = `codex: ${address}`;
+  if (!lines.some((line) => line.startsWith("codex: ")))
+    lines.push(`codex: ${lines.find((line) => line.startsWith("claude: "))?.slice(8)}`);
   const next = lines.join("\n") + (text.endsWith("\n") ? "\n" : "");
   if (!parseAccountEmails(next, ["claude", "codex"]).ok) throw new Error();
-  return { next, fallback };
+  return next;
 }
 
 export interface ReviewOptions {
@@ -246,7 +243,7 @@ export function automaticReview(
       }
       let record: RecordOfReview;
       let reason = "project setup failed with Codex";
-      let account: ReturnType<typeof reviewAccounts> | undefined;
+      let account: string | undefined;
       if (fileProblem(accountFile)) throw new Error();
       const original = readFileSync(accountFile);
       const unchanged = () => {
@@ -262,36 +259,15 @@ export function automaticReview(
       };
       if (yaml.chosen && prior) {
         record = prior;
-        let accountFailed = false;
         if (answer.state === "ready" && answer.model !== prior.model) {
           reason = "Codex was checked for another model";
         } else if (answer.state === "ready" || answer.state === "unknown") {
-          const next =
-            answer.state === "ready" && answer.address !== undefined
-              ? reviewAccounts(original.toString("latin1"), answer.address).next
-              : undefined;
-          const changed = next !== undefined && next !== original.toString("latin1");
-          try {
-            if (changed) writePrivate(accounts, next);
-            if (await setup(p, changed ? accounts : accountFile, false)) {
-              signal.throwIfAborted();
-              if (changed) {
-                replaceAccount(next);
-                say("The factory updated the protected Codex account.");
-              }
-              return p;
-            }
-          } finally {
-            if (changed) clean();
-          }
+          const ready = await setup(p, accountFile, false);
           signal.throwIfAborted();
-          if (changed) {
-            say("The new Codex account is not protected yet. The factory kept the previous account.");
-            accountFailed = true;
-          }
+          if (ready) return p;
         } else reason = reasonFor(answer);
         if (await open(projectId)) {
-          if (!accountFailed) wait();
+          wait();
           return;
         }
       } else {
@@ -308,7 +284,7 @@ export function automaticReview(
           profileId: generatedReviewer(p.profileId, model).profileId,
           time: new Date().toISOString(),
         };
-        account = reviewAccounts(original.toString("latin1"), answer.address);
+        account = reviewAccounts(original.toString("latin1"));
       }
       signal.throwIfAborted();
       const text = account
@@ -318,7 +294,7 @@ export function automaticReview(
       if (folderProblem(folder)) throw new Error();
       try {
         writePrivate(draft, text);
-        if (account) writePrivate(accounts, account.next);
+        if (account) writePrivate(accounts, account);
         const proposed = await current({ file: draft, replaces: file, archived });
         signal.throwIfAborted();
         p.checkFile();
@@ -347,7 +323,7 @@ export function automaticReview(
         unchanged();
         if (account) {
           if (!existsSync(copy)) writePrivate(copy, before);
-          replaceAccount(account.next);
+          replaceAccount(account);
         }
         p.checkFile();
         renameSync(draft, file);
@@ -358,7 +334,6 @@ export function automaticReview(
           say(`The factory could not record the change to Codex review for ${label}.`);
         }
         if (account) {
-          if (account.fallback) say("Codex gave no address. The factory uses the protected Claude address.");
           say(
             `Codex reviews ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
           );
