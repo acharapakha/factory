@@ -156,8 +156,9 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       await lockLabels();
       if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
         refuse("stale_revision", "the item is over or stopping");
-      if ((await tx.query(projectActive))[0] !== true) refuse("ineligible_approver");
-      const { review, answer } = await mayApprove(read, now);
+      // The machine still names the first reason, such as a late answer, when the project has stopped.
+      const active = (await tx.query(projectActive))[0] === true;
+      const { review, answer } = active ? await mayApprove(read, now) : { review: false, answer: null };
       const result = policy.approval(state, {
         type: "approve_without_owner",
         expectedDigest,
@@ -298,9 +299,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           refuse("invalid_request", "decision");
         return approveAs(input, { ...actor, via: "agent-review" }, async (read, stored) => {
           const answer = await mayApprove(read, stored);
-          if (!answer) refuse("ineligible_approver");
-          const { rules } = answer;
-          return { review: rules.length ? { rules, checked: rules } : true, answer };
+          const rules = answer?.rules ?? [];
+          return { review: rules.length ? { rules, checked: rules } : answer !== null, answer };
         });
       },
       /**

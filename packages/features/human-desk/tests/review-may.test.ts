@@ -48,7 +48,7 @@ function judge({
     }),
     review: async () => ({ runId: reviewer.runId, phase, traversalId, answer: review }),
     itemAttemptUsage: async () => attempts,
-    shipRecords: async () => (marked ? [{ mark }] : []),
+    shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths: [] } }] : []),
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
     returns: async () => returns,

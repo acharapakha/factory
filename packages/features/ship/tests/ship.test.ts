@@ -1023,6 +1023,25 @@ test("only a completed answer for this review pass, head and diff counts", async
   assert.notEqual(stale.verdict.approvalScope.scopeDigest, latest.verdict.approvalScope.scopeDigest);
 });
 
+// Why: a program's approval holds only for files it was told about, and the mark shows no more than fifty.
+test("the assessment keeps every file that the project's paths name", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.critical);
+  const files = Array.from({ length: 51 }, (_, index) => ({
+    path: `infra/${index}`,
+    change: "added" as const,
+    after: "",
+  }));
+  snapshot.critical = { ...snapshot.critical, files: [...snapshot.critical.files, ...files], paths: ["infra/**"] };
+  const verdict = await assess();
+  const kept = store.records.get(verdict.assessmentRef);
+  assert.deepEqual(
+    kept?.facts?.projectPaths,
+    files.map(({ path }) => path),
+  );
+  assert.equal(kept?.mark?.hits.find(({ rule }) => rule === "project_path")?.subjectCount, 51);
+});
+
 // Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
 test("the mark is stored with the assessment and is part of what the approval covers", async () => {
   const { snapshot, assess, store } = await fixture();

@@ -263,7 +263,12 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
-  const cardOf = (ctx: ProjectContext, stored: StoredApproval) => card(ctx, stored, deps.passthrough(ctx.projectId));
+  const cardOf = async (ctx: ProjectContext, stored: StoredApproval) => {
+    // The same conditions as for the approval itself.
+    const programs =
+      deps.passthrough(ctx.projectId) && !deps.approvalCode(ctx.projectId) && (await isProjectActive(ctx));
+    return card(ctx, stored, programs);
+  };
   const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
   /** The owner's own scope, or null for everyone else. */

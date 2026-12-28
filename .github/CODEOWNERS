@@ -1,5 +1,5 @@
 # Protected paths (C10): a change here can loosen or redefine a boundary, so
-# its reviewer looks closely. The owner is asked only about an open choice. Each
+# its reviewer looks closely. The owner is asked only about a fork (see AGENTS.md). Each
 # protected glob keeps a line of its own: `pnpm run boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
 /scripts/ci-jobs.ts @acharapakha
 /scripts/isolation-reporter.ts @acharapakha

@@ -249,6 +249,10 @@ test("a change to the rules themselves stays visible and says that it can be tak
     "packages/contracts/src/policy/paths.ts",
     "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
     "packages/features/human-desk/src/approval-record.ts",
+    // In these a statement, a decoder or a helper decides without a name of its own.
+    "packages/features/human-desk/src/api/card.ts",
+    "packages/features/ship/src/activities/bind.ts",
+    "packages/platform-db/src/statements/ship.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
     "packages/domain/policy/src/compile.ts",
@@ -293,9 +297,7 @@ test("in the larger files only the code that decides who approves needs the owne
   for (const [file, count] of [
     ["apps/cli/src/terminal-commands.ts", 3],
     ["packages/features/human-desk/src/api/index.ts", 2],
-    ["packages/features/human-desk/src/api/card.ts", 3],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
-    ["packages/platform-db/src/statements/ship.ts", 1],
     ["packages/features/human-desk/src/api/approvals.ts", 16],
     ["packages/features/human-desk/src/activities/approval.ts", 6],
     ["packages/platform-db/src/repositories/approvals.ts", 13],
@@ -309,7 +311,6 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 6],
     ["packages/features/ship/src/activities/store.ts", 8],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],

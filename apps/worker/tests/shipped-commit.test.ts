@@ -418,8 +418,9 @@ const DESCRIPTION = `
 // The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
 const PATHS_ADDED = `
   let hits = [];
+  let projectPaths = [];
   const earlier = read.shipRecords;
-  read.shipRecords = async (kind, id) => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [] } }] : earlier?.(kind, id) ?? [];
+  read.shipRecords = async (kind, id) => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : earlier?.(kind, id) ?? [];
   read.returns = async () => [];
   read.openQuestions = async () => [];
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
@@ -440,16 +441,21 @@ const PATHS_ADDED = `
   assert.equal(await eligible(["docs/**"]), true);
   assert.equal(await eligible(["infra/**"]), false);
   assert.equal(await eligible(["infra/**"], null), true);
-  // A path that the program had on its card and named stays approved. One more file doesn't.
-  const named = (subjects, subjectCount = subjects.length) =>
-    [{ rule: "project_path", reason: "Critical.", subjects, subjectCount }];
-  hits = named(["infra/main.tf"]);
-  assert.equal(await eligible(["infra/**"]), true);
-  assert.equal(await eligible(["infra/**", "src/**"]), false);
-  // The mark keeps only the first of many files and says how many there were.
-  hits = named(["infra/main.tf"], 2);
-  assert.equal(await eligible(["infra/**", "src/**"]), true);
-  assert.equal(await eligible(["src/**"]), false);
+  // A file that the program had among its reasons stays approved, also when the owner drops other paths. A new one doesn't.
+  // The mark shows only the first files, so the assessment keeps them all.
+  const many = Array.from({ length: 50 }, (_, index) => "a/" + index);
+  const before = summary;
+  summary = { ...summary, files: [...many, "b/old", "c/new"].map((path) => ({ path })) };
+  projectPaths = [...many, "b/old"];
+  hits = [{ rule: "project_path", reason: "Critical.", subjects: many, subjectCount: 51 }];
+  assert.equal(await eligible(["a/**", "b/**"]), true);
+  assert.equal(await eligible(["b/**"]), true);
+  assert.equal(await eligible(["a/**", "c/**"]), false);
+  // Without that list the mark is older than the rules for programs.
+  projectPaths = undefined;
+  assert.equal(await eligible([]), false);
+  summary = before;
+  projectPaths = [];
   hits = [];
   summary = { ...summary, truncated: true };
   assert.equal(await eligible(["docs/**"]), false);
@@ -460,12 +466,13 @@ const PATHS_ADDED = `
 
 // The two grants remain independent even if a client takes the same name as the review service.
 const REVIEW_ACCESS = `
+  let projectPaths = [];
   const stage = { stageId: "review", traversalId: "visit" };
   const answer = { headRevision: head, diffDigest: digest("change"), answer: "approve" };
   const ref = { kind: "agent_review", id: "reader", provenanceRef: stage.traversalId };
   let approver;
   let hits = [];
-  read.shipRecords = async kind => kind === "assessment" ? [{ mark: { hits } }] : [];
+  read.shipRecords = async kind => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : [];
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
   read.openQuestions = async () => [];
   read.returns = async () => [];
@@ -498,6 +505,7 @@ const REVIEW_ACCESS = `
   assert.equal(await counts("service", true, true, ["docs/**"]), true);
   assert.equal(await counts("service", true, true, ["infra/**"]), false);
   hits = [{ rule: "project_path", reason: "Critical.", subjects: ["infra/main.tf"], subjectCount: 1 }];
+  projectPaths = ["infra/main.tf"];
   assert.equal(await counts("service", true, false, ["infra/**"]), true);
   read.ownerInput = async () => [{ kind: "remark" }];
   assert.equal(await counts("service", true, true), false);
@@ -663,7 +671,7 @@ test("a program's approval covers the owner's words on its card and none after i
           bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
         item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
         settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
-        shipRecords: async () => [{ mark: { hits }, facts: { ownerInput: bound } }],
+        shipRecords: async () => [{ mark: { hits }, facts: { ownerInput: bound, projectPaths: [] } }],
         ownerInput: async () => now, openQuestions: async () => questions, returns: async () => returns,
       };
       return (await access({ scope: { itemId }, approval: { approvalId: "old" } }, {}, read)).approverEligible;

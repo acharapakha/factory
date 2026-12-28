@@ -243,7 +243,12 @@ export async function bind(
   // The approval names the files of the summary, so the rules must have seen each of them.
   const critical = markInputs(data.critical, paths, policy.oneWayPaths);
   if (!critical) return "changedFiles";
+  const named = matchProtected(
+    data.critical.files.map((file) => file.path),
+    [...policy.oneWayPaths, ...data.critical.paths],
+  );
   const facts: AssessmentFacts = {
+    projectPaths: [...new Set(named.map((hit) => hit.path))],
     gateKind: input.gateKind,
     headRevision,
     policy: settings.policy,

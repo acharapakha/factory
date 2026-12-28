@@ -281,7 +281,10 @@ for (const state of ["empty", "pending", "voided", "approved", "revoked", "start
 // Why: legacy automation must never opt in by accident, even with a decision action on the card.
 test("--checked sends only an explicit matching list with the approval", async (t) => {
   const { run, observed } = await setup(t, "program-critical");
-  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec((await run("approve", "appr-1")).stderr)?.[1] ?? "";
+  const shown = (await run("approve", "appr-1")).stderr;
+  // Whose decision it is stands on a line of its own, not as what the approval would do.
+  assert.match(shown, /^Nothing here needs you\nApproval would: Do these steps:$/m);
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec(shown)?.[1] ?? "";
   const args = ["approve", "appr-1", "--yes", digest];
   for (const flags of [
     [],

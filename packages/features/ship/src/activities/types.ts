@@ -96,6 +96,8 @@ export interface ShipSnapshot {
 
 export type AssessmentFacts = GateFacts &
   Pick<ShipSnapshot, "ownerInput"> & {
+    /** Every file of the change that the project's own paths name. The mark shows only the first. */
+    projectPaths: string[];
     reviewedChange?: { traversalId: string; runId: string | null; headRevision: string; diffDigest: Digest };
   };
 

@@ -55,7 +55,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                            |
 | `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                             |
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
-| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical. Default none                                                                 |
+| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
 | `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
 | `FACTORY_ACCOUNT_FILE`                                                   | The runner's private file of provider addresses, required for scanning pull request text and failed check logs                      |

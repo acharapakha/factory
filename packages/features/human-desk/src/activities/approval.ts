@@ -116,7 +116,7 @@ function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId,
         approvalPolicy,
         async ({ area, labelCursor }) => {
           const { answer, approver, stored } = await area.approveByReview(response, reviewMay);
-          if (!stored.bundle) throw new StorageRefusal("invalid_request", "missing evidence");
+          if (!answer || !stored.bundle) throw new StorageRefusal("invalid_request", "missing evidence");
           const fact = approvalFact({
             approvalId,
             itemId: stored.waiter.itemId,
