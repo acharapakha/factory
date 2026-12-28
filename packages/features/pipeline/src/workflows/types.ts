@@ -111,6 +111,8 @@ export interface AskedApproval {
   readonly traversalId?: Id;
   /** What is known of its answer. It is kept here also when a revoked runtime ended the wait for it. */
   answer?: Approval;
+  /** A join replaced the commit it was for, so the item may ask once more. */
+  joined?: true;
 }
 
 export type MigrationTarget = Pick<MigrationRequest, "checkKey" | "target">;

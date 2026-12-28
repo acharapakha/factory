@@ -347,6 +347,7 @@ before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
       "item-program",
+      "item-publication",
       "item-review-return",
       "item-not-started",
       "item-no-turn",
@@ -366,6 +367,8 @@ before(async () => {
       "joined-again-merge",
       "joined-back",
       "joined-next",
+      "joined-twice-push",
+      "joined-twice-merge",
       "crossed",
       "sent-back",
       "rejected",
@@ -477,14 +480,23 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on. `access` is what the rules say.
-  const after: { commit?: () => Promise<unknown>; body?: object; access?: "acl_deny"; waited: number } = { waited: 0 };
+  const after: {
+    commit?: () => Promise<unknown>;
+    body?: object;
+    access?: "acl_deny";
+    published?: boolean;
+    waited: number;
+  } = { waited: 0 };
   const comparison = { available: true };
   const gateStore = shipStore(service, {
     closeForJoin: (input) => {
       joins.closed += 1;
       return closeForJoin(probes, input);
     },
-    source: async () => lookup?.look().source ?? shipSource(branch, tip),
+    source: async () => ({
+      ...(lookup?.look().source ?? shipSource(branch, tip)),
+      ...(after.published && { openPr: 7, expectedOldRevision: tip.head }),
+    }),
     join: async () => {
       if (joins.refusal) return { variant: "refused", reason: joins.refusal };
       return async () => {
@@ -527,6 +539,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
+    ticketNamed: async () => [],
     shipment: (body) => readShipment(after.body ?? body),
   });
   const gate = shipActivities(gateStore, host, undefined, undefined, {
@@ -827,6 +840,44 @@ test("a failed delivery with an unused approval gives the turn back when the app
   );
 });
 
+test("publication pins a separate source and assessment for the same stage request", async (t) => {
+  const f = await factory(t, "item-publication");
+  const plan = f.gate["gate.planPublication.v1"];
+  const answer = await plan(f.request);
+  assert.equal(answer.variant, "planned");
+  const { proposal } = answer.plan;
+  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  assert.deepEqual((await f.gate["gate.planShip.v1"](f.request)).proposal, f.proposal);
+  assert.ok((await f.broker["effect.propose.v1"](proposal)).operationId);
+  const again = await plan({ ...f.request, requestId: "publication-again" });
+  assert.equal(again.variant, "planned");
+  assert.deepEqual(again.plan.proposal.steps, proposal.steps);
+  const result = await f.gate["gate.assess.v1"]({
+    gateKind: "ship",
+    scope: proposal.scope,
+    operationKey: proposal.operationKey,
+  });
+  assert.equal(result.variant, "owner_required");
+  assert.notEqual(result.approvalScope.approvalId, f.approvalId);
+  assert.deepEqual(
+    result.approvalScope.steps.map((step) => step.action),
+    ["git_push", "open_pr"],
+  );
+  assert.deepEqual(await f.assess(), f.verdict);
+  // The full operation of this stage sent nothing, so after the publication only the merge is left to plan.
+  f.after.published = true;
+  const finish = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "finish" });
+  assert.deepEqual(
+    finish.proposal.steps.map((step) => step.actionContract),
+    ["merge"],
+  );
+  f.after.published = false;
+  f.tip.head = merged;
+  assert.deepEqual(await plan(f.request), answer);
+  assert.deepEqual(await plan({ ...f.request, requestId: "no-summary" }), { variant: "not_now" });
+  await assert.rejects(plan({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+});
+
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
 test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
   const f = await factory(t, "shipped");
@@ -868,6 +919,13 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   );
   const holdsTurn = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === "shipped");
 
+  // The reservation already owns the push, even while the host still shows no branch.
+  const publish = (requestId: string) => gate["gate.planPublication.v1"]({ ...f.request, requestId });
+  assert.equal((await publish("before-reservation")).variant, "planned");
+  f.after.commit = async () => {
+    assert.equal((await f.operation()).state, "in_progress");
+    assert.deepEqual(await publish("during-reservation"), { variant: "not_now" });
+  };
   assert.equal((await f.dispatch("push")).receiptState, "observed");
   await f.probe("push", "observed");
   await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
@@ -882,6 +940,18 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   );
   const settled = await broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef });
   assert.equal(settled.receiptState, "verified");
+
+  // The PR is now known, but this operation already owns the merge.
+  f.after.published = true;
+  const again = await gate["gate.planShip.v1"]({ ...f.request, requestId: "after-pr" });
+  assert.deepEqual(again.proposal, { ...proposal, commandId: again.proposal.commandId });
+  const pinned = await f.gateStore.readGate({
+    gateKind: "ship",
+    scope: proposal.scope,
+    operationKey: proposal.operationKey,
+  });
+  assert.equal(pinned?.source.openPr, null);
+  assert.deepEqual(pinned?.operation?.proposal, proposal);
 
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
   const { scope, operationKey } = proposal;
@@ -1560,6 +1630,7 @@ test("a change whose approval was taken back before its first step is asked abou
   assert.deepEqual([receiptState, recoveryRef], ["denied", "approval_withdrawn"]);
   assert.deepEqual(f.sent, []);
 
+  assert.deepEqual(await f.gate["gate.planPublication.v1"](f.request), { variant: "not_now" });
   const planned = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-asked-again-2" });
   assert.equal(planned.proposal.operationKey, f.proposal.operationKey);
   assert.equal((await f.broker["effect.propose.v1"](planned.proposal)).operationId, f.operationId);
@@ -2149,10 +2220,10 @@ async function joinPushed(t: TestContext, itemId: string) {
   await f.approve(verdict);
   const send = (step: string) => f.dispatch(step, verdict, operationId);
   const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
-  return { f, joined, operationId, send, accept };
+  return { f, finished, joined, operationId, approvalId, send, accept };
 }
 
-test("a pushed change joins once, waits for the new pull request base and merges under a new approval", async (t) => {
+test("a pushed change joins, waits for the new pull request base and merges under a new approval", async (t) => {
   const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
   assert.equal((await send("push")).receiptState, "observed");
   await f.probe("push", "observed", operationId);
@@ -2167,22 +2238,66 @@ test("a pushed change joins once, waits for the new pull request base and merges
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
 });
 
-// Why: the item has one join after a push. The correction of a change that used it still has to be joined.
-test("a later pass is joined although the join after a push is spent", async (t) => {
+// Why: the next move can come on either side of the push. Only the latter advances the branch lease and
+// needs another broker closure. Neither approval can send the replacement.
+for (const step of ["push", "merge"] as const)
+  test(`a second move at the ${step} joins from the last proved push`, async (t) => {
+    const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, `joined-twice-${step}`);
+    const { itemId } = f.request;
+    const joinBase = f.gate["gate.joinBase.v1"];
+    const request = { ...f.request, requestId: "again", number: 2 };
+    const first = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.ok(first?.pushed);
+    if (step === "merge") {
+      await send("push");
+      // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
+      assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
+      await f.probe("push", "observed", operationId);
+      f.pull.base = joined.base;
+      await send("pr");
+      await settle(f, "pr", operationId);
+    }
+    f.tip.base = foreign;
+    assert.equal((await send(step)).recoveryRef, "base_moved");
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
+    assert.ok(summary);
+    const headRevision = "7".repeat(40);
+    f.joins.outcome = () => ({
+      variant: "joined",
+      from: finished.head,
+      previousBase: joined.base,
+      mirror: "second.copy",
+      summary: { ...summary, headRevision, baseRevision: foreign },
+      discard: async () => assert.fail("the copy is in use"),
+    });
+    const input = step === "merge" ? { ...request, pushed: { operationId, approvalId } } : request;
+    const answer = { variant: "joined", headRevision, baseRevision: foreign };
+    assert.deepEqual(await joinBase(input), answer);
+    assert.deepEqual(await joinBase(input), answer);
+    const last = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.equal(last?.from, finished.head);
+    if (step === "push") assert.deepEqual(last?.pushed, first.pushed);
+    else assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
+    assert.equal(f.joins.closed, step === "merge" ? 2 : 1);
+    assert.equal(f.joins.made, 2);
+    assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
+    const operation = await readTogether(f.service, (read) => read.effect(operationId));
+    assert.equal(operation?.state, step === "push" ? "planned" : "abandoned");
+  });
+
+// Why: the correction of a pushed change starts from the writer's work and cannot claim another pass's operation.
+test("a later pass joins the correction and refuses a push from the previous pass", async (t) => {
   const { f } = await joinPushed(t, "joined-next");
   const joinBase = f.gate["gate.joinBase.v1"];
-  const request = { ...f.request, requestId: "later", number: 2 };
-  const refusal = { variant: "refused", reason: "base_moved_after_push" };
-  assert.deepEqual(await joinBase(request), refusal);
   await nextPass("joined-next");
-  const next = { ...request, traversalId: "next" };
-  assert.deepEqual(await joinBase({ ...next, pushed: { operationId: "op", approvalId: "yes" } }), refusal);
-  assert.equal(f.joins.closed, 1);
+  const next = { ...f.request, requestId: "later", number: 2, traversalId: "next" };
+  const pushed = { operationId: f.operationId, approvalId: f.approvalId };
+  assert.deepEqual(await joinBase({ ...next, pushed }), { variant: "refused", reason: "base_moved_after_push" });
   f.joins.outcome = () => ({ variant: "unmoved" });
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// The one join is spent then, so the ticket ends. Nobody should have to free its place by hand.
+// Why: even if the item ends before another join, nobody should have to free its place by hand.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],

@@ -18,6 +18,7 @@ import {
   PR_CHANGED,
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
+import { matchesPlan } from "../stored-operation.ts";
 import {
   APPROVAL_WITHDRAWN,
   afterRefusal,
@@ -33,7 +34,7 @@ import {
   settleInvocation,
   targetChanged,
 } from "./authority.ts";
-import { inspect, sourceProblem, unread } from "./facts.ts";
+import { inspect, mergeDigest, sourceProblem, unread } from "./facts.ts";
 import { refShows } from "./probe.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
@@ -81,6 +82,21 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
     return () =>
       deps.host.pushBranch({ repo, branch, headSha: headRevision, expectedOldSha: expectedOldRevision, mirrorPath });
   }
+  if (snapshot.action === "merge") {
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+    const expectedPrRepresentationDigest = mergeDigest(op.proposal, op.source, snapshot.rendered);
+    return () =>
+      deps.host.mergePr({
+        repo,
+        prNumber,
+        expectedHeadSha: headRevision,
+        expectedBaseRef: baseBranch,
+        expectedBaseSha: baseRevision,
+        expectedPrRepresentationDigest,
+        mergeMethod,
+        requiredChecksOnHead: requiredChecks,
+      });
+  }
   const { title, body, digest } = required(snapshot.rendered, "missing_render");
   const pr = {
     repo,
@@ -101,20 +117,6 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
         "unknown_pr",
       );
       return () => deps.host.updatePr({ ...pr, prNumber, expectedPreviousRepresentationDigest });
-    }
-    case "merge": {
-      const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
-      return () =>
-        deps.host.mergePr({
-          repo,
-          prNumber,
-          expectedHeadSha: headRevision,
-          expectedBaseRef: baseBranch,
-          expectedBaseSha: baseRevision,
-          expectedPrRepresentationDigest: digest,
-          mergeMethod,
-          requiredChecksOnHead: requiredChecks,
-        });
     }
   }
 }
@@ -197,6 +199,7 @@ async function reserve(
     // The sender died or is still at work, so nobody knows whether the call left.
     return prior.answer ?? answer(request, "uncertain");
   }
+  if (!matchesPlan(op)) throw new Refusal("invalid_stored_operation");
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
   const attempt: Attempt = { request };
   op.attempts.push(attempt);
@@ -258,6 +261,8 @@ async function reserve(
     const { live } = attempt.snapshot;
     const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
     const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
+    // A red check can end a merge before its first reservation.
+    if (failed) op.approvalId = key.approvalId;
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);

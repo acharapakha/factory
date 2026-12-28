@@ -136,6 +136,7 @@ export function queueText(
   ];
   if (!answer) return [...lines, "Nothing is known about its tickets yet."].join("\n");
   const { tickets, complete, backlog } = answer.list;
+  const automatic = admission?.mode === "auto";
   const todo = tickets.filter(({ state }) => state === "unstarted");
   const ready = todo.filter(({ ready }) => ready);
   // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
@@ -144,11 +145,13 @@ export function queueText(
     ...lines,
     `Tickets in ${source}, as of ${age(answer.at)} ago.${offer}`,
     `Order: by priority, then the oldest first. ${
-      admission?.mode === "auto"
-        ? "The factory starts the ready ones by itself, in this order."
+      automatic
+        ? complete
+          ? "The factory starts the ready ones by itself, in this order."
+          : "No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog."
         : "The factory takes them by itself only if the owner switched that on."
     }`,
-    ...(complete
+    ...(complete || automatic
       ? []
       : [
           "The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.",

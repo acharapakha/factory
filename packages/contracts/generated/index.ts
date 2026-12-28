@@ -462,6 +462,8 @@ export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { MainVerification } from "./types/ship/MainVerification.ts";
 export type { MainVerificationRequest } from "./types/ship/MainVerificationRequest.ts";
+export type { PublicationAnswer } from "./types/ship/PublicationAnswer.ts";
+export type { PublicationPlan } from "./types/ship/PublicationPlan.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
 export type { RepairStart } from "./types/ship/RepairStart.ts";
 export type { RepairVerification } from "./types/ship/RepairVerification.ts";
@@ -535,6 +537,7 @@ export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef
 export type { BugTest } from "./types/work/BugTest.ts";
 export type { BugTriage } from "./types/work/BugTriage.ts";
 export type { CancelWork } from "./types/work/CancelWork.ts";
+export type { DeliveryOrder } from "./types/work/DeliveryOrder.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
 export type { ItemStatus } from "./types/work/ItemStatus.ts";
@@ -1079,6 +1082,8 @@ export {
   validateGateVerdict,
   validateMainVerification,
   validateMainVerificationRequest,
+  validatePublicationAnswer,
+  validatePublicationPlan,
   validateRecordAcceptedInput,
   validateRepairStart,
   validateRepairVerification,
@@ -1158,6 +1163,7 @@ export {
   validateBugTest,
   validateBugTriage,
   validateCancelWork,
+  validateDeliveryOrder,
   validateDissent,
   validateItemLink,
   validateItemStatus,

@@ -1,4 +1,9 @@
-import type { WorkProgress as Progress, WorkReason as Reason, WorkStatus as Work } from "../../generated/index.ts";
+import type {
+  DeliveryOrder,
+  WorkProgress as Progress,
+  WorkReason as Reason,
+  WorkStatus as Work,
+} from "../../generated/index.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
 
@@ -33,6 +38,19 @@ export const isMerged = ({ pullRequest }: Partial<Progress>) =>
 // Substitute only once. A value from a newer server can itself look like a placeholder.
 function fill(template: string, values: Readonly<Record<string, string>>): string {
   return template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? "");
+}
+
+/** The project turn can belong to another item than the one the reader is following. */
+export function deliveryLine({ holder, next }: Pick<DeliveryOrder, "holder" | "next">): string {
+  const text = words.delivery;
+  const turn =
+    holder.variant === "none"
+      ? text.none
+      : fill(text.held, { item: holder.itemId, stage: holder.stageId, time: minute(holder.claimedAt) });
+  if (next.variant === "undecided") return `${turn} ${text.undecided}`;
+  const [first, ...others] = next.itemIds;
+  if (!first) return `${turn} ${text.empty}`;
+  return `${turn} ${others.length ? fill(text.many, { items: next.itemIds.join(", ") }) : fill(text.one, { item: first })}`;
 }
 
 function missingCheck(reason: string | undefined): string {

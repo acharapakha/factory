@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import {
+  type DelegateInput,
   type RunId,
   type TransitionRecordRequest,
   type UntrustedReproduction,
@@ -21,8 +22,10 @@ import {
   readWork,
   recordAdmission,
   recordDelegationDecision,
+  recordIndexedDelegation,
   recordReproduction,
   recordRunTransition,
+  recordStageFinal,
   recordWorkInterval,
   relayOnce,
   stageDelegation,
@@ -31,7 +34,14 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { clean, openOwner, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
-import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
+import {
+  type PipelineOptions,
+  pinIndexedDelegation,
+  pipelineActivities,
+  readInterruption,
+  recoverIndexedDelegation,
+  workflowTiming,
+} from "../src/activities/index.ts";
 import { Lab, shippedType, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
@@ -536,7 +546,7 @@ async function split(t: TestContext) {
   const complete = async (
     { logicalTurn, fence, runId, content }: typeof planner,
     headRevision?: string,
-    delegate = false,
+    delegate: boolean | DelegateInput["parts"] = false,
   ) => {
     const input = { logicalTurn, fence };
     const batchId = `batch-${runId}`;
@@ -557,12 +567,14 @@ async function split(t: TestContext) {
     );
     const plan = {
       requestHandle: "split",
-      parts: [
-        { objective: "Write a parser", paths: ["parser"] },
-        { objective: "Use the parser", paths: ["cli"], dependsOn: [0] },
-        { objective: "Write tests", paths: ["tests"] },
-        { objective: "Read the docs", paths: ["docs"] },
-      ],
+      parts: Array.isArray(delegate)
+        ? delegate
+        : [
+            { objective: "Write a parser", paths: ["parser"] },
+            { objective: "Use the parser", paths: ["cli"], dependsOn: [0] },
+            { objective: "Write tests", paths: ["tests"] },
+            { objective: "Read the docs", paths: ["docs"] },
+          ],
     };
     const stagedRequests = delegate
       ? [(await stageDelegation(context, input, { plan, admissionRef: "yes" }, testChannelRules)).requestIdentity]
@@ -615,15 +627,7 @@ async function split(t: TestContext) {
     );
     return journalId;
   };
-  return { project, entry, scope, planner, itemId, stage, visit, ask, complete };
-}
-
-// Revocation can win the race with a completed writer's result, leaving its plan posted without a decision.
-for (const delegates of [false, true])
-  test(`a replacement writer finishes ${delegates ? "with" : "without"} its own delegation`, async (t) => {
-    const { project, entry, scope, planner, itemId, stage, visit, ask, complete } = await split(t);
-    const { asOwner, context, projectId } = project;
-    await complete(planner, undefined, true);
+  const replaceRuntime = async () => {
     // Today's release store refuses replacement. Model the new pin on the same traversal.
     await asOwner(
       "update public.assembly_results set request=jsonb_set(request,'{selectionRevision}','0') where run_id=$1",
@@ -640,6 +644,39 @@ for (const delegates of [false, true])
       stage.traversalId,
       JSON.stringify({ selectionRevision: 1, runtimeManifestRef: "runtime" }),
     ]);
+  };
+  const read = async (writer: RunId) => {
+    const saved = await readTogether(context, (r) => r.delegation(writer));
+    assert.ok(saved);
+    return saved;
+  };
+  const prepareFinal = async () => {
+    const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
+    const headRevision = "c".repeat(40);
+    const journalId = await complete(closing, headRevision);
+    return () =>
+      recordStageFinal(
+        context,
+        {
+          itemId,
+          traversalId: stage.traversalId,
+          runId: closing.runId,
+          headRevision,
+          journalId,
+        },
+        testChannelRules,
+      );
+  };
+  return { project, entry, scope, planner, itemId, stage, visit, ask, complete, replaceRuntime, read, prepareFinal };
+}
+
+// Revocation can win the race with a completed writer's result, leaving its plan posted without a decision.
+for (const delegates of [false, true])
+  test(`a replacement writer finishes ${delegates ? "with" : "without"} its own delegation`, async (t) => {
+    const { project, entry, scope, planner, itemId, stage, visit, ask, complete, replaceRuntime } = await split(t);
+    const { context, projectId } = project;
+    await complete(planner, undefined, true);
+    await replaceRuntime();
     const successor = (name: string) => startRun(project, name, { ...scope, assignment: "planner" });
     const writer = await successor("replacement");
     await complete(writer, "b".repeat(40), delegates);
@@ -669,6 +706,206 @@ for (const delegates of [false, true])
     }
     assert.equal((await ask("replacement")).variant, "passed");
   });
+
+const admission = {
+  mode: "indexed",
+  width: 2,
+  decision: { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 },
+} as const;
+function parts(...dependencies: number[][]) {
+  return dependencies.map((dependsOn, i) => ({ objective: `Part ${i}`, paths: [`part-${i}`], dependsOn }));
+}
+
+// A worker can die after the failure commits but before any dependent skips do.
+test("indexed delegation recovers siblings and skips, and cannot close over a hole", async (t) => {
+  const { project, planner, scope, complete, visit, entry, read: load, prepareFinal } = await split(t);
+  const { context } = project;
+  await complete(planner, "b".repeat(40), parts([], [], [1], [2]));
+  await visit(entry.definition.typeId);
+  const read = () => load(planner.runId);
+  const request = await read();
+  const write = (value: Parameters<typeof recordIndexedDelegation>[2]) =>
+    recordIndexedDelegation(context, request, value);
+  const counts = { round: 1, helpers: 4 };
+  const pin = (start: Parameters<typeof pinIndexedDelegation>[3]) =>
+    pinIndexedDelegation(context, planner.runId, counts, start);
+  await Promise.all([write(admission), write(admission)]);
+  await assert.rejects(write({ ...admission, width: 1 }), /IDEMPOTENCY_CONFLICT/);
+  const parser = aFence({ runId: "run-parser" }).runId;
+  const cli = aFence({ runId: "run-cli" }).runId;
+  const first = { index: 0, runId: parser, head: request.head };
+  await Promise.all([pin(first), pin({ index: 1, runId: cli, head: request.head })]);
+  await assert.rejects(pin({ ...first, head: { headRevision: "other" } }), /IDEMPOTENCY_CONFLICT/);
+  const failure = { index: 1, runId: cli, end: { outcome: "failed" } } as const;
+  await Promise.all([write(failure), write(failure)]);
+  await assert.rejects(write({ ...failure, end: { outcome: "cancelled" } }), /IDEMPOTENCY_CONFLICT/);
+  const interrupted = await read();
+  assert.deepEqual(interrupted.indexed?.ends, [null, failure.end, null, null]);
+  assert.deepEqual(interrupted.ends, []);
+  const recover = async () =>
+    recoverIndexedDelegation(await read(), counts, (index) => write({ index, end: { outcome: "skipped" } }));
+  const skipped = { outcome: "skipped" };
+  assert.deepEqual((await recover()).parts, ["running", failure.end, skipped, skipped]);
+  await write(failure);
+  await recover();
+  assert.deepEqual((await read()).indexed?.ends, [null, failure.end, skipped, skipped]);
+  const close = await prepareFinal();
+  await assert.rejects(close(), /invalid_request/);
+  const helper = await startRun(project, "parser", {
+    ...scope,
+    assignment: `helper-${planner.runId}-0`,
+    helper: { variant: "helper", parentRunId: planner.runId, partIndex: 0, allowedPaths: ["part-0"] },
+  });
+  const head = { headRevision: "d".repeat(40), journalId: await complete(helper, "d".repeat(40)) };
+  const end = { outcome: "done", reportRef: digestBytes(Buffer.from(parser)), head } as const;
+  const finish = { index: 0, runId: parser, end };
+  await assert.rejects(write({ ...finish, end: { ...end, reportRef: digest("other") } }), /invalid_request/);
+  await assert.rejects(write({ ...finish, end: { ...end, head: { ...head, journalId: "wrong" } } }), /invalid_request/);
+  await write(finish);
+  assert.deepEqual((await recover()).parts, [end, failure.end, skipped, skipped]);
+  const saved = await read();
+  assert.equal(saved.indexed?.complete, true);
+  assert.deepEqual(saved.indexed?.order, [1, 0]);
+  assert.deepEqual(saved.head, request.head);
+  await close();
+  await write(finish);
+});
+
+test("width one keeps independent starts on the writer after a committed change", async (t) => {
+  const { project, planner, scope, complete, read } = await split(t);
+  const { context } = project;
+  await complete(planner, "b".repeat(40), parts([], [], []));
+  const request = await read(planner.runId);
+  await recordIndexedDelegation(context, request, { ...admission, width: 1 });
+  const counts = { round: 1, helpers: 3 };
+  const pin = (index: number, head = request.head) =>
+    pinIndexedDelegation(context, planner.runId, counts, {
+      index,
+      head,
+      runId: aFence({ runId: `run-part-${index}` }).runId,
+    });
+  await assert.rejects(pin(2), final("invalid_request"));
+  const headRevision = "d".repeat(40);
+  for (const index of [0, 1]) {
+    const schedule = await recoverIndexedDelegation(await read(planner.runId), counts, async () => assert.fail());
+    assert.deepEqual(schedule.starts, [index]);
+    if (index === 1) await assert.rejects(pin(index, { headRevision }), /Unexpected start/);
+    await pin(index);
+    const helper = await startRun(project, `part-${index}`, {
+      ...scope,
+      assignment: `helper-${planner.runId}-${index}`,
+      helper: {
+        variant: "helper",
+        parentRunId: planner.runId,
+        partIndex: index,
+        allowedPaths: [`part-${index}`],
+        startHead: index === 0 ? request.head.headRevision : "f".repeat(40),
+      },
+    });
+    const journalId = await complete(helper, index === 0 ? headRevision : undefined);
+    const finish = recordIndexedDelegation(context, request, {
+      index,
+      runId: helper.runId,
+      end: {
+        outcome: "done",
+        reportRef: digestBytes(Buffer.from(helper.runId)),
+        ...(index === 0 && { head: { headRevision, journalId } }),
+      },
+    });
+    if (index === 0) await finish;
+    else await assert.rejects(finish, /Unverified helper result/);
+  }
+  const saved = await read(planner.runId);
+  assert.deepEqual(saved.indexed?.pins[1]?.head, request.head);
+  assert.deepEqual(saved.indexed?.order, [0]);
+  await project.asOwner("update public.items_projection set route=$2 where project_id=$1", [
+    project.projectId,
+    JSON.stringify([{ stageId: "review", traversalId: "later" }]),
+  ]);
+  await pin(0);
+  await assert.rejects(
+    recordIndexedDelegation(context, request, {
+      index: 1,
+      runId: aFence({ runId: "run-part-1" }).runId,
+      end: { outcome: "failed" },
+    }),
+    /stale_revision/,
+  );
+});
+
+test("stored order selects starts and an open second round blocks the pass", async (t) => {
+  const { project, planner, scope, complete, read, prepareFinal } = await split(t);
+  const { context } = project;
+  await complete(planner, undefined, parts([]));
+  const first = await read(planner.runId);
+  await recordIndexedDelegation(context, first, admission);
+  const runId = aFence({ runId: "run-first" }).runId;
+  await pinIndexedDelegation(context, first.runId, { round: 1, helpers: 1 }, { index: 0, runId, head: first.head });
+  await recordIndexedDelegation(context, first, { index: 0, runId, end: { outcome: "failed" } });
+
+  const writer = await startRun(project, "second", { ...scope, assignment: "planner" });
+  await complete(writer, undefined, parts([], [], [0], [0], []));
+  const second = await read(writer.runId);
+  const counts = { round: 2, helpers: 6 };
+  const id = (index: number) => aFence({ runId: `run-part-${index}` }).runId;
+  const pin = (index: number) =>
+    pinIndexedDelegation(context, writer.runId, counts, { index, runId: id(index), head: second.head });
+  const fail = (index: number) =>
+    recordIndexedDelegation(context, second, { index, runId: id(index), end: { outcome: "failed" } });
+  await recordIndexedDelegation(context, second, admission);
+  await pin(0);
+  await pin(1);
+  await fail(1);
+  const helper = await startRun(project, "part-0", {
+    ...scope,
+    assignment: `helper-${writer.runId}-0`,
+    helper: { variant: "helper", parentRunId: writer.runId, partIndex: 0, allowedPaths: ["part-0"] },
+  });
+  await complete(helper);
+  await recordIndexedDelegation(context, second, {
+    index: 0,
+    runId: helper.runId,
+    end: { outcome: "done", reportRef: digestBytes(Buffer.from(helper.runId)) },
+  });
+  const recover = async () => recoverIndexedDelegation(await read(writer.runId), counts, async () => assert.fail());
+  assert.deepEqual((await recover()).starts, [2, 4]);
+  await pin(2);
+  await assert.rejects(pin(3), final("invalid_request"));
+  await pin(4);
+  const late = await startRun(project, "late", { ...scope, assignment: "planner" });
+  await complete(late, undefined, true);
+  const pending = await read(late.runId);
+  const finalize = await prepareFinal();
+  await assert.rejects(finalize(), /Incomplete indexed delegation/);
+  await fail(2);
+  await pin(3);
+  await fail(3);
+  await fail(4);
+  assert.deepEqual((await read(writer.runId)).indexed?.order, [1, 0, 2, 3, 4]);
+  assert.deepEqual((await recover()).starts, []);
+  await finalize();
+  await assert.rejects(recordIndexedDelegation(context, pending, admission), /stale_revision/);
+});
+
+test("a replaced indexed writer accepts no new pins and cannot block the final", async (t) => {
+  const { project, planner, complete, read, replaceRuntime, prepareFinal } = await split(t);
+  await complete(planner, undefined, parts([]));
+  const request = await read(planner.runId);
+  await recordIndexedDelegation(project.context, request, admission);
+  const finalize = await prepareFinal();
+  await assert.rejects(finalize(), /Incomplete indexed delegation/);
+  await replaceRuntime();
+  await assert.rejects(
+    pinIndexedDelegation(
+      project.context,
+      planner.runId,
+      { round: 1, helpers: 1 },
+      { index: 0, runId: aFence().runId, head: request.head },
+    ),
+    /stale_revision/,
+  );
+  await finalize();
+});
 
 // A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
 test("only the chosen result passes a split implementation and only with a review stage", async (t) => {

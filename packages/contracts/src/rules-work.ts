@@ -1056,6 +1056,18 @@ function workStatus({ status, revision, tasks, openSteers, spend }: Node, path: 
   return out;
 }
 
+// A change cannot hold the turn and wait for it at the same time.
+function deliveryOrder({ holder, next }: Node, path: string): Violation[] {
+  if (
+    isRecord(holder) &&
+    isRecord(next) &&
+    typeof holder.itemId === "string" &&
+    strings(next.itemIds).includes(holder.itemId)
+  )
+    return [{ rule: "ids-distinct", path: `${path}/next/itemIds`, what: "the holder is also queued" }];
+  return [];
+}
+
 /** Each row of a list tells of one item only, and its status keeps the rules of a status of its own. */
 function workList({ items }: Node, path: string): Violation[] {
   return records(items).flatMap(({ status, reason, progress }, index) => {
@@ -1151,6 +1163,7 @@ export function workRules(
       ? workResult(node, path)
       : []),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
+    ...(schemaId === "urn:factory:work:DeliveryOrder:1" ? deliveryOrder(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
     ...(schemaId === "urn:factory:session:ActivityRow:1" ? activityRow(node, path) : []),
     ...(schemaId === "urn:factory:session:RunActivity:1" ? runActivity(node, path) : []),
