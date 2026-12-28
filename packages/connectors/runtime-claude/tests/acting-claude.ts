@@ -28,8 +28,9 @@ const option = (name: string): string => {
   const at = args.indexOf(name);
   return (at < 0 ? undefined : args[at + 1]) ?? "";
 };
-if (args[0] === "--version") await import("./fake-claude.ts");
-else await act();
+// Only a session gets its rules in a file. The version and the short questions are for the other stand-in.
+if (args.includes("--append-system-prompt-file")) await act();
+else await import("./fake-claude.ts");
 
 async function act(): Promise<void> {
   const control: Control & {
