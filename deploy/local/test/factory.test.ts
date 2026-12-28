@@ -1588,7 +1588,6 @@ test("the private account file accepts one plain address per provider", (t) => {
   assert.equal(problem(`${first}\n${second}\n`), undefined);
   assert.equal(problem(`${second}\n${first}`), undefined);
   for (const content of [
-    second,
     `${first}\n${first}`,
     `${first}\n${second}\n\n`,
     `${first}\nunknown: other@example.com`,
@@ -1649,7 +1648,7 @@ const reviewWithCodex = () =>
     .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
 
 // Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
-test("only the runner gets the normalized project profiles and has time to check each of them", async (t) => {
+test("only the runner gets the normalized project profiles and reserves extra time for Antigravity", async (t) => {
   const user = home(t);
   const at = places(user);
   const text = reviewWithCodex();
@@ -1688,14 +1687,14 @@ test("only the runner gets the normalized project profiles and has time to check
   assert.equal(host.codexProgram, chosen);
   assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
   assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
-  // Why: each check may take three minutes, one after the other. A slow one must not keep the others from starting.
+  // Only Antigravity runs a probe.
   const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
   assert.equal(Object.keys(project.extraProfiles).length, 2);
-  assert.equal(limit(programs), 660_000);
+  assert.equal(limit(programs), 120_000);
   const alone = { ...local, project: { ...project, extraProfiles: {} } };
   assert.equal(
     limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
-    300_000,
+    120_000,
   );
   // Why: setup pins the runner's exact tools, and the worker decides on the plan. All three must read the same line.
   assert.equal(host.helpers, false);
@@ -1732,19 +1731,6 @@ test("only the runner gets the normalized project profiles and has time to check
     parseHostSettings(chosenAgy.find(({ name }) => name === "runner")?.env ?? {}).agyProgram,
     join(user, "agy"),
   );
-});
-
-// Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
-test("a missing Codex program is left to setup but the second account address is still required", (t) => {
-  const user = home(t);
-  assert.equal(factory("secrets", user).status, 0);
-  const at = places(join(user, ".factory"));
-  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
-  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
-  const { stderr } = factory("up", user, "/bin:/usr/bin");
-  assert.match(stderr, /one e-mail address per provider/);
-  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
-  assert.ok(!stderr.includes("owner@example.com"));
 });
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import type { ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
-import { type RuntimeEvent, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
 import type { Work } from "./acting-claude.ts";
 import { type Installed, input, install, TOKEN } from "./fake.ts";
 
@@ -66,8 +66,8 @@ function acts(installed: Installed): void {
 }
 
 // Why: the path from a ticket to a merge is only proved when the change comes from the tools of a session that the
-// connector itself started and checked. A second turn after a crash must not make a second commit.
-test("a checked session reads its item, edits, commits and records evidence through its tools", async (t) => {
+// connector itself started. A second turn after a crash must not make a second commit.
+test("a session reads its item, edits, commits and records evidence through its tools", async (t) => {
   const installed = install();
   t.after(() => installed.dispose());
   acts(installed);
@@ -124,11 +124,6 @@ test("a checked session reads its item, edits, commits and records evidence thro
     return events.at(-1);
   };
 
-  await assert.rejects(turn(), (error) => error instanceof RuntimeFault && error.reason === "check_missing");
-  assert.deepEqual(used, []);
-  const checked = await runtime.probe({ ...(await installed.request()), ...(await runtime.pins()) });
-  assert.equal(checked.outcome, "isolated", JSON.stringify(checked));
-
   const end = await turn();
   assert.ok(end?.type === "turn.completed" && end.stopReason === "end", JSON.stringify(end));
   assert.deepEqual(used, ["get_work_context", "read_file", "edit_file", "run", "record_evidence"]);
@@ -156,8 +151,6 @@ test("the stand-in reviewer checks the refusal and then reads the exact diff", a
   const gatewayUrl = await serve(t, {}, true);
   const workspaceToolsUrl = await serve(t, { run }, false);
   const runtime = installed.open({ tools: ["mcp__sandbox__run"] });
-  const checked = await runtime.probe({ ...(await installed.request()), ...(await runtime.pins()) });
-  assert.equal(checked.outcome, "isolated");
   const prompt = `Review this change.\n${diff}\n${diff} -- PATH\n{"answer":"approve"}`;
   const session = await runtime.start({ ...installed.spec, gatewayUrl, workspaceToolsUrl, prompt });
   const events: RuntimeEvent<ClaudeValues>[] = [];

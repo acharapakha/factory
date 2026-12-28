@@ -138,10 +138,12 @@ test("an unreadable GitHub login gives no evidence", async (t) => {
   assert.deepEqual(await read(), { kind: "unavailable", reason: "identity_unknown" });
 });
 
-test("a missing, shared, linked or incomplete account file withholds the next extract", async (t) => {
+test("a missing, shared, linked or malformed account file withholds the next extract, and an unknown address does not", async (t) => {
   const { file, read } = fixture(t);
   assert.equal((await read()).kind, "available");
   writeFileSync(file, "primary@example.org");
+  assert.equal((await read()).kind, "available");
+  writeFileSync(file, "no address");
   assert.deepEqual(await read(), withheld);
   writeFileSync(file, accounts);
   chmodSync(file, 0o644);

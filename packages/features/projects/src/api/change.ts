@@ -183,46 +183,17 @@ export function reviewFile(text: string) {
   const input = doc.toJS();
   const settings = input.settings ?? {};
   const roles = settings[bindingsKey];
-  const lead = roles?.lead?.chain?.[0];
-  const own = typeof lead === "string" && ownName(String(input.projectId), lead) ? input.profiles?.[lead] : undefined;
-  /** What a change of model or effort leaves behind: Claude alone, under a name of this project. */
-  const separate = (workType: string) => {
-    const validator = `${lead}-review`;
-    const review = workType === "ticket_with_review";
-    return {
-      profiles: { [lead]: own, ...(review && { [validator]: { ...own, modelClass: "review" } }) },
-      bindings: { lead: { chain: [lead] }, ...(review && { validator: { chain: [validator] } }) },
-    };
-  };
-  const alone =
-    own?.provider === "claude" &&
-    isDeepStrictEqual({ profiles: input.profiles, bindings: roles }, separate(input.workType));
   return {
     chosen:
-      !alone &&
-      (doc.has("profiles") ||
-        Object.values(roles ?? {}).some((role) => mapping(role) && Array.isArray(role.chain) && role.chain.length)),
-    edit(workType: string, review?: { profiles: object; bindings: object }) {
+      doc.has("profiles") ||
+      Object.values(roles ?? {}).some((role) => mapping(role) && Array.isArray(role.chain) && role.chain.length),
+    edit(workType: string, review: { profiles: object; bindings: object }) {
       doc.set("workType", workType);
       input.workType = workType;
-      if (own)
-        review = review
-          ? {
-              profiles: { [lead]: own, ...review.profiles },
-              bindings: { ...review.bindings, lead: { chain: [lead] } },
-            }
-          : separate(workType);
-      if (review) {
-        doc.set("profiles", doc.createNode(review.profiles));
-        doc.setIn(["settings", bindingsKey], doc.createNode(review.bindings));
-        input.profiles = review.profiles;
-        input.settings = { ...settings, [bindingsKey]: review.bindings };
-      } else {
-        doc.delete("profiles");
-        doc.deleteIn(["settings", bindingsKey]);
-        delete input.profiles;
-        delete settings[bindingsKey];
-      }
+      doc.set("profiles", doc.createNode(review.profiles));
+      doc.setIn(["settings", bindingsKey], doc.createNode(review.bindings));
+      input.profiles = review.profiles;
+      input.settings = { ...settings, [bindingsKey]: review.bindings };
       const next = doc.toString({ lineWidth: 0 });
       const parsed = readProjectYaml(next);
       if (!parsed.ok || !isDeepStrictEqual(parsed.value.doc.toJS(), input)) throw new Error("Other settings changed.");

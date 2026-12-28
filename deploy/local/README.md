@@ -27,7 +27,7 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
 
-For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
+To protect additional addresses, edit the same private file. Give each provider one line. For example, the file can contain
 
 ```text
 claude: you@example.com
@@ -48,7 +48,7 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-If you add a Codex profile yourself, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+If you add a Codex profile yourself, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
@@ -56,11 +56,11 @@ You can always change the lines `approvalCode`, `criticalPaths` and `passthrough
 
 ### Automatic review by Codex
 
-At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone.
+On a full start, the factory can add a Codex reviewer to a ticket project with no profiles, role choices or open ticket. It asks the installed Codex program for a signed-in ChatGPT plan and a suitable model. If either is unavailable, the file stays as it is.
 
-The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
+The factory writes the roles and `ticket_with_review` into the project file. Claude writes the change and Codex reviews it. If setup fails, the factory restores the original file and runs setup again. After setup succeeds, the roles are yours. Later starts leave them alone, even if Codex signs out or changes its model list. A resume never adds a reviewer.
 
-To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while the reviewer is withdrawn.
+To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file.
 
 ### More than one project
 
@@ -70,7 +70,7 @@ Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The 
 
 With the owner's login, use `project list` to find a name or UUID, then `project stop <name>` or `project start <name>`. An open ticket prevents a stop. A stopped project stays readable and paused across restarts. A command for one of its earlier tickets, such as a cancel, is kept and delivered once the project runs again. Until then an update or a backup is refused and names the project. Starting it again uses the same worker and runner checks as a new project. Check `project list` for readiness. If you changed the project's file while the factory runs, start the factory again before `project start`, because a running factory keeps to the file it read at its start. After a recovery-only start, run a full `pnpm factory:up` before using these commands.
 
-A project that is asked for through the API needs neither a file nor a restart. The running launcher finds the repository and the team, copies the rules and profiles of the first project that is served, and runs setup. Then it writes `~/.factory/projects/<name>.yaml`, without network hosts, and starts the worker and the runner. The other projects go on meanwhile. It never replaces a file, and serves at most three projects at once. The project counts as ready once the API has confirmed its runner's checks, within 30 seconds. If it doesn't fit the others any more by the time its setup is done, it stays out with the reason. A request never takes over a project that exists already. If any project has the repository or the team, even one that is archived or lost its file, the request is refused and names it. Only a project whose first setup failed doesn't count, so you can ask again. A project that was set up and then stayed out is yours to serve: the log names its draft in `~/.factory/project-requests`, kept for a week after a refusal. Move it to `~/.factory/projects/<name>.yaml` and start the factory again. If a start or a stop comes between, the next `pnpm factory:up` finishes the request. After `resume`, after 29 days without a new start, or if the checkout changed, start the factory again first. A file of your own still counts from the next start.
+A project that is asked for through the API needs neither a file nor a restart. The running launcher finds the repository and the team, copies the rules and profiles of the first project that is served, and runs setup. Then it writes `~/.factory/projects/<name>.yaml`, without network hosts, and starts the worker and the runner. The other projects go on meanwhile. It never replaces a file, and serves at most three projects at once. The project counts as ready once the API has confirmed its runner’s available profiles, within 30 seconds. If it doesn't fit the others any more by the time its setup is done, it stays out with the reason. A request never takes over a project that exists already. If any project has the repository or the team, even one that is archived or lost its file, the request is refused and names it. Only a project whose first setup failed doesn't count, so you can ask again. A project that was set up and then stayed out is yours to serve: the log names its draft in `~/.factory/project-requests`, kept for a week after a refusal. Move it to `~/.factory/projects/<name>.yaml` and start the factory again. If a start or a stop comes between, the next `pnpm factory:up` finishes the request. After `resume`, after 29 days without a new start, or if the checkout changed, start the factory again first. A file of your own still counts from the next start.
 
 The same queue carries changes of a project's Linear teams, model, effort and kind of work. The owner asks with `project change <name>` and `--team` (once for each team), `--model`, `--effort` or `--work-type`. The launcher closes the project for new tickets, refuses if one is open, and writes the next version of its file beside the old one. It ends the worker and the runner, runs setup with the new version, and only then puts it in the place of the file and starts them again. The other projects go on meanwhile. The new settings count for the next ticket.
 
@@ -96,7 +96,7 @@ The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
 Board: http://factory.localhost:8093. A new browser needs a code. Get one with: pnpm factory:board
 ```
 
-After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start checks the Claude program with two short calls to the real model.
+After Ctrl-C it ends with `The factory is stopped.` Your data stays.
 
 ## If you want a code for each approval
 
@@ -203,14 +203,12 @@ Other messages before anything starts:
 
 If one program ends, all of them stop, except for the board: see "See the board". The last line names the program and its reason. These are the likely ones:
 
-While a ticket is open, a problem with Claude stops only the runner: see the next section.
+If a login is refused or a plan runs out during a turn, the runner reports the cause. The ticket goes on with the next profile of the role, or waits, and the program is tried again later.
 
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
 - **`runner … Claude's service didn't answer …`** Check the network, then start again.
 - **`runner … The Claude program was not found, or it doesn't tell its version …`** Run `claude --version`. Install or update Claude if it fails.
-- **`runner … The check failed for a reason that is not known here …`** Start again. If it fails again, run `claude` yourself and see what it says.
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
-- **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
 - **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Use another account or another repository for now.
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
@@ -276,7 +274,7 @@ Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These c
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
-- **Claude can't be used at a start:** its new version fails the check or doesn't tell its version, it is logged out, or its plan has reached a limit. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Stop the factory, put Claude right and start again.
+- **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
 - **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.

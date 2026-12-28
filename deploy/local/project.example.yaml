@@ -28,10 +28,10 @@ passthrough: false
 # Without this line it is false.
 helpers: false
 
-# Implement a ticket and ship it after your approval. No second agent validates the work. With ticket_with_review a second
-# agent reads the finished change before you are asked. "status" shows what it says, and it decides nothing.
-# If Codex is signed in and this file has no profiles or roles, the next start makes Codex that second agent by itself.
-# To keep that off, add an empty map with the name profiles. The README shows the line.
+# With ticket_with_review a second agent reviews the change before approval. Claude writes the change.
+# On a full start with no open ticket, profiles or roles, a signed-in Codex plan adds the reviewer and changes
+# this work type to ticket_with_review. Later starts leave the roles alone.
+# To keep automatic review off, add an empty map named profiles before the first start (see the README).
 workType: ticket_without_validation
 
 # The Linear teams whose tickets may be started, by their IDs.

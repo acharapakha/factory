@@ -74,7 +74,7 @@ function syncFolder(path: string) {
   }
 }
 
-export function digestAt(file: string) {
+function digestAt(file: string) {
   try {
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {

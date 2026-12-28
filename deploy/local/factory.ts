@@ -41,7 +41,6 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
-import { checkReviewRecords } from "./auto-review.ts";
 import {
   type Board,
   boardLogin,
@@ -532,7 +531,7 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(1 + Object.keys(project.extraProfiles).length),
+      withinMs: startLimitMs(Object.values(project.extraProfiles).filter(({ provider }) => provider === "agy").length),
     }),
   };
 }
@@ -1415,7 +1414,6 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
-    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
@@ -1452,9 +1450,8 @@ export async function up(
     managed: !!choice.pair,
     review: {
       signal: stop.signal,
-      accountFile: accountFile(at),
       program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
-      read: async (draft) => (await readLocal(at, env, draft)).projects,
+      read: async () => (await readLocal(at, env)).projects,
       bind,
     },
   });

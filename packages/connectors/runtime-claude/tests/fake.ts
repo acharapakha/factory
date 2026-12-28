@@ -20,20 +20,13 @@ import {
   type ClaudeValues,
   claudeRuntime,
 } from "@acharapakha/factory-connectors/runtime-claude";
-import type {
-  AssignmentId,
-  AttemptId,
-  ProjectId,
-  RunId,
-  SessionProbeRequest,
-  SessionProbeResult,
-} from "@acharapakha/factory-contracts";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
 
 export interface Control {
   version: string;
   scenario: string;
-  /** The switches this copy of the program ignores. */
+  /** Failures to simulate while reporting the version. */
   leaks: string[];
   text?: string;
   failed?: boolean;
@@ -43,8 +36,6 @@ export interface Control {
   frames?: readonly object[];
   afterResult?: readonly object[];
   exit?: number;
-  liveOpen?: readonly ("no-proof" | "proven" | "exposed")[];
-  liveClosed?: readonly ("no-proof" | "proven" | "exposed")[];
 }
 
 /** What one start of the fake saw. */
@@ -54,7 +45,6 @@ export interface Launch {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
   readonly input: string;
-  readonly checking: boolean;
   readonly folder: string;
   readonly configured: object;
 }
@@ -85,11 +75,9 @@ export interface Installed {
   set(change: Partial<Control>): void;
   /** Replaces the program file by one with other bytes, as an update does. */
   update(version: string): void;
-  request(change?: Partial<SessionProbeRequest>): Promise<SessionProbeRequest>;
-  probe(): Promise<SessionProbeResult>;
   /** A runtime on the same program with other options. */
   open(options?: Partial<ClaudeRuntimeOptions>): ClaudeRuntime;
-  /** Every start for a session, without those of the check. */
+  /** Every start for a session. */
   launches(): readonly Launch[];
   allLaunches(): readonly Launch[];
   /** Does `work` while no signal ends a process of the program, and then ends them. */
@@ -116,7 +104,7 @@ export async function until(holds: () => boolean, what: string): Promise<void> {
   throw new Error(`${what} did not happen in 5 s`);
 }
 
-export function install(onHostTool = () => {}): Installed {
+export function install(): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-")));
   const program = join(root, "claude");
   const file = join(root, "control.json");
@@ -142,7 +130,6 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
   const allLaunches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
   writeProgram("first");
   set({});
-  mkdirSync(join(root, "checks"), { mode: 0o700 });
   mkdirSync(join(root, "runs"), { mode: 0o700 });
 
   const open: Installed["open"] = (options) =>
@@ -150,35 +137,23 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       program,
       profile: { model: "claude-haiku-5-5", effort: "low" },
       tools: TOOLS,
-      checkFolder: join(root, "checks"),
       runToken: async () => TOKEN,
       ...options,
     });
-  const runtime = open({ onHostTool });
+  const runtime = open();
   const projectId = "project-1" as ProjectId;
-  const request: Installed["request"] = async (change) => ({
-    requestId: "request-1",
-    projectId,
-    profileId: "profile-1",
-    probeGeneration: 1,
-    trigger: "probe_started",
-    ...(await runtime.pins()),
-    ...change,
-  });
   return {
     root,
     runtime,
     control,
     set,
     open,
-    request,
     allLaunches,
     update: (version) => {
       set({ version });
       writeProgram(version);
     },
-    probe: async () => runtime.probe(await request()),
-    launches: () => allLaunches().filter((launch) => !launch.checking),
+    launches: () => allLaunches(),
     withoutSignals: async (work) => {
       const kill = process.kill.bind(process);
       const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>

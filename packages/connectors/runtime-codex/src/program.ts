@@ -1,8 +1,7 @@
-// The installed program: which files it is, its version, its digest and what it says about the model. A pass of
-// the check holds for exactly these.
+// The installed program: which files it is, its version, its digest and what it says about the model.
 
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, stat } from "node:fs/promises";
+import { mkdtemp, readdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Digest } from "@acharapakha/factory-contracts";
@@ -130,7 +129,7 @@ export function reviewerProgram(launcher: string, timeoutMs: number, signal: Abo
   return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted)(signal);
 }
 
-export function reviewModel(text: string, recorded?: string) {
+export function reviewModel(text: string) {
   const list: unknown = JSON.parse(text);
   if (!isFields(list) || !Array.isArray(list.models))
     throw new HostProblem("adapter_incompatible", "model_list_unknown");
@@ -142,7 +141,6 @@ export function reviewModel(text: string, recorded?: string) {
       typeof slug !== "string" ||
       !/^[a-z][a-z0-9.-]{0,63}$/.test(slug) ||
       typeof priority !== "number" ||
-      (recorded !== undefined && slug !== recorded) ||
       (best && priority >= best.priority)
     )
       continue;
@@ -170,18 +168,6 @@ export function programReader(
 }
 
 const userHome = () => join(process.env.HOME ?? homedir(), ".codex");
-
-/** No setting keeps these files out of the model's instructions. Check only names. */
-export async function checkUserRules(): Promise<void> {
-  const home = userHome();
-  for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
-    const missing = await lstat(join(home, name)).then(
-      () => false,
-      (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
-    );
-    if (!missing) throw new HostProblem("fatal", "user_rules_present");
-  }
-}
 
 /** A quota read starts no thread. Only the program needs to open files in its home. */
 export async function quotaHome(): Promise<string> {

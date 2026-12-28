@@ -13,7 +13,7 @@ import {
   probeOutcomeEvent,
   sameProbeTuple,
 } from "@acharapakha/factory-domain/runs";
-import type { HostRuntime, ProgramPins, Resume, SessionHostOptions } from "./bindings.ts";
+import type { HostRuntime, Pins, ProgramPins, Resume, SessionHostOptions } from "./bindings.ts";
 import { type CheckCause, reportCause } from "./check-cause.ts";
 import { Refusal, requireHost } from "./private.ts";
 
@@ -26,7 +26,6 @@ function sameTools(a: readonly string[], b: readonly string[]) {
 /** What an answer shows by itself. An open route or a tool that isn't ours means that the program can act alone. */
 function causeOf({ outcome, evidence }: SessionProbeResult, tools: readonly string[]): CheckCause {
   if (outcome === "timeout") return "no_answer";
-  if (evidence?.failure) return evidence.failure;
   const open =
     evidence &&
     (Object.values(evidence.routeResults).includes("exposed") ||
@@ -74,6 +73,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
       outcome: "inconclusive",
     };
     if (
+      !runtime.probe ||
       projectId !== options.projectId ||
       request.profileId !== profileId ||
       probeGeneration <= (state?.probeGeneration ?? 0)
@@ -94,11 +94,9 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
       const actual = await runtime.pins();
       if (
         request.provider === provider &&
-        actual.provider === provider &&
+        matches(actual) &&
         sameProbeTuple(next, tuple(actual)) &&
-        sameTools(request.expectedTools, tools) &&
-        sameTools(actual.expectedTools, tools) &&
-        options.accountKind === "cli_login"
+        sameTools(request.expectedTools, tools)
       ) {
         const result = await runtime.probe(request);
         const valid =
@@ -125,21 +123,36 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     state = done.value.state;
     return answer;
   }
+  function matches(actual: Pins) {
+    return (
+      actual.provider === provider && sameTools(actual.expectedTools, tools) && options.accountKind === "cli_login"
+    );
+  }
+  async function pins(signal?: AbortSignal) {
+    const actual = await runtime.pins(signal);
+    requireHost(matches(actual), "program_changed");
+    return actual;
+  }
   async function current(approved: ProgramPins | undefined, signal?: AbortSignal) {
     const checked = state;
-    requireHost(checked?.tag === "isolated", "check_missing");
-    const pins = await runtime.pins(signal);
+    if (runtime.probe) requireHost(checked?.tag === "isolated", "check_missing");
+    const actual = await runtime.pins(signal).catch((error: unknown) => {
+      if (!signal?.aborted) reportCause(options.report, provider, undefined, error);
+      throw error;
+    });
     requireHost(state === checked, "check_missing");
-    const changed =
-      pins.provider !== provider || !sameProbeTuple(state.tuple, tuple(pins)) || !sameTools(pins.expectedTools, tools);
-    if (!changed && (!approved || sameProbeTuple(tuple(approved), tuple(pins))))
-      return { pins, evidence: state.evidenceRef };
-    if (changed) withdraw(tuple(pins));
+    const changed = !matches(actual) || (checked && !sameProbeTuple(checked.tuple, tuple(actual)));
+    if (!changed && (!approved || sameProbeTuple(tuple(approved), tuple(actual))))
+      return {
+        pins: actual,
+        evidence: checked?.tag === "isolated" ? checked.evidenceRef : `${provider}-${actual.adapterVersion}`,
+      };
+    if (changed) withdraw(tuple(actual));
     options.report(
       "program_changed",
-      `The program or settings for ${profileId} differ from the check or release. Start the factory again.`,
+      `The program or settings for ${profileId} differ from the configured release. Start the factory again.`,
     );
-    throw new Refusal(changed && approved ? "check_missing" : "program_changed");
+    throw new Refusal(checked && changed && approved ? "check_missing" : "program_changed");
   }
   async function status(signal: AbortSignal): Promise<WorkerStatus["profiles"][number]> {
     try {
@@ -172,7 +185,8 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     providerAccountRef,
     runtime,
     sessions: nativeSessions(runtime),
-    probe,
+    pins,
+    probe: runtime.probe ? probe : undefined,
     withdraw,
     status,
     passed: (approved: ProgramPins, signal?: AbortSignal) => current(approved, signal),

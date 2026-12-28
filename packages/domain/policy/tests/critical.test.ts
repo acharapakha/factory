@@ -317,7 +317,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
     ["deploy/local/launch.ts", 9],
-    ["deploy/local/auto-review.ts", 4],
+    ["deploy/local/auto-review.ts", 3],
     ["packages/features/projects/src/api/change.ts", 8],
     ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],

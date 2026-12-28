@@ -82,10 +82,7 @@ export function projectFileProblem(error: unknown, destination: string) {
 }
 
 /** A file that isn't at its place yet: of a new project, or the next version of a file that is there. */
-export type Draft = { readonly file: string } & (
-  | { readonly name: string }
-  | { readonly replaces: string; readonly archived?: readonly string[] }
-);
+export type Draft = { readonly file: string } & ({ readonly name: string } | { readonly replaces: string });
 
 /** Read the legacy project first, then the named project files in filename order. */
 export function readProjects(
@@ -147,14 +144,11 @@ export function readProjects(
     };
     return { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
   });
-  if (draft) {
-    const archived = "replaces" in draft && draft.archived;
-    checkConflicts(archived ? projects.filter(({ project }) => !archived.includes(project.projectId)) : projects);
-  }
+  if (draft) checkConflicts(projects);
   return { projects, notices };
 }
 
-/** Only projects that will run together can conflict. An automatic review draft skips archived projects. */
+/** Only projects that will run together can conflict. A draft counts against every file. */
 export function checkConflicts(
   projects: readonly (Pick<ReturnType<typeof readProjects>["projects"][number], "file" | "project"> & {
     readonly claims: { readonly repositories: readonly string[]; readonly teams: readonly string[] };

@@ -1,42 +1,30 @@
-import type { CredentialIsolationEvidence } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-
-const FAILURES: Record<NonNullable<CredentialIsolationEvidence["failure"]>, string> = {
-  run_token_found: "The check script found the run token. Install the version that last passed, then start again.",
-  token_search_unproven: "The search for the run token gave no usable answer. Start again.",
-  login_sent_to_stand_in:
-    "The program sent its login to the local stand-in. Install the version that last passed, then start again.",
-  tool_list_missing: "The model did not give its tool list. Start again.",
-};
 
 /** Why the Claude program can't be used, with what the owner can do next. */
 const CLAUDE = {
-  ...FAILURES,
   not_logged_in: "Claude is not logged in, or its login was refused. Run `claude`, enter /login, then start again.",
   plan_limit:
     "Claude's plan has reached a usage limit. In `claude`, /usage shows when it ends. Start again after that.",
   program_unusable:
     "The Claude program was not found, or it doesn't tell its version. Check the configured path, run `claude --version`, install or update Claude, then start again.",
-  no_answer: "Claude's service didn't answer, or the check took too long. Check the network, then start again.",
+  no_answer: "Claude's service didn't answer. Check the network, then start again.",
   own_tools_on:
-    "This version of Claude can still reach this machine by itself, so nothing may run with it. Install the version that last passed, then start again.",
-  check_failed: "The check failed for a reason that is not known here. Start again. If it fails again, report it.",
+    "This version of Claude can still reach this machine by itself, so nothing may run with it. Install a supported version, then start again.",
+  check_failed: "The program could not be used. Start again. If it fails again, report it.",
 } as const;
 export type CheckCause = keyof typeof CLAUDE;
 
 const CODEX: Record<CheckCause, string> = {
-  ...FAILURES,
   not_logged_in: "Codex is not logged in, or its login was refused. Run `codex login`, then start again.",
   plan_limit: "Codex reached a usage limit. Start again after it resets.",
   program_unusable: "Check the configured path and run `codex --version`, then start again.",
-  no_answer: "Codex didn't answer or the check timed out. Check the network, then start again.",
+  no_answer: "Codex didn't answer. Check the network, then start again.",
   own_tools_on:
-    "This version of Codex can still reach this machine by itself. Install the version that last passed, then start again.",
+    "This version of Codex can still reach this machine by itself. Install a supported version, then start again.",
   check_failed: CLAUDE.check_failed,
 };
 
 const AGY: Record<CheckCause, string> = {
-  ...FAILURES,
   not_logged_in: "Antigravity is not logged in, or its login was refused. Run `agy` and log in, then start again.",
   plan_limit:
     "Antigravity's plan has reached a usage limit. In `agy`, /usage shows when it ends. Start again after that.",
@@ -44,7 +32,7 @@ const AGY: Record<CheckCause, string> = {
   no_answer: "Antigravity didn't answer or the check timed out. Check the network, then start again.",
   own_tools_on:
     "This version of Antigravity can still reach this machine by itself. Install the version that last passed, then start again.",
-  check_failed: CLAUDE.check_failed,
+  check_failed: "The check failed for a reason that is not known here. Start again. If it fails again, report it.",
 };
 
 const own = (what: string) =>
@@ -65,7 +53,7 @@ const AGY_CAUSES = new Map([
   ],
 ]);
 
-/** The connector's fixed codes whose cause is certain. Every other one is `check_failed`. */
+/** Only these fixed codes have a known cause during a turn. */
 const CAUSES = new Map<string, CheckCause>([
   ["login_missing", "not_logged_in"],
   ["login_refused", "not_logged_in"],
@@ -82,13 +70,17 @@ const CAUSES = new Map<string, CheckCause>([
 export function reportCause(
   report: (code: string, next?: string) => void,
   provider: string,
-  cause: CheckCause,
+  cause: CheckCause | undefined,
   error?: unknown,
 ) {
   const next = provider === "agy" ? AGY : provider === "codex" ? CODEX : CLAUDE;
-  const code = error instanceof RuntimeFault ? error.reason : undefined;
+  const code = error instanceof RuntimeFault ? error.reason : typeof error === "string" ? error : undefined;
   const found = provider === "agy" && code ? AGY_CAUSES.get(code) : undefined;
   if (code && found) return report(code, found);
   const known = (code && CAUSES.get(code)) || cause;
-  report(known, known === "check_failed" && code ? `${next[known]} Code: ${code}.` : next[known]);
+  if (!known) return;
+  report(
+    known,
+    known === "check_failed" && error instanceof RuntimeFault ? `${next[known]} Code: ${error.reason}.` : next[known],
+  );
 }
