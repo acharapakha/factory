@@ -6,6 +6,7 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import {
   changeAdmission,
+  endDeliveryWait,
   type QuotaAccount,
   readAdmission,
   readItemIntake,
@@ -13,6 +14,7 @@ import {
   recordAdmission,
   recordRuntimeRelease,
   StorageRefusal,
+  startDeliveryWait,
   submitIntake,
 } from "../src/index.ts";
 import { openDirectory } from "../src/provision.ts";
@@ -364,6 +366,29 @@ test("delivery frees the agent but still occupies a place", async (t) => {
   assert.deepEqual(await auto("two"), refused("open_item:item-one-1"));
   await asOwner("update public.admission_policy set max_open=2,revision=revision+1");
   assert.equal((await auto("two")).variant, "applied");
+});
+
+// A dependency still needs its predecessor, even while unrelated tickets may start.
+test("automatic starts respect a waiting predecessor and its request to go on", async (t) => {
+  const { context, projectId, asOwner, auto } = await inDelivery(t, 1);
+  const stage = { itemId: "item-one-1", traversalId: "stage" };
+  await asOwner(`update public.items_projection set route='[{"stageId":"publish","traversalId":"stage"}]'`);
+  await asOwner("insert into public.operations values ($1,'pr','pr','digest',$2,'complete','digest','{}')", [
+    projectId,
+    JSON.stringify({ scope: stage, effectClass: "open_pr" }),
+  ]);
+  assert.equal((await startDeliveryWait(context, { ...stage, waitsFor: "pull_request" })).variant, "waiting");
+  assert.deepEqual(await auto("two", ["one"]), refused("blocker_open"));
+  const second = await auto("two");
+  assert.equal(second.variant, "applied");
+  assert.equal(await endDeliveryWait(context, stage), "waiting");
+  await recordAdmission(context, second.resultingRef.provenanceRef, {
+    variant: "dismissed",
+    reason: "source_update_failed",
+  });
+  assert.equal((await auto("three")).variant, "refused");
+  assert.equal((await startDeliveryWait(context, { ...stage, waitsFor: "pull_request" })).variant, "waiting");
+  assert.equal((await auto("three")).variant, "applied");
 });
 
 test("a retained agent blocks new work and a local dependency needs confirmed completion", async (t) => {
