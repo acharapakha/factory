@@ -18,4 +18,5 @@ export {
   type WorkItemStart,
   type WorkItemState,
 } from "./types.ts";
+export * as watch from "./watch.ts";
 export { WorkItemWorkflow } from "./work-item.ts";

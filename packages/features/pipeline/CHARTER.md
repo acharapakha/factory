@@ -136,7 +136,8 @@ workflow:
 | `ship-stage.ts` | plan, propose, gate, join, approval, dispatch, wait for CI, probe, acceptance  |
 | `decisions.ts`  | every choice that is not a domain machine's, pure and tested without Temporal  |
 | `io.ts`         | the declared activities with their contract types and retry policy             |
-| `pr-watch.ts`   | the next step for an open pull request, pure; nothing calls it yet             |
+| `pr-watch.ts`   | the next step for an open pull request, pure                                   |
+| `watch.ts`      | the wait for people on a published pull request; nothing calls it yet          |
 
 `machines/ship_stage.machine.json` is the ship stage's machine. A workflow may not import the table generated from it, so `decisions.ts` holds the same table and a test compares the two for every state and event.
 
@@ -145,7 +146,7 @@ workflow:
 The pipeline owns `work_intervals`, which holds workflow timing by item and traversal. The intervals are observations
 with fixed kinds and carry no turn content or decision evidence.
 
-- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` and `prWatch` for tests.
+- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions`, `prWatch` and `watch` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes?, workTypes?, joinLabels? })` for one project's control worker.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping. A published delegation requires a final, even after refusal. For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
 - `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
