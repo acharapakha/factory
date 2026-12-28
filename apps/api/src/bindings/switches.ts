@@ -26,7 +26,7 @@ export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): P
 }
 
 /**
- * The project in which a program with its own login may approve what no rule calls critical. None unless
+ * The project in which a program with its own login may approve what leaves the owner nothing to decide. None unless
  * `FACTORY_PASSTHROUGH` names one, because the switch stands in the file of one project. Together with a code it is
  * refused, because a line in a file would then replace the code.
  */

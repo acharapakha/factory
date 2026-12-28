@@ -67,8 +67,11 @@ export async function markOf(
   return { state: hits.length > 0 ? "critical" : "not_critical", mark };
 }
 
-/** One line, with no words from the ticket or conversation. */
-export function ownerLine({ mark }: Mark, live: readonly string[]): string {
+/**
+ * One line, with no words from the ticket or conversation. `programs`: whether programs may approve in this project,
+ * `open`: whether one could decide this approval.
+ */
+export function ownerLine({ mark }: Mark, live: readonly string[], programs: boolean, open: boolean): string {
   if (!mark && !live.length) return "You decide because the factory cannot verify the reasons for this approval.";
   const decisions = new Set<string>();
   for (const rule of [...(mark?.hits.map((hit) => hit.rule) ?? []), ...live]) {
@@ -90,7 +93,11 @@ export function ownerLine({ mark }: Mark, live: readonly string[]): string {
         decisions.add(`how to resolve ${rule}`);
     }
   }
-  return decisions.size ? `You decide ${[...decisions].join(" and ")}.` : "Nothing here needs you";
+  if (decisions.size) return `You decide ${[...decisions].join(" and ")}.`;
+  if (open) return "Nothing here needs you";
+  return programs
+    ? "You decide because the reasons below may leave something out."
+    : "No open decision was found. It waits for your approval because no program may approve in this project.";
 }
 
 /** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */

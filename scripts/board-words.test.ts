@@ -42,6 +42,11 @@ type Place = "box" | "text";
 /** Every line of a card: as the factory's code has it, an example, and where the board shows it. In a card's order. */
 const LINES: readonly (readonly [source: string | null, example: string, place: Place])[] = [
   [null, "Nothing here needs you", "text"],
+  [
+    null,
+    "No open decision was found. It waits for your approval because no program may approve in this project.",
+    "text",
+  ],
   [null, "You decide whether your instructions were met.", "box"],
   ["CHANGED AFTER A RED CHECK", "", "box"],
   [

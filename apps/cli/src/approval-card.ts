@@ -5,6 +5,7 @@ export type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 
 const TITLE_LIMIT = 200;
 const LINE_LIMIT = 2_000;
+const DECISION = /^(You decide |Nothing here needs you$|No open decision was found\. )/;
 
 /**
  * The contract already refuses a ship step without its commit and a merge without its base. What would be done stands
@@ -76,7 +77,10 @@ export function approvalCard(
   if (view.withdrawal?.reason === "already_started")
     lines.push(`Already started: ${view.withdrawal.startedSteps.join(", ") || "Unknown"}`);
   // The service writes one fact per line and quotes everything that comes from outside.
-  const [first = "", ...more] = view.consequences.approve.split("\n");
+  const facts = view.consequences.approve.split("\n");
+  // A service of this version says first whose decision it is.
+  if (DECISION.test(facts[0] ?? "")) lines.push(cut(facts.shift() ?? "", LINE_LIMIT));
+  const [first = "", ...more] = facts;
   lines.push(`Approval would: ${cut(first, LINE_LIMIT)}`, ...more.map((line) => `  ${cut(line, LINE_LIMIT)}`));
   if (readable && view.bundle.items.some(({ variant }) => variant === "diff"))
     lines.push(`Read the exact change with: ${commandLine(project, "diff", scope.approvalId)}`);

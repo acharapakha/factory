@@ -945,6 +945,8 @@ test("migration and SQL paths are one-way by default", async () => {
 // Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
 test("only a completed answer for this review pass, head and diff counts", async () => {
   const { snapshot, assess, store } = await fixture();
+  for (const item of snapshot.evidence)
+    item.ref.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
   const runId = "review-1";
   assert.ok(validateRunId(runId));
   const diffDigest = digest("diff");
@@ -995,6 +997,20 @@ test("only a completed answer for this review pass, head and diff counts", async
   assert.ok(timely.verdict.reasons.includes("unfavourable"));
   assert.ok(!timely.verdict.reasons.includes("abstention"));
   assert.equal(timely.named?.digest, digest({ ...objection }));
+  const marked = ({ record }: typeof timely) => record.mark?.hits.map(({ rule, subjects }) => [rule, ...subjects]);
+  assert.deepEqual(marked(timely), [["review_objection", "unsure"]]);
+  // Nobody can take published text back. So this objection is the owner's, also after a join with the target branch.
+  const leak: ReviewAnswer = { ...objection, reasons: [{ code: "private_text", text: "A name.", paths: [] }] };
+  for (const headRevision of [head, merged]) {
+    const found = await check({
+      traversalId,
+      run: { ...run, headRevision, answer: { ...leak, headRevision } },
+    });
+    assert.deepEqual(marked(found), [
+      ["private_text", "The reviewer found private text in the change."],
+      ["review_objection", "private_text"],
+    ]);
+  }
   const without = { ...run, phase: "failed", answer: null };
   const latest = await check({ traversalId, run: { ...without, refusal } });
   assert.equal(latest.record.facts?.review, "spend_unknown");

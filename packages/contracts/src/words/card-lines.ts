@@ -27,6 +27,7 @@ export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^Checks now: passed\.$/],
   [/^The ticket's code and address were searched for in all of this and in every added line, and not found\.$/],
   [/^Nothing here needs you$/],
+  [/^No open decision was found\. It waits for your approval because no program may approve in this project\.$/],
   [/^No fixed rule calls this change critical\. /],
 ];
 /** The page says this in a box of its own, with the reasons. */

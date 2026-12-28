@@ -17,7 +17,7 @@ knowledge_links: []
 
 Keep the evidence and digest rules of [v2](ship-gate.v2.md). Removing critical findings would hide risks from approvers. Instead the policy derives a kind from each rule name, including on existing marks. The card starts with what the owner must decide.
 
-- `owner` covers an earlier refusal or withdrawal, unconfirmed instructions sent back by the owner, an agent's open question and publication of private text. Unreadable refusal history and unrecognized rules stay with the owner.
+- `owner` covers an earlier refusal or withdrawal, unconfirmed instructions sent back by the owner, an agent's open question and publication of private text, also when only the reviewer found it. Unreadable refusal history, unrecognized rules and new rules of the gate stay with the owner.
 - `check` covers file rules including the approval guards, commands, reviews, comparisons after failed checks, answered questions, remarks and other findings. A program can approve only after [explicit review](authorization-and-approvals.v3.md).
 
 ## Consequences and verification

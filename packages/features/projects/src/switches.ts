@@ -1,7 +1,7 @@
 // The lines of a project file that take effect at each start of the factory.
 import { mapping } from "./project-yaml.ts";
 
-/** Whether a program with its own login may approve what no rule calls critical. Undefined when it isn't true or false. */
+/** Whether a program with its own login may approve what leaves the owner nothing to decide. Undefined when it isn't true or false. */
 export function passthroughOf(input: unknown): boolean | undefined {
   if (!mapping(input)) return undefined;
   const { passthrough = false } = input;

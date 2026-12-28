@@ -406,7 +406,15 @@ const DESCRIPTION = `
 
 // The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
 const PATHS_ADDED = `
-  read.approval = async () => ({ approver });
+  let hits = [];
+  const earlier = read.shipRecords;
+  read.shipRecords = async (kind, id) => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [] } }] : earlier?.(kind, id) ?? [];
+  read.returns = async () => [];
+  read.openQuestions = async () => [];
+  const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+  read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
+    state: { scope: { kind: "gate", approvalId: "old", steps: [] } },
+    bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
   read.item = async () => ({ status: "running", route: [writer, scope] });
   read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
   let approver;
@@ -421,6 +429,17 @@ const PATHS_ADDED = `
   assert.equal(await eligible(["docs/**"]), true);
   assert.equal(await eligible(["infra/**"]), false);
   assert.equal(await eligible(["infra/**"], null), true);
+  // A path that the program had on its card and named stays approved. One more file doesn't.
+  const named = (subjects, subjectCount = subjects.length) =>
+    [{ rule: "project_path", reason: "Critical.", subjects, subjectCount }];
+  hits = named(["infra/main.tf"]);
+  assert.equal(await eligible(["infra/**"]), true);
+  assert.equal(await eligible(["infra/**", "src/**"]), false);
+  // The mark keeps only the first of many files and says how many there were.
+  hits = named(["infra/main.tf"], 2);
+  assert.equal(await eligible(["infra/**", "src/**"]), true);
+  assert.equal(await eligible(["src/**"]), false);
+  hits = [];
   summary = { ...summary, truncated: true };
   assert.equal(await eligible(["docs/**"]), false);
   summary = undefined;
@@ -565,38 +584,57 @@ const LABELS = `
   assert.deepEqual(afterJoin.labels, expected);
 `;
 
-// Why: the program could have approved under older rules before the merge waited for checks.
-test("the worker rechecks owner input when a program's approval is used", () => {
+// Why: what a program answered for ships, and a word of the owner that came later stops it until the merge.
+test("a program's approval covers the owner's words on its card and none after it", () => {
   const { stdout, stderr } = spawnSync(
     process.execPath,
     [
       "--input-type=module",
       "--eval",
       `
+    import { digest } from "@acharapakha/factory-contracts/digest";
     import { shipping } from "./src/bindings/shipping.ts";
     const { access } = shipping({ repository: { place: {} }, criticalPaths: [], passthrough: true });
-    const eligible = async (approver, itemId, entries) => {
+    const eligible = async (approver, itemId, now, { bound = [], rules = [], questions = [], returns = [] } = {}) => {
+      const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 }));
       const read = {
-        approval: async () => ({ approver }),
-        item: async () => ({ status: "running" }),
+        approval: async () => ({ approver, waiter: { kind: "item", itemId: "work" },
+          state: { scope: { kind: "gate", approvalId: "old", steps: [] } },
+          bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
+        item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
         settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
-        ownerInput: async id => id === "work" ? entries : [],
+        shipRecords: async () => [{ mark: { hits }, facts: { ownerInput: bound } }],
+        ownerInput: async () => now, openQuestions: async () => questions, returns: async () => returns,
       };
       return (await access({ scope: { itemId }, approval: { approvalId: "old" } }, {}, read)).approverEligible;
     };
     const program = { via: "helper" };
-    const remark = [{ kind: "remark", state: "received" }];
+    const remark = { kind: "remark", id: "r", digest: digest("r") };
+    const answer = { kind: "answer", id: "a", digest: digest("a"), askId: "q", optionId: "o" };
+    const stored = (entry, state) => ({ ...entry, runId: "run", sequence: 1, state });
+    const answered = { bound: [answer], rules: ["owner_answer"] };
     console.log(JSON.stringify([
       await eligible(program, "work", []),
-      await eligible(program, "work", remark),
-      await eligible(program, "work", [{ kind: "answer", state: "pending" }]),
+      await eligible(program, "work", [stored(answer, "pending")], answered),
+      await eligible(program, "work", [stored(answer, "received")], answered),
+      await eligible(program, "work", [stored(remark, "received")], { bound: [remark], rules: ["open_finding"] }),
+      await eligible({ kind: "human" }, "work", [stored(remark, "received")]),
+    ]));
+    console.log(JSON.stringify([
+      await eligible(program, "work", [stored(remark, "received")]),
+      await eligible(program, "work", [stored(answer, "received"), stored(remark, "pending")], answered),
+      await eligible(program, "work", [stored(answer, "received")], { bound: [answer] }),
+      await eligible(program, "work", [], { questions: ["q"] }),
+      await eligible(program, "work", [], { returns: [{ kind: "sent_back" }] }),
+      await eligible(program, "work", [], { rules: ["taken_back"] }),
       await eligible(program, undefined, []),
-      await eligible({ kind: "human" }, "work", remark),
     ]));
   `,
     ],
     { cwd: new URL("../", import.meta.url), encoding: "utf8" },
   );
   assert.ok(stdout, stderr);
-  assert.deepEqual(JSON.parse(stdout), [true, false, false, false, true]);
+  const [ships, stops] = stdout.trim().split("\n");
+  assert.deepEqual(JSON.parse(ships ?? ""), [true, true, true, true, true]);
+  assert.deepEqual(JSON.parse(stops ?? ""), [false, false, false, false, false, false, false]);
 });

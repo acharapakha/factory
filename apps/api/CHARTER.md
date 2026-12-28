@@ -161,7 +161,7 @@ The code is read from `stepup/owner` under `FACTORY_SECRETS_ROOT`, or from the f
 
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 
-`FACTORY_PASSTHROUGH` names the one project in which a program with a login of its own (`login create <device> --via <program>`) may approve or send back a merge that no rule calls critical. The default is `false`. The service doesn't start with a project while a code is needed. `src/bindings/program-reach.ts` opens that project for such a login if its principal owns it, and only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request. An approval that it gave before stands.
+`FACTORY_PASSTHROUGH` names the one project in which a program with a login of its own (`login create <device> --via <program>`) may approve or send back a merge that no rule calls critical, and approve a critical one whose rules it names, if none of them is the owner's. The default is `false`. The service doesn't start with a project while a code is needed. `src/bindings/program-reach.ts` opens that project for such a login if its principal owns it, and only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request. An approval that it gave before stands.
 
 ## State
 

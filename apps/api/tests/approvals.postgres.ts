@@ -891,7 +891,7 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   const critical = await asked("critical", { mark, covered: digest(mark) });
   assert.deepEqual([critical.read.state, critical.read.mark], ["critical", mark]);
   assert.deepEqual(critical.card.slice(0, 7), [
-    "Nothing here needs you",
+    "No open decision was found. It waits for your approval because no program may approve in this project.",
     "MAKE A CRITICAL CHANGE. Review each reason below.",
     "  check stored_data: Data is lost.",
     '    "db/1.sql\\nChecks now: passed"',
@@ -901,7 +901,10 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
   ]);
   const harmless = await asked("harmless", { mark: none, covered: digest(none) });
   assert.equal(harmless.read.state, "not_critical");
-  assert.equal(harmless.card[0], "Nothing here needs you");
+  assert.equal(
+    harmless.card[0],
+    "No open decision was found. It waits for your approval because no program may approve in this project.",
+  );
   assert.ok(harmless.card.some((line) => line.startsWith("No fixed rule calls this change critical.")));
   const swapped = await asked("swapped", { mark: none, covered: digest(mark) });
   const old = await asked("old");
@@ -1043,6 +1046,11 @@ test("only the program that names every current check can approve and its record
   const typed = await terminal([...args, "--checked", checked.join(",")], { token });
   assert.equal(typed.status, 0, typed.text);
   assert.equal(await state(asked), "approved");
+  // A repeated command answers for its own list only.
+  const again = { token, commandId: "list-once" };
+  const twice = await ask("rules-twice", false, undefined, undefined, { mark, covered: digest(mark) });
+  await decide(twice, { ...again, checked });
+  await assert.rejects(decide(twice, { ...again, checked: checked.toReversed().slice(1) }));
   const { rows } = await admin.query(
     `select body->>'statement' as said from public.ledger_entries
     where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2`,

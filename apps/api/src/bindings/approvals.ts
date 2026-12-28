@@ -27,7 +27,7 @@ export interface ApprovalOptions {
   /** Whether that person confirms a merge with a code, or with a plain yes. */
   readonly approvalCode: boolean;
   readonly ready: ProjectReady;
-  /** The one project in which a program with its own login may approve what no rule calls critical. */
+  /** The one project in which a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: ProjectId | undefined;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;

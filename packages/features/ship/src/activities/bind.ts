@@ -109,7 +109,7 @@ function reviewOf(
   { headRevision, diffDigest }: ChangeSummary,
   bundle: ApprovalEvidenceBundle,
   projectId: GateAssessmentInput["scope"]["projectId"],
-): Pick<AssessmentFacts, "reviewedChange" | "review"> {
+): Pick<AssessmentFacts, "reviewedChange" | "review" | "reviewReasons"> {
   const current = run?.traversalId === traversalId ? run : null;
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
   if (!current) return { reviewedChange, review: "not_started" };
@@ -118,7 +118,8 @@ function reviewOf(
     // A join keeps the warning about the earlier commit, never its approval evidence.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
-    return { reviewedChange, review: objected ? "ask_owner" : (refusal?.decision ?? "joined") };
+    if (objected) return { reviewedChange, review: "ask_owner", reviewReasons: answer.reasons.map(({ code }) => code) };
+    return { reviewedChange, review: refusal?.decision ?? "joined" };
   }
   if (
     phase === "completed" &&
@@ -139,7 +140,8 @@ function reviewOf(
         provenanceRef: traversalId,
       },
     });
-    return { reviewedChange, review: answer.answer };
+    const reviewReasons = answer.reasons.map(({ code }) => code);
+    return { reviewedChange, review: answer.answer, ...(reviewReasons.length && { reviewReasons }) };
   }
   return { reviewedChange, review: refusal?.diffDigest === diffDigest ? refusal.decision : "unanswered" };
 }

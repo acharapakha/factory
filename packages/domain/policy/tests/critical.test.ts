@@ -291,7 +291,10 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["apps/cli/src/terminal-commands.ts", 1],
+    ["apps/cli/src/terminal-commands.ts", 3],
+    ["packages/features/human-desk/src/api/card.ts", 3],
+    ["packages/domain/decisions/src/bind-facts.ts", 2],
+    ["packages/platform-db/src/statements/ship.ts", 1],
     ["packages/features/human-desk/src/api/approvals.ts", 16],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
     ["packages/platform-db/src/repositories/approvals.ts", 7],
@@ -304,7 +307,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 5],
+    ["packages/features/ship/src/activities/bind.ts", 6],
     ["packages/features/ship/src/activities/store.ts", 8],
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
@@ -315,7 +318,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 8],
     ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 10],
+    ["apps/worker/src/bindings/shipping.ts", 11],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
@@ -517,6 +520,9 @@ test("the usual findings of the gate are not critical, and every other open one 
     [finding("O9", "something_new"), "something_new"],
   ] as const)
     assert.deepEqual(said({ findings: [open] }), [["open_finding", subject]]);
+  // Nobody has said yet whom a new rule of the gate asks. A program must not get it by default.
+  const [later, ...others] = criticalFindings({ ...facts, findings: [finding("O10", "later", "x")] });
+  assert.deepEqual([later?.rule, later?.kind, others], ["unknown_finding", "owner", []]);
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");

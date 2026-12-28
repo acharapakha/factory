@@ -2422,7 +2422,7 @@ for (const [name, reason] of [
     assert.equal(card.value.actions.length, 2);
     const delegated = await api.get(program, approval.id);
     assert.ok(delegated.ok);
-    assert.equal(delegated.value.actions.length, name === "favourable" ? 1 : 0);
+    assert.equal(delegated.value.actions.length, 1);
     const commandId = `decision-${name}`;
     assert.ok(validateCommandId(commandId));
     const decision = {
@@ -2430,8 +2430,13 @@ for (const [name, reason] of [
       schemaId: "urn:factory:human-desk:SubmitApprovalDecision:1",
       payload: { expectedDigest: card.value.scope.scopeDigest, decision: "approve" as const },
     };
+    // The offer of a decision isn't a clear review: without the rule's name, or with another one, it is refused.
     if (name !== "favourable")
-      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "access_denied" });
+      for (const checked of [undefined, ["stored_data"]]) {
+        const payload = { ...decision.payload, ...(checked && { checked }) };
+        const answer = await api.decide(program, approval.id, { ...decision, payload });
+        assert.deepEqual(answer, { ok: false, error: "access_denied" });
+      }
     // Neither a join within this pass nor a different pass can keep using the open approval.
     const joins = name === "favourable" || name === "objection" || name === "spend-limit";
     if (joins) {

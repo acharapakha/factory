@@ -210,7 +210,7 @@ export function assessBoundGate(facts: BoundGateFacts): GateFinding {
     addOwner("O8", "out_of_scope_justified", outOfScope.justified, outOfScope.justificationRefs);
   }
 
-  if (facts.review === "ask_owner") addOwner("O9", "unfavourable", [], topRefs);
+  if (facts.review === "ask_owner") addOwner("O9", "unfavourable", [...new Set(facts.reviewReasons)], topRefs);
   else if (facts.review && facts.review !== "approve") addOwner("O9", "abstention", [facts.review], topRefs);
 
   const questions = shipQuestions(o4, o5);

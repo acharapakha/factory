@@ -153,7 +153,7 @@ export interface Project {
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
-  /** Whether a program with its own login may approve what no rule calls critical. */
+  /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
   readonly passthrough: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;

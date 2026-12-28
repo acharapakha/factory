@@ -7,6 +7,7 @@ import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { agentReview, hitLines, type Mark, markOf, ownerLine } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
+import { programOffer } from "./who-approves.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -246,10 +247,11 @@ function describe(
 }
 
 /** All facts of one card come from the same commit. */
-export const card = (ctx: ProjectContext, stored: StoredApproval): Promise<Card> =>
-  readTogether(ctx, (read) => build(read, stored));
+export const card = (ctx: ProjectContext, stored: StoredApproval, programs: boolean): Promise<Card> =>
+  readTogether(ctx, (read) => build(read, stored, programs));
 
-async function build(read: Reads, { state, waiter, bindingDigest, bundle }: StoredApproval): Promise<Card> {
+async function build(read: Reads, stored: StoredApproval, programs: boolean): Promise<Card> {
+  const { state, waiter, bindingDigest, bundle } = stored;
   const { scope } = state;
   const item = await read.item(waiter.itemId);
   if (item?.status !== "running" && item?.status !== "paused") return unshown("the work item is not running.");
@@ -308,11 +310,12 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   // Older cards and returns that arrived after assessment can still show the owner's actual choice.
-  const decision = ownerLine(mark, [
+  const live = [
     ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
     ...(!mark.mark && (await read.openQuestions(waiter.itemId)).length ? ["open_question"] : []),
-  ]);
+  ];
+  const decision = ownerLine(mark, live, programs, programs && (await programOffer(read, stored)));
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.

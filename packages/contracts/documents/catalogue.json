@@ -2741,7 +2741,7 @@
       "family": "ship",
       "name": "CriticalMark",
       "major": 1,
-      "digest": "sha256:68607e226a2280b5dd19c653614de203f3a0924b6a62e9d7728e855ea6a4461b"
+      "digest": "sha256:671112554b1f5f1044f49763b0edc599ab6c830e617c47757ba7e38738038431"
     },
     "urn:factory:ship:GateAssessment:1": {
       "family": "ship",

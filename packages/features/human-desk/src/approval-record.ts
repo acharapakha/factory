@@ -17,8 +17,9 @@ export interface ApprovalChange {
   readonly approvalId: string;
   readonly itemId: string;
   readonly state: "requested" | "approved" | "denied" | "withdrawn" | "sent_back";
-  /** How the owner confirmed an approval. */
+  /** The rules that a program said it had checked. */
   readonly checked?: readonly string[] | undefined;
+  /** How the owner confirmed an approval. */
   readonly method?: keyof typeof CONFIRMED | undefined;
   readonly scopeDigest: string;
   readonly labels: Labels;

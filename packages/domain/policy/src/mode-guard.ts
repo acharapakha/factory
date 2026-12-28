@@ -2,7 +2,7 @@ import type { ChangedFile } from "./critical.ts";
 import { isWorkflow, workflowOf } from "./workflows.ts";
 
 /**
- * A default of its own: a change to what decides which changes need the owner. It can be taken back, so it is no
+ * A default of its own: a change to what decides who may approve which change. It can be taken back, so it is no
  * one-way door. To drop the rule, delete this file and its entry in the list of rules.
  */
 export const MODE_GUARD_REASON =
@@ -73,6 +73,9 @@ const WATCHED = new Map([
     "packages/features/human-desk/src/activities/approval.ts",
     ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval"],
   ],
+  ["packages/features/human-desk/src/api/card.ts", ["decision", "ownerLine", "programs"]],
+  ["packages/domain/decisions/src/bind-facts.ts", ["review", "reviewReasons"]],
+  ["packages/platform-db/src/statements/ship.ts", ["returns"]],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
@@ -96,7 +99,10 @@ const WATCHED = new Map([
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
   ["packages/features/intake/src/api/index.ts", ["description", "objective"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
+  [
+    "packages/features/ship/src/activities/bind.ts",
+    ["critical", "markInputs", "ownerInput", "review", "reviewReasons", "reviewer"],
+  ],
   [
     "packages/features/ship/src/activities/store.ts",
     ["critical", "ownerInput", "review", "reviewer", "openQuestions", "sentBack", "takenBack", "ticketNamed"],
@@ -107,7 +113,7 @@ const WATCHED = new Map([
     "packages/features/projects/src/api/index.ts",
     ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
   ],
-  ["apps/cli/src/terminal-commands.ts", ["checked"]],
+  ["apps/cli/src/terminal-commands.ts", ["checked", "criticalRefusal", "refusal"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],
@@ -124,11 +130,13 @@ const WATCHED = new Map([
       "checks",
       "critical",
       "criticalFacts",
+      "criticalNames",
       "criticalPaths",
       "objective",
       "ownerInput",
       "passthrough",
       "programAllowed",
+      "programApprovalHolds",
       "reviewApproval",
     ],
   ],

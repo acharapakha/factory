@@ -11,14 +11,18 @@ import { contentMatters, matchProtected } from "@acharapakha/factory-features/sh
 export const approverStillCounts = (approver: ActorRef | null | undefined, passthrough: boolean): boolean =>
   approver != null && (passthrough || approver.via === undefined);
 
-/** Whether the project's own paths name a file of this change. One whose files aren't all known counts as named. */
-export const touchesCritical = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]): boolean =>
-  !summary ||
-  summary.truncated ||
-  matchProtected(
-    summary.files.map(({ path }) => path),
-    criticalPaths,
-  ).length > 0;
+/** The files of this change that the project's own paths name. Null when its files aren't all known. */
+export const criticalNames = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]) =>
+  !summary || summary.truncated
+    ? null
+    : [
+        ...new Set(
+          matchProtected(
+            summary.files.map(({ path }) => path),
+            criticalPaths,
+          ).map(({ path }) => path),
+        ),
+      ];
 
 /** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
 export function programsMayApprove(

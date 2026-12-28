@@ -275,6 +275,8 @@ export interface CriticalGateFacts {
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
 const USUAL = new Set(["O1", "O2", "O4", "O5"]);
+/** Every rule of the gate that asks. Whom a later one asks is not known here, so it stays with the owner. */
+const GATE_RULES = new Set([...USUAL, "O3", "O6", "O7", "O8", "O9"]);
 /** No work type has these yet. */
 const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
@@ -283,11 +285,18 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
   const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, commands, answered } = facts;
   const reviews: CriticalHit[] = [];
   const steers: string[] = [];
+  const unknown: string[] = [];
+  let privateFound = false;
   const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
   const open = findings.flatMap(({ rule, code, subjects, subjectCount }) => {
     if (USUAL.has(rule)) return [];
+    if (!GATE_RULES.has(rule)) {
+      unknown.push(code);
+      return [];
+    }
     if (rule === "O9" && (code === "abstention" || code === "unfavourable")) {
       const cause = subjects[0];
+      if (code === "unfavourable" && subjects.includes("private_text")) privateFound = true;
       const reason =
         code === "unfavourable"
           ? "The reviewer asks you to look at this change."
@@ -323,6 +332,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ...hit("private_text", "Private text would be published, and nobody can take that back.", [
       ...ticketNamed,
       ...(labels.sensitive ? ["The change is marked as private."] : []),
+      ...(privateFound ? ["The reviewer found private text in the change."] : []),
     ]),
     ...hit(
       "taken_back",
@@ -352,5 +362,10 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ...hit("owner_answer", checkTalk, steers.length ? [] : answered),
     ...hit("open_finding", checkTalk, steers),
     ...hit("open_finding", "The gate found something that only you can answer.", open),
+    ...hit(
+      "unknown_finding",
+      "The gate found something that has no rule here yet, so only you can answer it.",
+      unknown,
+    ),
   ];
 }

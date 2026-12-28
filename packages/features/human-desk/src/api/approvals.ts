@@ -263,6 +263,7 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
+  const cardOf = (ctx: ProjectContext, stored: StoredApproval) => card(ctx, stored, deps.passthrough(ctx.projectId));
   const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
   /** The owner's own scope, or null for everyone else. */
@@ -449,7 +450,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
         const may = await mayOf(caller.principal, roleOfCaller(caller), ctx, stored);
-        return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
+        return ok(viewOf(caller.projectId, stored, await cardOf(ctx, stored), may));
       }),
 
     readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
@@ -483,7 +484,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const entries: DeskEntry[] = [];
         for (const stored of page) {
           const may = await mayOf(principal, asked, ctx, stored);
-          entries.push(entryOf(stored, viewOf(projectId, stored, await card(ctx, stored), may)));
+          entries.push(entryOf(stored, viewOf(projectId, stored, await cardOf(ctx, stored), may)));
         }
         const last = page.at(-1);
         return ok({
@@ -520,7 +521,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
-        if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
+        if (stale(stored, command) || !(await cardOf(ctx, stored)).shown) return err("stale_revision");
         const stepUp = await deps.stepUp(owner, await methodOf(ctx, stored));
         if (!stepUp) return err("approval_code_required");
         const { expectedDigest } = command.payload;
@@ -602,10 +603,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
         if (!owner) {
-          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+          if (!(await cardOf(ctx, stored)).shown) return err("stale_revision");
         } else if (decision === "approve") {
           if (!code) return err("invalid_request");
-          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+          if (!(await cardOf(ctx, stored)).shown) return err("stale_revision");
           // Checked before the code, so a code typed for another session's challenge isn't spent.
           const issued = await readApprovalChallenge(ctx, approvalId, principal);
           if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
@@ -692,7 +693,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
-        if (!found.owner && !(await card(ctx, stored)).shown) return err("stale_revision");
+        if (!found.owner && !(await cardOf(ctx, stored)).shown) return err("stale_revision");
         const citationRef = said.citation.citationId;
         await recordApproval(
           ctx,
