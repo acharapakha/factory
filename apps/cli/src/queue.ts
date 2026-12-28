@@ -1,12 +1,16 @@
 import type { CallOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
-import { age } from "./status-text.ts";
+import { age, endWord } from "./status-text.ts";
 
 type Queue = Awaited<ReturnType<Client["getTicketQueue"]>>;
 type Ticket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
 type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
+type Admission = Awaited<ReturnType<Client["getAdmission"]>>;
+type Scope = { readonly client: Client; readonly operations: readonly string[] };
+/** A ticket to do whose newest item has ended. It isn't started by itself again. */
+type LastTry = { readonly key: string; readonly itemId: string; readonly ended: string };
 
 const TITLE_LIMIT = 200;
 const NAMED_LIMIT = 10;
@@ -19,12 +23,22 @@ function quoted(title: string): string {
   return JSON.stringify(signs.length > TITLE_LIMIT ? `${signs.slice(0, TITLE_LIMIT).join("")}…` : title);
 }
 
-function ticketLines({ key, title, url, priority, createdAt, dependsOn }: Ticket): string[] {
+function ticketLines(
+  { key, title, url, priority, createdAt, dependsOn }: Ticket,
+  project: string | undefined,
+  tries: readonly LastTry[],
+): string[] {
+  const last = tries.find((one) => one.key === key);
   const open = dependsOn.filter(({ state }) => state !== "closed");
   const cancelled = open.filter(({ state }) => state === "cancelled").map(({ key }) => key);
   return [
     `  ${key}: ${quoted(title)}`,
     `    Priority: ${priority}. Created ${age(createdAt)} ago. ${url}`,
+    ...(last
+      ? [
+          `    An earlier try ended: ${last.ended}. It isn't started by itself again. See why with: ${commandLine(project, "status", last.itemId)}`,
+        ]
+      : []),
     ...(open.length ? [`    Waits for: ${open.map(({ key, state }) => `${key} (${state})`).join(", ")}`] : []),
     ...(cancelled.length
       ? [
@@ -34,10 +48,21 @@ function ticketLines({ key, title, url, priority, createdAt, dependsOn }: Ticket
   ];
 }
 
-const group = (name: string, tickets: readonly Ticket[]) => [
+const group = (name: string, tickets: readonly Ticket[], project: string | undefined, tries: readonly LastTry[]) => [
   `${name}: ${tickets.length || "None"}`,
-  ...tickets.flatMap(ticketLines),
+  ...tickets.flatMap((ticket) => ticketLines(ticket, project, tries)),
 ];
+
+/** The newest start comes first, so the first item of a ticket is its last try. */
+function lastTries(tickets: readonly Ticket[], items: readonly Item[]): LastTry[] {
+  return tickets
+    .filter(({ state }) => state === "unstarted")
+    .flatMap(({ key }) => {
+      const newest = items.find(({ ticket }) => ticket.key === key);
+      const ended = newest && endWord(newest.status);
+      return ended ? [{ key, itemId: newest.status.itemId, ended }] : [];
+    });
+}
 
 function inProgress(tickets: readonly Ticket[]): string {
   if (!tickets.length) return "None";
@@ -45,23 +70,45 @@ function inProgress(tickets: readonly Ticket[]): string {
   return `${tickets.length} (${[...named, ...(tickets.length > NAMED_LIMIT ? ["…"] : [])].join(", ")})`;
 }
 
-/** Undefined also when it can't be found out. The queue is shown all the same. */
-async function openItem(
-  { client, operations }: { readonly client: Client; readonly operations: readonly string[] },
-  call: CallOptions,
-): Promise<Item | undefined> {
+/** Undefined also when they can't be read. The queue is shown all the same. */
+async function newestItems({ client, operations }: Scope, call: CallOptions): Promise<readonly Item[] | undefined> {
   if (!operations.includes("ListWork")) return undefined;
   try {
-    // A project has one open item at most, the one started last, so the newest items hold it.
-    const { items } = await client.listWork({}, call);
-    return items.find(({ status }) => !FREE.includes(status.status));
+    return (await client.listWork({ limit: 100 }, call)).items;
   } catch {
     return undefined;
   }
 }
 
-function startLine(open: Item | undefined, noneReady: boolean, project: string | undefined): string {
-  if (open) {
+/** Undefined also when it can't be found out, as with the open item. */
+async function admissionState({ client, operations }: Scope, call: CallOptions): Promise<Admission | undefined> {
+  if (!operations.includes("GetAdmission")) return undefined;
+  try {
+    return await client.getAdmission(call);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Without the admission state, an open item takes the only place there is. */
+function startLine(
+  open: Item | undefined,
+  noneReady: boolean,
+  project: string | undefined,
+  admission: Admission | undefined,
+): string {
+  if (admission?.draining) {
+    const reopen = commandLine(project, "admission", "abort");
+    return `No ticket can be started now: new starts are closed. Open them again with: ${reopen}`;
+  }
+  const full = admission ? admission.activeItemIds.length >= admission.maxOpen : open !== undefined;
+  if (full) {
+    const list = commandLine(project, "list");
+    if (admission && admission.maxOpen > 1) {
+      const taken = `${admission.activeItemIds.length} of ${admission.maxOpen} places are taken`;
+      return `No other ticket can be started now: ${taken}. See them with: ${list}`;
+    }
+    if (!open) return `No other ticket can be started now: the only place is taken. See it with: ${list}`;
     const see = commandLine(project, "status", open.status.itemId);
     return `No other ticket can be started now: ${open.ticket.key} is still open. See it with: ${see}`;
   }
@@ -73,6 +120,8 @@ export function queueText(
   { source, asking, refreshFrom, answer, failure }: Queue,
   open: Item | undefined,
   project: string | undefined,
+  admission?: Admission,
+  tries: readonly LastTry[] = [],
 ): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
   const again = commandLine(project, "queue");
@@ -89,23 +138,31 @@ export function queueText(
   const { tickets, complete, backlog } = answer.list;
   const todo = tickets.filter(({ state }) => state === "unstarted");
   const ready = todo.filter(({ ready }) => ready);
+  // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
+  const offer = refreshFrom === undefined && !asking ? ` Ask again now with: ${again} --refresh` : "";
   return [
     ...lines,
-    `Tickets in ${source}, as of ${age(answer.at)} ago. Ask again now with: ${again} --refresh`,
-    "Order: by priority, then the oldest first. The factory starts none of them by itself.",
+    `Tickets in ${source}, as of ${age(answer.at)} ago.${offer}`,
+    `Order: by priority, then the oldest first. ${
+      admission?.mode === "auto"
+        ? "The factory starts the ready ones by itself, in this order."
+        : "The factory takes them by itself only if the owner switched that on."
+    }`,
     ...(complete
       ? []
       : [
           "The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.",
         ]),
-    ...group("Ready", ready),
+    ...group("Ready", ready, project, tries),
     ...group(
       "Waiting for other tickets",
       todo.filter(({ ready }) => !ready),
+      project,
+      tries,
     ),
     `Already in progress, in the tracker or this factory: ${inProgress(tickets.filter(({ state }) => state !== "unstarted"))}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
-    startLine(open, complete && ready.length === 0, project),
+    startLine(open, complete && ready.length === 0, project, admission),
   ].join("\n");
 }
 
@@ -120,8 +177,14 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
       return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
         const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, call);
         // Only a queue with an answer ends in a line about starting.
-        const open = queue.answer && (await openItem(scope, call));
-        return { status: "ok", data: queue, text: queueText(queue, open, project) };
+        const [items, admission] = queue.answer
+          ? await Promise.all([newestItems(scope, call), admissionState(scope, call)])
+          : [];
+        // The open item is named only at a limit of one. It is then the one started last, so the newest items hold it.
+        const open = items?.find(({ status }) => !FREE.includes(status.status));
+        const tries = items && queue.answer && lastTries(queue.answer.list.tickets, items);
+        const data = { ...queue, ...(tries && { lastTries: tries }) };
+        return { status: "ok", data, text: queueText(queue, open, project, admission, tries) };
       });
     },
   };

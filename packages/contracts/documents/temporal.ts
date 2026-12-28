@@ -66,6 +66,8 @@ import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeS
 import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
 import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
 import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
+import type { DelegationNext } from "../generated/types/pipeline/DelegationNext.ts";
+import type { DelegationProgress } from "../generated/types/pipeline/DelegationProgress.ts";
 import type { DirectionReceived } from "../generated/types/pipeline/DirectionReceived.ts";
 import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
@@ -78,6 +80,8 @@ import type { RunWaitSignal } from "../generated/types/pipeline/RunWaitSignal.ts
 import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
 import type { StageAssessment } from "../generated/types/pipeline/StageAssessment.ts";
 import type { StageRequest } from "../generated/types/pipeline/StageRequest.ts";
+import type { StageTurnRequest } from "../generated/types/pipeline/StageTurnRequest.ts";
+import type { StageTurnResult } from "../generated/types/pipeline/StageTurnResult.ts";
 import type { SuccessorRequestedSignal } from "../generated/types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
@@ -181,6 +185,8 @@ import type { TurnAbandonDisposition } from "../generated/types/session/TurnAban
 import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonRequest.ts";
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
+import type { TurnMeterRequest } from "../generated/types/session/TurnMeterRequest.ts";
+import type { TurnMeterResult } from "../generated/types/session/TurnMeterResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
 import type { UntrustedReproduction } from "../generated/types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
@@ -248,9 +254,11 @@ export const activityNames = [
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
+  "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.takeTurn.v1",
   "projects.create.v1",
   "publication.plan.v1",
   "publication.readBack.v1",
@@ -284,6 +292,7 @@ export const activityNames = [
   "session.bindRunToken.v1",
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
+  "session.meterTurn.v1",
   "session.pollQuota.v1",
   "session.prepareCommit.v1",
   "session.probe.v1",
@@ -360,6 +369,11 @@ export const activities = {
   "messaging.redirect.v1": { kind: "activity", name: "messaging.redirect.v1", execution: "control" } as const,
   "messaging.resolveWait.v1": { kind: "activity", name: "messaging.resolveWait.v1", execution: "control" } as const,
   "messaging.scanMailbox.v1": { kind: "activity", name: "messaging.scanMailbox.v1", execution: "control" } as const,
+  "pipeline.advanceDelegation.v1": {
+    kind: "activity",
+    name: "pipeline.advanceDelegation.v1",
+    execution: "control",
+  } as const,
   "pipeline.assessStage.v1": { kind: "activity", name: "pipeline.assessStage.v1", execution: "control" } as const,
   "pipeline.readOperationDecision.v1": {
     kind: "activity",
@@ -371,6 +385,7 @@ export const activities = {
     name: "pipeline.recordTransition.v1",
     execution: "control",
   } as const,
+  "pipeline.takeTurn.v1": { kind: "activity", name: "pipeline.takeTurn.v1", execution: "control" } as const,
   "projects.create.v1": { kind: "activity", name: "projects.create.v1", execution: "control" } as const,
   "publication.plan.v1": { kind: "activity", name: "publication.plan.v1", execution: "control" } as const,
   "publication.readBack.v1": { kind: "activity", name: "publication.readBack.v1", execution: "control" } as const,
@@ -456,6 +471,7 @@ export const activities = {
   "session.bindRunToken.v1": { kind: "activity", name: "session.bindRunToken.v1", execution: "control" } as const,
   "session.commitTurn.v1": { kind: "activity", name: "session.commitTurn.v1", execution: "control" } as const,
   "session.fenceAttempt.v1": { kind: "activity", name: "session.fenceAttempt.v1", execution: "control" } as const,
+  "session.meterTurn.v1": { kind: "activity", name: "session.meterTurn.v1", execution: "control" } as const,
   "session.pollQuota.v1": { kind: "activity", name: "session.pollQuota.v1", execution: "host" } as const,
   "session.prepareCommit.v1": { kind: "activity", name: "session.prepareCommit.v1", execution: "control" } as const,
   "session.probe.v1": { kind: "activity", name: "session.probe.v1", execution: "host" } as const,
@@ -521,9 +537,11 @@ export interface AllActivities {
   readonly "messaging.redirect.v1": (input: RedirectRequest) => Promise<DeliveryDisposition>;
   readonly "messaging.resolveWait.v1": (input: ResolveWaitRequest) => Promise<WaitDisposition>;
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
+  readonly "pipeline.advanceDelegation.v1": (input: DelegationProgress) => Promise<DelegationNext>;
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
+  readonly "pipeline.takeTurn.v1": (input: StageTurnRequest) => Promise<StageTurnResult>;
   readonly "projects.create.v1": (input: CreateProjectRequest) => Promise<ProjectCreated>;
   readonly "publication.plan.v1": (input: ReviewedPlanRef) => Promise<PublicationStepPlan>;
   readonly "publication.readBack.v1": (input: PublicationRef) => Promise<PublicationDisposition>;
@@ -561,6 +579,7 @@ export interface AllActivities {
   readonly "session.bindRunToken.v1": (input: BindRunTokenRequest) => Promise<Fence>;
   readonly "session.commitTurn.v1": (input: TurnCommit) => Promise<TurnDisposition>;
   readonly "session.fenceAttempt.v1": (input: AttemptRequest) => Promise<Fence>;
+  readonly "session.meterTurn.v1": (input: TurnMeterRequest) => Promise<TurnMeterResult>;
   readonly "session.pollQuota.v1": (input: QuotaPollRequest) => Promise<QuotaObservation>;
   readonly "session.prepareCommit.v1": (input: PrepareCommitRequest) => Promise<TurnCommit>;
   readonly "session.probe.v1": (input: SessionProbeRequest) => Promise<SessionProbeResult>;

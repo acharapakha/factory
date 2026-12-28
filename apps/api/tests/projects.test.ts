@@ -50,7 +50,7 @@ test("the project command names what is missing and refuses what it can't do", (
   assert.match(command([]), /project inventory.*project idle/);
   assert.match(command(["idle", "one"]), /project idle/);
   assert.match(command(["inventory", "one"]), /project inventory/);
-  assert.equal(command(["delete", "x"]), "Archiving or deleting a project isn't supported yet.");
+  assert.equal(command(["delete", "x"]), "Deleting a project isn't supported.");
   assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
   assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
   const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });
@@ -110,13 +110,15 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   };
   assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
   writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
-  assert.match(command(["setup", file], settings), /Only Claude and Codex/);
+  assert.match(command(["setup", file], settings), /Only Claude, Codex and Antigravity/);
   writeFileSync(file, second);
   assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
   assert.equal(
     command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" }),
     "FACTORY_CODEX_PROGRAM must be an absolute path",
   );
+  writeFileSync(file, second.replace("codex, model: test", "agy, model: gemini-test"));
+  assert.match(command(["setup", file], settings), /Set FACTORY_AGY_PROGRAM for profile second/);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -135,7 +137,7 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
-  for (const text of [second, bound, `${review}\nprofiles:`]) {
+  for (const text of [second, bound, withAgy, `${review}\nprofiles:`]) {
     const { status, stderr } = check(text);
     assert.equal(status, 0, stderr);
   }
@@ -176,8 +178,15 @@ const bound = second.replace(
   "profiles:",
   '  "project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }\nprofiles:',
 );
+const withAgy = bound.replace("codex, model: test", "agy, model: gemini-test");
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
+  [
+    "money limit",
+    `${review}\n  spend.hard_cap: { variant: money, limit: { amount: "1", currency: EUR } }`,
+    /line \d+: .*USD.*greater than zero/,
+  ],
+  ["spending warning", `${review}\n  spend.warn_thresholds: [0]`, /line \d+: .*warning.*greater than zero/],
   [
     "research default",
     review.replace("workType: ticket_with_review", "workType: research"),
@@ -196,11 +205,13 @@ for (const [name, text, reason] of [
     second.replace("test, effort: high", "test, effort: bogus"),
     new RegExp(`line ${line + 1}: .*effort`),
   ],
+  // Its other models draw on an allowance of their own, which nothing here reads.
+  ["Antigravity model of another maker", withAgy.replace("gemini-test", "claude-test"), invalid],
   ["unknown class without a binding", second.replace("modelClass: review", "modelClass: made_up"), /model class/],
   ["empty binding beside profiles", bound.replace("[main]", "[]").replace("[second]", "[]"), /one profile/],
   ["wrong model class", bound.replace("modelClass: review", "modelClass: coding"), /model class/],
   ["unknown profile", bound.replace("[second]", "[missing]"), /unknown profile/],
-  ["long chain", bound.replace("[main]", "[main, main]"), /one profile/],
+  ["repeated profile", bound.replace("[main]", "[main, main]"), /more than once/],
   ["inactive role", bound.replace("validator:", "researcher:"), /inactive role/],
   [
     "distinction from an inactive role",
@@ -237,3 +248,56 @@ for (const [name, text, reason] of [
     assert.match(command(["check", file]), reason);
   });
 }
+
+// Why: a wrong path to a very large file cost its whole size in time and memory, only to be refused.
+test("a project file is read only as far as its size limit, also in short reads", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-size-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = join(folder, "short-reads.yaml");
+  const report = join(folder, "report.json");
+  const check = (content: string) => {
+    writeFileSync(file, content);
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [
+        "--experimental-test-module-mocks",
+        "--disable-warning=ExperimentalWarning",
+        "--import",
+        "./tests/stand-ins/project-file.ts",
+        "src/main.ts",
+        "project",
+        "check",
+        file,
+      ],
+      {
+        cwd: new URL("../", import.meta.url),
+        env: { READ_REPORT: report },
+        encoding: "utf8",
+        timeout: PROGRAM_LIMIT_MS,
+      },
+    );
+    return { status, said: stderr.trim(), read: JSON.parse(readFileSync(report, "utf8")) };
+  };
+  const stopped = { bytes: 65_537, wholeReads: 0, opened: 1, closed: 1 };
+  for (const size of [100_000, 65_537]) {
+    assert.deepEqual(check("x".repeat(size)), {
+      status: 1,
+      said: "The project file is larger than 64 KiB.",
+      read: stopped,
+    });
+  }
+  const text = `${example()}\n#`;
+  const largest = text + "x".repeat(65_536 - Buffer.byteLength(text));
+  assert.deepEqual(check(largest), { status: 0, said: "", read: { ...stopped, bytes: 65_536 } });
+});
+
+test("a project file that can't be read or isn't UTF-8 is refused without quoting it", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-unreadable-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const binary = join(folder, "binary.yaml");
+  writeFileSync(binary, Buffer.concat([Buffer.from("synthetic_canary: "), Buffer.from([0xff])]));
+  // A folder can be opened but not read.
+  for (const path of [join(folder, "missing.yaml"), folder, binary]) {
+    assert.equal(command(["check", path]), "Can't read the project file as UTF-8 text.");
+  }
+});

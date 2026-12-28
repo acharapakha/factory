@@ -6,6 +6,7 @@ import type {
   AttachInstructionPayload,
   AttachInteractivePayload,
   CancelWork,
+  ChangeProjectCommand,
   ComposeConfiguration,
   ConversationInput,
   CreateProjectRequest,
@@ -27,10 +28,12 @@ import type {
   LeaseRenewInput,
   PauseWork,
   ProjectLifecycleCommand,
+  RequestProjectInput,
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
   SendBackApproval,
+  SetAdmission,
   SettingsExplainRequest,
   SpendRollup,
   StepReportPageInput,
@@ -89,6 +92,7 @@ import {
 import {
   validateAdmission,
   validateDrainAdmission,
+  validateSetAdmission,
   validateSubmitIntake,
   validateTicketQueue,
   validateTicketQueueInput,
@@ -96,11 +100,16 @@ import {
 } from "../generated/validators/intake.js";
 import {
   validateCapabilities,
+  validateChangeProjectCommand,
   validateCreateProjectRequest,
+  validateInstanceProjects,
   validateProjectCapabilities,
   validateProjectLifecycleCommand,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import { validateRunActivity, validateRunOutput } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -142,11 +151,13 @@ import {
   validateSubmitSteer,
   validateWorkList,
   validateWorkListInput,
+  validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
 import {
@@ -252,6 +263,36 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "DrainAdmission" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async setAdmission(
+      body: Omit<Command<SetAdmission, "urn:factory:intake:SetAdmission:1">, "expectedRevision">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some((key) => !["commandId", "schemaId", "supersedesCommandId", "payload"].includes(key)) ||
+        body.schemaId !== "urn:factory:intake:SetAdmission:1" ||
+        !validateSetAdmission(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/admission/policy`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SetAdmission" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
@@ -406,6 +447,30 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkResult:1" },
+      );
+    },
+    async getWorkPath(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/path`,
+        "GET",
+        200,
+        validateWorkPath,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkPath:1", noStore: true },
+      );
+    },
+    async getWorkTiming(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/timing`,
+        "GET",
+        200,
+        validateWorkTiming,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkTiming:1", noStore: true },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
@@ -1059,6 +1124,30 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
+    async getRunActivity(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/activity`,
+        "GET",
+        200,
+        validateRunActivity,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
+      );
+    },
+    async getRunOutput(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/output`,
+        "GET",
+        200,
+        validateRunOutput,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunOutput:1", noStore: true },
+      );
+    },
     async getAttachInstructions(id: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach`,
@@ -1440,6 +1529,38 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
+    async changeProject(
+      body: Command<ChangeProjectCommand, "urn:factory:projects:ChangeProjectCommand:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:projects:ChangeProjectCommand:1" ||
+        !validateChangeProjectCommand(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/changes`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ChangeProject",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
     async prepareEnrollment(
       body: Command<EnrollmentPrepare, "urn:factory:configuration:EnrollmentPrepare:1">,
       call?: CallOptions,
@@ -1710,6 +1831,29 @@ export function createClient(options: ClientOptions) {
         body,
         { schemaId: "urn:factory:commands:MachineCommandReceipt:1" },
       );
+    },
+    async requestProject(body: RequestProjectInput, call?: CallOptions) {
+      if (
+        !validateRequestProjectInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:projects:RequestProjectInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/project-requests",
+        "POST",
+        202,
+        validateRequestProjectResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:projects:RequestProjectResult:1" },
+      );
+    },
+    async listInstanceProjects(call?: CallOptions) {
+      return request("/v1/instance/projects", "GET", 200, validateInstanceProjects, call, undefined, undefined, {
+        schemaId: "urn:factory:projects:InstanceProjects:1",
+      });
     },
     async issueInstanceSettingsChallenge(
       body: MachineCommand<IssueInstanceSettingsChallenge, "urn:factory:settings:IssueInstanceSettingsChallenge:1">,

@@ -10,9 +10,14 @@ import {
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { clean, openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
-import { observeTrackerUpdate, type TrackerObservation, trackerUpdates } from "../src/api/index.ts";
+import {
+  observeTrackerUpdate,
+  settleDisabledUpdates,
+  type TrackerObservation,
+  trackerUpdates,
+} from "../src/api/index.ts";
 
-const read: TrackerObservation = {
+const read = {
   connectorInstanceId: "tracker",
   issueId: "issue",
   teamId: "team",
@@ -23,7 +28,7 @@ const read: TrackerObservation = {
     { teamId: "team", id: "working", name: "In Progress", category: "started" },
     { teamId: "team", id: "done", name: "Done", category: "completed" },
   ],
-};
+} satisfies TrackerObservation;
 
 async function setup(t: TestContext) {
   const { context, projectId, openAsClient, asOwner } = await openProject(t);
@@ -77,14 +82,26 @@ async function setup(t: TestContext) {
     assert.ok(update);
     return update;
   };
-  return { context, projectId, start, admit, projectItem, next, asOwner };
+  const owner = async (reason: string, desired = "started") => {
+    assert.deepEqual(await trackerUpdates(context), []);
+    assert.deepEqual(
+      await asOwner(
+        "select desired,state,reason from public.tracker_updates where project_id=$1 and state <> 'superseded'",
+        [projectId],
+      ),
+      [{ desired, state: "needs_owner", reason }],
+    );
+  };
+  return { context, projectId, start, admit, projectItem, next, asOwner, owner };
 }
 
 test("an end overtakes an unsent start, and a new try supersedes the old end", async (t) => {
-  const { context, start, admit, projectItem, next } = await setup(t);
+  const { context, projectId, start, admit, projectItem, next, asOwner } = await setup(t);
   await start("first");
   assert.deepEqual(await trackerUpdates(context), []);
   await admit("first");
+  assert.deepEqual(await trackerUpdates(context, (source) => source.teamId === "other"), []);
+  assert.deepEqual(await asOwner("select item_id from public.tracker_updates where project_id=$1", [projectId]), []);
   const pending = await next();
   assert.equal(pending.desired, "started");
   await projectItem();
@@ -144,44 +161,160 @@ test("one claim survives a lost reply and keeps a later try out until read-back"
   assert.equal((await start("retry")).disposition, "applied");
 });
 
-test("missing and ambiguous mappings require a correction, which a read can confirm", async (t) => {
-  const { context, admit, next } = await setup(t);
-  await admit("first");
-  for (const states of [read.states.slice(0, 2), read.states.concat(read.states)]) {
-    assert.equal(await observeTrackerUpdate(context, await next(), { ...read, states }), undefined);
-    assert.equal((await next()).reason, "state_mapping");
+for (const states of [read.states.slice(0, 2), read.states.concat(read.states)]) {
+  test(`a mapping with ${states.length} states waits for a new desired status`, async (t) => {
+    const { context, admit, next, owner, projectItem } = await setup(t);
+    await admit("first");
+    const pending = await next();
+    const [a, b] = await Promise.all([1, 2].map(() => observeTrackerUpdate(context, pending, { ...read, states })));
+    assert.deepEqual([a, b].filter(Boolean), [{ desired: "started", reason: "state_mapping" }]);
+    await owner("state_mapping");
+    await observeTrackerUpdate(context, pending, { ...read, stateId: "working" });
+    await owner("state_mapping");
+    await projectItem();
+    assert.equal((await next()).desired, "unstarted");
+  });
+}
+
+for (const status of ["failed", "stopping"]) {
+  for (const phase of ["pending", "sending", "verifying"]) {
+    test(`an explicit miss settles a ${phase} update while the item becomes ${status}`, async (t) => {
+      const { context, admit, next, projectItem, owner } = await setup(t);
+      await admit("first");
+      if (phase !== "pending") await observeTrackerUpdate(context, await next(), read);
+      if (phase === "verifying") await observeTrackerUpdate(context, await next(), null);
+      const seen = await next();
+      await projectItem(status);
+      const desired = status === "failed" ? "unstarted" : "started";
+      const miss = phase === "sending" ? "team_not_found" : "not_found";
+      const reason = miss === "not_found" ? "issue_changed" : miss;
+      assert.deepEqual(await observeTrackerUpdate(context, seen, miss), { desired, reason });
+      assert.equal(await observeTrackerUpdate(context, seen, miss), undefined);
+      await owner(reason, desired);
+    });
   }
-  assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
-  assert.equal((await next()).reason, "state_mapping");
-  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+}
+
+test("a late miss settles a replacement pending update but cannot clear a later claim", async (t) => {
+  const { context, admit, next, projectItem, owner } = await setup(t);
+  await admit("first");
+  const pending = await next();
+  await observeTrackerUpdate(context, pending, read);
+  assert.equal(await observeTrackerUpdate(context, pending, "not_found"), undefined);
+  const sent = await next();
+  assert.equal(sent.state, "sending");
+  await projectItem();
+  await observeTrackerUpdate(context, sent, read);
+  assert.equal((await next()).desired, "unstarted");
+  await observeTrackerUpdate(context, pending, "not_found");
+  await owner("issue_changed", "unstarted");
+});
+
+test("switching off drops an unclaimed update through restart, but the next status can go out", async (t) => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+  await admit("first");
+  const waiting = await next();
+  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
+  assert.equal(await observeTrackerUpdate(context, waiting, read), undefined);
   assert.deepEqual(await trackerUpdates(context), []);
+  assert.deepEqual(
+    await asOwner("select state,claims,target_state_id,reason from public.tracker_updates where project_id=$1", [
+      projectId,
+    ]),
+    [{ state: "superseded", claims: 0, target_state_id: null, reason: "status_updates_off" }],
+  );
+  await projectItem();
+  const end = await next();
+  assert.equal(end.desired, "unstarted");
+  await observeTrackerUpdate(context, end, read);
+  assert.equal(await readTrackerVersion(context), 1);
+});
+
+for (const state of ["sending", "verifying", "pending"]) {
+  test(`two deliverers switch off a claimed ${state} update once`, async (t) => {
+    const { context, admit, next, projectItem, owner, asOwner, projectId } = await setup(t);
+    await admit("first");
+    await observeTrackerUpdate(context, await next(), read);
+    const sent = await next();
+    if (state === "verifying") await observeTrackerUpdate(context, sent, null);
+    if (state === "pending") {
+      await projectItem("stopping");
+      await observeTrackerUpdate(context, sent, read);
+    }
+    assert.deepEqual(
+      await asOwner("select state,claims from public.tracker_updates where project_id=$1", [projectId]),
+      [{ state, claims: 1 }],
+    );
+    const off = () => settleDisabledUpdates(context, () => false);
+    assert.deepEqual((await Promise.all([off(), off()])).flat(), [
+      { itemId: sent.itemId, desired: "started", reason: "status_updates_off" },
+    ]);
+    await owner("status_updates_off");
+    if (state === "sending") {
+      assert.equal(await observeTrackerUpdate(context, sent, { ...read, stateId: "working" }), undefined);
+      await owner("status_updates_off_target_seen");
+      assert.equal(await readTrackerVersion(context), 0);
+    }
+  });
+}
+
+test("a late miss after switch-off stays with its claim when the next status is already queued", async (t) => {
+  const { context, admit, next, projectItem, asOwner, projectId } = await setup(t);
+  await admit("first");
+  await observeTrackerUpdate(context, await next(), read);
+  const sent = await next();
+  await settleDisabledUpdates(context, () => false);
+  await projectItem();
+  const end = await next();
+  assert.equal(await observeTrackerUpdate(context, sent, "not_found"), undefined);
+  assert.deepEqual(await next(), end);
+  assert.deepEqual(
+    await asOwner("select reason from public.tracker_updates where project_id=$1 and desired='started'", [projectId]),
+    [{ reason: "status_updates_off_issue_changed" }],
+  );
+});
+
+test("switching off leaves another team, confirmed updates and earlier owner decisions untouched", async (t) => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+  await admit("first");
+  const rows = () =>
+    asOwner("select xmin::text,desired,state from public.tracker_updates where project_id=$1 order by desired", [
+      projectId,
+    ]);
+  const pending = await next();
+  const before = await rows();
+  await settleDisabledUpdates(context, (source) => source.teamId === read.teamId);
+  assert.deepEqual(await rows(), before);
+  await observeTrackerUpdate(context, pending, { ...read, stateId: "working" });
+  await projectItem();
+  await observeTrackerUpdate(context, await next(), "not_found");
+  const settled = await rows();
+  assert.equal(settled.length, 2);
+  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
+  assert.deepEqual(await rows(), settled);
 });
 
 test("a team without permission requires manual correction", async (t) => {
-  const { context, admit, next } = await setup(t);
+  const { context, admit, next, owner } = await setup(t);
   await admit("first");
-  assert.equal(await observeTrackerUpdate(context, await next(), { ...read, authorized: false }), undefined);
-  assert.equal((await next()).reason, "not_authorized");
-  await observeTrackerUpdate(context, await next(), read);
-  assert.equal((await next()).reason, "not_authorized");
+  await observeTrackerUpdate(context, await next(), { ...read, authorized: false });
+  await owner("not_authorized");
 });
 
 test("a human edit blocks a pending change even on an authorized team", async (t) => {
-  const { context, admit, next } = await setup(t);
+  const { context, admit, next, owner } = await setup(t);
   await admit("first");
-  assert.equal(await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" }), undefined);
-  assert.equal((await next()).reason, "state_conflict");
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
+  await owner("state_conflict");
 });
 
 test("a changed mapping cannot confirm a write to a different state", async (t) => {
-  const { context, admit, next } = await setup(t);
+  const { context, admit, next, owner } = await setup(t);
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   const states = read.states.map((s) => (s.id === "working" ? { ...s, id: "replacement" } : s));
-  for (let poll = 0; poll < 2; poll++) {
-    await observeTrackerUpdate(context, await next(), { ...read, states, stateId: "replacement" });
-    assert.equal((await next()).reason, "state_mapping");
-  }
+  await observeTrackerUpdate(context, await next(), { ...read, states, stateId: "replacement" });
+  await owner("state_mapping");
 });
 
 test("acceptance stays on the route through later stages and cancellation", async (t) => {
@@ -245,15 +378,12 @@ test("acceptance stays on the route through later stages and cancellation", asyn
 
 for (const state of ["sending", "verifying"]) {
   test(`an issue moved to another team needs its owner while ${state}`, async (t) => {
-    const { context, admit, next } = await setup(t);
+    const { context, admit, next, owner } = await setup(t);
     await admit("first");
     await observeTrackerUpdate(context, await next(), read);
     if (state === "verifying") await observeTrackerUpdate(context, await next(), null);
-    for (let poll = 0; poll < 2; poll++) {
-      await observeTrackerUpdate(context, await next(), { ...read, teamId: "other" });
-      const update = await next();
-      assert.deepEqual([update.state, update.reason], ["needs_owner", "issue_changed"]);
-    }
+    await observeTrackerUpdate(context, await next(), { ...read, teamId: "other" });
+    await owner("issue_changed");
   });
 }
 
@@ -286,8 +416,8 @@ for (const outcome of ["dismissed", "undelivered"]) {
   });
 }
 
-test("fresh reads permit three sends in all and a late confirmation", async (t) => {
-  const { context, admit, next } = await setup(t);
+test("fresh reads permit three sends in all before leaving the update to the owner", async (t) => {
+  const { context, admit, next, owner } = await setup(t);
   await admit("first");
   const send = { issueId: "issue", stateId: "working" };
   assert.deepEqual(await observeTrackerUpdate(context, await next(), read), send);
@@ -296,12 +426,8 @@ test("fresh reads permit three sends in all and a late confirmation", async (t) 
   const sending = await next();
   const retry = () => observeTrackerUpdate(context, sending, read);
   assert.deepEqual((await Promise.all([retry(), retry()])).filter(Boolean), [send]);
-  for (let poll = 0; poll < 2; poll++) {
-    assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
-    assert.equal((await next()).reason, "write_not_applied");
-  }
-  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
-  assert.deepEqual(await trackerUpdates(context), []);
+  await observeTrackerUpdate(context, await next(), read);
+  await owner("write_not_applied");
 });
 
 test("a start read before the previous end was confirmed must read the ticket again", async (t) => {
@@ -351,7 +477,10 @@ test("stopping reads back a claimed start without retrying it", async (t) => {
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   await projectItem("stopping");
-  assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
+  const checking = await next();
+  assert.ok(checking.verifyOnly);
+  const { states: _states, ...ticket } = read;
+  assert.equal(await observeTrackerUpdate(context, checking, ticket), undefined);
   assert.deepEqual(await trackerUpdates(context), []);
 });
 

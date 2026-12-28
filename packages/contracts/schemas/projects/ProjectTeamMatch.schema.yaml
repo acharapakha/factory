@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:ProjectTeamMatch:1
+title: ProjectTeamMatch
+description: A Linear team identified by its key and name.
+type: object
+x-factory-open: true
+required: [key, name]
+properties:
+  key: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+  name: { $ref: "urn:factory:projects:ProjectTeamName:1" }

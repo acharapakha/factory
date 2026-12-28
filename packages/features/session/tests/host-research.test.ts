@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { validateItemId } from "@acharapakha/factory-contracts";
-import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
+import { err } from "@acharapakha/factory-contracts/kernel";
+import { execution, fixtureHost, hash, lookup, secondEmail, teardown } from "./host-fixture.ts";
 
 const body = { summary: "One reader", questions: ["Which source?"], directions: ["Trace calls", "Read logs"] };
 
@@ -17,6 +19,19 @@ function researcher(t: TestContext, last: string) {
   f.state.reply = last;
   return f;
 }
+
+// A researcher may report progress but still cannot read or write evidence.
+test("a researcher gets only checkpoint and can finish without calling it", async (t) => {
+  const f = researcher(t, JSON.stringify(body));
+  const read = f.options.readLaunch;
+  f.options.factoryTools = ["checkpoint", "record_evidence"];
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), factoryTools: f.options.factoryTools });
+  const host = await f.open();
+  await host.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  assert.deepEqual(f.specs[0]?.tools, ["mcp__factory__checkpoint", "mcp__sandbox__read_file", "mcp__sandbox__search"]);
+  await host.end();
+});
 
 // Why: an altered pointer in a recovered journal could substitute another valid brief.
 test("host recovery rejects a changed result digest", async (t) => {
@@ -98,4 +113,27 @@ test("only the current sealed source reaches the reproduction runner", async (t)
     outcome: { variant: "refused", reason: "already_passes" },
   });
   assert.deepEqual(seen, [[f.state.head, test.path, hash(test.source), test.source]]);
+
+  // A refusal would end the ticket, so the test waits for the place of another run. What that run could not clean up
+  // is not in the way.
+  Object.assign(f.receipt, lookup.fence);
+  await host.ready();
+  const waiting = reproduce(request);
+  await pause(50);
+  assert.equal(seen.length, 1);
+  const removal = Promise.withResolvers<void>();
+  f.options.workspace.remove = async () => {
+    await removal.promise;
+    return err({ kind: "io", code: "EBUSY" });
+  };
+  const failed = assert.rejects(host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence }), {
+    type: "cleanup_failed",
+  });
+  // Longer than the host's own pause between two looks.
+  await pause(700);
+  assert.equal(seen.length, 1, "the sandbox was still being removed");
+  removal.resolve();
+  await failed;
+  assert.deepEqual((await waiting).outcome, { variant: "refused", reason: "already_passes" });
+  assert.equal(seen.length, 2);
 });

@@ -2,8 +2,53 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
-import { brokerActivities, readFailedMerge } from "../src/activities/index.ts";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { MockActivityEnvironment } from "@temporalio/testing";
+import { brokerActivities, closeForJoin, readFailedMerge } from "../src/activities/index.ts";
+import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
+
+// A slow lock or push must not look like a lost worker, even when the host gives no progress reports.
+test("dispatch keeps heartbeating through a slow reservation and push and stops on return", async (t) => {
+  const f = fixture();
+  await f.ready();
+  const activity = new MockActivityEnvironment(
+    { heartbeatTimeoutMs: 30_000, startToCloseTimeoutMs: 60_000 },
+    { logger: temporalLog },
+  );
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let beats = 0;
+  activity.on("heartbeat", () => beats++);
+  function wait() {
+    const before = beats;
+    t.mock.timers.tick(14_000);
+    assert.ok(beats > before);
+  }
+  f.store.afterCommit = async () => {
+    assert.ok(beats > 0);
+    wait();
+  };
+  const push = f.host.pushBranch;
+  f.host.pushBranch = async (input) => {
+    for (let i = 0; i < 3; i++) wait();
+    return push(input);
+  };
+  assert.equal((await activity.run(f.dispatch, f.request())).receiptState, "observed");
+  assert.equal(f.sends.length, 1);
+  const finished = beats;
+  t.mock.timers.tick(30_000);
+  assert.equal(beats, finished);
+});
+
+test("a dispatch scheduled before heartbeat timeouts sends no heartbeat", async () => {
+  const f = fixture();
+  await f.ready();
+  const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+  let beats = 0;
+  activity.on("heartbeat", () => beats++);
+  assert.equal((await activity.run(f.dispatch, f.request())).receiptState, "observed");
+  assert.equal(beats, 0);
+});
 
 // A single owner decision must cover the exact rendered change through a verified merge.
 test("push, open, wait, merge and verify with one invocation per step", async () => {
@@ -433,16 +478,69 @@ const red = ["proposed", "ci_failed:test"];
 // The denial says why, because a moment later the check may run again.
 const redForGood = ["denied", "ci_failed:test"];
 
+// A later failure can change how long a rerun is useful, but cannot restart the wait.
+test("the latest failures set the deadline for both status and dispatch, counted from the first red", async () => {
+  const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
+  const other = passedCheck("test");
+  for (const checks of [
+    { entries: [failed, { ...other, conclusion: "cancelled" }] },
+    { entries: [failed], failedSuites: [{ id: 1, conclusion: "timed_out" }] },
+    { entries: [failed, { ...other, conclusion: "skipped" }] }, // The project requires test to succeed.
+    { entries: [] },
+  ] as const) {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.remote.facts.checks_on_head = checksOf({
+      overall: "failed",
+      entries: [],
+      failedSuites: [{ id: 1, conclusion: "failure" }],
+    });
+    assert.deepEqual(await ask(0, "failed"), ["proposed", "ci_failed"]);
+    assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:05:00.000Z");
+    f.remote.facts.checks_on_head = checksOf({ overall: "failed", ...checks });
+    assert.deepEqual(await ask(5, "failed"), ["proposed", "ci_failed"]);
+    assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:30:00.000Z");
+    assert.deepEqual(await ask(30, "failed"), ["denied", "ci_failed"]);
+  }
+});
+
+// Why: many changes skip jobs that they don't need, and such a job must not lengthen the wait.
+test("an optional check that was skipped keeps the short wait, and one that still runs keeps the long one", async () => {
+  const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
+  const other = passedCheck("other");
+  for (const [entry, until] of [
+    [{ ...other, conclusion: "skipped" }, "2026-01-01T00:05:00.000Z"],
+    [{ ...other, conclusion: "neutral" }, "2026-01-01T00:05:00.000Z"],
+    [{ ...other, status: "in_progress", conclusion: null }, "2026-01-01T00:30:00.000Z"],
+  ] as const) {
+    const f = await atMerge();
+    f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [failed, entry] });
+    await mergeAsker(f)(0, "failed");
+    assert.equal(readChange(f.store.op).wait?.until, until);
+  }
+});
+
+// Why: once a cancelled job has run again and failed plainly, nothing is left to wait for.
+test("a plain failure after a cancelled one ends the wait at once when five minutes are over", async () => {
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  const test = passedCheck("test");
+  f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "cancelled" }] });
+  assert.equal((await ask(6, "failed"))[0], "proposed");
+  f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "failure" }] });
+  assert.equal((await ask(11, "failed"))[0], "denied");
+});
+
 // Why: a check can fail by chance. Without a wait, the approved change would be thrown away before anybody could run the
 // check again. A merge still needs every check to be green.
 test("a merge whose check failed waits under its approval and goes out once a new run is green", async () => {
   const f = await atMerge();
   const ask = mergeAsker(f);
   assert.deepEqual(await ask(0, "failed"), red);
-  assert.deepEqual(await ask(29, "failed"), red);
+  assert.deepEqual(await ask(4, "failed"), red);
   assert.deepEqual([f.store.grant?.state.tag, f.store.grant?.rows.length, f.sends.length], ["approved", 2, 2]);
   // The new run begins in time and may take longer than the wait.
-  assert.deepEqual(await ask(29.5, "pending"), ["proposed", undefined]);
+  assert.deepEqual(await ask(4.5, "pending"), ["proposed", undefined]);
   assert.deepEqual(await ask(45, "pending"), ["proposed", undefined]);
   f.remote.ci = "green";
   await f.send("merge");
@@ -457,8 +555,8 @@ test("a new run that is first seen after the wait counts only if the failure was
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
-    if (readAgain) assert.deepEqual(await ask(30, "failed"), redForGood);
-    assert.deepEqual(await ask(31, "pending"), answer);
+    if (readAgain) assert.deepEqual(await ask(5, "failed"), redForGood);
+    assert.deepEqual(await ask(6, "pending"), answer);
   }
 });
 
@@ -528,15 +626,15 @@ test("a check that failed while others wait has to pass itself, and its time beg
 
 // Why: each new run that fails would otherwise start the time again, and the item would hold its project for hours.
 test("the time counts from the first failure, also after a restart and over other runs", async () => {
-  for (const last of [30, 45]) {
+  for (const last of [5, 45]) {
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
-    assert.deepEqual(await ask(10, "pending"), ["proposed", undefined]);
+    assert.deepEqual(await ask(1, "pending"), ["proposed", undefined]);
     // Nothing but the stored record is left.
     f.store.operation = JSON.parse(JSON.stringify(f.store.op));
-    assert.deepEqual(await ask(20, "failed"), red);
-    assert.deepEqual(await ask(29, "pending"), ["proposed", undefined]);
+    assert.deepEqual(await ask(3, "failed"), red);
+    assert.deepEqual(await ask(4, "pending"), ["proposed", undefined]);
     assert.deepEqual(await ask(last, "failed"), redForGood);
     // The checks say nothing against what the owner approved.
     assert.equal(f.store.grant?.state.tag, "approved");
@@ -606,7 +704,7 @@ test("only the final denial proves which checks failed on the approved pull requ
   const waiting = f.request("merge");
   f.remote.ci = "failed";
   await f.dispatch(waiting);
-  f.time.value += minutes(30);
+  f.time.value += minutes(5);
   const request = f.request("merge");
   const { checks } = checksOf({
     overall: "failed",
@@ -790,9 +888,10 @@ test("a check that fails just before the merge starts the same wait", async () =
   };
   const ask = mergeAsker(f);
   assert.deepEqual(await ask(0, "green"), red);
+  assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:05:00.000Z");
   f.host.mergePr = mergePr;
-  assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), redForGood);
+  assert.deepEqual(await ask(4, "failed"), red);
+  assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
 // Why: somebody can run the check again in the moment between the connector's look and the broker's. Without what the
@@ -815,8 +914,8 @@ test("a failure that only the connector saw counts from then on", async () => {
   f.remote.facts.checks_on_head = checksOf({ entries: [passedCheck("other")] });
   assert.deepEqual(await ask(1, "green"), ["proposed", "ci_check_missing:test"]);
   delete f.remote.facts.checks_on_head;
-  assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), redForGood);
+  assert.deepEqual(await ask(4, "failed"), red);
+  assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
 // Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't
@@ -1186,4 +1285,118 @@ test("unknown project membership raises reach to outside", async () => {
   f.store.source.destination = "unknown";
   await f.propose();
   assert.ok(f.store.op.steps.every((s) => s.destination.reach === "outside"));
+});
+
+for (const step of ["push", "pr", "merge"]) {
+  test(`a joined ${step} distinguishes the previous pull request base from another target`, async () => {
+    for (const prBase of [base, old, head]) {
+      const f = fixture(true);
+      f.store.source.previousBaseSha = old;
+      await f.ready();
+      if (step !== "push") await f.send("push");
+      if (step === "merge") await f.send("pr");
+      f.remote.prBase = prBase;
+      const before = f.sends.length;
+      const answer = await f.dispatch(f.request(step));
+      const expected = prBase === head ? "denied" : prBase === old && step !== "push" ? "proposed" : "observed";
+      assert.equal(answer.receiptState, expected);
+      assert.equal(f.sends.length, before + Number(expected === "observed"));
+      if (expected === "proposed") {
+        assert.equal(answer.recoveryRef, "host_unreadable");
+        f.remote.prBase = base;
+        await f.send(step);
+      }
+    }
+  });
+}
+
+async function movedAfterPush(earlierAttempt = false) {
+  const f = fixture();
+  await f.ready();
+  if (earlierAttempt) {
+    const push = f.host.pushBranch;
+    f.host.pushBranch = async () => {
+      throw new Error("lost");
+    };
+    assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
+    const show = f.hide();
+    f.time.value += 5 * 60_000;
+    assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "absent", authoritative: true });
+    show();
+    f.host.pushBranch = push;
+  }
+  await f.send("push");
+  await f.send("pr");
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  const denial = f.request("merge");
+  assert.equal((await f.dispatch(denial)).recoveryRef, "base_moved");
+  const { projectId, itemId, traversalId } = denial.scope;
+  assert.ok(itemId && traversalId && denial.approval);
+  const input = {
+    projectId,
+    itemId,
+    traversalId,
+    stageId: "ship",
+    number: 1,
+    requestId: "join",
+    pushed: { operationId: denial.operationId, approvalId: denial.approval.approvalId },
+  };
+  return { ...f, input };
+}
+
+test("a verified retry cannot rule out a late arrival of an earlier push", async () => {
+  const f = await movedAfterPush(true);
+  assert.equal(await closeForJoin(f.deps, f.input), null);
+  assert.equal(f.store.op.resolution, undefined);
+});
+
+test("a lost join answer reuses the closed operation's proof and its old approval sends nothing", async () => {
+  const f = await movedAfterPush();
+  const close = () => closeForJoin(f.deps, f.input);
+  const read = f.host.liveFacts;
+  f.host.liveFacts = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(close(), { name: "Error", message: "Cannot verify the pushed change" });
+  assert.equal(f.store.op.resolution, undefined);
+  f.host.liveFacts = read;
+  const proof = await close();
+  assert.deepEqual(proof, {
+    headRevision: head,
+    baseSha: base,
+    prNumber: 7,
+    representationDigest: f.remote.bodyDigest,
+  });
+  assert.equal(f.store.op.plan.tag, "abandoned");
+  assert.equal(f.store.grant?.state.tag, "voided");
+  f.host.liveFacts = async () => {
+    throw new Error("offline again");
+  };
+  assert.deepEqual(await close(), proof);
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  assert.equal(f.sends.length, 2);
+});
+
+test("a join refuses another traversal or approval and a changed, draft, closed or merged pull request", async () => {
+  const f = await movedAfterPush();
+  const { input, deps } = f;
+  assert.equal(await closeForJoin(deps, { ...input, traversalId: "another" }), null);
+  assert.equal(await closeForJoin(deps, { ...input, pushed: { ...input.pushed, approvalId: "another" } }), null);
+  const read = f.host.liveFacts;
+  for (const change of [
+    { draft: true },
+    { state: "closed" },
+    { merged: true },
+    { representationDigest: digest("edited") },
+  ] as const) {
+    f.host.liveFacts = async (target) => {
+      const result = await read(target);
+      assert.ok(result.ok && result.value.pr_state.status === "known");
+      const pr = { ...result.value.pr_state.pr, ...change };
+      return { ok: true, value: { ...result.value, pr_state: { status: "known", pr } } };
+    };
+    assert.equal(await closeForJoin(deps, input), null);
+    assert.equal(f.store.op.resolution, undefined);
+    assert.equal(f.store.op.plan.tag, "in_progress");
+  }
 });

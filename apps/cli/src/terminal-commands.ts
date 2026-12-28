@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
-import { startVerb } from "./intake.ts";
+import { startVerb, ticketVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
@@ -17,6 +17,9 @@ import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { steerVerb, talkVerb } from "./talk.ts";
+import { itemOfTicket } from "./ticket-item.ts";
+import type { Timing } from "./timing-text.ts";
+import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -25,6 +28,15 @@ type Commands = ReturnType<typeof createCommands>;
 async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
   try {
     return await client.getSpend(itemId, "own", call);
+  } catch {
+    return null;
+  }
+}
+
+/** Where the item's time went. Like its use, it is left out when it can't be read. */
+async function timingOf(client: Client, itemId: string, call: Parameters<Client["getWorkTiming"]>[1]) {
+  try {
+    return await client.getWorkTiming(itemId, call);
   } catch {
     return null;
   }
@@ -314,11 +326,20 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
+/** What a wait learns from a look, beside its answer. */
+interface Look {
+  /** Whether the item is still at work and needs nobody. */
+  readonly goesOn: boolean;
+  /** The answer with what is read only for the one that is printed. */
+  complete(): Promise<Outcome>;
+}
+
+/** One look. With `seen` it is one of a wait. */
 function readStatus(
   commands: Commands,
   project: string | undefined,
   id: string,
-  { json = false, showCosts = false } = {},
+  { json = false, showCosts = false, seen }: { json?: boolean; showCosts?: boolean; seen?: (look: Look) => void } = {},
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
@@ -347,18 +368,23 @@ function readStatus(
     }
     // A resumed writer may be idle while its question is still open. Members can read status alone.
     const talk =
-      (work.status === "running" || work.status === "paused") && operations.includes("GetWriterConversation")
-        ? await client.getWriterConversation(id, call).catch((error: unknown) => {
-            if (!(error instanceof ApiError)) throw error;
-            return error.problem.code === "access_denied" ? undefined : null;
-          })
-        : undefined;
+      work.status !== "running" && work.status !== "paused"
+        ? undefined
+        : operations.includes("GetWriterConversation")
+          ? await client.getWriterConversation(id, call).catch((error: unknown) => {
+              if (!(error instanceof ApiError)) throw error;
+              return null;
+            })
+          : null;
     const question = talk?.entries.find(
       (entry) => entry.variant === "question" && entry.state === "open" && entry.runId === talk.runId,
     );
+    // Null when the conversation could not be read, and undefined when the item can have no question.
+    const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
+    // A wait has to know of a step even when the answer doesn't show it.
     if (
-      !json &&
+      (!json || seen) &&
       work.status === "received" &&
       operations.includes("ListHumanSteps") &&
       operations.includes("GetHumanStepDetails")
@@ -371,56 +397,94 @@ function readStatus(
             step = stepText(details, operations.includes("HumanReport"));
         }
       } catch (error) {
+        // A wait tries a lost connection again, so it must not end as if there were a step.
+        if (seen && !(error instanceof ApiError)) throw error;
         if (!(error instanceof ApiError && error.problem.code === "access_denied"))
           step = "The factory could not check for a step that needs you.";
       }
     }
     const open = (await openApprovals(scope, call))(id);
+    // The approval's mark names a spending refusal. The review alone only says that no answer counted.
+    let reviewReason: string | undefined;
+    const pending = open?.[0];
+    if (!json && pending && review.review?.variant === "unanswered" && operations.includes("GetApprovalMark")) {
+      const mark = await client.getApprovalMark(pending.approvalId, call).catch(() => null);
+      if (mark?.state === "critical" && mark.scopeDigest === pending.scopeDigest)
+        reviewReason = mark.mark?.hits.find((hit) => hit.rule === "missing_review")?.reason;
+    }
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
-    let costs: string[] = [];
-    if (showCosts) {
+    const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
+    const readCosts = async () => {
+      if (!showCosts) return [];
       const report = operations.includes("GetProjectSpend")
         ? await client.getProjectSpend(call).catch(() => null)
         : null;
-      costs = report ? statusCosts(report, id) : ["Cost unavailable."];
-    }
+      return report ? statusCosts(report, id) : ["Cost unavailable."];
+    };
+    const costs = seen ? [] : await readCosts();
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
     );
-    return {
-      status: "ok",
-      data: {
-        ...work,
-        ...reason,
-        ...progress,
-        ...review,
-        openQuestionId: talk === null ? null : question?.id,
-        waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
-        returns: [...returns.values()],
-        usage,
-        approved: given,
-      },
-      text: [
-        workText({
-          work,
-          openQuestion: talk === null ? null : question !== undefined,
-          step,
-          reason,
-          progress,
-          review,
-          approvals,
-          usage,
-          readable: operations.includes(READ_CHANGE),
-          project: step ? scope.project : project,
-        }),
-        ...costs,
-        ...givenLines,
-      ].join("\n"),
+    const data = {
+      ...work,
+      ...reason,
+      ...progress,
+      ...review,
+      openQuestion,
+      openQuestionId: talk === null ? null : question?.id,
+      waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+      returns: [...returns.values()],
+      usage,
+      timing,
+      approved: given,
     };
+    const told = workText({
+      work,
+      openQuestion,
+      step,
+      reason,
+      progress,
+      review,
+      reviewReason,
+      approvals,
+      usage,
+      timing,
+      readable: operations.includes(READ_CHANGE),
+      project: step ? scope.project : project,
+    });
+    const answer = (costs: readonly string[]): Outcome => ({
+      status: "ok",
+      data,
+      text: [told, ...costs, ...givenLines].join("\n"),
+    });
+    seen?.({
+      // Null means that it can't be read, which must never look like "nothing waits".
+      goesOn:
+        ["received", "running", "stopping"].includes(work.status) &&
+        approvals?.length === 0 &&
+        openQuestion !== true &&
+        openQuestion !== null &&
+        step === undefined,
+      complete: async () => answer(await readCosts()),
+    });
+    return answer(costs);
+  });
+}
+
+/** A ticket's key. The factory's own item IDs begin with a small letter. */
+const TICKET_KEY = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
+
+/** The newest item of the ticket, as `data.itemId` of an `ok` outcome. */
+function findItem(commands: Commands, project: string | undefined, key: string): Promise<Outcome> {
+  return commands.read(project, ["ListWork"], async ({ client }, call) => {
+    const itemId = await itemOfTicket(client, key, call);
+    if (itemId !== undefined) return { status: "ok", data: { itemId }, text: "" };
+    const sentence = `No work on this ticket was started in this project. See the tickets with: ${commandLine(project, "queue")}`;
+    return { status: "refused", code: "ticket_not_started", sentence };
   });
 }
 
@@ -486,18 +550,44 @@ function cancelVerb(commands: Commands): Verb {
 
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
+    ticketVerb(commands),
     startVerb(commands),
     listVerb(commands),
     stepsVerb(commands),
     {
       name: "status",
-      summary: "Show progress on <item>.",
+      summary:
+        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
+      usage: "<item|ticket> [--wait <seconds>] [--json]",
+      options: { wait: { type: "string" } },
       run: async ({ args, project, options }) => {
         const [id] = args;
-        if (args.length !== 1 || id === undefined || !ID.test(id))
-          return { status: "usage", message: `use ${PROGRAM} status <item>` };
+        const seconds = waitSeconds(options.wait);
+        const wrongWait = options.wait !== undefined && seconds === undefined;
+        if (args.length !== 1 || id === undefined || !ID.test(id) || wrongWait)
+          return {
+            status: "usage",
+            message: `use ${PROGRAM} status <item|ticket> [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]`,
+          };
+        let itemId = id;
+        if (TICKET_KEY.test(id)) {
+          const found = await findItem(commands, project, id);
+          if (found.status !== "ok") return found;
+          ({ itemId } = found.data as { itemId: string });
+        }
         const json = options.json === true;
-        return readStatus(commands, project, id, { json, showCosts: !json });
+        const shown = { json, showCosts: !json };
+        if (seconds === undefined) return readStatus(commands, project, itemId, shown);
+        let last: Look | undefined;
+        const seen = (look: Look) => {
+          last = look;
+        };
+        const outcome = await lookUntil(
+          () => readStatus(commands, project, itemId, { ...shown, seen }),
+          seconds,
+          () => last?.goesOn === true,
+        );
+        return outcome.status === "ok" && last ? last.complete() : outcome;
       },
     },
     talkVerb(commands),

@@ -1,8 +1,10 @@
-// A change whose target branch moved before the push, from the first question to the end. In a process of its own for the
+// A change whose target branch moved, from the first question to the end. In a process of its own for the
 // reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contracts";
+import { activityInfo, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -16,7 +18,7 @@ const revocation: ReleaseRevoked = {
   affectedManifestRefs: ["rt-1"],
 };
 
-describe("a target branch that moved before the push", () => {
+describe("a target branch that moved", () => {
   let lab: Lab;
   before(async () => {
     lab = await Lab.open();
@@ -32,6 +34,48 @@ describe("a target branch that moved before the push", () => {
     for (const name of ["gate.planShip.v1", "effect.propose.v1", "approval.request.v1"] as const)
       assert.equal(item.inputs(name).length, 1, name);
   };
+
+  for (const again of [null, "gate", "push", "pr", "merge"]) {
+    test(`a move before merge earns one new approval and ${again ? `a second move found at the ${again} ends the item` : "one merge"}`, async () => {
+      const { host, fakes } = restless(0, "broker");
+      const dispatch = fakes["effect.dispatch.v1"];
+      const plan = fakes["gate.planShip.v1"];
+      const assess = fakes["gate.assess.v1"];
+      assert.ok(dispatch && plan && assess);
+      const moved: Fakes = {
+        ...fakes,
+        "gate.planShip.v1": async (request) => {
+          const next = await plan(request);
+          const pr = next.proposal.steps.find((step) => step.stepId === "pr");
+          if (pr && host.base > 1) pr.destination.effectClass = "update_pr";
+          return next;
+        },
+        "gate.assess.v1": async (request) =>
+          again === "gate" && host.base > 1
+            ? { variant: "failed", assessmentRef: "assess-again", reasonCode: "head_moved" }
+            : assess(request),
+        "effect.dispatch.v1": async (request) => {
+          const { operationId, stepId } = request;
+          if (stepId !== (host.base > 1 ? again : "merge")) return dispatch(request);
+          return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+        },
+      };
+      await lab.item(given, moved, async (item) => {
+        await approve(item, "appr-1");
+        if (again !== "gate") await approve(item, "appr-1-next");
+        if (again) await endsWith(item, "base_moved_after_push");
+        else assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(previous(item), [undefined, "appr-1"]);
+        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+        assert.partialDeepStrictEqual(item.inputs("gate.joinBase.v1")[0], {
+          pushed: { operationId: "opn-1", approvalId: "appr-1" },
+        });
+        const steps = ["push", "pr", "merge"];
+        const sent = again === "gate" ? [] : again ? steps.slice(0, steps.indexOf(again)) : steps;
+        assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", ...sent.map((step) => `op-key-1.2 ${step}`)]);
+      });
+    });
+  }
 
   // Why: the owner's yes was for a commit that no longer fits. The joined one is another, so only a new yes ships it,
   // and the gate must hear of the last approval, or an earlier no would be forgotten.
@@ -142,6 +186,42 @@ describe("a target branch that moved before the push", () => {
     });
   });
 
+  // Why: a join of a large repository takes minutes, and giving it up only starts it again. The owner of a killed one
+  // waits until somebody notices. Both take real time, so they run side by side.
+  test("a join longer than its heartbeat limit goes on, and one whose worker died is taken over", async () => {
+    async function ships(tries: number, takes: number) {
+      let attempt = 0;
+      const dead = Promise.withResolvers<{ variant: "unmoved" }>();
+      const joined = Promise.withResolvers<"joined">();
+      const { host, fakes } = restless(1, "gate", async () => {
+        attempt += 1;
+        // A dead worker sends no heartbeat and never answers.
+        if (attempt < tries) return dead.promise;
+        assert.equal(activityInfo().heartbeatTimeoutMs, 30_000);
+        // The ship gate's own tests hold it to this pace.
+        const beats = setInterval(heartbeat, 10_000);
+        await delay(takes);
+        clearInterval(beats);
+        joined.resolve("joined");
+        host.base = 2;
+        return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
+      });
+      await lab.item(given, fakes, async (item) => {
+        try {
+          assert.equal(await Promise.race([joined.promise, delay(50_000, "still waiting", { ref: false })]), "joined");
+          await approve(item, "appr-1.2");
+          assert.equal((await item.result()).item.tag, "closed");
+          assert.equal(attempt, tries);
+          assert.equal(host.sent.length, 3);
+        } finally {
+          // The lab waits for every activity.
+          dead.resolve({ variant: "unmoved" });
+        }
+      });
+    }
+    await Promise.all([ships(1, 40_000), ships(2, 0)]);
+  });
+
   // Why: a join that failed by time can still be at work and store what it made. A new pass could then ship it unseen.
   test("a join that fails after its runtime was revoked ends the ticket and plans nothing", async () => {
     const working = Promise.withResolvers<void>();
@@ -173,6 +253,41 @@ describe("a target branch that moved before the push", () => {
       assert.equal((await item.result()).item.tag, "closed");
       onePass(item);
       assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+    });
+  });
+
+  // Why: the old operation goes on under its runtime, but the join closes it. The next one must not start under that.
+  test("a runtime that is revoked before a pushed change is joined is selected again for the next push", async () => {
+    const working = Promise.withResolvers<void>();
+    const { host, fakes } = restless(0, "broker", async () => {
+      await working.promise;
+      host.base = 2;
+      return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
+    });
+    const dispatch = fakes["effect.dispatch.v1"];
+    assert.ok(dispatch);
+    const moved: Fakes = {
+      ...fakes,
+      ...ANOTHER_RUNTIME,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        if (stepId !== "merge" || host.base > 1) return dispatch(request);
+        return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+      },
+    };
+    await lab.item(given, moved, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("joining", (s) => s.shipPhase === "joining");
+      const selected = item.inputs("releases.resolveRuntime.v1").length;
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.sleep("2 seconds");
+      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected);
+      working.resolve();
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected + 1);
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+      assert.equal(host.sent.length, 5);
     });
   });
 

@@ -8,7 +8,14 @@ export function readiness(role: Service) {
 export type { ProjectContext } from "./bindings.ts";
 export { ProvisionError, type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
 export { keepReady } from "./lasting.ts";
-export { isOwner, listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
+export {
+  isOwner,
+  listPositions,
+  openRepositories,
+  readLedger,
+  readsAsOwner,
+  recordActivity,
+} from "./repositories/activity.ts";
 export {
   listApprovals,
   listOpenApprovals,
@@ -36,8 +43,16 @@ export {
   recordCapacityPool,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
-export { bindBatch, commitTurn, readBinding, readCommit, stageMessage } from "./repositories/channel.ts";
+export {
+  bindBatch,
+  commitTurn,
+  readBinding,
+  readCommit,
+  stageDelegation,
+  stageMessage,
+} from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
+export { recordDelegationDecision, recordDelegationEnd, recordStageFinal } from "./repositories/delegations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { ownerStep, readHumanStep, recordHumanStep, submitHumanReport } from "./repositories/human-steps.ts";
@@ -69,7 +84,15 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
+export { recoverStageTurns } from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { type MeterRequest, recordTurnAdmission } from "./repositories/meter.ts";
+export {
+  recordTurnTiming,
+  recordWorkInterval,
+  type TurnTiming,
+  type WorkInterval,
+} from "./repositories/observations.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
@@ -83,12 +106,14 @@ export {
   type ResolvedSettings,
   readActiveRelease,
   readProjectSetup,
+  readProjectStatus,
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export {
   acceptCommand,
+  acceptCommandAfter,
   type CommandRequest,
   declineCommand,
   readDeliveredCommand,
@@ -118,9 +143,13 @@ export {
   type RunEvidence,
   readRunEvidence,
   readTurnSources,
+  readWorkPath,
+  recordCheckpoint,
   recordItemText,
   recordRunEvidence,
+  recordRunOutline,
   recordTurnObjective,
+  withheld,
 } from "./repositories/run-evidence.ts";
 export {
   abandonTurn,
@@ -154,9 +183,12 @@ export {
   advanceTrackerUpdate,
   readTrackerVersion,
   reconcileTrackerUpdates,
+  settleTrackerUpdates,
   type TrackerStatus,
   type TrackerUpdate,
 } from "./repositories/tracker-updates.ts";
 export type { RunToken } from "./statements/assemblies.ts";
+export type { ItemTiming, TimedInterval, TimedTurn } from "./statements/observations.ts";
 export type { QuotaAccount, QuotaReading, QuotaRetry } from "./statements/quota.ts";
+export type { RunMetadata } from "./statements/run-evidence.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

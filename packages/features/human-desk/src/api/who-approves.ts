@@ -8,6 +8,10 @@ import { type Mark, markOf } from "./mark.ts";
 
 export type Role = "owner" | "program";
 
+/** Whether this is a chat of the owner. It reads what waits and has no role, so nothing it sends can answer. */
+export const readsFor = ({ actor, origin }: ClientPrincipal, owner: ActorRef): boolean =>
+  origin === "chat" && actor.onBehalfOf === owner.actorId && actor.instanceId === owner.instanceId;
+
 export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough: boolean): Role | null {
   const { actor, origin, verifiedOwnerChannel } = principal;
   if (verifiedOwnerChannel) return isDeepStrictEqual(actor, owner) ? "owner" : null;
@@ -25,7 +29,7 @@ const programMayApprove = ({ kind }: Pick<ApprovalScope, "kind">, { state }: Mar
  */
 export const programMay = async (read: Reads, stored: StoredApproval): Promise<boolean> =>
   programMayApprove(stored.state.scope, await markOf(read, stored)) &&
-  (await read.returns(stored.waiter.itemId)).length === 0;
+  (await read.returns(stored.waiter.itemId)).every(({ program }) => program !== undefined);
 
 /** A program takes back only what it approved itself. */
 export const programMayWithdraw = ({ actor }: ClientPrincipal, approver: ActorRef | null): boolean =>

@@ -1,0 +1,159 @@
+import type { ProjectId } from "@acharapakha/factory-contracts";
+import { commandLine } from "@acharapakha/factory-contracts/words";
+import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
+import type { Repositories } from "./commands.ts";
+import { gateway } from "./database.ts";
+import { admitAuto, type IntakeSource } from "./intake.ts";
+import type { TicketReader } from "./project-source.ts";
+import type { ProjectReady } from "./readiness.ts";
+
+const LOOK_MS = 60_000;
+/** A read of the queue costs the owner a part of their plan. */
+const QUEUE_GAP_MS = 300_000;
+/** These refusals are about one ticket, so the next one may still start. */
+const ONE_TICKET = new Set([
+  "earlier_try",
+  "blocker_open",
+  "blocker_unknown",
+  "ticket_changed",
+  "ticket_too_large",
+  // The queue was read well, so this ticket's own answer is bad. One with too many comments ends here.
+  "malformed_payload",
+]);
+
+type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
+
+interface Options {
+  readonly served: () => readonly ProjectId[];
+  readonly ready: ProjectReady;
+  readonly passed: Parameters<typeof admitAuto>[4];
+}
+
+interface Known {
+  asked?: { readonly wall: number; readonly steady: number };
+  /** The reasons already written, so that a lasting one is written once. */
+  said: ReadonlySet<string>;
+}
+
+/** Once a minute, starts the next ready ticket of each project that is set to do so and has room. */
+export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Source, options: Options) {
+  const { served, ready, passed } = options;
+  const principal = gateway(env);
+  const projects = new Map<ProjectId, Known>();
+  let timer: NodeJS.Timeout | undefined;
+  let running: Promise<void> | undefined;
+  let stopped = false;
+
+  /** Returns false if there was nothing to decide, which says nothing about an earlier reason. */
+  async function lookAt(projectId: ProjectId, known: Known, report: (reason: string, key?: string) => void) {
+    const opened = await db.resolveScope(principal, projectId);
+    if (!opened.ok) {
+      report(opened.error);
+      return true;
+    }
+    const context = opened.value;
+    let places = await readTogether(context, (read) => read.automaticPlaces());
+    if (!places) return false;
+    // The normal clock can be set back, and the steady one may stand still while the machine sleeps.
+    const { asked } = known;
+    if (asked && Math.max(Date.now() - asked.wall, performance.now() - asked.steady) < QUEUE_GAP_MS) return false;
+
+    const setup = await source(context);
+    if (!setup) {
+      report("project_not_set_up");
+      return true;
+    }
+    const { reader, project } = setup;
+    const { instanceId, getIssueFacts } = reader;
+    if (instanceId === undefined || !getIssueFacts) {
+      report("unsupported_tracker");
+      return true;
+    }
+    const workType = chooseWorkType(project.workType, setup.workTypes);
+    if (!workType.ok) {
+      report(workType.error);
+      return true;
+    }
+    const atWork = await readTogether(context, (read) => read.ticketsAtWork(project.connectorInstanceId));
+    const local = new Map<string, "working" | "failed">();
+    for (const id of atWork.keys()) local.set(id, "working");
+    known.asked = { wall: Date.now(), steady: performance.now() };
+    const queue = await reader.listQueue();
+    const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
+
+    while (!stopped && places > 0) {
+      const selected = await selectReadyTicket({ reader: kept, project, workType: workType.value, local });
+      if (!selected.ok) {
+        report(selected.error);
+        break;
+      }
+      if (selected.value.variant !== "ready") {
+        if (selected.value.reason !== "no_eligible_candidate") report(selected.value.reason);
+        break;
+      }
+      const { key, ticket } = selected.value;
+      const result = await admitAuto(context, setup, ticket, ready, passed);
+      if (result.variant === "applied") {
+        process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
+        local.set(ticket.id, "working");
+        places--;
+        continue;
+      }
+      // Only an ended try needs the owner, so only that line names its ticket.
+      report(result.reason, result.reason === "earlier_try" ? key : undefined);
+      if (!ONE_TICKET.has(result.reason)) break;
+      local.set(ticket.id, "failed");
+    }
+    return true;
+  }
+
+  async function look() {
+    for (const projectId of served()) {
+      if (stopped) return;
+      const known = projects.get(projectId) ?? { said: new Set<string>() };
+      projects.set(projectId, known);
+      const reasons = new Set<string>();
+      const report = (reason: string, key?: string) => {
+        // A stop cancels reads. What fails because of that is nothing to tell.
+        if (stopped) return;
+        // Only the code. What may follow it is not needed here.
+        const [code = reason] = reason.split(":", 1);
+        const entry = key === undefined ? code : `${code} ${key}`;
+        if (!known.said.has(entry) && !reasons.has(entry))
+          process.stderr.write(
+            key === undefined
+              ? `No automatic start for ${projectId} (${code}).\n`
+              : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+          );
+        reasons.add(entry);
+      };
+      try {
+        if (ready(projectId) && (await lookAt(projectId, known, report))) known.said = reasons;
+      } catch {
+        report("look_failed");
+        known.said = reasons;
+      }
+    }
+  }
+
+  return {
+    start() {
+      timer = setInterval(() => {
+        running ??= look()
+          .catch(() => {
+            process.stderr.write("Cannot look for tickets to start.\n");
+          })
+          .finally(() => {
+            running = undefined;
+          });
+      }, LOOK_MS);
+      timer.unref();
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await running;
+    },
+  };
+}

@@ -41,7 +41,7 @@ export function fingerprint(value: unknown) {
   return digest(value);
 }
 
-export function listed(deps: BrokerDependencies, source: Pick<ShipSource, "repo">) {
+export function listed(deps: Pick<BrokerDependencies, "repositories">, source: Pick<ShipSource, "repo">) {
   return deps.repositories.some((r) => r.owner === source.repo.owner && r.name === source.repo.name);
 }
 
@@ -62,6 +62,7 @@ export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
     !GIT_OBJECT_ID.test(baseRevision) ||
     (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) ||
     (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) ||
+    (source.previousBaseSha !== undefined && (openPr === null || !GIT_OBJECT_ID.test(source.previousBaseSha))) ||
     (openPr === null ? previous !== undefined : expectedOldRevision === null || !validateDigest(previous))
   )
     return "invalid_target";
@@ -110,14 +111,24 @@ export function laggingHead({ action, facts, live }: Snapshot) {
   );
 }
 
+export function laggingBase({ action, live }: Snapshot, { previousBaseSha, baseRevision }: Omit<ShipSource, "mirror">) {
+  return (
+    action !== "git_push" &&
+    previousBaseSha !== undefined &&
+    previousBaseSha !== baseRevision &&
+    live?.pr_state.status === "known" &&
+    live.pr_state.pr.baseSha === previousBaseSha
+  );
+}
+
 /**
  * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
  * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
  * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
-export function unread(current: Snapshot, planned: Snapshot) {
+export function unread(current: Snapshot, planned: Snapshot, source: Omit<ShipSource, "mirror">) {
   const { live, action } = current;
-  if (!live || laggingHead(current)) return true;
+  if (!live || laggingHead(current) || laggingBase(current, source)) return true;
   const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
   const needed = [
     repo_visibility,

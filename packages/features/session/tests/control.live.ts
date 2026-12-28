@@ -1,14 +1,15 @@
-// The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh after the storage proofs.
+// The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh beside the races.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import type { Fence, ReviewAnswer, TurnCommit } from "@acharapakha/factory-contracts";
+import { type Fence, type ReviewAnswer, type TurnCommit, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
+import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
 import { head, lost, openDatabase, type Project, project, steps, untrusted } from "./control-lab.ts";
-import { Lab } from "./harness.ts";
+import { at, fixture, Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
@@ -69,6 +70,75 @@ test("a run fences, reserves, takes a turn, commits it once and ends", async () 
   const [stored] = await p.rows("select checkpoint->'disposition'->'labels' as labels from public.turns");
   assert.deepEqual(stored?.labels, untrusted);
 });
+
+// The control lab redelivers every request. Its provider has no price, so only a token limit lets it start.
+for (const mode of ["tokens", "missing", "money", "outage"] as const)
+  test(`a stored limit checks each turn once (${mode})`, async () => {
+    const p = await project(database);
+    const { snapshot, start, executions, fakes } = p.f;
+    const cap =
+      mode === "money"
+        ? ({ variant: "money", limit: { amount: "1", currency: "USD" } } as const)
+        : ({ variant: "tokens", limit: 3 } as const);
+    const saved = await db.recordSnapshot(
+      p.context,
+      {
+        workflowId: "turn-settings",
+        effectSeq: 1,
+        machineId: "machine",
+        resolvedAt: at,
+        labels: snapshot.snapshotRef.labels,
+        provenanceRef: "settings",
+      },
+      { scope: { projectId: start.projectId }, applyPoint: "next_turn" },
+      () => resolveTestSettings({ project: { revision: 1, values: { "spend.hard_cap": cap } } }),
+    );
+    snapshot.snapshotRef = saved.snapshotRef;
+    snapshot.snapshotHash = saved.snapshotHash;
+    snapshot.values["spend.hard_cap"] = cap;
+    if (mode === "outage") {
+      // The check failed before storage. A later run of the same item must still be able to work.
+      const earlier = {
+        start: { ...start, runId: fixture().start.runId },
+        fakes: {
+          ...fakes,
+          "session.meterTurn.v1": async () => {
+            throw new Error("storage unavailable");
+          },
+        },
+      };
+      await assert.rejects(lab.run(earlier), endedBy("spend_unknown"));
+      assert.equal(executions.length, 0);
+      assert.deepEqual(await p.rows("select decision from public.turn_meter"), []);
+      assert.deepEqual((await db.readTogether(p.context, (read) => read.projectSpendRows())).attempts, []);
+      assert.equal((await lab.run(p.f)).result.variant, "completed");
+      assert.equal(executions.length, 1);
+      return;
+    }
+    fakes["session.runTurn.v1"] = async (input) => {
+      executions.push(input);
+      if (mode === "tokens")
+        await db.recordTurnUsage(p.context, {
+          runId: start.runId,
+          generation: input.fence.generation,
+          turn: input.logicalTurn.logicalTurnSeq,
+          newInputTokens: 1,
+          cachedInputTokens: 1,
+          outputTokens: 1,
+        });
+      return p.host.seal(input, { turnOutcome: executions.length === 1 ? "continue" : "result", wipCommit: head })
+        .result;
+    };
+    const refusal = mode === "tokens" ? "spend_limit" : "spend_unknown";
+    await assert.rejects(lab.run(p.f), endedBy(refusal));
+    assert.equal(executions.length, mode === "money" ? 0 : 1);
+    const decisions = await p.rows("select decision from public.turn_meter order by logical_turn_seq");
+    assert.deepEqual(
+      decisions.map((row) => row.decision),
+      mode === "money" ? [refusal] : ["allow", refusal],
+    );
+    assert.ok((await turnsOf(p)).every((row) => !row.reserved));
+  });
 
 // Why: running a finished turn again costs money and can change the result.
 test("a journal sealed before the crash is committed by the next attempt and not run again", async () => {
@@ -490,6 +560,69 @@ test("only repeated misses count as a missing file, not read errors or a break",
   assert.equal((await lab.run(p.f)).result.variant, "completed");
   assert.ok(reads > 18);
   assert.equal(p.f.executions.length, 1);
+});
+
+// Both runs use the same assignment. Storage must revoke the first token and issue a new turn number.
+test("a switch closes the first writer before the next provider commits", async () => {
+  const p = await project(database);
+  const { f } = p;
+  const { provider, profileId, ...base } = f.start;
+  const start = { ...base, role: "lead" };
+  const chain = [profileId, "other"];
+  f.snapshot.values["project.bindings.{role}"].lead = { chain };
+  const execute = f.fakes["session.runTurn.v1"];
+  assert.ok(execute);
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: chain.map((id) => ({
+      variant: "ready",
+      profileId: id,
+      provider: id === profileId ? provider : "codex",
+      providerAccountRef: "account",
+      pollQuota: false,
+      adapterVersion: "1",
+      cliVersion: "1",
+      cliDigest: digest("cli"),
+      configDigest: digest(id),
+    })),
+  });
+  f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) => ({
+    variant: "limit_hit",
+    kind: "quota",
+    logicalTurn,
+    fence,
+  });
+  const first = await lab.run({ start, fakes: f.fakes });
+  assert.deepEqual(first.result, { variant: "superseded", runId: start.runId, cause: "failover_decided" });
+  const [token] = answer(p, "session.bindRunToken.v1");
+  assert.ok(token);
+  assert.equal(await db.checkRunTokenBinding(p.context, token), "attempt_superseded");
+  f.fakes["session.runTurn.v1"] = execute;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    variant: "selected",
+    profileId: "other",
+    provider: "codex",
+    providerAccountRef: "account",
+    skipped: [],
+  });
+  const balance = f.fakes["usage.quotaState.v1"];
+  assert.ok(balance);
+  f.fakes["usage.quotaState.v1"] = async (account) => ({ ...(await balance(account)), ...account });
+  const runId: string = crypto.randomUUID();
+  assert.ok(validateRunId(runId));
+  const replacement = await lab.run({
+    start: { ...start, runId, predecessor: { runId: start.runId, reason: "failover" } },
+    fakes: f.fakes,
+  });
+  assert.equal(replacement.result.variant, "completed");
+  assert.equal(f.executions[0]?.possiblySeen, true);
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
+    [
+      [1, false, "failover_fresh_session", false],
+      [2, false, null, true],
+    ],
+  );
 });
 
 // Why: a plan limit is an ordinary pause. Its turn may have changed files, so the next one has to know.

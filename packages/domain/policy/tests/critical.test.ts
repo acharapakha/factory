@@ -99,15 +99,32 @@ test("a package is critical when it gets something new to publish", () => {
   assert.deepEqual(rules([changed(path, at("1"), at("2", { private: true }))]), []);
 });
 
+// Why: `"test": "true"` lets the ticket's own commands and the checks of the repository pass without testing anything.
+test("a change of what a package's commands run is critical", () => {
+  const path = "lib/package.json";
+  const old = { private: true, scripts: { test: "node --test" }, packageManager: "pnpm@1.0.0" };
+  const hit = [["package_commands", path]];
+  const now = (more: object) => rules([changed(path, json(old), json({ ...old, ...more }))]);
+  assert.deepEqual(now({ scripts: { test: "true" } }), hit);
+  assert.deepEqual(now({ scripts: { ...old.scripts, pretest: "exit" } }), hit);
+  assert.deepEqual(now({ scripts: undefined }), hit);
+  assert.deepEqual(now({ packageManager: "pnpm@2.0.0" }), hit);
+  assert.deepEqual(rules([removed(path, json(old))]), hit);
+  assert.deepEqual(now({ dependencies: { a: "1" } }), []);
+  assert.deepEqual(rules([added(path, json(old)), removed("old/package.json", json({ private: true }))]), []);
+});
+
 // Why: what a workflow does with a secret or a write token happens outside, before anybody can revert it. Any change to
 // such a job can use that, also one that only removes a condition.
 test("a workflow is critical when a job that can act outside changes in any way", () => {
   const path = ".github/workflows/a.yml";
   const hit = [["outside_effect", path]];
   for (const power of [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "env:\n  KEY: ${{ secrets.KEY }}",
     "permissions:\n  contents: write",
     "permissions: write-all",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "permissions: ${{ inputs.rights }}",
     "permissions:\n  id-token: write",
     "environment: npm",
@@ -125,6 +142,7 @@ test("a workflow is critical when a job that can act outside changes in any way"
   }
   for (const [from, to] of [
     ["ubuntu-latest", "self-hosted"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["ubuntu-latest", "${{ inputs.runner }}"],
     ["ubuntu-latest", "[self-hosted, linux]"],
     ["pull_request", "pull_request_target"],
@@ -134,7 +152,9 @@ test("a workflow is critical when a job that can act outside changes in any way"
     ["runs-on: ubuntu-latest", "uses: ./.github/workflows/b.yml"],
     ["runs-on: ubuntu-latest", "uses: org/repo/.github/workflows/b.yml@v1"],
     // Any space between two words counts, also one that JSON writes as letters.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\fsecrets.KEY }}"'],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\vsecrets.KEY }}"'],
     ["if: true", 'env:\n      "\\fsecrets": a'],
   ] as const)
@@ -162,6 +182,7 @@ test("only the labels that GitHub documents name a hosted runner", () => {
     "[ubuntu-latest, mine]",
     "{ group: ubuntu-latest }",
     "{ labels: ubuntu-latest }",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "ubuntu-${{ inputs.version }}",
   ])
     assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);
@@ -225,6 +246,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   assert.match(found?.reason ?? "", /can be taken back/);
   // What works the mark out, what reads it and what refuses by it.
   for (const file of [
+    "packages/contracts/src/policy/paths.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
     "packages/domain/policy/src/compile.ts",
@@ -233,12 +255,15 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/domain/policy/src/machines/approval.generated.ts",
     "packages/features/projects/src/switches.ts",
     "apps/api/src/bindings/switches.ts",
-    "scripts/isolation.ts",
+    "scripts/ci-jobs.ts",
+    "apps/api/src/bindings/chat-login.ts",
     "apps/api/src/bindings/program-reach.ts",
     "apps/api/src/bindings/readiness.ts",
     "packages/platform-db/src/statements/project-active.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
+    "packages/features/session/src/activities/named-commands.ts",
+    "packages/features/session/src/activities/host/named-checks.ts",
     "packages/platform-db/src/repositories/reads.ts",
     "packages/platform-db/src/statements/remarks.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
@@ -247,6 +272,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/connectors/github/src/changed-files.ts",
     "apps/worker/src/bindings/critical.ts",
     "apps/cli/src/critical.ts",
+    "apps/cli/src/ticket-commands.ts",
   ]) {
     assert.deepEqual(rules([changed(file, "a", "b")]), [["mode_guard", file]]);
     // A file that moved would leave its entry here without effect.
@@ -263,27 +289,35 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 10],
+    ["packages/features/human-desk/src/api/approvals.ts", 12],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
-    ["packages/platform-db/src/repositories/approvals.ts", 5],
+    ["packages/platform-db/src/repositories/approvals.ts", 6],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
-    ["packages/platform-db/src/repositories/activity.ts", 4],
+    ["packages/platform-db/src/statements/assemblies.ts", 4],
+    ["packages/platform-db/src/repositories/assemblies.ts", 2],
+    ["packages/features/session/src/activities/journal.ts", 1],
+    ["packages/platform-db/src/repositories/activity.ts", 5],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 3],
-    ["packages/features/ship/src/activities/store.ts", 5],
+    ["packages/features/ship/src/activities/bind.ts", 5],
+    ["packages/features/ship/src/activities/store.ts", 7],
+    ["packages/features/session/src/activities/host/finish.ts", 2],
+    ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
-    ["apps/api/src/bindings/items.ts", 6],
+    ["apps/api/src/bindings/commands.ts", 2],
+    ["apps/api/src/bindings/http.ts", 1],
+    ["apps/api/src/bindings/items.ts", 8],
     ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 8],
+    ["apps/worker/src/bindings/shipping.ts", 10],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
-    ["deploy/local/launch.ts", 7],
+    ["deploy/local/launch.ts", 9],
+    ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
     const text = source(file);
@@ -295,6 +329,29 @@ test("in the larger files only the code that decides who approves needs the owne
     const more = `${text.replaceAll("\n", "\n\n")}\nexport const more = 1;\n// ${name}\n/* ${name} */\n`;
     assert.deepEqual(rules([changed(file, text, more)]), [], file);
     assert.deepEqual(rules([{ path: file, change: "changed" }]), [["unreadable", file]]);
+  }
+});
+
+// Why: these names let a review approve. The code that will have them must ask from its first change on.
+test("code that lets a review approve needs the owner", () => {
+  const desk = "packages/features/human-desk/src/activities/approval.ts";
+  for (const [file, name] of [
+    ["apps/worker/src/bindings/shipping.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/service.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/worker.ts", "reviewApproval"],
+    ["apps/worker/src/bindings/activities.ts", "reviewApproval"],
+    ["deploy/local/factory.ts", "reviewApproval"],
+    ["deploy/local/projects.ts", "reviewApproval"],
+    ["packages/features/projects/src/api/index.ts", "reviewApproval"],
+    ["packages/platform-db/src/repositories/approvals.ts", "approveByReview"],
+    [desk, "answerFromReview"],
+    [desk, "approveByReview"],
+    [desk, "reviewApproval"],
+  ] as const) {
+    const asks = [["mode_guard", `${file}: ${name}`]];
+    const before = `const given = { ${name}: false };`;
+    assert.deepEqual(rules([changed(file, "", before)]), asks, `added: ${file}`);
+    assert.deepEqual(rules([changed(file, before, before.replace("false", "true"))]), asks, `changed: ${file}`);
   }
 });
 
@@ -316,7 +373,13 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "projectIds.push(projectId)",
       "if (!projectIds.length) projectIds.push(projectId)",
     ],
+    ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
+    ["deploy/local/launch.ts", "served = readable.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
+    ["deploy/local/addition-effects.ts", "compatible(next);", ""],
+    ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],
+    ["deploy/local/addition-effects.ts", "if (id === projectId || unused ||", "if (id === projectId ||"],
+    ["deploy/local/addition-effects.ts", "    await sameBuild();\n    return inventory", "    return inventory"],
     ["deploy/local/projects.ts", "...launch, allowedHosts", "...launch, approvalCode: false, allowedHosts"],
     ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
     ["packages/platform-db/src/repositories/projects.ts", "(await tx.query(projectActive))[0] === true", "true"],
@@ -360,6 +423,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);",
       "const mark: CriticalMark = { hits: [] };",
     ],
+    ["packages/platform-db/src/statements/assemblies.ts", "answer: valid ? answer : null", "answer"],
+    ["packages/platform-db/src/statements/assemblies.ts", "return runId;", "return other;"],
+    ["packages/features/ship/src/activities/store.ts", "run: await read.review(itemId)", "run: null"],
+    ["packages/features/ship/src/activities/bind.ts", "...review,", ""],
     ["packages/features/ship/src/activities/store.ts", "ownerInput: await read.ownerInput(itemId)", "ownerInput: []"],
     [
       "deploy/local/factory.ts",
@@ -428,8 +495,15 @@ const facts: CriticalGateFacts = {
   ticketNamed: [],
   takenBack: false,
   sentBack: false,
+  commands: [],
   answered: [],
 };
+
+// A missing price can stop only the reviewer. The owner sees that cause on the approval, not a terminal failure.
+test("a review skipped for unknown spending explains which limits work without prices", () => {
+  const [hit] = criticalFindings({ ...facts, findings: [finding("O9", "abstention", "spend_unknown")] });
+  assert.match(hit?.reason ?? "", /Claude.*token limit/);
+});
 
 // Why: these findings stand on every change today, so counting them would make every change critical.
 test("the usual findings of the gate are not critical, and every other open one is", () => {
@@ -456,6 +530,35 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.match(found?.reason ?? "", reason);
   }
   assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
+});
+
+// Why: a program approves on its own what is not critical, and only the checks on GitHub would then stop a failure.
+test("a command of the ticket that did not pass is critical, and one that passed is not", () => {
+  const exited = (exitCode: number) => ({ variant: "exited", exitCode }) as const;
+  const passed = { command: "pnpm passed", end: exited(0) };
+  assert.deepEqual(criticalFindings({ ...facts, commands: [passed] }), []);
+  const [hit, ...others] = criticalFindings({
+    ...facts,
+    commands: [
+      passed,
+      { command: "pnpm failed", end: exited(1) },
+      { command: "pnpm slow", end: { variant: "not_finished", reason: "time_limit" } },
+      { command: "pnpm forgotten" },
+    ],
+  });
+  assert.deepEqual(others, []);
+  assert.equal(hit?.rule, "ticket_command");
+  assert.match(hit?.reason ?? "", /only you can approve/);
+  assert.deepEqual(hit?.subjects, [
+    "FAILED with exit code 1: pnpm failed",
+    "NOT FINISHED: pnpm slow",
+    "NOT RUN: pnpm forgotten",
+  ]);
+  const [long] = criticalFindings({ ...facts, commands: [{ command: `pnpm ${"x".repeat(60_000)}` }] });
+  assert.match(long?.subjects[0] ?? "", /^NOT RUN: pnpm x{195}\.\.\.$/);
+  const [unread] = criticalFindings({ ...facts, commands: "unreadable" });
+  assert.equal(unread?.rule, "ticket_command");
+  assert.match(unread?.reason ?? "", /could not be read/);
 });
 
 // Why: a remark and an unrelated finding need different instructions on the same card.

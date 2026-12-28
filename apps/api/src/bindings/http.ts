@@ -6,6 +6,7 @@ import {
   type ClientPrincipal,
   HTTP_STATUS,
   problemType,
+  type TicketText,
   type VersionsResponse,
   validateClientPrincipal,
   validateId,
@@ -14,6 +15,7 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
+import { isChat, mayCall } from "./chat-login.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
@@ -26,6 +28,7 @@ export type Handler = (
   stepUp?: StepUp,
   check?: CheckCommand,
   cleanResult?: (value: unknown) => Promise<boolean>,
+  checkLogin?: CheckCommand,
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
@@ -64,7 +67,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
   return {
     type: problemType(code),
     title: titles[reason],
-    status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
+    status: HTTP_STATUS[code],
     code,
     retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
     correlationId: randomUUID(),
@@ -76,6 +79,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
 
 function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode) {
   const body = problemBody(code);
+  response.setHeader("Cache-Control", "no-store");
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());
@@ -230,6 +234,7 @@ export async function startHttp(
     bodyTimeout = 5_000,
     clientAuth,
     visibleProjects = () => [],
+    archived,
     checks,
   }: {
     readonly host: string;
@@ -239,6 +244,7 @@ export async function startHttp(
     readonly bodyTimeout?: number;
     readonly clientAuth?: BindClientAuth;
     readonly visibleProjects?: VisibleProjects;
+    readonly archived?: ReadonlySet<string>;
     readonly checks?: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">;
   },
   bindings: readonly Binding[],
@@ -279,10 +285,19 @@ export async function startHttp(
     const segments = decodePath(path);
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
-    if (!route) return problem(request, response, "access_denied");
+    if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
+    // Intake checks owner access and replays existing receipts before refusing new starts as unroutable.
+    if (
+      route.scope === "project" &&
+      route.method !== "GET" &&
+      route.operationId !== "SubmitIntake" &&
+      archived?.has(params.projectId ?? "")
+    )
+      return problem(request, response, "access_denied");
     const security = readStepUp(request, route.operationId);
     if (!security) return problem(request, response, "invalid_request");
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
@@ -307,21 +322,41 @@ export async function startHttp(
         throw new OperationProblem(result);
       return result === "clean";
     };
+    // The owner may have revoked this login since the request began.
+    const checkLogin: CheckCommand = async () => {
+      const again = await login(request, clientAuth, loginTimeout);
+      if (typeof again === "string") throw new OperationProblem(again);
+    };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : checks && route.input?.kind === "command"
-          ? await route.handler(principal, input.value, params, security.stepUp, check)
-          : security.stepUp
-            ? await route.handler(principal, input.value, params, security.stepUp)
-            : await route.handler(principal, input.value, params);
+        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
+          ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
+          : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
+            ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
+            : security.stepUp
+              ? await route.handler(principal, input.value, params, security.stepUp)
+              : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
-    const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
-    if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
-    if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
+    const privateText =
+      route.operationId === "GetWriterTalk" ||
+      route.operationId === "GetWriterConversation" ||
+      route.operationId === "GetRunOutput" ||
+      route.operationId === "GetWorkPath";
+    if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
+    // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
+    let answer = result;
+    if (route.operationId === "GetTicket" && isChat(principal)) {
+      const scanned = await scan(result);
+      if (scanned === "quarantined")
+        answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
+      else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    }
+    if (privateText || researchRead || route.operationId === "GetTicket")
+      response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
-    sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
+    sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }
 
   function handle(request: IncomingMessage, response: ServerResponse) {

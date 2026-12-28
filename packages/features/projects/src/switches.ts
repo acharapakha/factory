@@ -8,6 +8,13 @@ export function passthroughOf(input: unknown): boolean | undefined {
   return typeof passthrough === "boolean" ? passthrough : undefined;
 }
 
+/** Whether the agent that writes a change may split it among helpers. Undefined when it isn't true or false. */
+export function helpersOf(input: unknown): boolean | undefined {
+  if (!mapping(input)) return undefined;
+  const { helpers = false } = input;
+  return typeof helpers === "boolean" ? helpers : undefined;
+}
+
 /** The paths whose change always waits for the owner. Undefined when the value is no list of patterns. */
 export function criticalPathsOf(input: unknown): string[] | undefined {
   if (!mapping(input)) return undefined;

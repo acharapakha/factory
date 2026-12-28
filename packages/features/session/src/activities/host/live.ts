@@ -1,5 +1,6 @@
 import { type TurnExecution, validateProjectId } from "@acharapakha/factory-contracts";
 import { answers, HOST_KEY, HOST_PATH, type HostQuestions, hostProjectPath, readJson } from "../../questions.ts";
+import { isActivity, isOutput, isTiming } from "../../samples.ts";
 import { Refusal } from "./private.ts";
 
 /**
@@ -11,6 +12,7 @@ export function liveAnswers(options: {
   key: string;
   projectId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Required<HostQuestions> {
   const { url, key, projectId, timeoutMs = 15_000 } = options;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("The address for live answers must be on 127.0.0.1");
@@ -23,12 +25,19 @@ export function liveAnswers(options: {
     let status: number;
     let body: unknown;
     try {
+      if (
+        (name === "output" && !isOutput(question)) ||
+        (name === "activity" && !isActivity(question)) ||
+        (name === "timing" && !isTiming(question))
+      )
+        throw new Error("invalid_sample");
+      const timeout = AbortSignal.timeout(timeoutMs);
       const reply = await fetch(`${base}${name}`, {
         method: "POST",
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify(question),
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
       status = reply.status;
       body = reply.body ? await readJson(reply.body) : undefined;
@@ -51,6 +60,9 @@ export function liveAnswers(options: {
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
     checked: (question) => call("checked", question, answers.accepted),
+    output: (question) => call("output", question, answers.accepted),
+    activity: (question) => call("activity", question, answers.accepted),
+    timing: (question) => call("timing", question, answers.accepted),
     used: (question) => call("used", question, answers.accepted),
   };
 }

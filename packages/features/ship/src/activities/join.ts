@@ -1,7 +1,15 @@
-// A finished change whose target branch moved before the push is joined with it. The result is another commit, so the
+// A finished change whose target branch moved before the push or merge is joined with it. The result is another commit, so the
 // next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
-import { type BaseJoin, type BaseJoinRequest, type ChangeSummary, validateId } from "@acharapakha/factory-contracts";
+import {
+  type BaseJoin,
+  type BaseJoinRequest,
+  type ChangeSummary,
+  type Digest,
+  validateDigest,
+  validateId,
+} from "@acharapakha/factory-contracts";
 import type { Reads } from "@acharapakha/factory-platform-db";
+import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
 
 /** What the join made. `reason` and `files` say why there is none. */
@@ -20,9 +28,17 @@ export type JoinOutcome =
   | { readonly variant: "unmoved" }
   | { readonly variant: "refused"; readonly reason: string; readonly files?: readonly string[] };
 
+export interface PushedChange {
+  readonly headRevision: string;
+  readonly prNumber: number;
+  readonly representationDigest: Digest;
+  readonly baseSha: string;
+}
+
 /** The change that ships instead of the finished one. */
 export interface JoinedChange {
   readonly number: number;
+  readonly pushed?: PushedChange;
   readonly from: string;
   readonly previousBase: string;
   readonly baseRevision: string;
@@ -44,9 +60,9 @@ export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "num
   recordId([itemId, "join", number]);
 
 /** Only this feature writes these, so a body that differs is damaged. */
-function joinedIn(body: unknown, traversalId: string): JoinedChange | null {
+function joinedIn(body: unknown, traversalId?: string): JoinedChange | null {
   if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
-  if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) return null;
+  if (body.result.variant !== "joined" || (traversalId && body.request.traversalId !== traversalId)) return null;
   const { joined, request } = body;
   const { number } = request;
   if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
@@ -59,7 +75,23 @@ function joinedIn(body: unknown, traversalId: string): JoinedChange | null {
     !validateId(mirror)
   )
     throw new Error("Invalid join");
-  return { number, from, previousBase, baseRevision, headRevision, mirror };
+  const change = { number, from, previousBase, baseRevision, headRevision, mirror };
+  const { pushed } = joined;
+  if (!request.pushed && pushed === undefined) return change;
+  if (!request.pushed || !record(pushed)) throw new Error("Invalid pushed change");
+  const { headRevision: head, prNumber, representationDigest, baseSha } = pushed;
+  if (
+    typeof head !== "string" ||
+    !GIT_OBJECT_ID.test(head) ||
+    typeof baseSha !== "string" ||
+    !GIT_OBJECT_ID.test(baseSha) ||
+    typeof prNumber !== "number" ||
+    !Number.isSafeInteger(prNumber) ||
+    prNumber < 1 ||
+    !validateDigest(representationDigest)
+  )
+    throw new Error("Invalid pushed change");
+  return { ...change, pushed: { headRevision: head, prNumber, representationDigest, baseSha } };
 }
 
 /**
@@ -74,6 +106,25 @@ export async function lastJoin(
   return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
 }
 
+/** Every commit that a join of the item made, over all its passes. */
+export async function joinsOf(read: Pick<Reads, "shipRecords">, itemId: string): Promise<JoinedChange[]> {
+  return (await read.shipRecords("joined", itemId)).flatMap((body) => joinedIn(body) ?? []);
+}
+
+/**
+ * Whether a join after a push rules this one out. The item has one of those, over all its passes. Any other join is only
+ * ruled out in the same pass: a later one ships a corrected change.
+ */
+export async function joinSpent(read: Reads, { itemId, traversalId, pushed }: BaseJoinRequest) {
+  return (await read.shipRecords("joined", itemId)).some(
+    (body) =>
+      record(body) &&
+      record(body.request) &&
+      body.request.pushed !== undefined &&
+      (pushed !== undefined || body.request.traversalId === traversalId),
+  );
+}
+
 /** The copies that a stored join of the item names. Every other one was left by an attempt that didn't get that far. */
 export async function joinedMirrors(read: Pick<Reads, "shipRecords">, itemId: string): Promise<ReadonlySet<unknown>> {
   const bodies = await read.shipRecords("joined", itemId);
@@ -81,7 +132,7 @@ export async function joinedMirrors(read: Pick<Reads, "shipRecords">, itemId: st
 }
 
 /** The record of what `outcome` says. A joined commit's summary is stored beside it. */
-export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome): JoinRecord {
+export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome, pushed?: PushedChange): JoinRecord {
   if (outcome.variant === "unmoved") return { request, result: { variant: "unmoved" } };
   if (outcome.variant === "refused") {
     const { reason, files } = outcome;
@@ -92,7 +143,7 @@ export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome): Join
   return {
     request,
     result: { variant: "joined", headRevision, baseRevision },
-    joined: { from, previousBase, baseRevision, headRevision, mirror },
+    joined: { from, previousBase, baseRevision, headRevision, mirror, ...(pushed && { pushed }) },
   };
 }
 

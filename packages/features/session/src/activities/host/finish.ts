@@ -12,17 +12,20 @@ import {
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
+import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
+import { failedChecks, type NamedChecks, runNamedChecks } from "./named-checks.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
-import { checkPush } from "./push.ts";
+import { checkPush, type PushInput } from "./push.ts";
 import { scan, withhold } from "./scan.ts";
 import { commandRunner } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
-const unsealed = (root: string, id: string) => join(root, "turns", `${id}.git`);
-export const keepMirror = (root: string, id: string) => rename(unsealed(root, id), mirrorPath(root, id));
+const unsealed = (scratch: string, id: string) => join(scratch, `${id}.git`);
+export const keepMirror = ({ host, scratch }: Prepared["resources"], id: string) =>
+  rename(unsealed(scratch, id), mirrorPath(host.root, id));
 
 /** Every text as it is, since JSON writes a quote or a line end differently. */
 function texts(value: unknown): string[] {
@@ -128,6 +131,34 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
   return hash(text);
 }
 
+const MAX_HELPER_REPORT_BYTES = 16_384;
+const TRUNCATED_SUFFIX = "\n[truncated]";
+
+function boundHelperReport(raw: string, requireText: boolean): string {
+  const trimmed = raw.trim();
+  requireHost(
+    trimmed.isWellFormed() && !trimmed.includes("\0") && (!requireText || trimmed.length > 0),
+    "invalid_report",
+  );
+  if (Buffer.byteLength(trimmed, "utf8") <= MAX_HELPER_REPORT_BYTES) return trimmed;
+  const budget = MAX_HELPER_REPORT_BYTES - Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
+  let used = 0;
+  let end = 0;
+  for (const ch of trimmed) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (used + size > budget) break;
+    used += size;
+    end += ch.length;
+  }
+  return `${trimmed.slice(0, end)}${TRUNCATED_SUFFIX}`;
+}
+
+async function scanHelperReport({ output }: Prepared, lastMessage: string, requireText: boolean) {
+  const report = boundHelperReport(lastMessage, requireText);
+  await scanned(output, { report }, "report_withheld", true);
+  return report;
+}
+
 async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
   const value = lastObject(lastMessage);
   const answer = verifyReviewAnswer(content, value);
@@ -141,7 +172,15 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   return hash(text);
 }
 
-async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
+async function freeze(
+  host: SessionHostOptions,
+  p: Prepared,
+  request: TurnExecution,
+  id: string,
+  revision: string,
+  scope?: PushInput["scope"],
+  checks?: NamedChecks,
+) {
   const { resources, content, folders } = p;
   requireHost(
     content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
@@ -152,7 +191,8 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
   const checked = await checkPush(
     {
       ...p.output,
-      stage: async (summary, diff) => {
+      stage: async (checked, diff) => {
+        const summary = { ...checked, ...(checks && { checks }) };
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
@@ -164,7 +204,8 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
       headRevision: revision,
       sourceBranch: "work",
       runPath: folders.workspace,
-      mirrorPath: unsealed(host.root, id),
+      mirrorPath: unsealed(resources.scratch, id),
+      ...(scope && { scope }),
     },
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);
@@ -172,16 +213,16 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
   return summaryDigest;
 }
 
-export async function finish(
+type Events = Awaited<ReturnType<typeof execute>>;
+
+/** Where the turn stands after the agent's program has ended. */
+async function standing(
   host: SessionHostOptions,
-  p: Prepared,
+  { resources, content, box }: Prepared,
   request: TurnExecution,
-  journalId: string,
-  { end, quota, lastMessage }: Awaited<ReturnType<typeof execute>>,
+  end: Events["end"],
 ) {
-  const { resources, content, box, output } = p;
   requireHost(!resources.errors.length, "turn_cleanup_failed");
-  const { logicalTurn, fence } = request;
   const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
   const turnOutcome =
     facts?.waiting || (end.type === "turn.completed" && end.stopReason === "waiting")
@@ -190,28 +231,99 @@ export async function finish(
         ? "result"
         : "continue";
   const final = turnOutcome === "result";
-  if (final) {
-    await resources.closeTools();
-    requireHost(!resources.errors.length, "tools_close_failed");
-  }
+  const isHelper = content.delegation?.variant === "helper";
+  const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
-  let summaryDigest: Digest | undefined;
-  let answerDigest: Digest | undefined;
-  let resultDigest: Digest | undefined;
+  let helperStartHead: string | undefined;
   if (content.workspace) {
-    const { baseRevision: base, start } = content.workspace;
+    const { baseRevision: base, start, continueFrom } = content.workspace;
     const revision = await head(box, base);
-    // What an earlier attempt committed is not the work of this one.
-    if (revision !== base && revision !== start?.headRevision) {
+    if (isHelper) {
+      helperStartHead =
+        content.delegation?.variant === "helper"
+          ? (content.delegation.startHead ?? (continueFrom ?? start)?.headRevision ?? base)
+          : undefined;
+      if (revision !== helperStartHead) {
+        requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
+        wipCommit = revision;
+      }
+    } else if (delegating) {
+      const startHead = (continueFrom ?? start)?.headRevision ?? base;
+      if (revision !== base && revision !== startHead) {
+        requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
+        wipCommit = revision;
+      }
+    } else if (revision !== base && revision !== start?.headRevision) {
+      // What an earlier pass committed is not the work of this one; an in-pass continueFrom may be adopted unchanged.
       requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
       wipCommit = revision;
     } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");
   }
+  return { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, helperStartHead } as const;
+}
+
+export async function finish(
+  host: SessionHostOptions,
+  p: Prepared,
+  request: TurnExecution,
+  journalId: string,
+  first: Events,
+  objective: string,
+  /** Ends the checks and the second go early enough to seal the first commit. */
+  extra: AbortSignal,
+  /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
+  again: (note: string) => Promise<Events | undefined>,
+) {
+  const { resources, content, box, output } = p;
+  const { logicalTurn, fence } = request;
+  let { quota, lastMessage } = first;
+  let now = await standing(host, p, request, first.end);
+  // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
+  const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
+    final && revision && content.workspace && !isHelper && !delegating
+      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, extra)
+      : undefined;
+  const ran = await check(now);
+  let checks = ran?.checks;
+  const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
+  const note = ran && (await failedChecks(ran, clean));
+  if (note) {
+    const second = await again(note);
+    quota = second?.quota ?? quota;
+    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
+    const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
+    if (second && next?.final && (next.wipCommit || next.delegating)) {
+      if (next.wipCommit !== now.wipCommit || next.delegating) checks = (await check(next))?.checks;
+      ({ lastMessage } = second);
+      now = next;
+    }
+    // Otherwise the first commit is still the finished work. The seal reads it by its ID.
+  }
+  const { end, facts, turnOutcome, final, isHelper, wipCommit, helperStartHead } = now;
+  let summaryDigest: Digest | undefined;
+  let answerDigest: Digest | undefined;
+  let resultDigest: Digest | undefined;
+  let reportDigest: Digest | undefined;
+  let helperReport: string | undefined;
   if (final) {
+    await resources.closeTools();
+    requireHost(!resources.errors.length, "tools_close_failed");
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
-    if (wipCommit) summaryDigest = await freeze(host, p, request, journalId, wipCommit);
+    if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
+    if (wipCommit)
+      summaryDigest = await freeze(
+        host,
+        p,
+        request,
+        journalId,
+        wipCommit,
+        isHelper && helperStartHead && content.delegation?.variant === "helper"
+          ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
+          : undefined,
+        checks,
+      );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
@@ -239,5 +351,9 @@ export async function finish(
     };
   }
   await scanned(output, result, "result_withheld");
-  return { result, sealed: { summaryDigest, answerDigest, resultDigest }, final };
+  if (helperReport !== undefined) {
+    await host.keepArtifact(Buffer.from(helperReport, "utf8"));
+    reportDigest = hash(helperReport);
+  }
+  return { result, sealed: { summaryDigest, answerDigest, resultDigest, reportDigest }, final };
 }

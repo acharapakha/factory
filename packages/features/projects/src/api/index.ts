@@ -1,20 +1,30 @@
 import {
   checkRules,
+  type ProjectConfiguration,
+  type SettingsValues,
   validateId,
   validateProjectConfiguration,
   validateProjectId,
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type ResolutionInputs, type RoleBindingMap, resolve } from "@acharapakha/factory-domain/settings";
-import { isMap, isNode, isScalar } from "yaml";
+import {
+  type ModelProfileMap,
+  type ResolutionInputs,
+  type RoleBindingMap,
+  resolve,
+  validateBindingChains,
+} from "@acharapakha/factory-domain/settings";
+import { isMap, isNode, isScalar, stringify } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
-import { gatedChanges } from "../store.ts";
-import { criticalPathsOf, isAllowedHost, passthroughOf } from "../switches.ts";
+import { fileIdentity, gatedChanges } from "../store.ts";
+import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf } from "../switches.ts";
+import { changeFile, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export {
+  claimsOf,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -23,9 +33,13 @@ export {
   type RuntimeFacts,
   repositoryPath,
   SERVED_TOOLS,
+  servedTools,
+  usedProviders,
 } from "../release.ts";
 export {
+  abandonSetup,
   checkWorkType,
+  lifecycleChange,
   type SetupHost,
   type SetupInput,
   SetupRefused,
@@ -34,6 +48,8 @@ export {
   setUpProject,
 } from "../store.ts";
 
+export { archiveProject } from "./archive.ts";
+export type { ProjectFileChange } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, readProjectSetting } from "./settings.ts";
 
@@ -47,14 +63,42 @@ const fields = [
   "profiles",
   "workType",
   "allowedTeamIds",
+  "trackerStatusTeamIds",
   "configuration",
   "settings",
   "approvalCode",
   "criticalPaths",
   "allowedHosts",
   "passthrough",
+  "helpers",
+  "linearProjectId",
 ];
 const bindingsKey = "project.bindings.{role}";
+
+/** Apply the setup rule again with only the profiles that passed on this runner. */
+export function checkActiveBindings(
+  choices: { bindings: RoleBindingMap; profiles: ModelProfileMap },
+  requiredRoles: readonly string[],
+  refusalFor: (id: string, provider: string | undefined) => string | undefined,
+) {
+  const bindings: RoleBindingMap = {};
+  let firstRefusal: string | undefined;
+  for (const role of requiredRoles) {
+    const binding = choices.bindings[role];
+    if (!binding) return `one_profile:${role}`;
+    let refusal: string | undefined;
+    const chain = binding.chain.filter((id) => {
+      const error = refusalFor(id, choices.profiles[id]?.provider);
+      refusal ??= error;
+      return !error;
+    });
+    if (!chain.length) return refusal ?? `one_profile:${role}`;
+    firstRefusal ??= refusal;
+    bindings[role] = { ...binding, chain };
+  }
+  const checked = validateBindingChains({ bindings, profiles: choices.profiles, requiredRoles });
+  if (!checked.ok) return firstRefusal ?? checked.error.code.toLowerCase();
+}
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const parsed = parseProjectFileWithLaunch(text, defaults);
@@ -87,7 +131,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (!mapping(input)) return fail("expected_project");
   const { projectId, provider, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
-  const { settings = {}, approvalCode = true, allowedHosts } = input;
+  const { settings = {}, approvalCode = true, allowedHosts, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -98,14 +142,27 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
+  const helpers = helpersOf(input);
+  if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
     return fail("invalid_allowed_hosts", "allowedHosts");
+  if (linearProjectId !== undefined && !validateId(linearProjectId))
+    return fail("invalid_linear_project", "linearProjectId");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");
   if (!validateProjectConfiguration(configuration))
     return schemaError("configuration", validateProjectConfiguration.errors?.[0]);
+  const { trackerStatusTeamIds: teamIds = [] } = input;
+  const tracker = configuration.connectors.find(({ port }) => port === "work-source");
+  if (
+    !Array.isArray(teamIds) ||
+    !teamIds.every((id: unknown): id is string => validateId(id) && allowedTeamIds.includes(id)) ||
+    new Set(teamIds).size !== teamIds.length ||
+    (teamIds.length && !tracker)
+  )
+    return fail("invalid_tracker_status_teams", "trackerStatusTeamIds");
   if (!configuration.repos.length) return fail("missing_repository", "configuration", "repos");
   // A project's secret store is the one field that would give its secrets to the agent's container.
   const secrets = configuration.connectors.findIndex(({ port }) => port === "secret-store");
@@ -140,9 +197,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     for (const [role, binding] of declared) {
       const path = ["settings", bindingsKey, role];
       if (!roles.has(role)) return fail("inactive_role", ...path);
-      if (binding?.chain.length !== 1) return fail("one_profile", ...path);
-      const [id] = binding.chain;
-      if (!id || !Object.hasOwn(profiles, id)) return fail("unknown_profile", ...path);
+      if (!binding?.chain.length) return fail("one_profile", ...path);
+      if (binding.chain.some((id) => !Object.hasOwn(profiles, id))) return fail("unknown_profile", ...path);
       if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
         return fail("inactive_role", ...path);
       bindings[role] = binding;
@@ -173,6 +229,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     const reason = after.error[0];
     if (reason?.code === "binding_invalid") {
       const { error } = reason;
+      if (error.code === "DUPLICATE_PROFILE") return fail("repeated_profile", "settings", bindingsKey, error.role);
       if (error.code === "EMPTY_ACTIVE_BINDING") return fail(`missing_${error.role}_binding`, "settings", bindingsKey);
       return fail(error.code.toLowerCase(), "settings", bindingsKey, ...("role" in error ? [error.role] : []));
     }
@@ -181,6 +238,15 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
     );
   }
+  const cap = after.value.values["spend.hard_cap"];
+  // Amounts are decimal strings. Tiny positive amounts must not round to zero.
+  if (
+    cap.variant === "money" &&
+    (cap.limit.currency !== "USD" || !/[1-9]/.test(cap.limit.amount) || cap.limit.amount.startsWith("-"))
+  )
+    return fail("expected_positive_usd", "settings", "spend.hard_cap");
+  if (after.value.values["spend.warn_thresholds"].some((fraction) => fraction <= 0))
+    return fail("expected_positive_fraction", "settings", "spend.warn_thresholds");
   const ownerProof = gatedChanges(before.value, after.value).map(({ path, gate }) => {
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
     return { ...path, gate, line: line(...source) };
@@ -206,6 +272,72 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       values: after.value.values,
       ownerProof,
     },
-    launch: { approvalCode, passthrough, criticalPaths, allowedHosts },
+    launch: {
+      approvalCode,
+      passthrough,
+      helpers,
+      criticalPaths,
+      allowedHosts,
+      ...(linearProjectId !== undefined && { linearProjectId }),
+      ...(tracker &&
+        teamIds.length && { trackerStatus: { connectorInstanceId: tracker.connectorInstanceId, teamIds } }),
+    },
   });
+}
+
+/** The next version of a project's file. A profile name that another project has too, one of `taken`, stays as it is. */
+export const changeProjectFile = (
+  text: string,
+  change: ProjectFileChange,
+  taken: readonly string[],
+  defaults: ResolutionInputs,
+) => changeFile(parseProjectFileWithLaunch, text, change, taken, defaults);
+
+/** Inherit file choices only from the setup in force. A terminal addition changes the snapshot, not the file digest. */
+export function draftProjectFile(
+  { project, launch }: Extract<ReturnType<typeof parseProjectFileWithLaunch>, { ok: true }>["value"],
+  defaults: ResolutionInputs,
+  stored: { digest: string; values: SettingsValues },
+  target: { projectId: string; allowedTeamIds: string[]; configuration: ProjectConfiguration },
+) {
+  const { fileDigest, earlier } = fileIdentity(project);
+  // A setup of an earlier version stays in force while a ticket is open.
+  if (stored.digest !== fileDigest(project.settings) && stored.digest !== earlier) return;
+  const base = resolve(defaults);
+  if (!base.ok) return;
+  const skipped = new Set<string>();
+  const general = (path: string) => {
+    if (path.startsWith("**/")) return true;
+    skipped.add(path);
+    return false;
+  };
+  const { "project.configuration": _configuration, ...settings } = project.settings;
+  // Terminal additions accept literal paths and subtrees only. Keep all snapshot-only protections.
+  const declared = new Set(settings["policy.protected_paths"]);
+  for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
+    const shipped = new Set(base.value.values[key]);
+    const extra = stored.values[key].filter((entry) => !shipped.has(entry));
+    const entries =
+      key === "policy.protected_paths" ? extra.filter((path) => !declared.has(path) || general(path)) : extra;
+    if (entries.length) settings[key] = entries;
+    else delete settings[key];
+  }
+  // Generated reviewers must be generated again. Only declared profiles have a line in the file.
+  const profiles = Object.fromEntries(Object.keys(project.profileLines).map((id) => [id, project.profiles[id]]));
+  const text = stringify({
+    ...target,
+    provider: project.provider,
+    profileId: project.profileId,
+    ...project.model,
+    ...(Object.keys(profiles).length && { profiles }),
+    workType: project.workType,
+    approvalCode: launch.approvalCode,
+    criticalPaths: launch.criticalPaths.filter(general),
+    allowedHosts: [],
+    passthrough: false,
+    settings,
+  });
+  const parsed = parseProjectFile(text, defaults);
+  if (!parsed.ok) return;
+  return { text, skippedPaths: [...skipped] };
 }

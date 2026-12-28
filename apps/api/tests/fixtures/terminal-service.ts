@@ -118,6 +118,13 @@ export function terminalFixture(scenario: string) {
   const hits = ["critical", "program-critical", "mark-with-hits", "mark-forged"].includes(scenario)
     ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
     : [];
+  if (scenario === "review-spend")
+    hits.push({
+      rule: "missing_review",
+      reason: "The spending limit stopped the review of this change.",
+      subjects: ["spend_limit"],
+      subjectCount: 1,
+    });
   const withoutCode =
     scenario.startsWith("mark-") ||
     scenario.startsWith("program") ||
@@ -243,6 +250,7 @@ export function terminalFixture(scenario: string) {
     "unknown",
   ];
   let reads = 0;
+  let ticketReads = 0;
   let reviewRead = false;
   let reasons = 0;
   const bindings: Binding[] = [
@@ -303,6 +311,8 @@ export function terminalFixture(scenario: string) {
             tasks: tasks(run),
             lastTransitionAt: ago(125),
           },
+          "review-spend": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
+          "review-not-started": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
           reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
           shipping: { ...stage("ship"), tasks: none },
           "step-under-way": { ...stage("ship"), tasks: none },
@@ -402,6 +412,7 @@ export function terminalFixture(scenario: string) {
           "review-rejected": fine,
           "review-delivered": fine,
           reviewing: { variant: "running", ...of },
+          "review-spend": { variant: "unanswered", ...of },
           "no-review-answer": { variant: "unanswered", ...of },
           "review-ends-meanwhile": { variant: "unanswered", ...of },
           reviewed: fine,
@@ -486,6 +497,17 @@ export function terminalFixture(scenario: string) {
         const { projectId, items } = page.value;
         const [open, failed] = items;
         if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "asks") {
+          const next = Buffer.from(failed.status.itemId).toString("base64url");
+          if ((input as { cursor?: string }).cursor !== next) return { projectId, items: [failed], next };
+          const stage = { stageId: "implement", traversalSeq: 1, state: "unknown" };
+          const tasks = {
+            variant: "known",
+            omitted: 0,
+            items: [{ assignmentId: "task-1", state: "running", run: { runId: "run-1", phase: "idle" } }],
+          };
+          return { projectId, items: [{ ...open, status: { ...open.status, stage, tasks } }] };
+        }
         if (scenario === "nothing-started") return { projectId, items: [] };
         // The newest is over here, so the terminal has to put the open one first.
         const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
@@ -530,6 +552,7 @@ export function terminalFixture(scenario: string) {
       },
     ],
     write("StopWork"),
+    write("SubmitSteer"),
     write("ResumeWork"),
     write("WithdrawApproval"),
     write("SendBackApproval"),
@@ -618,21 +641,26 @@ export function terminalFixture(scenario: string) {
     write("SubmitDirection"),
     [
       "GetTicket",
-      (_principal, _input, { id }) => ({
-        projectId: "proj-1",
-        key: id,
-        answer:
-          scenario === "tracker-down"
-            ? { variant: "refusal", reason: "timeout" }
-            : {
-                variant: "ticket",
-                title: "Fix\u202e",
-                description: "Body\nNext",
-                comments: ["First\u034f", "Last"],
-                labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
-                revision: `sha256:${(scenario === "changed-ticket" && writes.length === 0 ? "a" : "b").repeat(64)}`,
-              },
-      }),
+      (_principal, _input, { id }) => {
+        ticketReads += 1;
+        const ticket = { projectId: "proj-1", key: id };
+        if (scenario === "tracker-down" || (scenario === "transient-ticket" && ticketReads === 1))
+          return { ...ticket, answer: { variant: "refusal", reason: "timeout" } };
+        const paged = scenario === "paged-ticket";
+        const changed = paged && ticketReads > 2;
+        const revision = changed || (scenario === "changed-ticket" && writes.length === 0) ? "a" : "b";
+        return {
+          ...ticket,
+          answer: {
+            variant: "ticket",
+            title: "Fix\u202e",
+            description: paged ? "x".repeat(18_000) + (changed ? "changed" : "original") : "Body\nNext",
+            comments: ["First\u034f", "Last"],
+            labels: { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] },
+            revision: `sha256:${revision.repeat(64)}`,
+          },
+        };
+      },
     ],
     ...(scenario === "no-mark"
       ? []
@@ -643,7 +671,7 @@ export function terminalFixture(scenario: string) {
               projectId: "proj-1",
               approvalId: "appr-1",
               scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
-              state: scenario.endsWith("critical") ? "critical" : "not_critical",
+              state: scenario.endsWith("critical") || scenario === "review-spend" ? "critical" : "not_critical",
               ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
             }),
           ],
@@ -696,6 +724,25 @@ export function terminalFixture(scenario: string) {
         };
       },
     ]);
+  if (scenario === "asks") {
+    const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };
+    const at = { openedAt: "2026-01-02T03:04:05.000Z", waitUntil: "2099-01-02T03:04:05.000Z" };
+    const question = { variant: "question", id: "ask-1", runId: "run-1", sequence: 1, revision: "1", ...at };
+    const entries = [{ ...question, text: "Which\u202e?", options: ["Old", "New"], state: "open" }];
+    bindings.push(
+      ["GetWriterTalk", (_caller, _input, { id }) => ({ itemId: id, runId: "run-1", revision: "3", entries: [] })],
+      [
+        "GetWriterConversation",
+        (_caller, _input, { id }) => ({
+          ...talk,
+          itemId: id,
+          reviewedThrough: 0,
+          entries: id === "item-2" ? entries : [],
+        }),
+      ],
+      ["ListHumanSteps", () => ({ projectId: "proj-1", items: [] })],
+    );
+  }
   const missing = new Set([
     ...(scenario === "before-preview" ? ["GetTicket"] : []),
     ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),

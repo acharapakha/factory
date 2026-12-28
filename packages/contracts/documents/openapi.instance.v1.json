@@ -110,6 +110,228 @@
             "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandOfCreateProjectRequest_v1" } }
           }
         }
+      },
+      "get": {
+        "operationId": "ListInstanceProjects",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InstanceProjects_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner", "chat"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/instance/project-requests": {
+      "post": {
+        "operationId": "RequestProject",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RequestProjectResult_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner", "chat"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "IDEMPOTENCY_CONFLICT",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RequestProjectInput_v1" } } }
+        }
       }
     },
     "/v1/instance/settings/challenges": {
@@ -956,7 +1178,8 @@
               "unsupported_version",
               "invalid_request",
               "access_denied",
-              "rate_limited"
+              "rate_limited",
+              "scan_timeout"
             ]
           },
           "retryable": { "type": "boolean" },
@@ -1293,11 +1516,210 @@
           "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
+      "InstanceProjectState_v1": {
+        "title": "InstanceProjectState",
+        "description": "Current state of a project or a request to add it.",
+        "type": "string",
+        "x-factory-open": true,
+        "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "paused", "refused", "archived"]
+      },
+      "InstanceProjects_v1": {
+        "title": "InstanceProjects",
+        "description": "Projects of this instance, with the requests to add or change one.",
+        "type": "object",
+        "x-factory-open": true,
+        "required": ["acceptsProjects", "projects"],
+        "properties": {
+          "acceptsProjects": { "type": "boolean" },
+          "closedBecause": {
+            "description": "The reason additions are closed when acceptsProjects is false.",
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": ["maintenance", "restart_needed", "launcher_gone"]
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "description": "A project, or a request. projectId names the project that the row stands for. changeOf names the project that a request wants to change. It is there exactly when the row's state is that of such a request, under way or refused. On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with changeOf has neither repository nor linearTeam. A request to add a project has both.",
+              "type": "object",
+              "x-factory-open": true,
+              "required": ["name", "state"],
+              "properties": {
+                "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+                "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "revision": { "$ref": "#/components/schemas/Id_v1" },
+                "requestId": {
+                  "description": "The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is the ID of the command.",
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "changeOf": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+                "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
+                "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },
+                "since": { "$ref": "#/components/schemas/Instant_v1" },
+                "found": {
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": [
+                    "repository",
+                    "account",
+                    "baseBranch",
+                    "team",
+                    "profile",
+                    "model",
+                    "effort",
+                    "workType",
+                    "allowedHosts",
+                    "skippedPaths"
+                  ],
+                  "properties": {
+                    "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+                    "account": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" },
+                    "baseBranch": { "$ref": "#/components/schemas/GitBranchName_v1" },
+                    "team": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" },
+                    "profile": { "$ref": "#/components/schemas/Id_v1" },
+                    "model": { "$ref": "#/components/schemas/Id_v1" },
+                    "effort": { "$ref": "#/components/schemas/Id_v1" },
+                    "workType": { "$ref": "#/components/schemas/Id_v1" },
+                    "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
+                    "skippedPaths": {
+                      "description": "Protective path patterns from the source project that were omitted.",
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 1024,
+                        "pattern": "^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$"
+                      }
+                    }
+                  }
+                },
+                "problem": {
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": ["step", "code"],
+                  "properties": {
+                    "step": {
+                      "description": "Checking, or the setup step where the problem occurred.",
+                      "type": "string",
+                      "x-factory-open": true,
+                      "x-extensible-enum": [
+                        "checking",
+                        "temporal_route",
+                        "nats_account",
+                        "storage_root",
+                        "knowledge_index",
+                        "repository_copy",
+                        "ticket_tracker",
+                        "settings",
+                        "runtime_release",
+                        "capacity",
+                        "access"
+                      ]
+                    },
+                    "code": { "$ref": "#/components/schemas/ProjectRequestProblemCode_v1" },
+                    "subject": { "$ref": "#/components/schemas/ProjectName_v1" },
+                    "ticket": {
+                      "description": "The tracker's key of the open ticket, such as DOC-12. Never its title.",
+                      "type": "string",
+                      "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
+                    },
+                    "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "ProjectName_v1": {
         "title": "ProjectName",
         "description": "The tenant-stored name of a project.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectRepository_v1": {
+        "title": "ProjectRepository",
+        "description": "A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix and a trailing slash. The repository name alone is 1 to 100 characters.",
+        "type": "string",
+        "maxLength": 164,
+        "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?/?$)(?!.{0,100}(?:\\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?/?$"
+      },
+      "ProjectRequestProblemCode_v1": {
+        "title": "ProjectRequestProblemCode",
+        "description": "A problem while checking or setting up a project request.",
+        "type": "string",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "repository_not_found",
+          "repository_empty",
+          "no_push_access",
+          "github_login",
+          "linear_login",
+          "team_not_found",
+          "team_ambiguous",
+          "team_in_use",
+          "repository_in_use",
+          "name_in_use",
+          "too_many_projects",
+          "passthrough_on",
+          "project_files_invalid",
+          "factory_outdated",
+          "setup_failed",
+          "database_unavailable",
+          "ticket_open",
+          "project_stopped",
+          "custom_profiles"
+        ]
+      },
+      "ProjectTeamMatch_v1": {
+        "title": "ProjectTeamMatch",
+        "description": "A Linear team identified by its key and name.",
+        "type": "object",
+        "x-factory-open": true,
+        "required": ["key", "name"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "name": { "$ref": "#/components/schemas/ProjectTeamName_v1" }
+        }
+      },
+      "ProjectTeamName_v1": {
+        "title": "ProjectTeamName",
+        "description": "A Linear team name or search key without surrounding whitespace, control characters or line breaks.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{0,98}[^\\s\\p{Cc}\\p{Cs}])?$"
+      },
+      "RequestProjectInput_v1": {
+        "title": "RequestProjectInput",
+        "description": "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "repository", "linearTeam"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+          "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" }
+        }
+      },
+      "RequestProjectResult_v1": {
+        "title": "RequestProjectResult",
+        "description": "The status of the accepted request, also visible on the instance project list.",
+        "type": "object",
+        "x-factory-open": true,
+        "required": ["requestId", "name", "state", "since"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "state": {
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"]
+          },
+          "since": { "$ref": "#/components/schemas/Instant_v1" }
+        }
       },
       "InstanceSettingsChallenge_v1": {
         "title": "InstanceSettingsChallenge",
@@ -1358,6 +1780,13 @@
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
+      },
+      "GitBranchName_v1": {
+        "title": "GitBranchName",
+        "description": "A short branch name matching the code host's GIT_BRANCH_NAME.",
+        "type": "string",
+        "maxLength": 255,
+        "pattern": "^(?!refs\\/)(?!.*\\.\\.)(?!.*\\.lock(?:\\/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:\\/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
       },
       "SettingsLayer_v1": {
         "title": "SettingsLayer",

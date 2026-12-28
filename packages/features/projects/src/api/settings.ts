@@ -45,7 +45,7 @@ import type {
   openDirectory,
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
-import { machineDefaults } from "../release.ts";
+import { machineDefaults, usedProviders } from "../release.ts";
 import { resolveSetup, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
@@ -54,7 +54,7 @@ type Query = { verb: "history" } | { verb: "explain"; defaults: Defaults | undef
 
 type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
 
-async function ownerScopes(repositories: Repositories, owner: ClientPrincipal, projectId: string) {
+export async function ownerScopes(repositories: Repositories, owner: ClientPrincipal, projectId: string) {
   if (!owner.verifiedOwnerChannel) throw new ProvisionError("not_owner");
   const instance = await repositories.resolveScope(owner, "_instance");
   const project = await repositories.resolveScope(owner, projectId);
@@ -136,11 +136,8 @@ async function reconstruct(
   if (!project) return;
   const machine =
     latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
-  const profiles = owner.values["user.model_profiles.{id}"];
-  const codex = Object.values(project.values["project.bindings.{role}"] ?? {}).some(
-    ({ chain: [id] }) => id && profiles?.[id]?.provider === "codex",
-  );
-  const defaults = machineDefaults({ image, dataRoot, codex }, pack);
+  const used = usedProviders(project.values["project.bindings.{role}"], owner.values["user.model_profiles.{id}"]);
+  const defaults = machineDefaults({ image, dataRoot, used }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
     const workflowId = snapshotWorkflow(machineId, defaults, project, owner, machine);
     const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));
@@ -169,6 +166,7 @@ type Current = Parameters<CheckProjectChange>[0];
 type Proof = Extract<StepUpState, { tag: "verified" }>;
 
 function addition({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
+  if (request.operationName !== "add_protected_path") throw new StorageRefusal("invalid_input");
   const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
   return {
     principal,

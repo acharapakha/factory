@@ -9,6 +9,7 @@
 /packages/contracts/published/** @fixture-owner
 /packages/contracts/scripts/frozen.ts @fixture-owner
 /packages/contracts/settings/keys.yaml @fixture-owner
+/packages/contracts/src/policy/paths.ts @fixture-owner
 /packages/contracts/src/rules-pack.ts @fixture-owner
 /packages/packs/pack-core/** @fixture-owner
 /scripts/public-text.ts @fixture-owner
@@ -18,7 +19,7 @@
 /packages/domain/package.json @fixture-owner
 /packages/packs/package.json @fixture-owner
 /pnpm-workspace.yaml @fixture-owner
-/scripts/isolation.ts @fixture-owner
+/scripts/ci-jobs.ts @fixture-owner
 /scripts/isolation-reporter.ts @fixture-owner
 /packages/testkit/src/isolation-manifest.ts @fixture-owner
 /packages/platform-db/tests/postgres.sh @fixture-owner

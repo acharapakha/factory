@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkPath:1
+title: WorkPath
+$comment: "lifecycle: draft."
+description: >-
+  Stage visits in entry order. Start includes the queue wait. A null time or stage means it
+  wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent
+  statements, never proof of progress. Quote them as plain text with controls escaped.
+type: object
+additionalProperties: false
+required: [projectId, itemId, passes]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  passes:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [traversalId, stageId, startedAt, endedAt, checkpoints]
+      properties:
+        traversalId: { $ref: "urn:factory:common:Id:1" }
+        stageId: { type: [string, "null"], pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+        startedAt:
+          type: [string, "null"]
+          format: date-time
+          pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
+        endedAt:
+          type: [string, "null"]
+          format: date-time
+          pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
+        checkpoints:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [runId, logicalTurnSeq, number, recordedAt, step]
+            properties:
+              runId: { $ref: "urn:factory:common:RunId:1" }
+              logicalTurnSeq: { $ref: "urn:factory:common:TurnSeq:1" }
+              number: { type: integer, minimum: 1, maximum: 40, description: One-based within the run. }
+              recordedAt: { $ref: "urn:factory:common:Instant:1" }
+              step: { $ref: "urn:factory:tools:CheckpointInput:1" }

@@ -10,20 +10,26 @@ import {
   type StageAssessment,
   type StageRequest,
   type TransitionRecordRequest,
+  type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import {
   type ProjectContext,
   readReceipt,
   readTogether,
-  readWork,
   recordItemTransition,
   recordReproduction,
   StorageError,
+  takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
+import { stageChange } from "./change.ts";
+import { advanceDelegation } from "./delegation.ts";
 
+export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
+export { workflowTiming } from "./timing.ts";
+export { stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -40,6 +46,10 @@ export interface PipelineOptions {
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
+  readonly joinLabels?: (left: Labels, right: Labels) => Labels;
+  readonly workTypes?: readonly WorkTypePackEntry[];
+  /** Whether the writers of this project may ask for helpers. */
+  readonly helpers?: boolean;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
 }
@@ -74,6 +84,9 @@ export function pipelineActivities({
   isAccepted,
   hostId,
   readResult,
+  workTypes,
+  helpers,
+  joinLabels,
   writes = () => true,
 }: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
@@ -93,10 +106,14 @@ export function pipelineActivities({
       .digest("hex")}`;
     const causation = commandKey === undefined ? request.causation : await commandCause(commandKey);
     if (!causation) return fail("invalid_request", "the transition names no cause");
+    // Keep the queue decision out of the stored route.
+    const entry = request.enteredStage;
     const receipt = await recordItemTransition(
       context,
       request,
-      {},
+      entry?.turnKind === undefined
+        ? {}
+        : { turnKind: entry.turnKind, enter: { stageId: entry.stageId, traversalId: entry.traversalId } },
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],
@@ -120,9 +137,17 @@ export function pipelineActivities({
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
-    const work = await readWork(context, itemId);
-    if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
-      return fail("stale_revision", "the item is not in this traversal");
+    const { work, change } = await readTogether(context, async (read) => {
+      const work = await read.work(itemId);
+      if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
+        return fail("stale_revision", "the item is not in this traversal");
+      const type = workTypes?.find(({ definition }) => definition.typeId === work.item?.workType);
+      const change =
+        stageId === "implement" && acceptedRevisionRef === undefined
+          ? await stageChange(read, itemId, traversalId, work.runs, type)
+          : undefined;
+      return { work, change };
+    });
     const evidence = {
       projectId,
       itemId,
@@ -138,6 +163,7 @@ export function pipelineActivities({
       findingId: requestId,
       reasonRef,
     });
+    if (change === null) return reject(NO_CHANGE_SUMMARY);
     if (work.item?.workType === "bug") {
       const { repository, baseRevision } = work.intake ?? {};
       if (!baseRevision || !repository || acceptedRevisionRef) return reject("invalid_bug_result");
@@ -239,6 +265,7 @@ export function pipelineActivities({
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
+    if (change) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
     const changes = writes(work.item?.workType, stageId);
@@ -254,6 +281,15 @@ export function pipelineActivities({
     implementActivity("pipeline.recordTransition.v1", (request) => {
       own(request);
       return settle(record(request));
+    }),
+    implementActivity("pipeline.takeTurn.v1", (request) => {
+      own(request);
+      return settle(takeStageTurn(context, request));
+    }),
+    implementActivity("pipeline.advanceDelegation.v1", (request) => {
+      own(request);
+      if (!joinLabels || !workTypes) return fail("invalid_request", "Missing delegation bindings");
+      return settle(advanceDelegation(context, workTypes, joinLabels, request, helpers));
     }),
     implementActivity("pipeline.assessStage.v1", (request) => {
       own(request);

@@ -37,6 +37,7 @@ import {
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openProject } from "@acharapakha/factory-platform-db/live-run";
+import "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { ticketSource } from "./whole-path/intake-start.ts";
 import { resolveItemManifest } from "./whole-path/item-stand-ins.ts";
@@ -127,6 +128,7 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     implementActivity("intake.dismissAdmission.v1", intake["intake.dismissAdmission.v1"]),
     implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
     implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),
+    implementActivity("pipeline.takeTurn.v1", pipeline["pipeline.takeTurn.v1"]),
     implementActivity("releases.resolveItemManifest.v1", async (input) => {
       world.intakes.set(input.admissionId, "admitted");
       return resolveItemManifest(world)(input);
@@ -143,9 +145,10 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
       (name) => bound.find((entry) => entry.name === name) ?? implementActivity(name, async () => world.refuse(name)),
     );
   const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("../src/bindings/workflows.ts", import.meta.url)));
+  const sinks = { timing: { run: { fn() {} } } };
   const workers = await createWorkers({
     connection: nativeConnection,
-    registrations: [{ role: "control", projectId, workflowBundle, activities: registered }],
+    registrations: [{ role: "control", projectId, workflowBundle, activities: registered, sinks }],
   });
   const running = workers.run();
   stop = async () => {

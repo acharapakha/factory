@@ -9,7 +9,13 @@ import {
   type WorkerStatus,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { isCurrent, nextProfile, type ProfileCandidateFacts, parseWireInstant } from "@acharapakha/factory-domain/runs";
+import {
+  isCurrent,
+  nextProfile,
+  type ProfileCandidateFacts,
+  parseWireInstant,
+  type ReviewWriters,
+} from "@acharapakha/factory-domain/runs";
 import {
   admitCapacitySlot,
   type ProjectContext,
@@ -32,7 +38,7 @@ export interface SchedulingHost {
     readonly workTypes: readonly WorkTypePackEntry[];
     readonly digests: Readonly<Record<string, string>>;
   };
-  writerProvider(itemId: string, traversalId: string): Promise<string | undefined>;
+  writers(itemId: string, traversalId: string): Promise<ReviewWriters | undefined>;
   readonly context: ProjectContext;
   /** The only machine that runs sessions. */
   readonly hostId: string;
@@ -126,13 +132,17 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
   const chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
   const reviews = role.roleId === "validator";
-  const writer = reviews ? await stored(host.writerProvider(itemId, traversalId)) : undefined;
-  if (writer) chain.sort((a, b) => Number(profiles[a]?.provider === writer) - Number(profiles[b]?.provider === writer));
-  // Only the lead writes the ticket. No other role's provider can be inferred from that change.
+  const writers = reviews ? await stored(host.writers(itemId, traversalId)) : undefined;
+  const providers = writers?.providers ?? [];
+  const wrote = (id: string) => providers.includes(profiles[id]?.provider ?? "");
+  if (writers) chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)));
   const exclusions = role.distinctProviderFrom ?? [];
-  const unproven = (reviews && !validateId(writer)) || exclusions.some((id) => id !== "lead" || !writer);
-  const excludedProviders = unproven ? manifest.profiles.map((p) => p.provider) : [];
-  if (writer && exclusions.includes("lead")) excludedProviders.push(writer);
+  const unproven =
+    (reviews && (!providers.length || !providers.every(validateId))) ||
+    exclusions.some((id) => id !== "lead" || !writers);
+  const independent =
+    writers?.delegated || exclusions.includes("lead") || configured?.distinct_provider_from === "lead";
+  const excludedProviders = unproven ? manifest.profiles.map((p) => p.provider) : independent ? providers : [];
   const now = new Date().toISOString();
   const instant = parseWireInstant(now);
   if (instant === null) refuse("Invalid clock");
@@ -165,7 +175,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   }
   const result = nextProfile({
     binding: { ...configured, chain },
-    roleProviders: writer ? { lead: writer } : {},
+    roleProviders: providers[0] ? { lead: providers[0] } : {},
     profiles,
     candidates,
     stageAlternatives: manifest.profiles.map((p) => p.profileId),

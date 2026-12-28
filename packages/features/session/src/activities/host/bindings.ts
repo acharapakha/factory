@@ -1,3 +1,4 @@
+import type { Worker } from "node:worker_threads";
 import type {
   AssemblyReceipt,
   BindRunTokenRequest,
@@ -13,7 +14,6 @@ import type {
   SessionProbeResult,
   TurnExecution,
 } from "@acharapakha/factory-contracts";
-import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
 import type { TestRunner } from "@acharapakha/factory-ports/test-runner";
 import type {
@@ -65,6 +65,7 @@ export interface LaunchBinding extends ProgramPins {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
+  factoryTools: readonly string[];
 }
 export interface TurnFacts {
   stagedRequests: RequestIdentity[];
@@ -72,6 +73,8 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export interface SessionHostOptions {
+  /** Resident sessions, including preparation and cleanup. Defaults to one. */
+  maxSessions?: number;
   /** Private local storage. Never mounted in a sandbox. */
   root: string;
   /** Stable runner ID, unique among hosts using this root. */
@@ -111,7 +114,17 @@ export interface SessionHostOptions {
   >;
   image: string;
   workspace: Workspace;
-  view: Pick<AttachView<AssemblyReceipt, unknown>, "start" | "stop" | "append">;
+  /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
+  observer?: Worker;
+  /** Synchronous handoff only. The runner owns redaction and export outside the turn. */
+  tracing?: {
+    protect(...values: string[]): () => void;
+    start(
+      turn: Pick<TurnExecution, "logicalTurn" | "fence">,
+      provider: string,
+      model: string,
+    ): (failed: boolean) => void;
+  };
   proxy?: { containerId: string; settingsFile: string };
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
   skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;

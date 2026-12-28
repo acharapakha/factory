@@ -3,8 +3,10 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
@@ -22,8 +24,9 @@ import {
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
+import type { runnerTracing } from "./tracing.ts";
 
-const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED_TOOLS = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
 export class ProgramCheckFailed extends Error {}
 
@@ -65,45 +68,81 @@ export async function runnerStopped(live: HostSettings["live"], projectIds: read
   return new Error(why);
 }
 
-/** Send replacements in order. A retry or a late ready callback must never restore a withdrawn pass. */
+/** Loopback runners share the host's monotonic clock, even across a process restart. */
 export async function checkReports(
   live: HostSettings["live"],
   ids: readonly ProjectId[],
   report: (line: string) => void,
 ) {
+  const runnerStart = Number(process.hrtime.bigint() / 1000n);
   const key = await runnerKey(live.keyFile);
-  function project(projectId: ProjectId) {
+  async function project(projectId: ProjectId) {
     const passed = new Map<string, Digest>();
-    let pending = Promise.resolve();
-    async function send(deadline: number) {
-      for (let attempt = 1; attempt <= 2; attempt++) {
+    let sequence = 0;
+    let connected = false;
+    let pending = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    function replace(pins: Digest[], stopping = false) {
+      clearTimeout(timer);
+      pending.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      const answers = liveAnswers({ url: live.url, key, projectId, signal, timeoutMs: connected ? 10_000 : 1_000 });
+      let confirmed: boolean | undefined;
+      async function send() {
         try {
-          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs: 1_000 });
-          await answers.checked({ projectId, passed: [...passed.values()] });
-          return;
+          await answers.checked({ projectId, runnerStart, sequence: ++sequence, passed: pins });
+          if (signal.aborted || stopping) return;
+          if (!confirmed && connected)
+            report(
+              pins.length
+                ? `API confirmed program checks for ${projectId}: ${pins.length} passed.`
+                : `No program checks remain for ${projectId}. New tickets are closed.`,
+            );
+          confirmed = true;
+          // An API restart loses its in-memory passes.
+          if (pins.length) timer = setTimeout(send, 60_000).unref();
         } catch {
-          if (attempt === 2 || performance.now() + 1_100 >= deadline) break;
-          await pause(100);
+          if (signal.aborted || stopping) return;
+          if (connected && confirmed !== false)
+            report(`Waiting for the API to confirm program checks for ${projectId}. Retrying.`);
+          confirmed = false;
+          timer = setTimeout(send, 5_000).unref();
         }
       }
-      report(
-        `Could not report program checks for ${projectId} to the API. Restart the factory before starting a ticket with role choices.`,
-      );
+      return send();
     }
-    function publish(deadline = Infinity) {
-      pending = pending.then(() => send(deadline));
-      return pending;
-    }
-    function clear() {
-      passed.clear();
-      return publish();
-    }
-    return { passed, publish, clear };
+    // Withdraw the previous runner's checks before probing. Never publish partial probe results.
+    await replace([]);
+    return {
+      passed,
+      connect() {
+        connected = true;
+        void replace([...passed.values()]);
+      },
+      invalidate(id: string) {
+        if (passed.delete(id) && connected) void replace([...passed.values()]);
+      },
+      stop() {
+        connected = false;
+        return replace([], true);
+      },
+    };
   }
-  return new Map(ids.map((id) => [id, project(id)]));
+  return new Map(await Promise.all(ids.map(async (id) => [id, await project(id)] as const)));
 }
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
+
+function observe(url: string, key: string, projectId: ProjectId, opening: AsyncDisposableStack) {
+  try {
+    const observer = opening.use(new Worker(new URL("./observer.ts", import.meta.url)));
+    observer.postMessage({ url, key, projectId });
+    return { observer };
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
@@ -116,6 +155,8 @@ export async function openSessionHost(
   hostId: string,
   report: (line: string) => void,
   checks?: CheckReports,
+  lifetime?: AsyncDisposableStack,
+  tracing?: ReturnType<typeof runnerTracing>,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -157,36 +198,49 @@ export async function openSessionHost(
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
   }
-  /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
-  let tokenDigest: string | undefined;
+  /**
+   * A reproduction runs after the session that wrote its test, perhaps beside others. The newest digests stay protected
+   * there, outside session scans.
+   */
+  const digests = new Set<string>();
   // Project setup records the same account for profiles that use the same login.
   const profiles = Object.fromEntries(
     Object.entries(settings.profiles).map(
       ([id, profile]) =>
         [
           id,
-          { ...profile, providerAccountRef: profile.provider === "codex" ? "codex-host-login" : "host-login" },
+          {
+            ...profile,
+            providerAccountRef: profile.provider === "claude" ? "host-login" : `${profile.provider}-host-login`,
+          },
         ] as const,
     ),
   );
   // When no program passes, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
+  await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
+    // Scheduling applies the project limit before a run reaches this host.
+    maxSessions: 2,
     root,
     hostId,
     projectId,
     profiles,
     onInvalidated(id) {
-      if (passed.delete(id)) void reports?.publish();
+      reports?.invalidate(id);
     },
     accountKind: "cli_login",
     accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
-    factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
+    factoryTools: toolCatalogue.flatMap(({ name }) =>
+      SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
+    ),
     createRuntime(options) {
       if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
+      if (options.provider === "agy" && settings.agyProgram)
+        return agyRuntime({ ...options, program: settings.agyProgram });
       throw new Error("No program configured");
     },
     containers: {
@@ -197,8 +251,6 @@ export async function openSessionHost(
     },
     image,
     workspace: workspaceClone({ dataRoot }),
-    // Nobody can open a view yet, so nothing is shown.
-    view: { start: async () => ok({ id: randomUUID() }), append: () => ok(undefined), stop: async () => {} },
     ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
@@ -215,13 +267,17 @@ export async function openSessionHost(
     },
     original: answers.original,
     async binding(request) {
-      tokenDigest = request.tokenHash.slice("sha256:".length);
+      const digest = request.tokenHash.slice("sha256:".length);
+      digests.delete(digest);
+      digests.add(digest);
+      const [oldest] = digests;
+      if (oldest && digests.size > 16) digests.delete(oldest);
       return answers.binding(request);
     },
     output: ({ runId }) => ({
       store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
       scanner: scanner.value,
-      rotated: () => [key, ...(tokenDigest ? [tokenDigest] : [])].map((value) => Buffer.from(value)),
+      rotated: () => [Buffer.from(key)],
       async release(kind, bytes) {
         const path = join(root, "outputs");
         await mkdir(path, { recursive: true, mode: 0o700 });
@@ -229,6 +285,8 @@ export async function openSessionHost(
       },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
+    ...observe(live.url, key, projectId, opening),
+    ...tracing?.(key, accounts.value),
     used: answers.used,
     async facts(execution) {
       const stagedRequests = await answers.staged(execution);
@@ -263,7 +321,7 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...(tokenDigest ? [tokenDigest] : [])].map((s) => Buffer.from(s)),
+          protectedValues: [key, ...accounts.value, ...digests].map((s) => Buffer.from(s)),
         }),
     },
     progress: report,
@@ -315,5 +373,7 @@ export async function openSessionHost(
     void tidy();
     void host.retryUsage();
   }, 3_600_000).unref();
+  const observer = opening.move();
+  lifetime?.use(observer);
   return host.activities;
 }

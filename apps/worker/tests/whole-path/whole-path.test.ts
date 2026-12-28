@@ -2,10 +2,12 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { startFromTicket } from "./intake-start.ts";
-import { mergeOf } from "./item-stand-ins.ts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { startFromTicket, ticketSource } from "./intake-start.ts";
+import { mergeOf, takeTurn } from "./item-stand-ins.ts";
 import { Lab, type Ticket } from "./lab.ts";
-import { TABLE } from "./table.ts";
+import * as run from "./run-stand-ins.ts";
+import { standIn, TABLE } from "./table.ts";
 import { commit } from "./world.ts";
 
 /** Nothing was refused on the way, and the run gave everything back. */
@@ -40,7 +42,33 @@ describe("the whole path", () => {
       // Three steps, and one more ask for the merge: CI was not finished at the first.
       assert.equal(world.count("effect.dispatch.v1"), 4);
       assert.equal(world.count("session.runTurn.v1"), 1);
+      // The control worker accepts a real child of this item in the project namespace.
+      assert.deepEqual(
+        world.intervals.map((i) => i.kind),
+        ["slot", "preparation", "slot", "run_turn"],
+      );
+      assert.partialDeepStrictEqual(world.intervals.at(-1), {
+        itemId: ticket.itemId,
+        fence: world.turns[0]?.fence,
+        logicalTurnSeq: world.turns[0]?.turn.logicalTurnSeq,
+      });
       clean(ticket);
+    });
+  });
+
+  test("a stage turn is refused for an unknown traversal or one the item has left", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world, itemId } = ticket;
+      await ticket.start();
+      const approval = await ticket.asked();
+      const [old] = world.traversals.keys();
+      assert.ok(old);
+      const claim = (traversalId: string) =>
+        takeTurn(world)({ projectId: world.projectId, itemId, traversalId, claimId: "one" });
+      await assert.rejects(claim("unknown"), /traversal/);
+      await assert.rejects(claim(old), /traversal/);
+      await ticket.resolve(approval, "denied");
+      await ticket.end();
     });
   });
 
@@ -57,6 +85,81 @@ describe("the whole path", () => {
         clean(ticket);
       },
       startFromTicket,
+    );
+  });
+
+  // The next writer must see the same work with a fresh token and no overlap or extra approval.
+  test("a ticket switches providers before asking once and shipping the replacement's commit", async () => {
+    const chain = [run.PROFILE, "second"];
+    const profiles = chain.map((profileId, i) => ({
+      variant: "ready" as const,
+      profileId,
+      provider: i ? "codex" : "claude",
+      providerAccountRef: i ? "second" : "account-1",
+      pollQuota: false,
+      adapterVersion: "1",
+      cliVersion: "1",
+      cliDigest: digest("cli"),
+      configDigest: digest(profileId),
+    }));
+    const providers: string[] = [];
+    const changes = [
+      standIn("session.workerStatus.v1", () => async (input) => ({ ...input, profiles })),
+      standIn("scheduling.chooseProfile.v1", (world) => async (input) => {
+        const first = await run.chooseProfile(world)(input);
+        if (input.role !== "lead" || first.variant !== "selected") return world.refuse("expected a role choice");
+        if (!world.turns.length) return first;
+        const prior = world.runs.get(world.turns[0]?.fence.runId ?? "");
+        if (!prior?.stopped || world.slot || [...world.sessions.values()].some((s) => s.open))
+          return world.refuse("the first writer still holds the work");
+        return { ...first, provider: "codex", profileId: "second", providerAccountRef: "second" };
+      }),
+      standIn("scheduling.admit.v1", (world) => async (input) => {
+        const profile = world.known(chain[world.turns.length], "the selected profile");
+        return run.admitProfile(world, profile)(input);
+      }),
+      standIn("session.recordAssembly.v1", (world) => async (input) => {
+        providers.push(input.provider);
+        return run.recordAssembly(world)(input);
+      }),
+      standIn("session.runTurn.v1", (world) => async (input) => {
+        const { logicalTurn, fence } = input;
+        if (logicalTurn.logicalTurnSeq === 1)
+          return { variant: "limit_hit", kind: "quota", logicalTurn, fence, wipCommit: commit("b") };
+        if (!input.possiblySeen) return world.refuse("lost the disclosure warning");
+        return run.runTurn(world)(input);
+      }),
+    ];
+    const table = TABLE.map((line) => changes.find((change) => change.name === line.name) ?? line);
+    await lab.ticket(
+      table,
+      async (ticket) => {
+        const { world } = ticket;
+        await ticket.start();
+        const approval = await ticket.asked();
+        nothingShipped(ticket);
+        assert.deepEqual(providers, ["claude", "codex"]);
+        assert.deepEqual(
+          world.turns.map((t) => t.state),
+          ["abandoned", "committed"],
+        );
+        assert.equal(new Set([...world.sessions.values()].map((s) => s.tokenHash)).size, 2);
+        await ticket.resolve(approval, "approved");
+        assert.equal((await ticket.end()).item.tag, "closed");
+        assert.deepEqual([world.runs.size, world.approvals.size, world.count("effect.dispatch.v1")], [2, 1, 4]);
+        assert.equal(world.codeHost.main, mergeOf(commit("a")));
+        clean(ticket);
+      },
+      async (projectId) => {
+        const profile = { model: "test", effort: "high", modelClass: "coding" };
+        const source = await ticketSource(projectId, {
+          bindings: { lead: { chain } },
+          profiles: { [run.PROFILE]: { ...profile, provider: "claude" }, second: { ...profile, provider: "codex" } },
+        });
+        const start = source.build(1);
+        assert.ok(start.ok);
+        return start.value;
+      },
     );
   });
 

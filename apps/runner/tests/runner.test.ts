@@ -50,10 +50,10 @@ describe("apps/runner process isolation and startup", () => {
   });
 
   /** A start with this list and no further setting of the host, so an accepted list stops at the next one. */
-  const startWithHosts = (list?: string) =>
+  const startWithHosts = (list?: string, projects = P1) =>
     runRunner({
       FACTORY_HOST_ID: "mac-1",
-      FACTORY_PROJECTS: P1,
+      FACTORY_PROJECTS: projects,
       FACTORY_SANDBOX_IMAGE: `sandbox@sha256:${"a".repeat(64)}`,
       ...(list !== undefined && { FACTORY_ALLOWED_HOSTS: list }),
     });
@@ -77,5 +77,15 @@ describe("apps/runner process isolation and startup", () => {
     for (const list of ["a.example", " a.example , b.example,c.example ", "a.example,", "", undefined]) {
       assert.equal(startWithHosts(list).stderr, "Runner stopped: Set FACTORY_DATA_ROOT\n", list);
     }
+  });
+
+  // Why: with a shared list, a sandbox of one project reaches the hosts that were meant for another.
+  test("refuses one list of hosts for several projects", () => {
+    const both = `${P1},22222222-aaaa-4222-8222-222222222222`;
+    const refused = startWithHosts("a.example", both);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /FACTORY_ALLOWED_HOSTS is for one project.*FACTORY_PROJECT_HOSTS/);
+    for (const list of [" ,", undefined])
+      assert.equal(startWithHosts(list, both).stderr, "Runner stopped: Set FACTORY_DATA_ROOT\n", list);
   });
 });

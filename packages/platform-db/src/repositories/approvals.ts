@@ -6,6 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
+import { releaseFinished } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
@@ -132,8 +133,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       )
         refuse("challenge_closed");
     }
+    const { ownerInput, returns } = reads(tx, project);
     return {
-      ownerInput: reads(tx, project).ownerInput,
+      ownerInput,
+      returns,
       /**
        * Makes room for the item's next approval, so that it never has two that could be answered or used. The newest
        * one is closed. It has to be one of `earlier`, which are all that the caller knows to come before the next one:
@@ -275,6 +278,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       async sendBack(
         input: C.ApprovalResponse,
         mayReturn: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+        programMay?: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
       ) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision, citationRef } = response;
@@ -289,11 +293,21 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "return");
         // Two requests of one item could otherwise both see its last return as free.
         if ((await lockItem(itemId)).ended) refuse("stale_revision", "the item is over or stopping");
+        const { via } = repo.actor;
+        if (
+          !repo.owner &&
+          (via === undefined ||
+            repo.client?.origin !== "connector" ||
+            !repo.actor.onBehalfOf ||
+            !(await tx.query(projectActive))[0] ||
+            !(await programMay?.(read, now)))
+        )
+          refuse("ineligible_approver", "return");
         if (!(await mayReturn(read, now))) refuse("invalid_request", "this change can't go back");
         const result = policy.approval(state, { type: "deny" });
         if (!result.ok) refuse(result.error.rejected);
         const number = (await read.returns(itemId)).length + 1;
-        const record: SentBack = { approvalId, citationRef, number };
+        const record: SentBack = { approvalId, citationRef, number, ...(via && { via }) };
         if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
           refuse("approval_conflict", "already sent back");
         await saveApproval(tx, project, result.value.state, repo.actor, response, true);
@@ -422,6 +436,7 @@ export async function saveApproval(
     response?.stepUpEvidenceRef ?? null,
   );
   if (!waiter) refuse("approval_incomplete");
+  if (state.tag !== "pending" && state.tag !== "approved") await tx.query(releaseFinished, waiter.itemId);
   // A use is not an answer. A run that waits has no receiver for its answer yet.
   if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
   // The item ended first, and an ended item takes no signals.
@@ -470,7 +485,9 @@ export async function recordApproval(
   principal?: C.ClientPrincipal,
 ) {
   const client = structuredClone(principal);
-  const { actor } = repository(ctx);
+  const { actor, chatOf } = repository(ctx);
+  // Every write on an approval passes here. A chat only reads them.
+  if (chatOf !== undefined) refuse("invalid_request", "approval");
   const record = recordActivityWith(bind(ctx, policy, client), "area_first");
   const identity = approvalIdentity(actor, request, client);
   for (let attempt = 1; ; attempt += 1) {

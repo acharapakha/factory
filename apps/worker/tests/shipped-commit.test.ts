@@ -10,7 +10,7 @@ const commit = (digit: string) => digit.repeat(40);
 const [base, replaced, built, read] = [commit("a"), commit("b"), commit("c"), commit("d")];
 
 /** The storage's answers for an item that went through these stages, and the worker's own resolver over them. */
-const SCRIPT = `
+const SETUP = `
   import { readFileSync } from "node:fs";
   import { loadPacks } from "@acharapakha/factory-platform/packs";
   import { shipping, writesIn } from "./src/bindings/shipping.ts";
@@ -24,8 +24,11 @@ const SCRIPT = `
       ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
       record: { sourceObject: { sourceObjectId: "id-1" } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
     changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
+    earlierLabels: async () => [],
     returns: async () => [],
     // The last pass is the one that ships.
     shipRecords: async () =>
@@ -33,7 +36,7 @@ const SCRIPT = `
     runResult: async (runId) => "journal-" + runId,
   };
   const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
-  const { source, reviewed, writerProvider } = shipping({
+  const { source, reviewed, writer, earlier } = shipping({
     projectId: "11111111-aaaa-4111-8111-000000000001",
     machineId: "machine",
     dataRoot: "/data",
@@ -49,11 +52,15 @@ const SCRIPT = `
     criticalPaths: [],
     passthrough: false,
   });
+`;
+const SCRIPT =
+  SETUP +
+  `
   const traversal = "t" + (stages.length - 2);
   const review = await reviewed("item-1", traversal, read);
-  const writer = await writerProvider("item-1", traversal, read);
+  const writers = review?.writers;
   const ships = (await source(ship, read))?.headRevision ?? null;
-  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writer }));
+  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writers }));
 `;
 type Run = { phase: string; headRevision: string | null; provider: string };
 const ended = (phase: string, headRevision: string | null = null, provider = "claude"): Run => ({
@@ -76,6 +83,81 @@ function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unkn
   return JSON.parse(stdout);
 }
 
+// A helper and the closing writer can seal the same head. Only the closing journal can start a review or a return.
+test("one stored result selects the review, ship and return and excludes every contributor after a correction", () => {
+  const script =
+    SETUP +
+    `
+    import assert from "node:assert/strict";
+    const itemId = "item-1";
+    const assignmentId = "lead";
+    const runs = [
+      { runId: "planner", assignmentId, phase: "completed", provider: "first", headRevision: "${replaced}" },
+      { runId: "closing", assignmentId, phase: "completed", provider: "last", headRevision: "${built}" },
+      { runId: "helper", assignmentId: "part", phase: "completed", provider: "second", headRevision: "${built}" },
+      { runId: "report", assignmentId: "read", phase: "completed", provider: "reader", headRevision: null },
+      { runId: "failed", assignmentId: "lost", phase: "failed", provider: "failed", headRevision: "${read}" },
+    ];
+    const final = { runId: "closing", headRevision: "${built}", journalId: "journal-closing" };
+    read.traversalRuns = async () => runs;
+    read.stageFinal = async () => final;
+    read.earlierPass = async () => "t0";
+    read.delegation = async id => id === "planner" ? { decision: { reason: "accepted" } } : null;
+    read.changeSummary = async (_, head) => ({ baseRevision: base, diffDigest: "diff-" + head });
+    const writers = { delegated: true, providers: ["first", "last", "second"] };
+    assert.deepEqual(await reviewed(itemId, "t1", read), {
+      writers, workspace: { repository: "repo", baseRevision: final.headRevision },
+      review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
+    });
+    assert.equal((await source(ship, read)).headRevision, final.headRevision);
+    assert.deepEqual(await writer(ship, read), { assignmentId, headRevision: final.headRevision, baseRevision: base });
+    assert.deepEqual(await earlier({ itemId, assignmentId, traversalId: "again" }, read),
+      { headRevision: final.headRevision, journalId: final.journalId });
+    const returned = {
+      ...read,
+      returns: async () => [{ kind: "sent_back" }],
+      itemAttemptUsage: async () => [{ stageId: null, traversalId: "prior" }],
+      stageFinal: async (_, pass) => pass === "prior" ? final : null,
+      traversalRuns: async (_, pass) => pass === "prior" ? runs : [
+        { runId: "again", assignmentId, phase: "completed", provider: "first", headRevision: "${read}" },
+      ],
+    };
+    assert.deepEqual((await reviewed(itemId, "t1", returned)).writers, writers);
+    for (const bad of [null, { ...final, journalId: "journal-helper" }, { ...final, headRevision: "${read}" }]) {
+      const wrong = { ...read, stageFinal: async () => bad };
+      assert.equal(await source(ship, wrong), null);
+      assert.equal(await reviewed(itemId, "t1", wrong), undefined);
+      await assert.rejects(earlier({ itemId, assignmentId, traversalId: "again" }, wrong));
+    }
+    // A planning commit alone must not pass the ordinary single-change rule.
+    assert.equal(await source(ship, { ...read, stageFinal: async () => null, traversalRuns: async () => [runs[0]] }), null);
+    const refused = {
+      ...read,
+      traversalRuns: async () => [runs[0], runs[1]],
+      delegation: async id => id === "planner" ? { decision: { reason: "disabled" } } : null,
+    };
+    assert.equal((await reviewed(itemId, "t1", refused)).writers.delegated, false);
+    // The revoked planner also committed. Only its successor's ordinary change can ship.
+    const replacement = {
+      ...refused,
+      stageFinal: async () => null,
+      delegation: async id => id === "planner" ? { completed: true, replaced: true, decision: null } : null,
+    };
+    assert.equal((await source(ship, replacement))?.headRevision, "${built}");
+    const skipped = { ...read, item: async () => ({ workType, route: [stages[0], stages[2]] }) };
+    assert.equal(await source(ship, skipped), null);
+    // A second passed edge could route the same implementation straight to ship.
+    const { edges } = workTypes.find(type => type.definition.typeId === workType).definition;
+    edges.push({ edgeId: "bypass", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } });
+    assert.equal(await source(ship, read), null);
+  `;
+  const stages = ["implement", "review", "ship"].map((stageId, i) => ({ stageId, traversalId: `t${i}` }));
+  execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify({ workType: "ticket_with_review", base, stages }),
+  });
+});
+
 // Why: a review runs between the change and its shipping. If its run counted as the last work, another commit than the
 // one that was built would ship, or none. The shipped packs decide which stage writes, so they are the real ones here.
 for (const [name, review] of [
@@ -96,7 +178,7 @@ for (const [name, review] of [
         ["implement", ended("superseded", read), ended("completed", built, "codex"), ended("failed", read)],
         ["review", review],
       ),
-      { ships: built, reviewed: built, writer: "codex" },
+      { ships: built, reviewed: built, writers: { providers: ["codex"], delegated: false } },
     );
   });
 
@@ -126,7 +208,11 @@ test("a change that was joined with its target branch ships joined, and its revi
     ["review", ended("completed")],
   ];
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
-  assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built, writer: "claude" });
+  assert.deepEqual(asked(stages, join), {
+    ships: joined,
+    reviewed: built,
+    writers: { providers: ["claude"], delegated: false },
+  });
 });
 
 // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
@@ -154,7 +240,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
   const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
-  const pushed = make("Original", base, treeOf("old.test.ts", "old"));
+  const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
   const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
   const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
   const amended = make("Rewritten", base);
@@ -173,7 +259,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON]) {
+  for (const check of [PRIVACY, RETRY, ORDER, DESCRIPTION, CORRECTION, COMPARISON, LABELS, JOIN_PUSHED, PATHS_ADDED]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -188,10 +274,15 @@ const RETURNED_WRITER = `
   import { shipping } from "./src/bindings/shipping.ts";
   const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
   const { repo, itemId, assignmentId, projectId } = proof;
-  const resolver = shipping({
+  const options = {
+    files: { put: async () => ({ ok:true }) },
+    scanner: { scan: async () => ({ ok:true, value:[] }) },
+    accountEmails: async () => ["reader@example.org"],
+    updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
     projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
-  });
+  };
+  const resolver = shipping(options);
   const scope = { itemId, traversalId: "ship" };
   const writer = { itemId, assignmentId, traversalId: "work" };
   const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
@@ -204,11 +295,14 @@ const RETURNED_WRITER = `
       repository: "repo", baseRevision: base, record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     earlierPass: async () => "previous",
     traversalRuns: async (_, id) => [
       { runId: id, phase: "completed", assignmentId, headRevision: id === "previous" ? start : head },
     ],
     changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
+    earlierLabels: async () => [],
     runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
     returns: async () => history,
     shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
@@ -218,6 +312,158 @@ const RETURNED_WRITER = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+// A command can come from the private ticket alone. Scan its original text and the complete proposal.
+const PRIVACY = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    { command: "pnpm run private", end },
+    { command: "pnpm test READER%40example.org", end: { ...end, exitCode: 1 } },
+    { command: "pnpm run lint", end },
+  ];
+  const files = [];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks, files });
+  let blocked = "pnpm run private";
+  options.scanner.scan = async bytes => ({ ok: true, value: bytes.toString() === blocked ? ["found"] : [] });
+  const { title, body } = await resolves();
+  assert.doesNotMatch(body, /private|READER/);
+  assert.match(body, /one command, not shown: passed/);
+  assert.match(body, /one command, not shown: FAILED with exit code 1/);
+  assert.ok(body.includes("passed: \`pnpm run lint\`"));
+  checks.shift();
+  const clean = await resolves();
+  for (blocked of [title, clean.body]) await assert.rejects(resolves(), /withheld/);
+  blocked = "";
+  // The first subject has a different @ in the title and is absent from the last commit's summary.
+  const rotated = shipping({ ...options, accountEmails: async () => ["author@example.org"] });
+  await assert.rejects(rotated.resolve({ scope }, read), /withheld/);
+  files.push(...Array.from({ length: 10 }, (_, n) => ({ path: "file" + n, additions: 1, deletions: 0 })));
+  files.push({ path: "Reader@example.org", additions: 1, deletions: 0 });
+  await assert.rejects(resolves(), /withheld/);
+`;
+
+// A scanner outage must retry the proposal, whether it interrupts a command or the finished text.
+const RETRY = `
+  const command = "pnpm test";
+  const checks = [{ command, end: { variant: "exited", exitCode: 0 } }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  let interrupted = command;
+  let error = { kind: "decode-depth-exceeded", limit: 2 };
+  options.scanner.scan = async bytes => bytes.toString() === interrupted
+    ? { ok: false, error } : { ok: true, value: [] };
+  assert.match((await resolves()).body, /one command, not shown: passed/);
+  error = { kind: "timeout", limitMs: 1 };
+  for (interrupted of [command, body]) await assert.rejects(resolves(), /pull request scan failed/);
+  interrupted = "";
+  assert.equal((await resolves()).body, body);
+`;
+
+// Passing commands can fill the description before the last check gets a line.
+const ORDER = `
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [
+    ...Array.from({ length: 10 }, (_, n) => ({ command: "pnpm test " + n + "x".repeat(950), end })),
+    { command: "pnpm lint", end: { ...end, exitCode: 1 } },
+    { command: "pnpm build", end: { variant: "not_finished", reason: "time_limit" } },
+  ];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+  const { body } = await resolves();
+  assert.match(body, /FAILED.*pnpm lint.*NOT FINISHED.*pnpm build.*passed:.*and [0-9]+ more/s);
+  // Eight long failures fit. One failure, an unfinished command and a pass fall off the end.
+  for (const check of checks.slice(0, 9)) check.end = { ...end, exitCode: 1 };
+  checks.splice(10, 1);
+  assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
+`;
+
+// A returned change gets new evidence. Only a review of this pass and this diff can speak for it.
+const DESCRIPTION = `
+  const diffDigest = digest("diff");
+  const stage = { traversalId: "again", stageId: "review" };
+  read.item = async () => ({ route: [writer, stage, scope] });
+  options.writes = (_, stage) => stage !== "review";
+  const ship = shipping(options);
+  const end = { variant: "exited", exitCode: 0 };
+  const checks = [{ command: "node --test new.test.ts", end, oldCode: {...end, exitCode: 1} },
+    { command: "pnpm run lint", end: {...end, exitCode: 2} }];
+  const files = [{ path: "source.ts", additions: 1, deletions: 0 }];
+  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, diffDigest, files, checks });
+  const answer = { headRevision: head, diffDigest, answer: "approve" };
+  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
+  const describe = async () => (await ship.resolve({ scope }, read)).body;
+  const text = await describe();
+  assert.ok(text.includes("- \`source.ts\` +1 -0"));
+  assert.ok(text.includes("- passed: \`node --test new.test.ts\`. On the old code it failed, as it should."));
+  assert.ok(text.includes("- FAILED with exit code 2: \`pnpm run lint\`"));
+  assert.match(text, /A second agent reviewed this change and raised no objection/);
+  assert.match(text, /## Merge Danger.*No fixed file rule flagged this change/s);
+  answer.answer = "ask_owner";
+  assert.match(await describe(), /A second agent raised an objection/);
+  answer.diffDigest = digest("old");
+  assert.doesNotMatch(await describe(), /objection/);
+`;
+
+// The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
+const PATHS_ADDED = `
+  read.approval = async () => ({ approver });
+  read.item = async () => ({ status: "running", route: [writer, scope] });
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  let approver;
+  let summary = { files: [{ path: "infra/main.tf" }, { path: "src/a.ts" }], truncated: false };
+  read.changeSummary = async (_, headRevision) => summary && { baseRevision: base, headRevision, ...summary };
+  const eligible = async (criticalPaths, via = "helper") => {
+    approver = { kind: "human", ...(via && { via }) };
+    const { access } = shipping({ ...options, criticalPaths, passthrough: true });
+    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+  };
+  assert.equal(await eligible([]), true);
+  assert.equal(await eligible(["docs/**"]), true);
+  assert.equal(await eligible(["infra/**"]), false);
+  assert.equal(await eligible(["infra/**"], null), true);
+  summary = { ...summary, truncated: true };
+  assert.equal(await eligible(["docs/**"]), false);
+  summary = undefined;
+  assert.equal(await eligible(["docs/**"]), false);
+  assert.equal(await eligible(["docs/**"], null), true);
+`;
+
+// Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
+const JOIN_PUSHED = `
+  import { cpSync } from "node:fs";
+  import { join } from "node:path";
+  import { repositoryPath } from "@acharapakha/factory-features/projects/api";
+  const mirror = join(root, projectId, "host", journal + ".git");
+  cpSync(mirror, repositoryPath(root, projectId, "repo"), {recursive:true});
+  cpSync(mirror, join(root,projectId,"joined","first"), {recursive:true});
+  history.length = 0;
+  const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
+  const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
+  const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
+  const files = ["old.test.ts", "source.ts"].map((path, additions) => ({ path, additions, deletions: 0 }));
+  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels,files}]]);
+  read.shipRecords = async () => joins;
+  read.changeSummary = async (_, id) => summaries.get(id);
+  read.settingsSnapshot = async () => ({snapshot:{values:{"policy.protected_paths":[".github/**"]}}});
+  read.settingsLayer = async () => null;
+  const before = await resolves();
+  const request = {...scope, number:2, pushed:{operationId:"op",approvalId:"yes"}};
+  const work = await resolver.join(request,read);
+  const evidence = {headRevision:pushed,baseSha:base,prNumber:7,representationDigest:proof.representationDigest};
+  assert.equal((await work({...evidence,headRevision:head})).variant,"refused");
+  const made = await work(evidence);
+  assert.equal(made.variant,"joined");
+  assert.equal(made.from,head);
+  const {headRevision,baseRevision} = made.summary;
+  summaries.set(headRevision,made.summary);
+  joins.push({request,result:{variant:"joined"},joined:{...made,headRevision,baseRevision,pushed:evidence}});
+  const after = await resolves();
+  assert.equal(after.expectedOldRevision,pushed);
+  assert.equal(after.openPr,7);
+  assert.equal(after.previousBaseSha,base);
+  assert.equal(after.expectedPreviousRepresentationDigest,proof.representationDigest);
+  assert.deepEqual([after.title,after.body],[before.title,before.body]);
+  assert.deepEqual(after.published.commits.map(c=>c.id),[pushed,headRevision]);
 `;
 
 const CORRECTION = `
@@ -273,10 +519,50 @@ const COMPARISON = `
     settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
     settingsLayer: async () => null,
   }, failure);
-  assert.deepEqual((await facts(pushed)).critical.afterRed, {
+  assert.deepEqual((await facts({ headRevision: pushed, baseRevision: base })).critical.afterRed, {
     headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
   });
-  await assert.rejects(facts("f".repeat(40)), /can't be read/);
+  // The stand-in's ticket has no text. That is not the same as a ticket without commands.
+  assert.equal((await facts()).critical.commands, "unreadable");
+  await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
+`;
+
+// The corrected pass did not read the first writer's source again. Both the gate and the broker still ship its work.
+const LABELS = `
+  import { cpSync } from "node:fs";
+  import { join } from "node:path";
+  const first = { untrusted: true, sensitive: false, uSources: ["outside"], sSources: [] };
+  const next = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
+  const expected = { ...first, sensitive: true, sSources: next.sSources };
+  const summaries = new Map([
+    [pushed, { baseRevision: base, headRevision: pushed, labels: first }],
+    [revised, { baseRevision: base, headRevision: revised, labels: next }],
+  ]);
+  read.changeSummary = async (_, revision) => summaries.get(revision);
+  read.earlierLabels = async (item, revision) =>
+    item === itemId && revision === revised ? [summaries.get(pushed).labels] : [];
+  const proposed = await resolves();
+  assert.deepEqual(proposed.labels, expected);
+  const { title, body } = proposed;
+  assert.deepEqual(await resolver.resolve({ scope }, read, { title, body }), proposed);
+  const facts = await resolver.facts({ scope }, await ships(), {
+    ...read,
+    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
+    settingsLayer: async () => null,
+  });
+  assert.deepEqual(facts.changeSet.labels, expected);
+  assert.deepEqual(facts.evidence[0].ref.labels, expected);
+  assert.deepEqual(summaries.get(revised).labels.uSources, []);
+
+  // An owner return can ship a join. Only the writer's head has a recorded start.
+  history[0] = { kind: "sent_back", number: 1, recordId: "owner" };
+  const joined = { from: revised, previousBase: base, baseRevision: pushed, headRevision: final, mirror: "copy" };
+  cpSync(join(root, projectId, "host", journal + ".git"), join(root, projectId, "joined", "copy"), { recursive: true });
+  summaries.set(final, { baseRevision: pushed, headRevision: final, labels: next });
+  read.shipRecords = async () => [{ request: { traversalId: "ship", number: 1 }, result: { variant: "joined" }, joined }];
+  const afterJoin = await resolves();
+  assert.equal(afterJoin.headRevision, final);
+  assert.deepEqual(afterJoin.labels, expected);
 `;
 
 // Why: the program could have approved under older rules before the merge waited for checks.
@@ -288,7 +574,7 @@ test("the worker rechecks owner input when a program's approval is used", () => 
       "--eval",
       `
     import { shipping } from "./src/bindings/shipping.ts";
-    const { access } = shipping({ repository: { place: {} }, passthrough: true });
+    const { access } = shipping({ repository: { place: {} }, criticalPaths: [], passthrough: true });
     const eligible = async (approver, itemId, entries) => {
       const read = {
         approval: async () => ({ approver }),

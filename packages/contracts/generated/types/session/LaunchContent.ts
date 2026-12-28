@@ -1,6 +1,7 @@
 import type { Digest } from "../common/Digest.ts";
 import type { Id } from "../common/Id.ts";
 import type { ItemId } from "../common/ItemId.ts";
+import type { RunId } from "../common/RunId.ts";
 
 /**
  * Host input pinned by AssemblyReceipt.launchContentDigest. Omit workspace for a run without a clone. With workspace.start the clone begins at an earlier attempt's commit, read from the host's sealed mirror of that turn. The change is still counted from baseRevision, and a run that adds no commit to that start made none. Resolve each skill by ID and verify its bytes before mounting it read-only. With review, the run only reads: workspace is then required, and its baseRevision is the commit under review.
@@ -26,7 +27,7 @@ export interface LaunchContent {
     };
   };
   /**
-   * Read only the intake revision, with no network or factory tools. The host supplies the identity.
+   * Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.
    */
   research?: {
     kind: "brief" | "report" | "triage" | "test";
@@ -41,6 +42,32 @@ export interface LaunchContent {
     diffDigest: Digest;
     journalId: string;
   };
+  /**
+   * Present when this run belongs to a published delegation in this traversal. A helper checks every commit since its start head against allowedPaths at seal and returns a report.
+   */
+  delegation?:
+    | {
+        variant: "helper";
+        parentRunId: RunId;
+        partIndex: number;
+        /**
+         * @minItems 1
+         * @maxItems 64
+         */
+        allowedPaths: string[];
+        /**
+         * Original delegated head revision before this helper made any commits.
+         */
+        startHead?: string;
+      }
+    | {
+        variant: "closing";
+        parentRunId: RunId;
+      }
+    | {
+        variant: "alone";
+        parentRunId: RunId;
+      };
   model: string;
   effort: Id;
   sandboxImageDigest: Digest;

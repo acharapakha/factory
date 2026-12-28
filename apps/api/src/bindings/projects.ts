@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
@@ -13,14 +14,15 @@ import {
   machineDefaults,
   type Packs,
   ProgramFailure,
-  parseProjectFile,
+  parseProjectFileWithLaunch,
   type ReleaseChange,
   repositoryPath,
-  SERVED_TOOLS,
   type SetupHost,
   SetupRefused,
   SetupStepFailed,
+  servedTools,
   setUpProject,
+  usedProviders,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
@@ -31,7 +33,11 @@ import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
+import { controlProject } from "./project-control.ts";
+import { editProject, editUsage } from "./project-edit.ts";
+import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
+  abandonProject,
   type Env,
   openProjectDatabase,
   ownerLogin,
@@ -48,10 +54,28 @@ export { WorkOpen } from "./project-operator.ts";
 
 const MAX_FILE = 64 * 1024;
 
+/** One byte more than a project file may have shows that it is too large, so the rest is never read. */
+async function readStart(path: string): Promise<Uint8Array> {
+  const file = await open(path);
+  try {
+    const buffer = new Uint8Array(MAX_FILE + 1);
+    let length = 0;
+    // One read may give less than asked for. Only an empty one is the end.
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
 async function readProjectFile(path: string): Promise<string> {
   try {
-    const text = await readFile(path);
-    if (text.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(text);
+    const bytes = await readStart(path);
+    if (bytes.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new SetupProblem("Can't read the project file as UTF-8 text.");
   }
@@ -116,14 +140,28 @@ const mergeRules = {
     "Look at the rules of that branch on GitHub.",
 };
 
+/** Each program that can run an agent: how its owner knows it, who starts it and where its path is set. */
+const PROGRAMS = {
+  claude: { title: "Claude", runtime: claudeRuntime, variable: "FACTORY_CLAUDE_PROGRAM" },
+  codex: { title: "Codex", runtime: codexRuntime, variable: "FACTORY_CODEX_PROGRAM" },
+  agy: { title: "Antigravity", runtime: agyRuntime, variable: "FACTORY_AGY_PROGRAM" },
+} as const;
+const programOf = (provider: string) =>
+  provider === "codex" || provider === "agy" ? PROGRAMS[provider] : PROGRAMS.claude;
+
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
-function programReader(program: string, profile: { provider: string; model: string; effort: string }, line?: number) {
+function programReader(
+  program: string,
+  profile: { provider: string; model: string; effort: string },
+  helpers: boolean,
+  line?: number,
+) {
   const tools = [
-    ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+    ...servedTools(helpers).map((name) => `mcp__factory__${name}`),
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
-  const runtime = profile.provider === "codex" ? codexRuntime : claudeRuntime;
+  const { runtime } = programOf(profile.provider);
   try {
     const reader = runtime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
     return () => reader.pins().catch(() => null);
@@ -171,7 +209,7 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
 function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
-  const parsed = parseProjectFile(text, {
+  const parsed = parseProjectFileWithLaunch(text, {
     ...defaults,
     pack: { ...defaults.pack, roles, workTypes },
   });
@@ -181,7 +219,9 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
-  const { repos, connectors } = parsed.value.configuration;
+  const { project, launch } = parsed.value;
+  const { helpers } = launch;
+  const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);
   const tracker = connectors.find(({ port }) => port === "work-source");
   if (tracker && !namesLinear(tracker.connectorInstanceId))
@@ -189,16 +229,15 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  const project = parsed.value;
   const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
-    const name = profile.provider === "codex" ? "FACTORY_CODEX_PROGRAM" : "FACTORY_CLAUDE_PROGRAM";
+    const { variable: name } = programOf(profile.provider);
     const program = env ? env[name]?.trim() : "/nonexistent";
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
-    if (profile.provider === "codex" && !isAbsolute(program))
+    if (profile.provider !== "claude" && !isAbsolute(program))
       throw new SetupProblem(`${name} must be an absolute path`);
-    const read = programReader(program, profile, project.profileLines[id]);
+    const read = programReader(program, profile, helpers, project.profileLines[id]);
     return { id, read };
   });
   const pins = async () => {
@@ -206,7 +245,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     for (const { id, read } of readers) entries.push([id, await read()] as const);
     return Object.fromEntries(entries);
   };
-  return { project, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
+  return { project, helpers, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -234,12 +273,16 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
-  const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
-  // Only projects choosing Codex need different defaults. These values identify stored snapshots.
-  const codex = Object.values(project.bindings).some(
-    ({ chain: [id] }) => id && project.profiles[id]?.provider === "codex",
-  );
-  const defaults = machineDefaults({ ...machine, codex }, pack);
+  const {
+    project,
+    helpers,
+    tracker: linear,
+    pins,
+    required,
+  } = readProject(text, machineDefaults(machine, pack), packs, env);
+  // Only projects choosing another program need different defaults. These values identify stored snapshots.
+  const used = usedProviders(project.bindings, project.profiles);
+  const defaults = machineDefaults({ ...machine, used }, pack);
   const addresses = await accountEmails(accountFile, required);
 
   await using closing = new AsyncDisposableStack();
@@ -286,7 +329,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
       }),
       now: () => new Date().toISOString(),
     };
-    const input = { project, owner, instanceId, machineId, defaults, packs, catalogue };
+    const input = { project, helpers, owner, instanceId, machineId, defaults, packs, catalogue };
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
@@ -301,18 +344,22 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
+  invalid_helpers: "Write helpers: true or helpers: false.",
+  expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
+  expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",
-  unsupported_profile_provider: "Only Claude and Codex profiles are supported.",
+  unsupported_profile_provider: "Only Claude, Codex and Antigravity (agy) profiles are supported.",
   duplicate_profile: "This ID already names the primary profile.",
   invalid_model_class: "Choose a model class used by a role in the installed packs.",
   model_class_mismatch: "The profile's model class doesn't match this role.",
+  repeated_profile: "The chain names a profile more than once.",
   unknown_profile: "The chain names an unknown profile.",
-  one_profile: "Choose exactly one profile for this role.",
+  one_profile: "Choose at least one profile for this role.",
   inactive_role: "This work type does not use this role. Remove the reference to the inactive role.",
-  missing_lead_binding: "Choose one profile for lead.",
-  missing_validator_binding: "Choose one profile for validator.",
+  missing_lead_binding: "Choose at least one profile for lead.",
+  missing_validator_binding: "Choose at least one profile for validator.",
   unsatisfiable_diversity: "These roles must use different providers.",
   self_distinction: "A role cannot require a different provider from itself.",
   reserved_review_profile: "This name is taken by the generated review profile. Remove the additional profile.",
@@ -326,7 +373,10 @@ const refusals: Record<SetupRefused["code"], string> = {
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
-const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
+const provisions: Record<
+  Exclude<ProvisionError["code"], "archive_blocked" | "ticket_open" | "fixed_part" | "loosened">,
+  string
+> = {
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
@@ -336,6 +386,15 @@ const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_
   incomplete: "A result of an earlier step is missing.",
 };
 function provisionMessage({ code, subject }: ProvisionError): string {
+  if (code === "archive_blocked")
+    return (
+      `Cannot archive while these remain unresolved: ${subject}.` +
+      (/\b(operation|turn) /.test(subject ?? "")
+        ? " If an operation stays here after its ticket has ended, look at it with " +
+          "node deploy/local/factory.ts project recheck <project UUID> <operation>. It says whether you can settle it. " +
+          "A turn that stays can't be settled yet. The project then can't be archived. Nothing is lost."
+        : "")
+    );
   if (code === "ticket_open")
     return (
       `The project file changed, and ${subject ? `ticket ${subject}` : "a ticket"} is still open. It goes on with the ` +
@@ -381,6 +440,10 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
     installed === null
       ? `Codex could not confirm its settings. Check the model, effort and version ${needed}.`
       : `Codex is version ${installed}. The tickets started with ${needed}.`,
+  agy: ({ needed, installed }) =>
+    installed === null
+      ? `Antigravity could not confirm its settings. Check the model, effort and version ${needed}.`
+      : `Antigravity is version ${installed}. The tickets started with ${needed}.`,
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
@@ -390,7 +453,7 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
       ? "A required session configuration is missing. Restore the earlier profiles."
       : needed === installed
         ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${needed.startsWith("codex-") ? "Codex" : "Claude"} in another way (${installed}) than they began with (${needed}). ` +
+        : `This factory starts ${programOf(needed.split("-")[0] ?? "").title} in another way (${installed}) than they began with (${needed}). ` +
           "Go back to the earlier build of the factory to restore those settings.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
@@ -415,7 +478,7 @@ function stepAdvice({ step, cause }: SetupStepFailed) {
   if (cause instanceof SetupProblem) return [cause.message];
   if (cause instanceof ProgramFailure) {
     const { provider, profileId } = cause;
-    const program = provider === "codex" ? "Codex" : "Claude";
+    const program = programOf(provider).title;
     if (!profileId) return [`${program} changed during setup. Wait for the update to finish.`];
     return [
       `For profile ${profileId}, run ${provider} --version and check the model and effort. Remove the profile if unused.`,
@@ -447,16 +510,22 @@ export function setupMessage(error: unknown): string {
 export async function projectCommand(
   args: readonly string[],
   env: Env = process.env,
-  outside: Partial<Outside> = {},
+  outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "control" && file && args.length === 2) return controlProject(file, env);
+  if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
+  if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
-  if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
-  if (verb === "archive" || verb === "delete")
-    throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
+  if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))
+    return projectOperator(verb, env, file);
+  if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
+  if (verb === "archive")
+    throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
+  if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, project inventory, project idle or ${settingsUsage}`,
+      `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();

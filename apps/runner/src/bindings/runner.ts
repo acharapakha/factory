@@ -17,6 +17,7 @@ import {
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
 import { type CheckReports, checkReports, openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
+import { runnerTracing } from "./tracing.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -26,11 +27,14 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_CLAUDE_MODEL",
   "FACTORY_CLAUDE_PROGRAM",
   "FACTORY_CODEX_PROGRAM",
+  "FACTORY_AGY_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
+  "FACTORY_HELPERS",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
+  "FACTORY_OTLP_TRACES_URL",
   "FACTORY_PROFILE_ID",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
@@ -42,6 +46,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_SANDBOX_IMAGE",
   "FACTORY_SCANNER",
   "FACTORY_TEST_STAND_INS",
+  "FACTORY_WORKFLOW_BUILD",
   "TEMPORAL_ADDRESS",
   "HOME",
   "LANG",
@@ -77,9 +82,12 @@ export interface HostSettings {
   readonly dockerSocket: string;
   readonly image: string;
   readonly scanner: string;
+  readonly traces?: { build: string; url: string };
+  readonly helpers: boolean;
   readonly profileId: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
+  readonly agyProgram?: string;
   readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
@@ -137,8 +145,7 @@ function workerProfiles(profileId: string, model: string, effort: string, extra?
   if (!validateSettingsPatchForUser(patch)) throw invalid;
   const result: HostSettings["profiles"] = {};
   for (const [id, profile] of Object.entries(patch[key] ?? {})) {
-    if (!profile || (profile.provider !== "claude" && profile.provider !== "codex") || !validateId(profile.model))
-      throw invalid;
+    if (!profile || !["claude", "codex", "agy"].includes(profile.provider) || !validateId(profile.model)) throw invalid;
     result[id] = profile;
   }
   return result;
@@ -159,21 +166,27 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const build = env.FACTORY_WORKFLOW_BUILD;
+  const url = env.FACTORY_OTLP_TRACES_URL;
+  const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
   const dataRoot = path("FACTORY_DATA_ROOT");
   const profileId = setting("FACTORY_PROFILE_ID");
   const model = setting("FACTORY_CLAUDE_MODEL");
   const effort = setting("FACTORY_CLAUDE_EFFORT");
   const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
-  const needsCodex = Object.values(profiles).some(({ provider }) => provider === "codex");
+  const needs = (name: string) => Object.values(profiles).some(({ provider }) => provider === name);
   return {
     dataRoot,
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
     image,
     scanner: path("FACTORY_SCANNER"),
+    ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
+    helpers: env.FACTORY_HELPERS === "on",
     profileId,
     profiles,
     claude: { program: claudeProgram(env), model, effort },
-    ...(needsCodex && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
+    ...(needs("codex") && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
+    ...(needs("agy") && { agyProgram: path("FACTORY_AGY_PROGRAM") }),
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
@@ -191,7 +204,11 @@ const record = (value: unknown): value is Record<string, unknown> =>
 /** Project files can choose profiles and destinations, never a program, key or socket. */
 export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellConfig): Hosts {
   const raw = env.FACTORY_PROJECT_HOSTS;
-  if (raw === undefined) return parseHostSettings(env);
+  if (raw === undefined) {
+    if (projectIds.length > 1 && allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "").length > 0)
+      throw new Error("FACTORY_ALLOWED_HOSTS is for one project. Give each project its hosts in FACTORY_PROJECT_HOSTS");
+    return parseHostSettings(env);
+  }
   const invalid = new Error("Invalid FACTORY_PROJECT_HOSTS");
   const shared = [
     "FACTORY_PROFILE_ID",
@@ -199,6 +216,8 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
     "FACTORY_CLAUDE_EFFORT",
     "FACTORY_PROFILES",
     "FACTORY_ALLOWED_HOSTS",
+    // One switch for all would give some projects other tools than their release names.
+    "FACTORY_HELPERS",
   ];
   if (shared.some((name) => env[name] !== undefined)) throw invalid;
   let input: unknown;
@@ -278,20 +297,25 @@ const calls = Object.keys(declared)
   .filter((name) => declared[name].execution === "host");
 
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
-export async function hostRegistrations(
+async function hostRegistrations(
   config: RunnerShellConfig,
   settings: Hosts,
   report: (line: string) => void,
-  checks?: CheckReports,
+  checks: CheckReports,
+  lifetime: AsyncDisposableStack,
 ) {
   const registrations = [];
   let failure: string | undefined;
+  // The hosts of one runner share its trace address, scanner, key and account file.
+  const [shared] = "projects" in settings ? settings.projects.values() : [settings];
+  if (!shared) throw new Error("Missing project host settings");
+  const tracing = runnerTracing(shared, lifetime);
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks);
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime, tracing);
       registrations.push({
         role: "host",
         projectId,
@@ -321,23 +345,25 @@ export async function runRunner(
   settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
-  workers = runWorkers,
 ) {
-  // Allow each additional host three more minutes to check its programs.
-  const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
+  await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
-  let stopped = false;
+  let stopping: Promise<unknown> | undefined;
+  const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
   try {
-    await clear();
-    const registrations = await hostRegistrations(config, settings, report, checks);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
     const served = registrations.map(({ projectId }) => projectId);
-    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
-      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
-      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+    // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
+      if (stopping) return;
+      ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+      for (const id of served) checks.get(id)?.connect();
     });
   } finally {
-    stopped = true;
-    await clear();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    await stop();
   }
 }

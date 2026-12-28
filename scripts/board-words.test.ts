@@ -1,14 +1,11 @@
-// The board may import no feature and no other app, so only here can its words meet what the factory writes.
+// The clients may import no feature, so only here can their words meet what the factory writes.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FAMILIES, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
-import { itemOf, viewOf } from "../apps/web/src/page/view.ts";
-import { openApproval, sampleBoard } from "../apps/web/tests/examples.ts";
-import { NOW, statusCases, statusFacts } from "./apple-words.ts";
+import { filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
+import { NOW, statusFacts } from "./apple-words.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
 
@@ -111,12 +108,34 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "text",
   ],
   ["Checks now: ….", "Checks now: failed.", "box"],
+  ["The factory ran none of the ticket's commands on this commit.", "", "box"],
+  ["The factory ran the ticket's own commands on this commit, in the agent's sandbox:", "", "box"],
+  [
+    "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+    "",
+    "box",
+  ],
+  ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
+  ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
+  ["  NOT FINISHED (…): …", '  NOT FINISHED (time limit): "pnpm test"', "box"],
+  [". On the old code it failed, as it should.", '  passed: "a". On the old code it failed, as it should.', "box"],
+  [
+    ". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change.",
+    '  passed: "a". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change.',
+    "box",
+  ],
+  [". On the old code it did not finish.", '  passed: "a". On the old code it did not finish.', "box"],
   [
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
     "",
     "text",
   ],
   ["Not searched for: other words of the ticket. Compare the texts above and the files yourself.", "", "box"],
+  [
+    "The program … sent an earlier version back with the untrusted note …",
+    'The program checker sent an earlier version back with the untrusted note "Retry failed."',
+    "box",
+  ],
   [
     "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
     "",
@@ -134,18 +153,24 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["Critical or not: unknown, because the factory has no judgment that belongs to this approval.", "", "box"],
   ["No second agent checked this change. Only you and the repository's checks stand before the merge.", "", "box"],
+  ["No valid review of this change is available. Only you can approve it.", "", "box"],
+  ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
+  ["A second agent reviewed this change and raised no objection. That does not approve it.", "", "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
 test("the board puts every warning of an approval's card into its box, also one that is new", () => {
   const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
+  // These are put into a line and are none of their own.
+  const parts = ["pull request", "time limit", "output limit", "sandbox failed"];
   const written = [
     ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
     ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
     ...textsIn(part(code("jobs"), "export function jobLines", "\n}\n")),
     ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
     ...textsIn(part(code("joined"), "export const joinLines", "\n];\n")),
-  ].filter((text) => text !== "pull request");
+    ...textsIn(part(code("named-checks"), "export function checkLines", "\n}\n")),
+  ].filter((text) => !parts.includes(text));
   // A line that is new or has changed gets its place in the list above.
   assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
 
@@ -170,92 +195,41 @@ test("the board puts every warning of an approval's card into its box, also one 
   assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Nobody but you should approve it:"], false)[0], true);
 });
 
-type Board = Parameters<typeof itemOf>[0];
-/** What the board says about an item at work that waits for this. */
-function saysFor(waitsFor: object | undefined, stageId = "ship"): readonly [string | undefined, string | undefined] {
-  const at = "2026-01-02T03:04:05.000Z";
-  const row = {
-    ticket: { key: "EX-1" },
-    startedAt: at,
-    status: { itemId: "item-1", status: "running", stage: { stageId }, tasks: { variant: "unknown" } },
-    reason: {},
-    progress: { pullRequest: { variant: "none" }, waitsFor },
-  };
-  const board = { items: [row], approvals: [], allApprovals: true } as unknown as Board;
-  const { card } = itemOf(board, "item-1", Date.parse(at));
-  return [card?.state, card?.says];
+/** The first line about an item at work that waits for this. The terminal and the released board take it from one place. */
+function saysFor(kind: string | undefined, stage = "ship") {
+  const facts = statusFacts({
+    status: "running",
+    stage,
+    ...(kind && { waitsFor: { kind } }),
+    // Only an agent's run can be stopped, and shipping has none.
+    ...(kind === "resume" && { stage: "implement", tasks: [{ state: "running", phase: "stopped" }] }),
+    openApprovals: 0,
+  });
+  return workText(facts, NOW).split("\n")[0];
 }
 
-// Why: a wait that the board doesn't know stands there as "State unknown", although the factory knows it.
-test("the board recognises every kind of wait that the factory gives", () => {
-  const words: Readonly<Record<string, readonly [string, string]>> = {
-    workflow_missing: ["stuck", reasonText("workflow_missing")],
-    run_slot: ["waiting", "Waiting for a free run slot."],
-    checks: ["waiting", "Waiting for the checks on the pull request."],
-    resume: ["needs_you", "The agent's run was stopped. It doesn't go on by itself."],
-    code_host: ["waiting", "Waiting for the code host, which can't be read at the moment."],
+// Why: a wait that the clients don't know stands there as "State unknown", although the factory knows it.
+test("the clients recognise every kind of wait that the factory gives", () => {
+  const words: Readonly<Record<string, string>> = {
+    workflow_missing: reasonText("workflow_missing"),
+    run_slot: "Waiting for a free run slot.",
+    checks: "Waiting for the checks on the pull request.",
+    resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
+    code_host: "Waiting for the code host, which can't be read at the moment.",
   };
   // The contract's list is open, so the server can give one that the contract doesn't name.
   const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
   const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
   assert.ok(named && given.length > 0);
-  for (const kind of new Set([...named.split(", "), ...given])) assert.deepEqual(saysFor({ kind }), words[kind], kind);
-  assert.deepEqual(saysFor({ kind: "from_a_newer_server" }), [
-    "unknown",
+  for (const kind of new Set([...named.split(", "), ...given])) assert.equal(saysFor(kind), words[kind], kind);
+  assert.equal(
+    saysFor("from_a_newer_server"),
     "Waiting for something that this program doesn't know: from_a_newer_server.",
-  ]);
+  );
 });
 
 // Why: a stage's name comes from the project's own plan, and every object has something called "constructor".
 test("a stage can have any name", () => {
-  const [, says] = saysFor(undefined, "constructor");
+  const says = saysFor(undefined, "constructor");
   assert.ok(says?.includes('the step "constructor"'), says);
-});
-
-// Why: even with identical files the two clients could pass different facts or clocks to the selector.
-test("the board and terminal tell the same status for the same item and inbox", () => {
-  const board = sampleBoard();
-  const [row] = board.items;
-  assert.ok(row);
-  const families: ReturnType<typeof statusCases> = FAMILIES.map(([prefix]) => ({
-    status: "failed",
-    endReason: `${prefix}new`,
-    openApprovals: 0,
-  }));
-  for (const known of [...statusCases(), ...families]) {
-    const facts = statusFacts(known);
-    const { work, progress, reason, approvals } = facts;
-    const answer: Board = {
-      ...board,
-      projectId: work.projectId,
-      items: [
-        { ...row, status: work, progress: { ...row.progress, ...progress }, reason: { ...row.reason, ...reason } },
-      ],
-      approvals: approvals?.map(() => openApproval({ itemId: work.itemId })) ?? null,
-      allApprovals: approvals !== null,
-    };
-    const { card, cancel } = itemOf(answer, work.itemId, NOW);
-    const view = viewOf(answer, NOW);
-    const listed = view.approvals[0]?.card ?? [...view.look, ...view.underWay, ...view.ended, ...view.unknown][0];
-    const [now, next] = workText(facts, NOW).split("\n");
-    const example = JSON.stringify(known);
-    assert.ok(card && listed, example);
-    assert.equal(listed.says, card.says, example);
-    if (listed.next !== undefined) assert.equal(listed.next, card.next, example);
-    assert.equal(card.says, now, example);
-    assert.equal(`Next: ${card.next}`, next, example);
-    // A question or permission request can't be answered here, but the owner can still end the item.
-    if (known.tasks?.some(({ phase }) => phase === "awaiting_input" || phase === "awaiting_approval")) {
-      assert.equal(cancel, "node apps/cli/src/main.ts --project project cancel item --revision 1", example);
-      assert.equal(card.note, undefined, example);
-    }
-    // Both clients share the selector, so equality alone can't catch a false reassurance.
-    if (
-      known.tasks?.length === 1 &&
-      [undefined, "a_new_phase", "unknown", "suspended"].includes(known.tasks[0]?.phase)
-    ) {
-      assert.equal(card.state, "unknown", example);
-      assert.equal(card.next, "Unknown.", example);
-    }
-  }
 });

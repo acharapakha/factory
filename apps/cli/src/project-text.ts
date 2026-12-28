@@ -1,0 +1,21 @@
+import { projectText } from "@acharapakha/factory-contracts/words";
+import type { InstanceProjects } from "./commands.ts";
+
+type Row = InstanceProjects["projects"][number];
+type Problem = NonNullable<Row["problem"]>;
+
+/** A row as it is given out: without private paths, and without the name of a project that `rows` doesn't open. */
+export function shownProject(
+  { found, problem, ...row }: Row,
+  rows: readonly Row[],
+  closedBecause?: InstanceProjects["closedBecause"],
+) {
+  const { skippedPaths: _, ...facts } = found ?? {};
+  const { subject, ...reason } = problem ?? {};
+  const named = rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
+  const shown = {
+    ...row,
+    ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),
+  };
+  return { ...shown, ...(found && { found: facts }), now: projectText(shown, closedBecause) };
+}

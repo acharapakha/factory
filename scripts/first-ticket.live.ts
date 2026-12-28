@@ -4,82 +4,37 @@
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { moveBranch, SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { type Machine, plan, prepare, readProject, readStack, startLogins } from "../deploy/local/factory.ts";
+import { moveBranch, SETTLE_TIME_MS } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { plan, prepare, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import { blockers, waitForUpdate } from "../deploy/local/update.ts";
+import "../packages/testkit/src/leftovers.ts";
 import {
-  ACCOUNT,
-  emptyHome,
-  inRepository,
-  installClaude,
+  assertNoSecrets,
+  codeOf,
+  machine,
   OWNERS_NOTE,
-  ownerSteps,
   ownersTerminal,
-  repository,
+  repo,
+  testPrograms,
   until,
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
-const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
-
-/** The code that an authenticator shows for this secret now. */
-function codeOf(seed: Buffer): string {
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-  const mac = createHmac("sha1", seed).update(counter).digest();
-  return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
-}
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
 /**
  * With one of the moments a second agent reads the change before the owner is asked. It is the one with a join, because
  * only there does the owner approve another commit than the one that was read. The rest stays the same.
  */
 const reviewed = moment === "during the join";
-
-/** A machine with the owner's three steps done, and the outside world in a folder. */
-async function machine(workType: string) {
-  const { user, env, outside, at } = await emptyHome();
-  const node = async (...args: string[]) =>
-    (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
-  await node("deploy/local/factory.ts", "secrets");
-  const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
-  account();
-  approvalCode();
-  writeProject(true, workType);
-
-  await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
-  const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
-  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
-
-  const { claude, turns, tokens, faults } = installClaude(user);
-  const docker = (...args: string[]) =>
-    execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
-  const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
-  const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
-  const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
-  const project = readProject(at);
-  assert.ok(!Array.isArray(project), String(project));
-  const facts: Machine = {
-    project,
-    build: "build-1",
-    linearPlugin: "/none",
-    dockerSocket,
-    image,
-    scanner,
-    claudeProgram: claude,
-  };
-  const stack = readStack(docker("compose", "config", "--format", "json"));
-  const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
-  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token };
-}
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
 // owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
@@ -93,6 +48,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
+    // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
     if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
   };
   const started = new Set<string>();
@@ -106,14 +62,11 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     output.push(stdout, stderr);
   };
   t.after(() => shell(local, [local.command[0], "reset"]));
+  // With their times these two lines divide what comes before the first program.
+  report("The home is ready");
   await shell(local, local.command);
+  report("The stack runs");
 
-  const entry = inRepository("scripts/first-ticket-program.ts");
-  const standIns: Record<string, readonly [string, ...string[]]> = {
-    "project setup": [process.execPath, entry, "setup", project.file],
-    API: [process.execPath, entry, "api"],
-    worker: [process.execPath, entry, "worker"],
-  };
   assert.deepEqual(
     rest.map(({ name }) => name),
     ["database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
@@ -124,23 +77,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
     const issued = await startLogins(at, env, report);
     logins.push(issued.token, issued.boardToken);
-    const programs = plan(at, stack, facts, env, { stackRuns: true, afterUpdate: !!update, ...issued }).map(
-      (program) => ({
-        ...program,
-        command:
-          update === "partial" && program.name === "runner"
-            ? ([process.execPath, "-e", "process.exit(75)"] as const)
-            : (standIns[program.name] ?? program.command),
-        env: {
-          ...program.env,
-          ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
-          ...(program.name === "runner" && {
-            FACTORY_TEST_STAND_INS: "allowed",
-            FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
-          }),
-        },
-      }),
-    );
+    const programs = testPrograms({ at, stack, facts, env, outside, issued, update });
     const stop = new AbortController();
     const ready = Promise.withResolvers<void>();
     const pids = new Map<string, number>();
@@ -239,7 +176,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.deepEqual(writes(), [], "something left before the approval");
     const { text: told } = await factory(["status", itemId]);
     if (reviewed) {
-      // What the reviewer answered is there in time, and its objection stops nothing.
+      // What the reviewer answered is there in time, and its objection doesn't keep the request from the owner.
       const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
       assert.partialDeepStrictEqual(waiting.review, review);
       assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
@@ -254,9 +191,10 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   await assert.rejects(waitForUpdate(undefined, projects, inspect, 0), /approvals/);
   await assert.rejects(waitForUpdate(owner, projects, inspect, 0), new RegExp(itemId));
   assert.equal((await gate()).draining, true);
-  // Were every real change critical, nobody could ever approve for the owner.
+  // Were every real change critical, nobody could ever approve for the owner. A reviewer's objection is for them alone.
   const firstCard = await factory(["approve", firstId, "--full"]);
-  assert.match(firstCard.text, /No fixed rule calls this change critical/, firstCard.text);
+  const objection = /MAKE A CRITICAL CHANGE.*review_objection: The reviewer asks you to look at this change\./s;
+  assert.match(firstCard.text, reviewed ? objection : /No fixed rule calls this change critical/, firstCard.text);
   const back = await factory(["send-back", firstId, OWNERS_NOTE]);
   assert.equal(back.code, 0, back.text);
   // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
@@ -303,6 +241,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);
     assert.match(card, /no second agent has read it/);
+    assert.match(card, objection, "the join hides what the reviewer said about the commit before it");
     // The join began no other review, and the owner must not take the one there was for one of this commit.
     const { text: joined } = await factory(["status", itemId]);
     const { review } = JSON.parse((await factory(["status", itemId, "--json"])).text);
@@ -342,7 +281,24 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
-  const words = `\`\`\`\nSay hello to the world\n\n${newMain ? "" : "---\n\n"}Say how big the world is\n\`\`\`\n\nThis change was made by the factory and approved there. Its records name who approved it.`;
+  const review = newMain ? "A second agent raised an objection." : "No second agent reviewed this change.";
+  const words = `## Summary
+
+> Say how big the world is
+
+- \`greeting.txt\` +1 -1
+
+## Evidence
+
+The factory ran none of the ticket's commands on this commit.
+
+- ${review}
+
+## Merge Danger
+
+No fixed file rule flagged this change.
+
+This change was made by the factory and approved there.`;
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
   assert.ok(card.includes(`Pull request title: ${JSON.stringify(title)}\n`), card);
   assert.ok(card.includes(`Pull request text: ${JSON.stringify(words)}\n`), card);
@@ -387,17 +343,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   await waitForUpdate(owner, projects, inspect, 60_000);
   assert.equal(await third.stop(), "stopped");
 
-  const said = output.join("\n");
-  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
   // One run for the killed runner and one after it, or one that both attempts share with a token each.
-  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
   assert.equal(new Set(keys).size, 4);
-  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
-  const digests = [...logins, ...runTokens].flatMap((each) => {
-    const digest = createHash("sha256").update(each).digest();
-    return [digest.toString("hex"), digest.toString("base64url")];
-  });
-  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
-  hidden.push(...runTokens, ...digests);
-  for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
+  assertNoSecrets({ tokens, secret, stack }, logins, keys, output);
 });

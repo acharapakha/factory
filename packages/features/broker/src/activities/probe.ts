@@ -1,14 +1,42 @@
 import { randomUUID } from "node:crypto";
-import type { ProbeFailure, ProbeResult, StepProbeRequest, StepReconciliation } from "@acharapakha/factory-contracts";
-import { absenceSettlesAt, classifyProbe, judgedProbe, type StepState } from "@acharapakha/factory-domain/effects";
-import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
+import type {
+  BaseJoinRequest,
+  ProbeFailure,
+  ProbeResult,
+  StepProbeRequest,
+  StepReconciliation,
+} from "@acharapakha/factory-contracts";
+import {
+  absenceSettlesAt,
+  classifyProbe,
+  judgedProbe,
+  operationTransition,
+  partialState,
+  type StepState,
+} from "@acharapakha/factory-domain/effects";
+import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import {
+  BASE_MOVED,
+  type CodeHostProbeObservation,
+  type CodeHostProbeOutcome,
+  unreadForNow,
+} from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
-import { settleInvocation } from "./authority.ts";
-import { listed } from "./facts.ts";
+import { invalidate, pushStands, settleInvocation } from "./authority.ts";
+import { fingerprint, listed } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
-import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
+import { recoveryStore } from "./store.ts";
+import type {
+  BrokerDependencies,
+  BrokerOperation,
+  BrokerTransaction,
+  FactoryResolution,
+  Observation,
+} from "./types.ts";
 
-function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
+export type Probes = Pick<BrokerDependencies, "clock" | "repositories" | "host" | "connectorInstanceId">;
+
+function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
   const snapshot = step(op, stepId);
   const { repo, branch, headRevision, baseBranch, baseRevision, mergeMethod, openPr } = op.source;
   if (!listed(deps, op.source) || snapshot.destination.connectorInstanceId !== deps.connectorInstanceId)
@@ -102,6 +130,21 @@ function wire(
         evidenceRef: ref,
       };
     case "present_conflicting":
+      // A moved base or closed PR can still prove that the merge did not happen.
+      if (
+        canSettle &&
+        step(op, stepId).action === "merge" &&
+        result.evidence.probe === "pr_merged_at_sha" &&
+        result.evidence.merged === false &&
+        result.evidence.prNumber === op.verifiedPrNumber &&
+        result.targetId === `${op.source.repo.owner}/${op.source.repo.name}#${op.verifiedPrNumber}`
+      )
+        return {
+          variant: "absent",
+          authoritative: true,
+          observedAt: new Date(result.evidence.observedAtMs).toISOString(),
+          evidenceRef: ref,
+        };
       // The exact approved lease proves the absence of the push's effect. Keep the actual ref observation in storage.
       if (canSettle && step(op, stepId).action === "git_push") {
         const { expectedOldRevision, headRevision, branch } = op.source;
@@ -128,7 +171,7 @@ function wire(
 const openAttempt = (op: BrokerOperation, stepId: string) =>
   op.attempts.findLast((a) => a.request.stepId === stepId && a.authorization?.tag === "authorized");
 
-async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string, consumed: boolean) {
+export async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string, consumed: boolean) {
   const attempt = required(openAttempt(op, stepId), "missing_attempt");
   const key = required(attempt.request.approval, "missing_approval");
   settleInvocation(required(await tx.lockApproval(key.approvalId), "missing_approval"), attempt, consumed);
@@ -139,8 +182,13 @@ async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string
  * nothing, however long ago it was. A push can land after its worker died. That is harmless only on the item's own branch,
  * so on any other branch its absence proves nothing either.
  */
-function settleTime(deps: BrokerDependencies, op: BrokerOperation, stepId: string, state: StepState) {
-  if (state.tag !== "reconciling" || state.invocation !== "reserved" || answered(op, stepId))
+function settleTime(deps: Probes, op: BrokerOperation, stepId: string, state: StepState) {
+  if (
+    state.tag === "verified" ||
+    state.tag === "observed" ||
+    ("invocation" in state && state.invocation === "consumed") ||
+    answered(op, stepId)
+  )
     return { absenceAuthoritativeAfter: "never" };
   const { action } = step(op, stepId);
   const { itemId } = op.proposal.scope;
@@ -178,57 +226,84 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
+export async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+  // The whole read has to come after the settle time. What appears while it runs may be missing from it.
+  const at = deps.clock.now();
+  const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
+  const declaration = settleTime(deps, op, stepId, current);
+  const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
+  const outcome = await observe(deps, op, stepId).catch(() => null);
+  const ref = randomUUID();
+  const found = outcome
+    ? wire(op, stepId, ref, outcome, settlesAt !== null)
+    : { code: "probe_unavailable", retryable: true, observationRef: ref };
+  const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
+  // The workflow is told the judgment, not what the connector claims.
+  const result =
+    "variant" in found && found.variant === "absent"
+      ? { ...found, authoritative: type === "probe_absent_authoritative" }
+      : found;
+  const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
+  op.observations.push(observation);
+  return { observation, at, type, settlesAt };
+}
+
 function look(deps: BrokerDependencies, input: StepProbeRequest) {
-  const { operationId, stepId } = input;
-  type Look = { result: ProbeResult | ProbeFailure; retryInMs?: number };
-  return deps.store.transaction(operationId, async (tx): Promise<Look> => {
-    const op = operation(tx, input);
-    const previous = op.observations.findLast((o) => o.stepId === stepId);
-    const state = receipt(op, stepId);
-    if (state.tag === "verified" || state.tag === "needs_owner")
-      return { result: required(previous, "no_probe").result };
-    // The step was released, but the reply that said so got lost.
-    if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
-      return { result: previous.result };
-    if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
-      if (input.from === "observed") await verify(tx, op, previous);
-      return { result: previous.result };
-    }
-    // The writer may have died before recording either success or ambiguity.
-    if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
-    if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
-    const current = receipt(op, stepId);
-    if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
-    // The whole read has to come after the settle time. What appears while it runs may be missing from it.
-    const at = deps.clock.now();
-    const { lastDispatchAt } = current;
-    const declaration = settleTime(deps, op, stepId, current);
-    const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
-    const outcome = await observe(deps, op, stepId).catch(() => null);
-    const ref = randomUUID();
-    const found = outcome
-      ? wire(op, stepId, ref, outcome, settlesAt !== null)
-      : { code: "probe_unavailable", retryable: true, observationRef: ref };
-    const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
-    // The workflow is told the judgment, not what the connector claims.
-    const result =
-      "variant" in found && found.variant === "absent"
-        ? { ...found, authoritative: type === "probe_absent_authoritative" }
-        : found;
-    const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
-    op.observations.push(observation);
-    if (type === "probe_present_matching") {
-      // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
-      if (input.from === "observed") await verify(tx, op, observation);
-    } else if (type === "probe_present_conflicting") move(op, stepId, { type });
-    else {
-      if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
-      const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
-      if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
-        return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
-    }
-    return { result };
-  });
+  return deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx));
+}
+
+async function checkStep(
+  deps: Probes,
+  input: StepProbeRequest,
+  tx: BrokerTransaction,
+): Promise<{
+  result: ProbeResult | ProbeFailure;
+  retryInMs?: number;
+}> {
+  const { stepId } = input;
+  const op = operation(tx, input);
+  const previous = op.observations.findLast((o) => o.stepId === stepId);
+  const state = receipt(op, stepId);
+  if (state.tag === "verified" || state.tag === "needs_owner") return { result: required(previous, "no_probe").result };
+  // The step was released, but the reply that said so got lost.
+  if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
+    return { result: previous.result };
+  if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
+    if (input.from === "observed") await verify(tx, op, previous);
+    return { result: previous.result };
+  }
+  const current = beginProbe(op, stepId);
+  if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
+  return recordProbe(deps, tx, op, await readProbe(deps, op, stepId, current), input.from === "observed");
+}
+
+function beginProbe(op: BrokerOperation, stepId: string) {
+  const state = receipt(op, stepId);
+  // The writer may have died before recording either success or ambiguity.
+  if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
+  if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
+  return receipt(op, stepId);
+}
+
+async function recordProbe(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  { observation, at, type, settlesAt }: Awaited<ReturnType<typeof readProbe>>,
+  verifyMatch: boolean,
+) {
+  const { result, stepId } = observation;
+  if (type === "probe_present_matching") {
+    // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
+    if (verifyMatch) await verify(tx, op, observation);
+  } else if (type === "probe_present_conflicting") move(op, stepId, { type });
+  else {
+    if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
+    const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
+    if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
+      return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
+  }
+  return { result };
 }
 
 export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
@@ -247,4 +322,313 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
     await verify(tx, op, proof);
     return disposition(op, stepId);
   });
+}
+
+/** After a verified push, the pull request whose update never left, so it still has the text from before the push. */
+function untouchedPr({ steps: [push, pull], source, plan, attempts, observations }: BrokerOperation) {
+  const receiptOf = (of: typeof push) => plan.steps.find((s) => s.stepKey === of?.facts.stepId)?.receipt;
+  const state = receiptOf(pull);
+  if (
+    receiptOf(push)?.tag !== "verified" ||
+    pull?.action !== "update_pr" ||
+    (state?.tag !== "proposed" && state?.tag !== "denied") ||
+    state.applied !== "not_applied" ||
+    state.attempts !== 0 ||
+    attempts.some(
+      (a) =>
+        a.request.stepId === pull.facts.stepId &&
+        (a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")),
+    ) ||
+    observations.some((o) => o.stepId === pull.facts.stepId)
+  )
+    return undefined;
+  const { openPr, expectedPreviousRepresentationDigest: digest } = source;
+  return openPr && digest ? { prNumber: openPr, digest } : undefined;
+}
+
+/** A released use alone cannot distinguish a refusal from a call that was judged absent. */
+async function checkDelivery(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  decisionRef: string,
+  joining = false,
+): Promise<FactoryResolution | "pending" | "needs_owner"> {
+  const [push, pull, merge] = op.steps;
+  const { approvalId } = op;
+  const untouched = joining ? undefined : untouchedPr(op);
+  const prNumber = op.verifiedPrNumber ?? untouched?.prNumber;
+  const text = untouched?.digest ?? pull?.rendered?.digest;
+  if (
+    op.resolution ||
+    op.pushAnswer ||
+    !approvalId ||
+    !prNumber ||
+    op.steps.length !== 3 ||
+    push?.action !== "git_push" ||
+    (pull?.action !== "open_pr" && pull?.action !== "update_pr") ||
+    merge?.action !== "merge" ||
+    !text ||
+    receipt(op, push.facts.stepId).tag !== "verified" ||
+    (!untouched && receipt(op, pull.facts.stepId).tag !== "verified") ||
+    !listed(deps, op.source) ||
+    op.steps.some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId)
+  )
+    return "needs_owner";
+
+  const { stepId } = merge.facts;
+  const state = receipt(op, stepId);
+  if (
+    state.applied !== "not_applied" ||
+    !(
+      state.tag === "proposed" ||
+      state.tag === "denied" ||
+      (state.tag === "needs_owner" && state.cause === "retry_budget_spent" && state.invocation === "released")
+    ) ||
+    op.observations.some(
+      (o) =>
+        o.stepId === stepId ||
+        (o.stepId === push.facts.stepId && judgedProbe(o.result) === "probe_absent_authoritative"),
+    )
+  )
+    return "needs_owner";
+
+  // Only an allowed final check claims the invocation. A call that never left is taken out of the receipt count, so there
+  // can be more claims than counted calls. Each one must have ended before it could change anything.
+  const attempts = op.attempts.filter((a) => a.request.stepId === stepId);
+  const claims = attempts.filter((a) => a.check?.result === "allowed");
+  if (
+    claims.length < state.attempts ||
+    attempts.some((a) => a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")) ||
+    claims.some((a) => a.authorization?.tag !== "allowed")
+  )
+    return "needs_owner";
+
+  const { repo, branch, headRevision, baseBranch } = op.source;
+  const read = await deps.host
+    .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
+    .catch(() => null);
+  // Another sweep helps only against what can be gone by then.
+  if (!read?.ok) return !read || unreadForNow(read, []) ? "pending" : "needs_owner";
+  const { checkedAtMs, ref_state: ref, pr_state: found } = read.value;
+  if (ref.status === "known" && (ref.state !== "present" || ref.sha !== headRevision)) return "needs_owner";
+  if (found.status === "not_applicable") return "needs_owner";
+  const pr = found.status === "known" ? found.pr : null;
+  if (
+    pr &&
+    (pr.prNumber !== prNumber ||
+      pr.merged !== false ||
+      (joining && (pr.state !== "open" || pr.draft !== false)) ||
+      (pr.state !== "open" && pr.state !== "closed") ||
+      pr.headRef !== branch ||
+      pr.headSha !== headRevision ||
+      pr.baseRef !== baseBranch ||
+      pr.representationDigest !== text)
+  )
+    return "needs_owner";
+  if (ref.status === "unknown" && !unreadForNow(read, ["ref_state"])) return "needs_owner";
+  if (found.status === "unknown" && !unreadForNow(read, ["pr_state"])) return "needs_owner";
+  if (ref.status !== "known" || !pr) return "pending";
+
+  const grant = await tx.lockApproval(approvalId);
+  const entry = grant?.state.scope.steps.find((s) => s.stepId === stepId && s.operationKey === op.plan.operationKey);
+  if (!grant || !entry) return "needs_owner";
+  const use = grant.rows.find((row) => row.stepScopeDigest === entry.stepScopeDigest);
+  if (claims.length ? use?.state !== "released" : use !== undefined) return "needs_owner";
+
+  if (joining) invalidate(grant, "target_changed");
+  const { state: status, merged, headRef, headSha, baseRef, representationDigest } = pr;
+  return {
+    factory: true,
+    decisionRef,
+    evidence: {
+      checkedAtMs,
+      branchSha: ref.sha,
+      ...(joining && { baseSha: pr.baseSha }),
+      prNumber,
+      state: status,
+      merged,
+      headRef,
+      headSha,
+      baseRef,
+      representationDigest,
+    },
+  };
+}
+
+/** Close only the delivery whose merge was denied for a moved base. A retry uses the same proof. */
+export async function closeForJoin(deps: Probes & Pick<BrokerDependencies, "store">, input: BaseJoinRequest) {
+  const { pushed, projectId, itemId, traversalId } = input;
+  if (!pushed) return null;
+  const { operationId, approvalId } = pushed;
+  const decisionRef = fingerprint(input);
+  return deps.store.transaction(operationId, async (tx) => {
+    const op = tx.operation;
+    if (
+      !op ||
+      op.operationId !== operationId ||
+      op.approvalId !== approvalId ||
+      fingerprint(op.proposal.scope) !== fingerprint({ projectId, itemId, traversalId })
+    )
+      return null;
+    const merge = op.steps[2];
+    const last = op.attempts.findLast((a) => a.request.stepId === merge?.facts.stepId);
+    if (!op.resolution) {
+      if (
+        (op.plan.tag !== "in_progress" && op.plan.tag !== "needs_owner") ||
+        last?.answer?.receiptState !== "denied" ||
+        last.answer.recoveryRef !== BASE_MOVED ||
+        last.request.approval?.approvalId !== approvalId
+      )
+        return null;
+      const checked = await checkDelivery(deps, tx, op, decisionRef, true);
+      if (checked === "pending") throw new Error("Cannot verify the pushed change");
+      if (checked === "needs_owner") return null;
+      abandonDelivery(op, checked);
+    }
+    const proof = op.resolution;
+    if (!proof || !("factory" in proof) || proof.decisionRef !== decisionRef || op.plan.tag !== "abandoned")
+      return null;
+    const { headSha, baseSha, prNumber, representationDigest } = proof.evidence;
+    return baseSha ? { headRevision: headSha, baseSha, prNumber, representationDigest } : null;
+  });
+}
+
+function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
+  const { decisionRef } = resolution;
+  for (const { stepKey, receipt } of op.plan.steps) {
+    if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
+  }
+  op.resolution = resolution;
+  stopPartial(op);
+  if (op.plan.tag === "needs_owner") abandon(op, decisionRef);
+  if (op.plan.tag !== "abandoned") throw new Refusal("invalid_transition");
+}
+
+function stopPartial(op: BrokerOperation) {
+  if (op.plan.tag === "in_progress") {
+    const stopped = operationTransition(op.plan, { type: "item_cancelled" });
+    if (!stopped.ok) throw new Refusal("invalid_transition");
+    op.plan = stopped.value.state;
+  }
+}
+
+function abandon(op: BrokerOperation, decisionRef: string) {
+  const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
+  if (!end.ok) throw new Refusal("invalid_transition");
+  op.plan = end.value.state;
+}
+
+/**
+ * Only for ended items. Never send or retry a write. The operator binding verifies the owner. The project's own store
+ * refuses an item that is still at work, and whoever passes another one has to do the same.
+ */
+export function recoverShipment(
+  deps: Probes & ({ context: ProjectContext } | { endedItems: BrokerDependencies["store"] }),
+  operationId: string,
+) {
+  const store = "endedItems" in deps ? deps.endedItems : recoveryStore(deps.context);
+  return store.transaction(operationId, (tx) => recover(deps, tx));
+}
+
+export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {
+  const op = required(tx.operation, "unknown_operation");
+  const owner = tx.verifiedOwner;
+  const decisionRef = randomUUID();
+  // Recheck released writes for late arrivals. Later edits cannot undo a verified step.
+  const probes = [];
+  for (const { stepKey, receipt: state } of op.plan.steps) {
+    if (!state.attempts || state.tag === "verified" || state.tag === "abandoned") continue;
+    // A write that a probe judged absent may still land, even if a later attempt was refused.
+    const probed = op.observations.some((o) => o.stepId === stepKey);
+    if (
+      owner &&
+      !probed &&
+      state.tag === "needs_owner" &&
+      state.cause === "retry_budget_spent" &&
+      state.applied === "not_applied"
+    ) {
+      move(op, stepKey, { type: "owner_abandon", decisionRef });
+      op.resolution = { owner, decisionRef };
+      continue;
+    }
+    // Without any probe, only a definite refusal can have released the write. Where an absence is never proof, no probe
+    // can add to that.
+    if (
+      owner &&
+      (state.tag === "proposed" || state.tag === "denied") &&
+      state.applied === "not_applied" &&
+      settleTime(deps, op, stepKey, state).absenceAuthoritativeAfter === "never" &&
+      !answered(op, stepKey) &&
+      !probed
+    )
+      continue;
+    if (!owner && !["dispatching", "observed", "uncertain", "reconciling"].includes(state.tag)) continue;
+    probes.push(await readProbe(deps, op, stepKey, beginProbe(op, stepKey)));
+  }
+  if (
+    owner &&
+    probes.some(({ type, observation }) => {
+      if (type === "probe_absent_authoritative") return false;
+      // A late match contradicts a prior release. Abandoning would record that write as absent.
+      const { tag } = receipt(op, observation.stepId);
+      return type !== "probe_present_matching" || tag === "proposed" || tag === "denied";
+    })
+  ) {
+    // The owner can answer about another commit on the branch. Without the worker nobody else would record it.
+    for (const { type, observation } of probes) {
+      const { stepId } = observation;
+      const { tag } = receipt(op, stepId);
+      const open = step(op, stepId).action === "git_push" && (tag === "observed" || tag === "reconciling");
+      if (open && type === "probe_present_conflicting") move(op, stepId, { type });
+    }
+    return "needs_owner";
+  }
+  for (const probe of probes) {
+    const { observation, type } = probe;
+    const stepKey = observation.stepId;
+    const current = receipt(op, stepKey);
+    if (current.tag === "observed" || current.tag === "reconciling") await recordProbe(deps, tx, op, probe, true);
+    const state = receipt(op, stepKey);
+    if (state.tag !== "needs_owner") continue;
+    if (!owner) return "needs_owner";
+    const matched = type === "probe_present_matching";
+    // A push that was given up and found later is adopted without a question only while its approval stands.
+    if (matched && step(op, stepKey).action === "git_push" && !(await pushStands(tx, op, stepKey)))
+      return "needs_owner";
+    if (state.invocation === "reserved") await settle(tx, op, stepKey, matched);
+    move(
+      op,
+      stepKey,
+      matched ? { type: "owner_adopt", decisionRef } : { type: "owner_abandon", decisionRef, absenceProved: true },
+    );
+    op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
+  }
+  const { unresolved } = partialState(op.plan.steps);
+  if (
+    !owner &&
+    (op.verifiedPrNumber || untouchedPr(op)) &&
+    !unresolved.length &&
+    (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner")
+  ) {
+    const checked = await checkDelivery(deps, tx, op, decisionRef);
+    if (typeof checked === "string") return checked;
+    abandonDelivery(op, checked);
+    return "settled";
+  }
+  if (op.plan.steps.some(({ receipt }) => receipt.tag === "needs_owner")) return "needs_owner";
+  // What the owner dealt with by hand stays unknown, and nobody waits for it.
+  const handled = new Set(
+    op.plan.steps.flatMap(({ stepKey, receipt }) => ("handled" in receipt && receipt.handled ? [stepKey] : [])),
+  );
+  if (unresolved.some((stepKey) => !handled.has(stepKey))) return "pending";
+  // A verified push can leave a partial operation when the item ends before the merge.
+  stopPartial(op);
+  if (op.plan.tag === "needs_owner") {
+    if (!owner) return "needs_owner";
+    abandon(op, decisionRef);
+    const proof = probes.at(-1)?.observation ?? op.observations.at(-1);
+    op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
+  }
+  return "settled";
 }

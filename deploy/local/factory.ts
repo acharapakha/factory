@@ -5,10 +5,14 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   globSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -16,22 +20,42 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
+import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
+import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
+import { uuid } from "../../packages/contracts/src/formats.ts";
+import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
-import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
+import { criticalPathsOf, helpersOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
+import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
-import { compatible, launch } from "./launch.ts";
-import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
-import { readProjects } from "./projects.ts";
-import { installation, localReport } from "./recovery.ts";
-import { type Program, supervise } from "./supervisor.ts";
+import { additionEffects } from "./addition-effects.ts";
+import { additions } from "./additions.ts";
+import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
+import { compatible, directory, launch } from "./launch.ts";
+import {
+  acceptPause,
+  cancelResume,
+  readAdditionHold,
+  requireClear,
+  restartRequested,
+  selected,
+  updateSet,
+  watchIncident,
+} from "./maintenance.ts";
+import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
+import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
+import { type Program, type Projects, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
@@ -68,7 +92,11 @@ export function addresses(env: NodeJS.ProcessEnv) {
   };
 }
 const INSTANCE_ID = "local";
-const PROXY_IMAGE = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
+/** The login for setup lives 30 days. The last day is left for what is under way. */
+const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
+/** CI pulls it by this name before the tests start. */
+export const PROXY_IMAGE =
+  "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
 type Env = Readonly<Record<string, string>>;
 /** Where the factory keeps what must outlive a start. Everything is under one folder outside the repository. */
@@ -89,6 +117,7 @@ export interface Stack {
   readonly database: string;
   readonly postgresPort: number;
   readonly temporalPort: number;
+  readonly tracesPort?: number;
   readonly passwords: Readonly<Record<string, string>>;
 }
 
@@ -105,7 +134,9 @@ export function places(home = join(realpathSync(homedir()), ".factory")): Places
   };
 }
 const projectFile = ({ home }: Places) => join(home, "project.yaml");
+const requestFolder = ({ home }: Places) => join(home, "project-requests");
 const accountFile = ({ runner }: Places) => join(runner, "account");
+const apiSecrets = ({ home }: Places) => join(home, "api-secrets");
 const proxyIdFile = ({ home }: Places) => join(home, "proxy.id");
 
 /** What the project file says to the programs. Setup reads all of it and checks it. */
@@ -117,12 +148,15 @@ export interface Project {
   readonly effort: string;
   readonly extraProfiles: WorkerProfiles;
   readonly allowedHosts?: readonly string[];
+  readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what no rule calls critical. */
   readonly passthrough: boolean;
+  /** Whether the agent that writes a change may split it among helpers. */
+  readonly helpers: boolean;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -158,6 +192,7 @@ interface Start {
   readonly stackRuns: boolean;
   readonly token: string;
   readonly boardToken: string;
+  readonly board?: Board;
   readonly afterUpdate?: boolean;
 }
 
@@ -176,7 +211,7 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     p.setup(project),
     ...(start.afterUpdate ? [p.close([project])] : []),
     p.api([project]),
-    p.board(project),
+    ...p.board(project),
     p.proxy,
     p.worker(project),
     p.runner(project),
@@ -190,12 +225,11 @@ function programs(
   stack: Stack,
   machine: Computer,
   env: NodeJS.ProcessEnv,
-  { stackRuns, token, boardToken }: Start,
+  { stackRuns, token, boardToken, board = findBoard(at.home, env) }: Start,
   projects: readonly Project[],
 ) {
   const { logins, proxy, runner, data } = at;
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
-  const additional = projects.slice(1);
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
@@ -203,14 +237,15 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needsCodex = ({ extraProfiles }: Project) =>
-    Object.values(extraProfiles).some(({ provider }) => provider === "codex");
-  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
-  const codexEnv = (needed: boolean) => {
-    const codex = needed
-      ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
-      : env.FACTORY_CODEX_PROGRAM;
-    return codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
+  const needs = ({ extraProfiles }: Project, id: string) =>
+    Object.values(extraProfiles).some(({ provider }) => provider === id);
+  // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const paths = (id: "codex" | "agy", needed: boolean) => {
+    const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
+    const path = needed
+      ? env[name]?.trim() || installed(env, id) || join(dirname(machine.claudeProgram), id)
+      : env[name];
+    return path ? { [name]: path } : {};
   };
   const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
@@ -247,6 +282,27 @@ function programs(
           withinMs: 600_000,
         },
       ];
+  const setup = (project: Project): Program => ({
+    name: "project setup",
+    command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
+    cwd,
+    env: {
+      ...plain,
+      ...database,
+      ...temporal([project]),
+      ...same,
+      ...paths("codex", needs(project, "codex")),
+      // An owner without Antigravity never hears of it, even with a variable left over.
+      ...(needs(project, "agy") && paths("agy", true)),
+      FACTORY_ACCOUNT_FILE: accountFile(at),
+      FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
+      FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+      FACTORY_LOGIN_ROOT: logins,
+      FACTORY_TOKEN: token,
+    },
+    // The first time it copies the repository.
+    withinMs: 900_000,
+  });
   return {
     stack: ownStack,
     hostId: own.host,
@@ -257,6 +313,31 @@ function programs(
       cwd,
       env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
     } satisfies Program,
+    control: (project: LocalProject, file: string, bootId: string): Program => ({
+      name: "project control",
+      command: [node, "apps/api/src/main.ts", "project", "control", file],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+        FACTORY_PROJECTS: project.projectId,
+        FACTORY_BOOT_ID: bootId,
+      },
+    }),
+    abandon: (projectId: string): Program => ({
+      name: "project abandon",
+      command: [node, "apps/api/src/main.ts", "project", "abandon", projectId],
+      cwd,
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_INSTANCE_ID: INSTANCE_ID,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+      },
+    }),
     close: (projects: readonly Project[]): Program => ({
       name: "close admission",
       command: [node, "deploy/local/close.ts"],
@@ -275,7 +356,11 @@ function programs(
       withinMs: 90_000,
       command: [node, "deploy/local/update.ts", "abort"],
       cwd,
-      env: { ...gate(projects), ...pick(env, ["FACTORY_PORT"]) },
+      env: {
+        // It reads the stack's settings again, so it needs every variable that they came from.
+        ...forStack(env),
+        ...gate(projects),
+      },
     }),
     migration: {
       name: "database migration",
@@ -283,67 +368,71 @@ function programs(
       cwd,
       env: { ...plain, ...database },
     } satisfies Program,
-    setup: (project: Project): Program => ({
-      name: "project setup",
-      command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
-      cwd,
-      env: {
-        ...plain,
-        ...database,
-        ...temporal([project]),
-        ...same,
-        ...codexEnv(needsCodex(project)),
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-        FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-        FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
-        FACTORY_LOGIN_ROOT: logins,
-        FACTORY_TOKEN: token,
-      },
-      // The first time it copies the repository.
-      withinMs: 900_000,
+    setup,
+    /** Looks up what a request names and writes a draft beside it, with the first project as its model. */
+    find: (first: Project, request: string, projectId: string): Program => ({
+      ...setup(first),
+      name: "project find",
+      command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
+      withinMs: 300_000,
     }),
-    api: (projects: readonly Project[], recoveryOnly = false): Program => ({
-      name: "API",
-      command: [node, "apps/api/src/main.ts"],
-      cwd,
-      env: {
-        ...plain,
-        FACTORY_API_HOST: LOOPBACK,
-        FACTORY_API_PORT: String(own.api),
-        ...(projects[0] && mode(projects[0])),
-        FACTORY_DATA_ROOT: data,
-        FACTORY_LOGIN_ROOT: logins,
-        ...database,
-        FACTORY_INSTANCE_ID: INSTANCE_ID,
-        ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
-        ...(projects.length &&
-          !recoveryOnly && {
-            FACTORY_MCP_PORT: String(own.tools),
-            FACTORY_RUNNER_PORT: String(own.runner),
-          }),
-        FACTORY_SCANNER: machine.scanner,
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-        FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-        FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
-      },
-      ready: /^Listening on /,
+    edit: (project: Project, request: string, taken: readonly string[]): Program => ({
+      ...setup(project),
+      name: "project edit",
+      command: [node, "apps/api/src/main.ts", "project", "edit", request, ...taken],
+      withinMs: 300_000,
     }),
-    board: ({ projectId }: Project): Program => ({
-      // Before the programs that may sit out: then the owner needs it most.
-      name: "board",
-      command: [node, "apps/web/src/main.ts"],
-      cwd,
-      env: {
-        ...plain,
-        ...forBoard(at, own),
-        FACTORY_API_URL: `http://${LOOPBACK}:${own.api}`,
-        FACTORY_PROJECT: projectId,
-        FACTORY_TOKEN: boardToken,
-      },
-      ready: /^Board ready: /,
-      // It only shows things, so it may never end a ticket.
-      aside: `To get it back, stop the factory and start it again. If another program uses port ${own.board}, stop that first, and enter no code at the board's address until then.`,
-    }),
+    api: (projects: readonly Project[], recoveryOnly = false): Program => {
+      const permissions = projects.flatMap(({ projectId, trackerStatus }) =>
+        trackerStatus && !recoveryOnly ? [{ projectId, ...trackerStatus }] : [],
+      );
+      return {
+        name: "API",
+        // Allow the active Linear call and its read-back to finish, including their quota checks.
+        ...(permissions.length && { stopWithinMs: 150_000 }),
+        command: [node, "apps/api/src/main.ts"],
+        cwd,
+        env: {
+          ...plain,
+          FACTORY_API_HOST: LOOPBACK,
+          FACTORY_API_PORT: String(own.api),
+          ...(projects[0] && mode(projects.find((p) => p.passthrough) ?? projects[0])),
+          FACTORY_DATA_ROOT: data,
+          FACTORY_LOGIN_ROOT: logins,
+          FACTORY_PROJECT_REQUESTS: requestFolder(at),
+          ...database,
+          FACTORY_SECRETS_ROOT: apiSecrets(at),
+          // Enrollment replaces this file while the API is running.
+          FACTORY_STEPUP_FILE: approvalCodeFile(at),
+          FACTORY_INSTANCE_ID: INSTANCE_ID,
+          ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
+          ...(projects.length &&
+            !recoveryOnly && {
+              FACTORY_MCP_PORT: String(own.tools),
+              FACTORY_RUNNER_PORT: String(own.runner),
+              // An empty list switches off outstanding updates. Recovery omits the setting.
+              FACTORY_TRACKER_STATUS: JSON.stringify(permissions),
+            }),
+          FACTORY_SCANNER: machine.scanner,
+          FACTORY_ACCOUNT_FILE: accountFile(at),
+          FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
+          FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+        },
+        ready: /^Listening on /,
+      };
+    },
+    board: ({ projectId }: Project) =>
+      boardProgram(
+        board,
+        {
+          ...plain,
+          ...forBoard(at, own),
+          FACTORY_API_URL: `http://${LOOPBACK}:${own.api}`,
+          FACTORY_PROJECT: projectId,
+          FACTORY_TOKEN: boardToken,
+        },
+        own.board,
+      ),
     proxy: {
       name: "proxy",
       // The charter of the proxy gives these switches. It publishes no port: only containers reach it.
@@ -357,7 +446,7 @@ function programs(
           "--cidfile",
           proxyIdFile(at),
           "--user",
-          "10001:10001",
+          "10002:10002",
           "--read-only",
           "--cap-drop",
           "ALL",
@@ -366,12 +455,11 @@ function programs(
         ...["--memory", "256m", "--pids-limit", "64"],
         ...mount(join(REPOSITORY, "apps/proxy"), "/app"),
         ...mount(proxy, "/settings"),
-        ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", PROXY_IMAGE, "node", "/app/src/main.ts"],
-        ...additional.map(({ projectId }) => `/settings/${settings(projectId)}`),
+        ...["--env", "FACTORY_PROXY_SETTINGS=/settings", PROXY_IMAGE, "node", "/app/src/main.ts"],
       ] as [string, ...string[]],
       cwd,
       env: forDocker(env),
-      ready: /"runs":/,
+      ready: /"ready":true/,
       withinMs: 300_000,
     } satisfies Program,
     worker: (project: Project): Program => ({
@@ -385,6 +473,7 @@ function programs(
         ...same,
         ...mode(project),
         FACTORY_CRITICAL_PATHS: JSON.stringify(project.criticalPaths),
+        ...(project.helpers && { FACTORY_HELPERS: "on" }),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },
@@ -396,15 +485,29 @@ function programs(
     }),
     runner: (project: Project): Program => ({
       name: "runner",
-      ...(projects.length > 1 && { onExit: () => clearProxy(join(proxy, settings(project.projectId))) }),
+      onExit: () => {
+        const file = join(proxy, settings(project.projectId));
+        try {
+          clearProxy(file);
+        } catch {
+          // Without its file a run has no grants either. Only if that fails too, everything has to stop.
+          rmSync(file, { force: true });
+        }
+      },
       command: [node, "apps/runner/src/main.ts"],
       cwd,
       env: {
         ...plain,
         ...temporal([project]),
         FACTORY_HOST_ID: own.host,
+        ...(env.FACTORY_TELEMETRY === "true" &&
+          stack.tracesPort && {
+            FACTORY_WORKFLOW_BUILD: machine.build,
+            FACTORY_OTLP_TRACES_URL: `http://${LOOPBACK}:${stack.tracesPort}/v1/traces`,
+          }),
         ...runnerProfiles(project, env),
-        ...(needsCodex(project) && codexEnv(true)),
+        ...(needs(project, "codex") && paths("codex", true)),
+        ...(needs(project, "agy") && paths("agy", true)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
@@ -419,7 +522,7 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: 300_000,
+      withinMs: startLimitMs(1 + Object.keys(project.extraProfiles).length),
     }),
   };
 }
@@ -427,7 +530,7 @@ function programs(
 export type Programs = ReturnType<typeof programs>;
 
 function runnerProfiles(
-  { profileId, model, effort, extraProfiles, allowedHosts }: Project,
+  { profileId, model, effort, extraProfiles, helpers, allowedHosts }: Project,
   env: NodeJS.ProcessEnv,
 ): Env {
   return {
@@ -435,6 +538,7 @@ function runnerProfiles(
     FACTORY_CLAUDE_MODEL: model,
     FACTORY_CLAUDE_EFFORT: effort,
     ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+    ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
   };
 }
@@ -443,7 +547,6 @@ const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => (
   FACTORY_BOARD_PORT: String(own.board),
   FACTORY_BOARD_ROOT: join(home, "board"),
 });
-const boardAddress = (own: ReturnType<typeof addresses>) => `http://factory.localhost:${own.board}`;
 
 /** Why this isn't a private folder of this user, or undefined. */
 export function folderProblem(path: string): string | undefined {
@@ -495,9 +598,9 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
-const enrolment = ({ secrets }: Places) =>
+const enrolment = ({ logins, secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
-  `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
+  `don't let an agent run it or read it.\n     FACTORY_LOGIN_ROOT='${logins}' FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
@@ -523,6 +626,8 @@ export function readProject(at: Places): Project | string[] {
   if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   const passthrough = passthroughOf(input);
   if (passthrough === undefined) return [`${file} must say passthrough: true or passthrough: false.`];
+  const helpers = helpersOf(input);
+  if (helpers === undefined) return [`${file} must say helpers: true or helpers: false.`];
   if (passthrough && code === "true")
     return [
       `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
@@ -554,6 +659,7 @@ export function readProject(at: Places): Project | string[] {
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
+    helpers,
   };
 }
 
@@ -584,15 +690,41 @@ export function makeSecrets(at: Places): string {
 }
 
 /** Writes a file for this user only, whole or not at all. The new file is this start's own: no link can lead it away. */
-export function writePrivate(path: string, text: string, mode = 0o600): void {
+export function writePrivate(path: string, text: string | Buffer, mode = 0o600): void {
   const next = `${path}.${randomBytes(8).toString("hex")}.new`;
-  writeFileSync(next, text, { mode, flag: "wx" });
   try {
+    writeFileSync(next, text, { mode, flag: "wx" });
     chmodSync(next, mode);
     renameSync(next, path);
   } catch (error) {
     rmSync(next, { force: true });
     throw error;
+  }
+}
+/** Room for every change of the readiness, taken while there still is some. */
+const READINESS_BYTES = 4096;
+/**
+ * Replaces what the API reads about this start. On a full disk it goes into the space that the file already has, so a
+ * project can always be withdrawn. JSON may end in spaces. The API takes a half-written answer for none.
+ */
+export function writeReadiness(path: string, text: string): void {
+  // Counted in bytes: a project's name can have letters that take more than one.
+  const padded = (size: number) => {
+    const next = Buffer.from(text);
+    return Buffer.concat([next, Buffer.alloc(Math.max(0, size - next.length), " ")]);
+  };
+  try {
+    writePrivate(path, padded(READINESS_BYTES));
+  } catch (error) {
+    const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    const whole = padded(size);
+    if (whole.length > size) throw error;
+    const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
+    try {
+      if (writeSync(fd, whole, 0, size, 0) !== size) throw error;
+    } finally {
+      closeSync(fd);
+    }
   }
 }
 /** Puts a password into place once. Another one than the stored one is never written: one of the two is wrong. */
@@ -610,6 +742,40 @@ function checkPassword(path: string, password: string): void {
   );
 }
 
+function privateFolder(path: string) {
+  if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+  const problem = folderProblem(path);
+  if (problem) throw new Error(problem);
+}
+
+/** Files whose name starts with a dot are the Mac's own, and no store reads them. */
+const unexpected = (folder: string, known: readonly string[]) =>
+  readdirSync(folder).find((name) => !name.startsWith(".") && !known.includes(name));
+
+/** Under the start lock, before the API can run. Rebuild both hard links even after an interrupted start. */
+function prepareApiSecrets(at: Places) {
+  const root = apiSecrets(at);
+  const files = { postgres: "factory_app", runner: "key" };
+  privateFolder(root);
+  const refuse = (folder: string, known: readonly string[]) => {
+    const name = unexpected(folder, known);
+    if (name !== undefined) throw new Error(`Unexpected entry ${join(folder, name)}. The API may read nothing else.`);
+  };
+  refuse(root, Object.keys(files));
+  for (const [folder, name] of Object.entries(files)) {
+    const path = join(root, folder);
+    privateFolder(path);
+    refuse(path, [name]);
+    const source = join(at.secrets, folder, name);
+    const target = join(path, name);
+    rmSync(target, { force: true });
+    if (!existsSync(source)) continue;
+    const problem = fileProblem(source);
+    if (problem) throw new Error(problem);
+    linkSync(source, target);
+  }
+}
+
 /**
  * Puts what the programs read into place: the stack's database passwords, a new key between the runner and the API,
  * and the proxy's empty settings.
@@ -617,21 +783,33 @@ function checkPassword(path: string, password: string): void {
 export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): void {
   const { secrets, proxy, runner, data } = at;
   const folder = join(secrets, "postgres");
-  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts")]) {
-    if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
-    const problem = folderProblem(path);
-    if (problem !== undefined) throw new Error(problem);
-  }
+  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) privateFolder(path);
   for (const [role, password] of Object.entries(passwords)) keepPassword(join(folder, role), password);
   const key = randomBytes(32).toString("base64url");
   for (const path of [join(secrets, "runner/key"), join(runner, "key")]) writePrivate(path, key);
+  prepareApiSecrets(at);
   // Docker refuses to start a container over the name file of an earlier one.
   rmSync(proxyIdFile(at), { force: true });
   // The proxy runs as another user in its container and must read this. It holds no secret.
   if (!existsSync(proxy)) mkdirSync(proxy);
   if (realpathSync(proxy) !== proxy) throw new Error(`${proxy} must be a real folder, not a link`);
   chmodSync(proxy, 0o755);
+  // Under the start lock, discard grants even for removed projects and a new first project.
+  for (const name of readdirSync(proxy))
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/.test(name)) rmSync(join(proxy, name));
   clearProxy(join(proxy, "settings.json"));
+  // A command belongs to the start that it was given to. A new one for its project would find its place taken.
+  for (const name of readdirSync(requestFolder(at)))
+    if (name.endsWith(".control.json")) rmSync(join(requestFolder(at), name));
+}
+
+/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
+function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
+  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
+  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
+  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
+  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
+  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
 }
 
 function clearProxy(file: string) {
@@ -670,10 +848,12 @@ export function readStack(config: string): Stack {
   const { services } = JSON.parse(config);
   const port = (service: string) => Number(services[service].ports[0].published);
   const roles: Env = services["postgres-bootstrap"].environment;
+  const tracesPort = services.jaeger?.ports?.find(({ target }: { target: number }) => target === 4318)?.published;
   return {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
+    ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {
         const role = ROLE.exec(name)?.[1]?.toLowerCase();
@@ -694,9 +874,27 @@ const portFree = (port: number, host = LOOPBACK) =>
   });
 
 /** A process ID is used again after a while, so the start time belongs to it. */
-const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
+const startOf = (pid: number, zone?: { TZ: string }) =>
+  ask("ps", ["-o", "lstart=", "-p", String(pid)], { ...pick(process.env, ["PATH"]), ...zone });
+/** For the command of a backup or an update: ps prints local time, and the machine's time zone can change meanwhile. */
+export const commandStart = (pid: number) => startOf(pid, { TZ: "UTC" });
 
-type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
+type Started = {
+  readonly name: string;
+  readonly pid: number;
+  readonly since?: string | undefined;
+  /** The command of a backup or an update. Its whole process group has to end, not only the program that leads it. */
+  readonly group?: true;
+};
+/** Zero and a negative number would ask about other processes. */
+function exists(pid: number, group = false) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    return process.kill(group ? -pid : pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
 export async function liveLauncher({ name, pid, since }: Started) {
   return name === SELF && !!since && (await startOf(pid)) === since;
 }
@@ -704,17 +902,17 @@ export async function liveLauncher({ name, pid, since }: Started) {
 async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
-  const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ pid, since }, index) => {
+  const now = await Promise.all(known.map(({ pid, group }) => (group ? commandStart(pid) : startOf(pid))));
+  return known.filter((each, index) => {
+    const { pid, since, group } = each;
+    // Its leader has ended, or ps doesn't answer. Nothing may start then, but it could also be another program.
+    if (group && !now[index]) {
+      Object.assign(each, { since: undefined });
+      return exists(pid, true);
+    }
     if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
     // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      }
-    }
+    if (!exists(pid)) return false;
     problems.push(`Cannot identify a process of the previous start (PID ${pid} in ${running}).`);
     return false;
   });
@@ -732,7 +930,7 @@ export function accountProblem(at: Places, required?: readonly string[]): string
 }
 
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
-function linearPlugin(home: string): string | undefined {
+export function linearPlugin(home: string): string | undefined {
   const plugins = join(home, ".claude/plugins");
   const found = ["synced/*/*/.mcp.json", "cache/*/*/*/.mcp.json"].flatMap((glob) => globSync(glob, { cwd: plugins }));
   return found
@@ -776,14 +974,19 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
-const installed = (env: NodeJS.ProcessEnv, name: string) =>
+export const installed = (env: NodeJS.ProcessEnv, name: string) =>
   (env.PATH ?? "")
     .split(":")
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
+/** What no other project may work on too. */
+export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
+
 export interface LocalProject extends Project {
+  readonly project: ReturnType<typeof readProjects>["projects"][number]["project"];
   readonly label: string;
+  readonly claims: Claims;
   readonly allowedHosts: readonly string[];
   checkFile(): void;
 }
@@ -802,7 +1005,25 @@ type Found =
       readonly notices: string[];
       readonly commit: string;
     }
-  | { readonly missing: string[] };
+  | { readonly missing: string[]; readonly projects: LocalProject[] };
+
+/** Every project file as the programs need it. A draft counts as if it stood at its place already. */
+async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
+  return {
+    notices,
+    projects: projects.map(({ project, ...launch }): LocalProject => {
+      const {
+        projectId,
+        profileId,
+        model,
+        profiles: { [profileId]: _, ...extraProfiles },
+      } = project;
+      return { ...launch, project, projectId, profileId, ...model, extraProfiles };
+    }),
+  };
+}
 
 /** Use setup's parser for the whole set. Keep the more detailed diagnostics of the original project check. */
 async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[]) {
@@ -811,18 +1032,9 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
   const legacy = projectFile(at);
   if (!existsSync(at.home)) return { projects, notices };
   try {
-    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
-    const files = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS);
+    const files = await readLocal(at, env);
     notices.push(...files.notices);
-    for (const { project, ...launch } of files.projects) {
-      const {
-        projectId,
-        profileId,
-        model,
-        profiles: { [profileId]: _, ...extraProfiles },
-      } = project;
-      projects.push({ ...launch, projectId, profileId, ...model, extraProfiles });
-    }
+    projects.push(...files.projects);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Cannot read project files.";
     const info = lstatSync(legacy, { throwIfNoEntry: false });
@@ -847,7 +1059,7 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
 
 /** The local projects for the update and incident tools. A home with one file keeps the original, shorter check. */
 export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
-  if (!existsSync(join(at.home, "projects"))) {
+  if (!existsSync(join(at.home, "projects")) && existsSync(projectFile(at))) {
     const project = readProject(at);
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
@@ -860,6 +1072,18 @@ export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
 
 const codeAdvice = (at: Places, project: Project) =>
   `${enrolment(at)}\n     Or approve with a plain yes: write the line approvalCode: false into ${project.file}.`;
+
+/** What stands in the way of these projects together. One that is archived doesn't count. */
+function setProblems(at: Places, projects: readonly LocalProject[], whole: boolean) {
+  try {
+    checkConflicts(projects);
+  } catch (error) {
+    if (!(error instanceof ProjectConflict)) throw error;
+    return [error.message];
+  }
+  // Only a set of projects needs inventory to decide which accounts and codes are required.
+  return whole || projects.length <= 1 ? projectProblems(at, projects) : [];
+}
 
 function projectProblems(at: Places, projects: readonly LocalProject[]) {
   const providers = projects.flatMap((p) => Object.values(p.extraProfiles).map(({ provider }) => provider));
@@ -882,9 +1106,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
   }
-  // Only a set of projects needs inventory to decide which accounts and codes are required.
-  if (!docker || projects.length <= 1) missing.push(...projectProblems(at, projects));
-  else if (existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
+  if (projects.length > 1 && existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
 
@@ -909,7 +1131,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
   const checkout = await readBuild(env);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
-  if (missing.length > 0) return { missing };
+  if (missing.length > 0) return { missing, projects };
   return image && dockerSocket && claudeProgram && scanner && plugin && checkout?.build
     ? {
         commit: checkout.commit,
@@ -917,7 +1139,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
         notices,
         machine: { build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
       }
-    : { missing };
+    : { missing, projects };
 }
 
 type StartMode = "start" | "resume" | "update";
@@ -933,11 +1155,24 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
   for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
+  // The first start makes it.
+  if (lstatSync(apiSecrets(at), { throwIfNoEntry: false })) found.push(...openEntries(apiSecrets(at)));
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   return found.concat(await previousStart(at, env, mode, docker));
 }
+
+function commandLeft(old: readonly Started[]) {
+  const command = old.find(({ group }) => group);
+  return (
+    command &&
+    `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
+      `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`
+  );
+}
+/** Names the command of a killed backup or update, if it still runs. */
+export const runningCommand = async (at: Places) => commandLeft(await leftOver(at));
 
 export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: StartMode | "stopped", docker = true) {
   const found: string[] = [];
@@ -946,7 +1181,9 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
   if (mode === "update") return found;
   const strict = mode === "resume" || mode === "stopped";
   const old = await leftOver(at, strict ? found : undefined);
-  if (old.length > 0) {
+  const command = commandLeft(old);
+  if (command) found.push(command);
+  else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
     found.push(
@@ -982,7 +1219,7 @@ export function onlyStart({ home }: Places): DatabaseSync {
 
 /** Issue this start's logins one at a time. Only one command may write to the store. */
 export async function startLogins(
-  { logins }: Places,
+  { home, logins }: Places,
   env: NodeJS.ProcessEnv,
   say: (line: string) => void,
   setup = true,
@@ -1005,8 +1242,14 @@ export async function startLogins(
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");
   }
-  const boardToken = await login("create", "factory-board", "--channel", "web");
-  return { token, boardToken };
+  return { token, ...(await boardLogin(home, env, login)) };
+}
+
+/** What the running stack's database says of each project. Undefined if it can't be asked. */
+async function storedProjects(at: Places, env: NodeJS.ProcessEnv) {
+  const config = await compose(env, "config", "--format", "json");
+  if (!config || stackState(config, await compose(env, "ps", "--format", "json")) !== "up") return undefined;
+  return directory(databaseEnv(at, readStack(config))).catch(() => undefined);
 }
 
 /** Check the machine and the project before preparing files or issuing logins. */
@@ -1018,9 +1261,27 @@ export async function prerequisites(
 ) {
   const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
   const found = await lookAtMachine(at, env, docker);
+  const whole = !docker || mode === "update";
+  let unsuitable = setProblems(at, found.projects, whole);
+  if (unsuitable.length && mode === "resume") {
+    const last = lastProjects(at.home);
+    if (last)
+      unsuitable = setProblems(
+        at,
+        found.projects.filter((p) => last.includes(p.projectId)),
+        whole,
+      );
+  } else if (unsuitable.length && docker && existsSync(join(at.secrets, "postgres"))) {
+    const states = await storedProjects(at, env);
+    const current = found.projects.filter((p) => states?.get(p.projectId)?.lifecycle !== "archived");
+    unsuitable = setProblems(at, current, whole);
+    if (unsuitable.length && !states)
+      unsuitable.push("If one of these projects is archived, run pnpm stack:up and try again, or remove its file.");
+  }
   const missing = [
     ...listed(homeProblem),
     ...(await problems(at, env, docker, mode)),
+    ...unsuitable,
     ...("missing" in found ? found.missing : []),
   ];
   if (missing.length > 0 || !("machine" in found))
@@ -1042,8 +1303,6 @@ export async function prerequisites(
   if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
-    const problems = projectProblems(at, found.projects);
-    if (problems.length) throw new Error(problems.join("\n"));
   }
   return { stack, state, ...found, config, settings };
 }
@@ -1071,7 +1330,9 @@ export async function up(
   };
   if (!continueStartup()) return;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
-  if (temporary && (!existsSync(at.running) || readFileSync(at.running, "utf8") !== "[]"))
+  // The command of a killed backup is no launcher that failed to stop. Whether it still runs is asked below.
+  const stopped = () => JSON.parse(readFileSync(at.running, "utf8")).every(({ group }: Started) => group);
+  if (temporary && (!existsSync(at.running) || !stopped()))
     throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
@@ -1082,16 +1343,9 @@ export async function up(
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
     return current?.commit === commit && current.build === machine.build && resolved === config;
   };
-  const binding = installation(
-    at,
-    config,
-    env,
-    { machine, projects, commit },
-    own.host,
-    PROXY_IMAGE,
-    writePrivate,
-    unchanged,
-  );
+  const bind = (projects: readonly LocalProject[]) =>
+    installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
+  const binding = bind(projects);
   const restored = resume ? await binding.check(state === "up") : undefined;
   if (!resume && choice.pair) binding.checkStack(state === "up");
   const check = (selected: readonly LocalProject[]) => {
@@ -1104,8 +1358,8 @@ export async function up(
   }
   if (!continueStartup()) return;
   prepare(at, stack);
-  for (const { projectId } of projects.slice(1)) clearProxy(join(at.proxy, `${projectId}.json`));
-  const { token, boardToken } = await startLogins(at, env, say, !resume);
+  const logins = await startLogins(at, env, say, !resume);
+  const closesAt = Date.now() + SETUP_LOGIN_MS;
 
   const stop = new AbortController();
   const maintenance = choice.pair ? randomUUID() : undefined;
@@ -1120,18 +1374,16 @@ export async function up(
       console.error(error instanceof Error ? error.message : String(error));
     }
   };
-  const boot = launch(
-    at.home,
-    projects,
-    programs(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }, projects),
-    binding,
-    restored,
-    rehearse,
-    writePrivate,
-    say,
-    check,
-    { afterUpdate, managed: !!choice.pair },
-  );
+  const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
+  const updates = () =>
+    updateSet(
+      at,
+      projects.map((p) => p.projectId),
+    );
+  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writeReadiness, say, check, updates, {
+    afterUpdate,
+    managed: !!choice.pair,
+  });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);
   const launcher = { name: SELF, pid: process.pid, since: await startOf(process.pid) };
@@ -1145,6 +1397,75 @@ export async function up(
     known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     publish();
   };
+  const hold = () => readAdditionHold(join(requestFolder(at), "hold.json"));
+  let unpublished = false;
+  const show = (next: ProjectAdditions) => {
+    try {
+      boot.added.show(next);
+      unpublished = false;
+    } catch (error) {
+      if (!unpublished) console.error(`Cannot publish readiness: ${error instanceof Error ? error.message : error}`);
+      unpublished = true;
+    }
+  };
+  /** Without a queue nothing is ever busy, but maintenance goes on only once its own hold is acknowledged. */
+  const refuseAdditions = () => {
+    const look = () => {
+      try {
+        const current = hold();
+        show(
+          current
+            ? { open: false, because: "maintenance", busy: false, holdSince: current.since }
+            : { open: false, because: "restart_needed" },
+        );
+      } catch {
+        show({ open: false, because: "maintenance" });
+      }
+    };
+    const timer = setInterval(look, 250);
+    stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    look();
+  };
+  /** Takes projects that are asked for while the factory runs. Only a full start has the login for their setup. */
+  const takeAdditions = async (programs: Projects) => {
+    const { added } = boot;
+    const owner = await deviceLogins(at.logins, fileSecretStore).owner();
+    if (!owner) throw new Error("There is no login.");
+    if (stop.signal.aborted) return;
+    const queue = additions({
+      folder: requestFolder(at),
+      projectsFolder: join(at.home, "projects"),
+      instanceId: owner.instanceId,
+      signal: stop.signal,
+      hold,
+      until: closesAt,
+      report: say,
+      effects: additionEffects({
+        home: at.home,
+        folder: requestFolder(at),
+        jobs,
+        added,
+        programs,
+        read: async (draft) => (await readLocal(at, env, draft)).projects,
+        record: (all, selected) => bind(all).save(selected),
+        unchanged,
+        rehearse,
+        say,
+      }),
+    });
+    const look = async () => {
+      if (stop.signal.aborted) return;
+      show(queue.status());
+      await queue.poll();
+      show(queue.status());
+    };
+    const timer = setInterval(() => {
+      adding = look();
+    }, 250);
+    stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    await look();
+  };
+  let adding: Promise<void> | undefined;
   let ready = false;
   const endWatch = watchIncident(at, ownerStop);
   try {
@@ -1156,19 +1477,37 @@ export async function up(
       report: say,
       running: save,
       continueStartup,
-      onStopping: () => {
+      onStopping: async () => {
         unwatch?.();
         if (!ready && !stop.signal.aborted) ownerStop();
         else stop.abort();
-        boot.clear();
+        try {
+          boot.clear();
+        } finally {
+          // The step under way ends with its program. What it writes on this machine is written whole.
+          await adding;
+        }
       },
-      onReady: (without, off) => {
+      onReady: (without, off, programs) => {
+        // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
+        // admission again ends the update, and that clears it.
+        try {
+          if (hold()?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
+        } catch (error) {
+          say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
+        }
         if (maintenance) cancelResume(at);
         if (maintenance && !off.includes("recovery check")) {
           unwatch = acceptPause(at, maintenance, stop);
           publish();
         }
         ready = true;
+        if (resume || boot.apiOnly()) refuseAdditions();
+        else
+          adding = takeAdditions(programs).catch((error) => {
+            say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
+            if (!stop.signal.aborted) refuseAdditions();
+          });
         const closed = afterUpdate && (without || !boot.reopened()) ? "New starts remain closed.\n" : "";
         if (boot.apiOnly()) {
           say(
@@ -1182,9 +1521,7 @@ export async function up(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : boot.status()}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
             closed +
-            (off.includes("board")
-              ? "The board is off, for the reason above.\n"
-              : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
+            `${boardStatus(logins.board, own.board, off)}\n`,
         );
       },
     });
@@ -1199,12 +1536,16 @@ export async function up(
   }
 }
 
-/** Prints a one-time code for the board. The board's own program makes it, whether the factory runs or not. */
-async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
+/** The board's own program makes the code, whether the factory runs or not. */
+async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
   const problem = folderProblem(at.home);
   if (problem !== undefined) throw new Error(problem);
+  if (args[0] === "install" && args.length <= 2) return installBoard(at.home, args[1]);
+  if (args.length) throw new Error("Usage: pnpm factory:board [install [version]]");
+  const board = findBoard(at.home, env);
+  if ("problem" in board) throw new Error(board.problem);
   const settings = { ...pick(env, PLAIN), ...forBoard(at, addresses(env)) };
-  const said = await ask(process.execPath, [join(REPOSITORY, "apps/web/src/main.ts"), "code"], settings);
+  const said = await ask(process.execPath, [board.program, "code"], settings);
   if (!said)
     throw new Error(`No code can be made in ${join(at.home, "board")}. Only you may be able to open that folder.`);
   // Another program can hold the board's address in the meantime, and would get the code.
@@ -1219,7 +1560,10 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
  */
 async function lockSettings(at: Places) {
   try {
-    return onlyStart(at);
+    const lock = onlyStart(at);
+    if (!(await leftOver(at)).some(({ group }) => group)) return lock;
+    lock.close();
+    throw new Error("The command of a killed backup or update still runs");
   } catch {
     if ((await leftOver(at)).some(({ name }) => name === "API")) return undefined;
     throw new Refused(
@@ -1228,40 +1572,117 @@ async function lockSettings(at: Places) {
   }
 }
 
+export async function outsideWork(
+  at: Places,
+  stack: Stack,
+  projects: { projectId: ProjectId }[],
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
+  neverStarted: (projectId: ProjectId) => boolean = () => false,
+) {
+  const found: string[] = [];
+  for (const { projectId } of projects) {
+    if (!(await hostClean(join(at.data, projectId, "host")))) found.push(`${projectId} host cleanup`);
+  }
+  if (found.length || !projects.length) return found;
+  inspect ??= (await import("../../packages/platform/temporal/src/inspection.ts")).inspectTemporal;
+  const signal = AbortSignal.timeout(30_000);
+  const inspected = await inspect(`127.0.0.1:${stack.temporalPort}`, projects, {
+    limit: { signal, deadline: Date.now() + 30_000 },
+  });
+  if (inspected.length !== projects.length) throw new Refused("Cannot inspect workflows.");
+  for (const project of inspected) {
+    if (project.state === "missing_namespace" && neverStarted(project.projectId)) continue;
+    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
+    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
+  }
+  return found;
+}
+
 /** The operator needs the database even while the services are stopped or a project file is missing. */
 export async function runProject(
   args: readonly string[],
   at: Places,
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
 ) {
+  const recheck =
+    args[0] === "recheck" &&
+    (args.length === 3 || (args.length === 5 && (args[3] === "accept" || args[3] === "by-hand")));
+  const abandon = args[0] === "abandon" && args.length === 2;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
   const add =
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
-  if (!settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+  const archive = args[0] === "archive";
+  if (
+    !recheck &&
+    !abandon &&
+    !settings &&
+    !add &&
+    !archive &&
+    (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
+  )
     throw new Error(
-      "Use factory.ts project inventory, idle, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = add ? await lockSettings(at) : undefined;
-  const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
+  using _held = archive ? onlyStart(at) : add ? await lockSettings(at) : undefined;
+  if (archive) {
+    const found = await previousStart(at, stackEnv, "stopped");
+    if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
+  }
+  const choice = selected(at, stackEnv);
+  at = choice.at;
+  const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  if (archive) {
+    const projectId = args[1];
+    if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");
+    if (choice.pair) {
+      if (restartRequested(at, choice.pair)) throw new Refused("Resume the previous maintenance stop first.");
+      const running = stackState(config, await compose(choice.env, "ps", "--format", "json")) === "up";
+      verifiedStorage(at, config, choice.env, running ? "running" : "inspection");
+    }
+    const pending = await outsideWork(at, stack, [{ projectId }], inspect);
+    if (pending.length) throw new Refused(`Cannot archive with ${pending.join(", ")}.`);
+    // The process that writes the archive also holds the lock, even if the terminal disconnects.
+    const { archiveCommand } = await import("../../apps/api/src/bindings/project-archive.ts");
+    const { setupMessage } = await import("../../apps/api/src/bindings/projects.ts");
+    try {
+      console.log(
+        await archiveCommand(args.slice(1), {
+          ...databaseEnv(at, stack),
+          FACTORY_LOGIN_ROOT: at.logins,
+          FACTORY_TOKEN,
+        }),
+      );
+      return 0;
+    } catch (error) {
+      throw new Refused(setupMessage(error));
+    }
+  }
+  if (recheck) {
+    requireClear(at);
+    if (choice.config) verifiedStorage(at, config, choice.env, "recheck");
+  }
+  const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const defaults =
     args[1] === "explain" || add
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }
       : {};
-  const result = spawnSync(process.execPath, [program, "project", ...args], {
+  const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
     env: {
       ...pick(env, PLAIN),
       ...databaseEnv(at, stack),
       ...defaults,
+      ...(abandon && { FACTORY_INSTANCE_ID: INSTANCE_ID }),
       FACTORY_LOGIN_ROOT: at.logins,
       FACTORY_TOKEN,
     },
@@ -1276,13 +1697,15 @@ if (import.meta.main) {
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
+    else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
     else if (
       (!afterUpdate && !temporary && rest.length > 0) ||
-      !["up", "resume", "recovery", "secrets", "board"].includes(command ?? "")
+      !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
-      throw new Error("Usage: factory.ts up [--after-update]|resume|recovery|secrets|board|project");
+      throw new Error(
+        "Usage: factory.ts up [--after-update]|resume|recovery|secrets|board [install [version]]|project",
+      );
     else if (command === "secrets") console.log(makeSecrets(places()));
-    else if (command === "board") console.log(await boardCode(places(), process.env));
     else if (command === "recovery") {
       const at = places();
       const problem = folderProblem(at.home);

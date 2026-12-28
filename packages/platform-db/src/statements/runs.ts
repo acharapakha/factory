@@ -4,6 +4,7 @@ import { declare } from "./declare.ts";
 
 export type Bump = "new_attempt" | "stop" | "successor" | C.FenceReason;
 interface Held {
+  state: StoredRunState;
   fence: C.Fence;
   reason: Bump;
   terminal: boolean;
@@ -69,8 +70,11 @@ function runState(value: unknown): StoredRunState {
 export const hasEnded = ({ tag }: Pick<StoredRunState, "tag">) =>
   tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded";
 function decodeFence(row: Readonly<Record<string, unknown>>): Held {
-  const { reason, terminal, attempt_id } = row;
   const state = runState(row.run_state);
+  return { ...fenceFields(row), state, ended: hasEnded(state) };
+}
+function fenceFields(row: Readonly<Record<string, unknown>>): Omit<Held, "state" | "ended"> {
+  const { reason, terminal, attempt_id } = row;
   const fence = { runId: row.run_id, generation: counter(row.generation), attemptId: row.prior_attempt_id };
   if (
     !C.validateFence(fence) ||
@@ -84,7 +88,6 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     reason,
     terminal,
     active: attempt_id !== null,
-    ended: hasEnded(state),
   };
 }
 export const lockCreation = declare<[string], void>(
@@ -98,10 +101,10 @@ export const lockFence = declare<[string], Held>(
   decodeFence,
 );
 /** Never waits: a writer that holds the run makes the transaction fail as a conflict. */
-export const holdFence = declare<[string], Held>(
+export const holdFence = declare<[string], ReturnType<typeof fenceFields>>(
   "callback",
   "select * from public.run_fences where run_id=$1 for update nowait",
-  decodeFence,
+  fenceFields,
 );
 export const shareFence = declare<[string], Held>(
   "callback",
@@ -127,13 +130,13 @@ export interface ReservedTurn {
   logicalTurn: C.LogicalTurn;
   fence: C.Fence;
 }
-export const readRun = declare<[string], Held & { state: StoredRunState; revision: number; turn: ReservedTurn | null }>(
+export const readRun = declare<[string], Held & { revision: number; turn: ReservedTurn | null }>(
   "callback",
   `select f.*,t.assignment_id,t.logical_turn_seq,t.generation as turn_generation,t.attempt_id as turn_attempt
  from public.run_fences f left join public.turns t on t.project_id=f.project_id and t.run_id=f.run_id and t.reserved
  where f.run_id=$1`,
   (r) => {
-    const base = { ...decodeFence(r), state: runState(r.run_state), revision: counter(r.revision) };
+    const base = { ...decodeFence(r), revision: counter(r.revision) };
     if (r.assignment_id === null) return { ...base, turn: null };
     const logicalTurn = {
       projectId: r.project_id,
@@ -231,6 +234,7 @@ export interface AttemptUsage extends Pick<TurnUsage, "runId" | "generation" | "
 
 /** Each replacement may spend again. Taking over a completed journal executes nothing. */
 export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_id,g.generation,t.logical_turn_seq,
+   case when t.generation=g.generation then t.abandon_reason end as abandon_reason,
    t.reserved and t.generation=g.generation as reserved,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
    u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at
@@ -269,13 +273,17 @@ export function decodeAttempt(row: Readonly<Record<string, unknown>>): AttemptUs
   };
 }
 
+export function itemAttempts(rows: string) {
+  return `select a.*,stage.value->>'stageId' as stage_id from (${rows}) a
+ join public.items_projection i using(project_id,item_id)
+ left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=a.traversal_id
+ where a.item_id=$1 order by a.run_id,a.logical_turn_seq,a.generation`;
+}
+
 /** Reservations that could execute, including those that never reported counts. */
 export const itemAttemptUsage = declare<[string], AttemptUsage & { traversalId: C.Id; stageId: C.Id | null }>(
   "callback",
-  `select a.*,stage.value->>'stageId' as stage_id from (${attemptRows}) a
- join public.items_projection i using(project_id,item_id)
- left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=a.traversal_id
- where a.item_id=$1 order by a.run_id,a.logical_turn_seq,a.generation`,
+  itemAttempts(attemptRows),
   (row) => {
     const { traversal_id: traversalId, stage_id: stageId } = row;
     if (!C.validateId(traversalId) || (stageId !== null && !C.validateId(stageId)))
@@ -325,7 +333,12 @@ export interface StoredTurn {
   lineage: C.Fence[];
   sealed: C.Digest | null;
   reason: C.TurnAbandonEvent | null;
-  committed: { digest: C.Digest; disposition: C.TurnDisposition; outcome: C.CommittedTurn } | null;
+  committed: {
+    digest: C.Digest;
+    summaryDigest: C.Digest | null | undefined;
+    disposition: C.TurnDisposition;
+    outcome: C.CommittedTurn;
+  } | null;
 }
 function decodeTurn(r: Readonly<Record<string, unknown>>): StoredTurn {
   const { lineage, abandon_reason: reason, sealed, checkpoint } = r;
@@ -350,8 +363,12 @@ function decodeTurn(r: Readonly<Record<string, unknown>>): StoredTurn {
     "outcome" in checkpoint &&
     C.validateCommittedTurn(checkpoint.outcome) &&
     C.validateDigest(r.hash)
-  )
-    return { ...base, committed: { digest: r.hash, disposition: checkpoint.disposition, outcome: checkpoint.outcome } };
+  ) {
+    const summaryDigest = "summaryDigest" in checkpoint ? checkpoint.summaryDigest : undefined;
+    if (summaryDigest != null && !C.validateDigest(summaryDigest)) throw new Error("Invalid summary digest");
+    const { disposition, outcome } = checkpoint;
+    return { ...base, committed: { digest: r.hash, summaryDigest, disposition, outcome } };
+  }
   throw new Error("Invalid checkpoint");
 }
 const turn = `select *, 'sha256:'||encode(command_digest,'hex') as hash,'sha256:'||encode(sealed_digest,'hex') as sealed
@@ -384,6 +401,17 @@ export const runResult = declare<[string], string>(
     return result;
   },
 );
+/** What a completed helper turn left behind: the digest of its scanned report in the file store. */
+export const runReport = declare<[string], C.Digest>(
+  "callback",
+  `select checkpoint->>'reportDigest' as report from public.turns
+ where run_id=$1 and checkpoint->'outcome'->>'turnOutcome'='result' and checkpoint->>'reportDigest' is not null
+ order by logical_turn_seq desc limit 1`,
+  ({ report }) => {
+    if (!C.validateDigest(report)) throw new Error("Invalid helper report");
+    return report;
+  },
+);
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});
 export const adopt = declare<[string, number, number, string, string, Buffer | null], boolean>(
   "callback",
@@ -391,6 +419,13 @@ export const adopt = declare<[string, number, number, string, string, Buffer | n
  where assignment_id=$1 and logical_turn_seq=$2 and reserved returning true`,
   () => true,
 );
+export const notLaunched = declare<[string, number, string, number], void>(
+  "callback",
+  `update public.turn_meter set not_launched=true
+   where run_id=$1 and generation=$2 and attempt_id=$3 and logical_turn_seq=$4 and decision='allow'`,
+  () => {},
+);
+
 export const abandon = declare<[string, number, string], boolean>(
   "callback",
   "update public.turns set reserved=false,abandon_reason=$3 where assignment_id=$1 and logical_turn_seq=$2 and reserved returning true",

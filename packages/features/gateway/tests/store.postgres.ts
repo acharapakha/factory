@@ -2,24 +2,40 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import {
+  type EvidenceItem,
+  type InputRef,
   type Labels,
+  type RunId,
   toolCatalogue,
+  validateCheckpointResult,
   validateEvidenceAcceptance,
   validateEvidenceView,
   validateWorkContext,
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { recordActivity, recordCitation, recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import {
+  readWorkPath,
+  recordActivity,
+  recordCitation,
+  recordItemText,
+  recordRunOutline,
+  recordRunTransition,
+  recordSettingsLayer,
+  recordTurnObjective,
+} from "@acharapakha/factory-platform-db";
 import {
   citeOwner,
+  clean,
   type LiveProject,
   now,
+  openOwner,
   openProject,
   served,
   startRun,
   untrusted,
 } from "@acharapakha/factory-platform-db/live-run";
+import { testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { gatewayStore, serveGateway } from "../src/api/index.ts";
@@ -145,16 +161,48 @@ const ticket = (
 ) =>
   recordItemText(
     project.context,
-    { workflowId: name, effectSeq: 0 },
+    { workflowId: `source-${name}`, effectSeq: 0 },
     {
       kind: "ticket_objective",
       itemId,
       artifactId: name,
       digest: digestBytes(Buffer.from(itemId)),
       size: itemId.length,
-      provenance: project.provenance(name, labels),
+      provenance: project.provenance(`source-${name}`, labels),
     },
   );
+
+// Even simultaneous calls at the limit cannot replace or publish a step as evidence.
+test("only the owner can read the first forty scanned checkpoints of a live run", async (t) => {
+  const project = await openProject(t);
+  const { context } = await openOwner(project);
+  const { token, itemId, logicalTurn, runId } = await startRun(project, "steps", {
+    writing: "b".repeat(40),
+    withCheckpoint: true,
+  });
+  const { connect } = await serve(t, project);
+  const { call, code, read } = await connect(token);
+  const step = { now: "Check the parser", next: ["Add a test"] };
+  assert.equal(await code("checkpoint", { now: "First", next: [token] }), "quarantined");
+  const record = async () => {
+    const { structuredContent } = await call("checkpoint", step);
+    assert.ok(validateCheckpointResult(structuredContent));
+    return structuredContent.disposition;
+  };
+  for (let i = 1; i < 40; i++) assert.equal(await record(), "recorded");
+  const last = await Promise.all([record(), record()]);
+  assert.deepEqual(last.sort(), ["enough", "recorded"]);
+  const path = await readWorkPath(context, itemId);
+  const rows = path?.passes[0]?.checkpoints ?? [];
+  assert.equal(rows.length, 40);
+  for (const [i, row] of rows.entries()) {
+    const { recordedAt, ...fields } = row;
+    assert.equal(new Date(recordedAt).toISOString(), recordedAt);
+    assert.deepEqual(fields, { runId, logicalTurnSeq: logicalTurn.logicalTurnSeq, number: i + 1, step });
+  }
+  assert.throws(() => readWorkPath(project.context, itemId), /Owner login required/);
+  assert.deepEqual((await read({ itemId })).entries, []);
+});
 
 // Why: an agent must find its work and its own records through the standard client, and only the tools that answer.
 test("a run lists its tools, records evidence and reads it back with its standing", async (t) => {
@@ -228,7 +276,7 @@ async function replacement(t: TestContext) {
     project.projectId,
     second.evidenceId,
   ]);
-  return { code, itemId, follows, ref: { kind: "ledger", id: second.evidenceId } };
+  return { project, code, itemId, follows, ref: { kind: "ledger", id: second.evidenceId } };
 }
 
 test("search, direct lookup and pagination give the same refusal for sensitive evidence", async (t) => {
@@ -242,6 +290,31 @@ test("search, direct lookup and pagination give the same refusal for sensitive e
     { itemId, limit: 1 },
   ])
     assert.equal(await code("evidence_read", input), "access_denied");
+});
+
+// A newer entry format must not turn a refusal into an empty page.
+for (const labels of [sensitive, {}])
+  test(`an unknown entry still blocks tools with ${"sensitive" in labels ? "sensitive" : "unreadable"} labels`, async (t) => {
+    const { project, code, ref } = await replacement(t);
+    await project.asOwner("update public.ledger_entries set body='{}' where id=$1", [ref.id]);
+    await project.asOwner("update public.content_nodes set labels=$1 where id=$2", [JSON.stringify(labels), ref.id]);
+    assert.equal(await code("pipeline_read", {}), "access_denied");
+  });
+
+// A malformed input hides its output from selection, but the output's own labels still count.
+test("invalid inputs cannot hide a sensitive entry from the access check", async (t) => {
+  const { project, code, ref } = await replacement(t);
+  await project.asOwner(
+    `insert into public.content_nodes select project_id,'bad-kind',id,version,digest,labels,provenance_id,
+     label_cursor,aggregate_kind,aggregate_id,contexts from public.content_nodes where kind='ledger' and id<>$1`,
+    [ref.id],
+  );
+  await project.asOwner(
+    `insert into public.entry_inputs select project_id,'ledger',$1,version,kind,id,version,labels,provenance_id
+     from public.content_nodes where kind='bad-kind'`,
+    [ref.id],
+  );
+  assert.equal(await code("pipeline_read", {}), "access_denied");
 });
 
 test("a sensitive replacement cannot disclose finality to a recording", async (t) => {
@@ -306,8 +379,41 @@ test("a sensitive artifact blocks even a mail count and an unrelated claim", asy
   assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
 });
 
+async function cancel(project: LiveProject, runId: RunId) {
+  const { projectId, context } = project;
+  const causation = { variant: "root", correlationId: runId } as const;
+  await recordRunTransition(
+    context,
+    {
+      projectId,
+      runId,
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      fromState: "requested",
+      toState: "cancelled",
+      causation,
+    },
+    () => ({ event: { type: "run_cancelled" as const } }),
+    testRunRules,
+    {
+      eventId: "cancel",
+      contexts: [{ kind: "run", id: runId }],
+      labels: clean,
+      provenance: project.provenance("cancel", clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+  return recordRunOutline(
+    context,
+    { projectId, runId, outcome: { variant: "cancelled", runId } },
+    "test",
+    () => "Run cancelled in 0 turns.",
+  );
+}
+
 // Why: the run can carry a sensitive label before a single entry is written.
-test("a sensitive run cannot create an entry or read an empty page", async (t) => {
+test("a sensitive run is denied but its outline leaves the replacement run its tools", async (t) => {
   const project = await openProject(t);
   const { runId, token, itemId } = await startRun(project, "labelled");
   await recordActivity(
@@ -318,9 +424,21 @@ test("a sensitive run cannot create an entry or read an empty page", async (t) =
       return { result: null };
     },
   );
-  const { code } = await (await serve(t, project)).connect(token);
+  const { connect } = await serve(t, project);
+  const { code } = await connect(token);
   assert.equal(await code("evidence_read", { itemId }), "access_denied");
   assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
+
+  const { summaryId } = await cancel(project, runId);
+  const next = await startRun(project, "replacement", { item: "labelled" });
+  const tools = await connect(next.token);
+  const page = await tools.read({ itemId });
+  assert.deepEqual(
+    page.entries.map((entry) => entry.ref.id),
+    [summaryId],
+  );
+  assert.deepEqual(await project.received(next.runId), []);
+  assert.equal((await tools.record(claim("Next"))).variant, "committed");
 });
 
 // Why: a change that the owner sent back is worked on by a second run of the same task. It has to be able to use its
@@ -417,20 +535,34 @@ test("a full item refuses another record for good and can still be read", async 
   const project = await openProject(t);
   const run = await startRun(project, "full");
   const { record, code, read } = await (await serve(t, project)).connect(run.token);
-  await record(claim("Last"));
+  const { evidenceId } = await record(claim("Last"));
   const fill = (from: number, to: number) =>
     project.asOwner(
       `insert into public.content_nodes select project_id,'artifact','filler-'||n,1,digest,labels,provenance_id,label_cursor,
          aggregate_kind,aggregate_id,contexts
-       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and aggregate_id=$2`,
-      [project.projectId, run.itemId, from, to],
+       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and id=$2`,
+      [project.projectId, evidenceId, from, to],
     );
   await fill(2, 4500);
   assert.equal(await code("record_evidence", claim("Too many")), "invalid_request");
-  // The factory's own text may use the rest, up to what a read can return.
+  // Ticket text and turn objectives leave room for the final facts.
   await ticket(project, run.itemId, untrusted("tracker"));
-  await fill(4502, 5000);
+  await fill(4502, 4900);
   await assert.rejects(ticket(project, run.itemId, untrusted("tracker"), "second"), { code: "invalid_request" });
+  await assert.rejects(
+    recordTurnObjective(
+      project.context,
+      { logicalTurn: run.logicalTurn, fence: run.fence },
+      { digest: digestBytes(Buffer.from("turn")), size: 4, remarkIds: [], deliveryIds: [], possiblySeen: false },
+      ({ labels }) => ({ labels, inputs: [], parentRefs: [] }),
+      () => assert.fail("Content was written past the limit"),
+      testChannelRules,
+    ),
+    { code: "invalid_request" },
+  );
+  await fill(4901, 4999);
+  const other = await startRun(project, "ending", { item: "full" });
+  await cancel(project, other.runId);
   assert.deepEqual(
     (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
     ["Last"],
@@ -444,24 +576,35 @@ test("a full item refuses another record for good and can still be read", async 
   assert.equal(await code("evidence_read", { itemId: run.itemId }), "access_denied");
 });
 
-// Why: as an outage it would be tried again forever, and an empty page would hide the message.
-test("a waiting message is refused as not supported, not as an outage", async (t) => {
-  const project = await openProject(t);
-  const run = await startRun(project, "mail");
-  const { code } = await (await serve(t, project)).connect(run.token);
+async function mail(project: LiveProject, run: Awaited<ReturnType<typeof startRun>>) {
   const slot = `'${project.projectId}','${run.assignmentId}',${run.logicalTurn.logicalTurnSeq},0`;
   await project.asOwner(
     `insert into public.staged_messages values (${slot},'pipeline_send',decode(repeat('00',32),'hex'),'{}')`,
   );
   await project.asOwner(
     `insert into public.messages (message_id,pipeline_id,sequence,body,project_id,assignment_id,logical_turn_seq,publication_slot)
-     values ('message','pipeline',1,'{}',${slot})`,
+     values ('message',$1,1,$2,${slot})`,
+    [run.itemId, JSON.stringify({ pipelineId: run.itemId })],
   );
   await project.asOwner(
-    `insert into public.deliveries (project_id,delivery_id,message_id,assignment_id,delivery) values ($1,'mail','message',$2,'{}')`,
-    [project.projectId, run.assignmentId],
+    `insert into public.deliveries (project_id,delivery_id,message_id,assignment_id,delivery) values ($1,'mail','message',$2,$3)`,
+    [project.projectId, run.assignmentId, JSON.stringify({ resolvedRunId: run.runId, state: "pending" })],
   );
+}
+
+test("only pending mail addressed to this run prevents an empty page", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "mail");
+  const { code } = await (await serve(t, project)).connect(run.token);
+  await mail(project, run);
   assert.equal(await code("pipeline_read", {}), "invalid_request");
+  for (const delivery of [
+    { resolvedRunId: "another", state: "pending" },
+    { resolvedRunId: run.runId, state: "refused" },
+  ]) {
+    await project.asOwner("update public.deliveries set delivery=$1", [JSON.stringify(delivery)]);
+    assert.equal(await code("pipeline_read", {}), "answered");
+  }
 });
 
 // Why: a token must never reach the work of another item or project, not even to learn that it exists.
@@ -677,4 +820,153 @@ test("no refusal contains the token or its digest", async (t) => {
   const text = [...seen, ...logged].join("\n");
   assert.ok(!text.includes(run.token));
   assert.ok(!text.includes(digestBytes(Buffer.from(run.token)).slice(7)));
+});
+
+// A tool must still be able to resolve standing and brief the public entries after omissions.
+test("private inputs and their dependants stay out of both evidence tools", async (t) => {
+  const project = await openProject(t);
+  const { projectId, asOwner, provenance } = project;
+  const run = await startRun(project, "private");
+  const { itemId, token, runId, assignmentId } = run;
+  await mail(project, run);
+  const { read, context, record } = await (await serve(t, project)).connect(token);
+  const text = "Private instruction";
+  await citeOwner(project, itemId, "remark", text);
+  await asOwner("insert into public.owner_remarks values ($1,'remark',$2,1,$3,$4,null)", [
+    projectId,
+    itemId,
+    runId,
+    assignmentId,
+  ]);
+  const aggregate = { kind: "item", id: itemId };
+  const labels = untrusted("tracker");
+  const digest = digestBytes(Buffer.from(text));
+  const ref = {
+    projectId,
+    kind: "artifact",
+    id: "turn",
+    digest,
+    labels,
+    provenanceRef: "turn",
+    schemaId: "urn:factory:work:Artifact:1",
+  };
+  const citation = {
+    ...ref,
+    kind: "citation",
+    id: "remark",
+    provenanceRef: "remark",
+    schemaId: "urn:factory:evidence:Citation:1",
+  };
+  await recordActivity(
+    project.context,
+    { workflowId: "facts", effectSeq: 0, operation: "test.v1", input: {} },
+    async ({ labelCursor }) => {
+      const base = { aggregate, contexts: [aggregate] as const, labels, labelCursor: await labelCursor() };
+      function fact(
+        eventId: string,
+        evidence: EvidenceItem[] = [],
+        inputs: InputRef[] = [],
+        subjectId: string = itemId,
+      ) {
+        return {
+          ...base,
+          eventId,
+          provenance: provenance(eventId, labels),
+          servingBuild: "test",
+          causation: { variant: "root" as const, correlationId: eventId },
+          inputs,
+          body: { variant: "fact" as const, factType: "check", subjectId, statement: text, evidence },
+        };
+      }
+      const turn = { kind: "artifact", id: ref.id, digest };
+      return {
+        result: null,
+        artifacts: [
+          {
+            ...base,
+            artifactId: ref.id,
+            digest,
+            size: text.length,
+            mediaKind: "turn_content",
+            storageRef: digest,
+            inputs: [],
+            provenance: provenance(ref.id, labels),
+          },
+        ],
+        entries: [
+          fact("object", [{ variant: "object", ref: citation }], [{ kind: "citation", id: citation.id, digest }]),
+          fact("output", [{ variant: "command", command: "build", exitCode: 0, excerpt: "", output: ref }], [turn]),
+          fact("report", [{ variant: "test", name: "test", outcome: "passed", report: ref }], [turn]),
+          fact("input", [], [turn]),
+          fact("subject", [], [], ref.id),
+          fact("sent", [], [], "message"),
+          fact("delivered", [], [], "mail"),
+          fact("forwarded", [], [{ kind: "ledger", id: "sent" }]),
+          fact("indirect", [], [{ kind: "ledger", id: "input" }]),
+          fact("follows"),
+          fact("owner"),
+          fact("verified"),
+          fact("quote"),
+          fact("missing"),
+          fact("unknown"),
+          fact("derived", [], [{ kind: "ledger", id: "unknown" }]),
+        ],
+      };
+    },
+  );
+  // Simulate older entries with bases that a run cannot write today.
+  for (const [id, more] of [
+    ["follows", { follows: { entryId: "output", relation: "confirms" } }],
+    ["owner", { basis: { variant: "owner", citationId: "remark" } }],
+    ["verified", { basis: { variant: "verified", checkId: "report" } }],
+    ["quote", { variant: "interpretation", citationId: "remark", quote: text }],
+    ["unknown", { variant: "unrecognized" }],
+    ["missing", { follows: { entryId: "unknown", relation: "confirms" } }],
+  ] as const)
+    await asOwner("update public.ledger_entries set body=$2 where id=$1", [id, JSON.stringify(claim(text, more))]);
+  await record(claim("Public"));
+  assert.deepEqual(
+    (await read({ itemId })).entries.map((e) => e.body.statement),
+    ["Public"],
+  );
+  assert.deepEqual(
+    (await context(itemId, "full")).entries.map((e) => e.statement),
+    ["Public"],
+  );
+});
+
+// A private citation can share an ID with a public artifact.
+test("a public artifact and its dependant survive a collision with a private citation", async (t) => {
+  const project = await openProject(t);
+  const { projectId, asOwner } = project;
+  const { itemId, token, runId, assignmentId } = await startRun(project, "shared");
+  await ticket(project, itemId, untrusted("tracker"), itemId);
+  const { record, read } = await (await serve(t, project)).connect(token);
+  const ref = { kind: "artifact", id: itemId };
+  await record(claim("Public", { evidence: [{ variant: "object", ref }] }));
+  await citeOwner(project, itemId, itemId, "Private");
+  await asOwner("insert into public.owner_remarks values ($1,$2,$2,1,$3,$4,null)", [
+    projectId,
+    itemId,
+    runId,
+    assignmentId,
+  ]);
+  assert.equal((await read({ itemId })).entries.length, 1);
+});
+
+// An older run could leave its private objective marked sensitive on the item.
+test("a private turn artifact does not deny later runs access to public evidence", async (t) => {
+  const project = await openProject(t);
+  const { itemId, token } = await startRun(project, "later");
+  const id = await ticket(project, itemId, untrusted("tracker"));
+  const { read, record, context } = await (await serve(t, project)).connect(token);
+  const dependent = await record(
+    claim("Private", { evidence: [{ variant: "object", ref: { kind: "artifact", id } }] }),
+  );
+  await record(claim("Indirect", { follows: { entryId: dependent.evidenceId, relation: "confirms" } }));
+  await project.asOwner("update public.artifacts set media_kind='turn_content'");
+  await project.asOwner("update public.content_nodes set labels=$1", [JSON.stringify(sensitive)]);
+  await record(claim("Available"));
+  assert.equal((await read({ itemId })).entries.length, 1);
+  assert.equal((await context(itemId, "full")).entries.length, 1);
 });

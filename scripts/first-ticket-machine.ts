@@ -1,55 +1,34 @@
 // A machine as its owner leaves it before the first start: a temporary home, a stack of its own and stand-ins for the
 // programs and services outside. Shared by the live runs of the whole factory.
 
-import { spawn } from "node:child_process";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { type Places, places } from "../deploy/local/factory.ts";
+import { promisify } from "node:util";
+import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import {
+  type Machine,
+  type Places,
+  places,
+  plan,
+  readProject,
+  readStack,
+  type startLogins,
+} from "../deploy/local/factory.ts";
+import type { Program } from "../deploy/local/supervisor.ts";
+import { freePorts } from "../deploy/local/test/free-ports.ts";
+import type { Helpers } from "../packages/connectors/runtime-claude/tests/acting-claude.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, ".."));
 export const inRepository = (path: string) => join(repository, path);
 export const ACCOUNT = "owner@example.invalid";
-
-/** Ports of one live test: the first is held, the others are used. */
-const PLACE = 16;
-
-/**
- * The first of `count` free ports. They are bound only later and again after each stop, so they lie below the ports that
- * Linux (from 32768) and macOS (from 49152) give to connections. One of those can be in use again at any moment.
- * The port before them stays bound until this process ends, so that another live test on this machine takes other ones.
- * A hook would release it too early: hooks run in the order they were added, so the stack and the programs stop later.
- */
-async function freePorts(count: number): Promise<number> {
-  for (let tries = 0; tries < 100; tries += 1) {
-    const held = createServer();
-    const place = randomInt(20_000 / PLACE, 32_768 / PLACE) * PLACE;
-    if (!(await listens(held, place))) continue;
-    const first = place + 1;
-    const free = await Promise.all(Array.from({ length: count }, (_, next) => isFree(first + next)));
-    if (free.every(Boolean)) {
-      held.unref();
-      return first;
-    }
-    await new Promise((done) => held.close(done));
-  }
-  throw new Error(`No ${count} free ports in a row in 100 tries`);
-}
-const listens = (server: Server, port: number) =>
-  new Promise<boolean>((done, fail) => {
-    server.once("error", (error: NodeJS.ErrnoException) => (error.code === "EADDRINUSE" ? done(false) : fail(error)));
-    server.listen(port, "127.0.0.1", () => done(true));
-  });
-async function isFree(port: number) {
-  const server = createServer();
-  const free = await listens(server, port);
-  if (free) await new Promise((done) => server.close(done));
-  return free;
-}
 
 /** An empty home, and variables that keep the local stack apart from every other one. */
 export async function emptyHome() {
@@ -69,6 +48,8 @@ export async function emptyHome() {
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
     COMPOSE_ENV_FILES: "/dev/null",
     FACTORY_PORT: String(first + names.length),
+    // No board is installed in an empty home, so the live runs would do without one.
+    FACTORY_BOARD_APP: inRepository("scripts/stand-in-board"),
   };
   const outside = join(user, "outside");
   mkdirSync(outside);
@@ -110,11 +91,19 @@ export function ownerSteps(at: Places) {
   };
 }
 
+/** The code that an authenticator shows for this secret now. */
+export function codeOf(seed: Buffer): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
 /** What the owner writes when they send the first change back. */
 export const OWNERS_NOTE = "Please say that it is a wide one";
 
 /** The installed Claude program. Its first real turn hangs until the runner that started it is gone. */
-export function installClaude(user: string) {
+export function installClaude(user: string, helpers?: Helpers) {
   const claude = join(user, "claude");
   const control = join(user, "control.json");
   const turns = join(user, "turns");
@@ -129,7 +118,10 @@ export function installClaude(user: string) {
     message: "Say how big the world is",
     when: OWNERS_NOTE,
   };
-  writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work, corrected }));
+  writeFileSync(
+    control,
+    JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work, corrected, helpers }),
+  );
   writeFileSync(
     claude,
     `#!${process.execPath}
@@ -158,9 +150,31 @@ try {
     { mode: 0o700 },
   );
   /** Claude updates itself. */
-  const update = (version: string) =>
-    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work, corrected }));
+  const update = (version: string, changed: Partial<typeof work> = {}) => {
+    const next = { ...work, ...changed };
+    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work: next, corrected }));
+  };
   return { claude, turns, tokens, faults, update };
+}
+
+/** `keys` are the runner's. The programs of the machine collected the run tokens themselves. */
+export function assertNoSecrets(
+  { tokens, secret, stack }: Pick<Awaited<ReturnType<typeof machine>>, "tokens" | "secret" | "stack">,
+  logins: readonly string[],
+  keys: readonly string[],
+  output: readonly string[],
+) {
+  const said = output.join("\n");
+  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
+  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
+  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
+  const digests = [...logins, ...runTokens].flatMap((each) => {
+    const digest = createHash("sha256").update(each).digest();
+    return [digest.toString("hex"), digest.toString("base64url")];
+  });
+  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
+  hidden.push(...runTokens, ...digests);
+  for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
 }
 
 /** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */
@@ -198,4 +212,102 @@ export function ownersTerminal(user: string, port: string, token: string, output
     output.push(...printed);
     return { code, text: printed.join("") };
   };
+}
+
+const run = promisify(execFile);
+export const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
+
+/** A machine with the owner's three steps done, and the outside world in a folder. */
+export async function machine(workType: string, scenario?: Helpers["scenario"]) {
+  const { user, env, outside, at } = await emptyHome();
+  const node = async (...args: string[]) =>
+    (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
+  await node("deploy/local/factory.ts", "secrets");
+  const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
+  account();
+  approvalCode();
+  writeProject(true, workType);
+  if (scenario) {
+    const file = join(at.home, "project.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^helpers: false$/m, "helpers: true"));
+  }
+
+  const extraFiles: Record<string, string> = scenario ? { "farewell.txt": "Bye\n" } : {};
+  await seedRepository({ folder: outside, repo }, { ...extraFiles, "greeting.txt": "Hello\n" }, "sha1");
+  const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
+  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
+
+  const { claude, turns, tokens, faults, update } = installClaude(user, scenario && { folder: outside, scenario });
+  const docker = (...args: string[]) =>
+    execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
+  const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
+  const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
+  const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
+  const project = readProject(at);
+  assert.ok(!Array.isArray(project), String(project));
+  const facts: Machine = {
+    project,
+    build: "build-1",
+    linearPlugin: "/none",
+    dockerSocket,
+    image,
+    scanner,
+    claudeProgram: claude,
+  };
+  const stack = readStack(docker("compose", "config", "--format", "json"));
+  const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
+  return {
+    user,
+    at,
+    env,
+    outside,
+    turns,
+    tokens,
+    faults,
+    secret,
+    facts,
+    stack,
+    project,
+    token,
+    ticket,
+    updateClaude: update,
+  };
+}
+
+/** Use the local tracker, code host and agent for the programs of a real start. */
+export function testPrograms({
+  at,
+  stack,
+  facts,
+  env,
+  outside,
+  issued,
+  update,
+}: Pick<Awaited<ReturnType<typeof machine>>, "at" | "stack" | "facts" | "env" | "outside"> & {
+  issued: Awaited<ReturnType<typeof startLogins>>;
+  update?: "partial" | "full" | undefined;
+}): Program[] {
+  const { project } = facts;
+  const entry = inRepository("scripts/first-ticket-program.ts");
+  const standIns: Record<string, readonly [string, ...string[]]> = {
+    "project setup": [process.execPath, entry, "setup", project.file],
+    API: [process.execPath, entry, "api"],
+    worker: [process.execPath, entry, "worker"],
+  };
+  return plan(at, stack, facts, env, { stackRuns: true, afterUpdate: !!update, ...issued }).map((program) => ({
+    ...program,
+    command:
+      update === "partial" && program.name === "runner"
+        ? ([process.execPath, "-e", "process.exit(75)"] as const)
+        : (standIns[program.name] ?? program.command),
+    env: {
+      ...program.env,
+      ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
+      ...(program.name === "runner" && {
+        FACTORY_TEST_STAND_INS: "allowed",
+        FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
+      }),
+    },
+  }));
 }

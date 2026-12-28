@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile } from "../src/api/index.ts";
+import { parseProjectFile, parseProjectFileWithLaunch, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -58,6 +59,26 @@ test("resolve a project and report gated changes", () => {
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
+test("projects pin checkpoint alongside the served tools", () => {
+  assert.equal(
+    digest([...SERVED_TOOLS]),
+    digest(["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"]),
+  );
+});
+
+// Why: a chat, a service and the API write settings. Only the owner's own line in this file may switch helpers on.
+test("helpers are a launch switch, not a setting", () => {
+  assert.deepEqual(servedTools(true), ["delegate", ...SERVED_TOOLS]);
+  assert.deepEqual(servedTools(false), SERVED_TOOLS);
+  // Complete values, so that only the missing key can refuse them.
+  const setting = "{ enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 }";
+  assert.equal(parseProjectFile(`${file}\n  project.delegation: ${setting}`, defaults).ok, false);
+  assert.deepEqual(parseProjectFile(`${file}\nhelpers: 1`, defaults), {
+    ok: false,
+    error: { code: "invalid_helpers", line: 19 },
+  });
+});
+
 // Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
 test("setup checks the launch switches without storing them", () => {
   const without = parseProjectFile(file, defaults);
@@ -67,6 +88,8 @@ test("setup checks the launch switches without storing them", () => {
     'criticalPaths: ["infra/**"]',
     "allowedHosts: [registry.npmjs.org]",
     "passthrough: false",
+    "helpers: true",
+    "linearProjectId: 8a6a30f3-0000-4000-8000-000000000001",
     "approvalCode: false\npassthrough: true",
   ])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
@@ -93,6 +116,9 @@ for (const [name, text, line] of [
   ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 10],
   ["missing repos", file.replace(/ {2}repos:[\s\S]*?main\n/, ""), 8],
   ["unknown setting", file.replace("project.parallelism.max_sessions", "unknown"), 18],
+  ["zero money limit", `${file}\n  spend.hard_cap: { variant: money, limit: { currency: USD, amount: "0.00" } }`, 19],
+  ["foreign currency", `${file}\n  spend.hard_cap: { variant: money, limit: { currency: EUR, amount: "1" } }`, 19],
+  ["zero warning", `${file}\n  spend.warn_thresholds: [0, 1]`, 19],
   ["invalid setting", file.replace(": 4", ": -1"), 18],
   [
     "conflicting configuration",
@@ -142,6 +168,23 @@ test("reject host lists that the runner could not use", () => {
       value,
     );
   }
+});
+
+// Why: the tickets of a report go into the Linear project that this line names, and into none without it.
+test("take an optional Linear project as a launch value", () => {
+  const launch = (text: string) => {
+    const parsed = parseProjectFileWithLaunch(text, defaults);
+    assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
+    return parsed.value.launch;
+  };
+  assert.equal(launch(`${file}\nlinearProjectId: linear-project`).linearProjectId, "linear-project");
+  assert(!("linearProjectId" in launch(file)));
+  for (const value of ["", '""', "1", "true", "[linear-project]", "hidden project", "https://hidden.example/a b"])
+    assert.deepEqual(
+      parseProjectFile(`${file}\nlinearProjectId: ${value}`, defaults),
+      { ok: false, error: { code: "invalid_linear_project", line: 19 } },
+      value,
+    );
 });
 
 // A schema-valid policy relaxation still requires an explicit widening.

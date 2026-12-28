@@ -4,9 +4,11 @@ import { approvals } from "./approvals.ts";
 import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
+import { checkpoints } from "./checkpoints.ts";
 import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
-import { effects } from "./effects.ts";
+import { delegations } from "./delegations.ts";
+import { effects, handledEffects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
 import { humanSteps } from "./human-steps.ts";
 import { intakes } from "./intakes.ts";
@@ -22,8 +24,9 @@ import { remarks } from "./remarks.ts";
 import { reproductions } from "./reproductions.ts";
 import { research } from "./research.ts";
 import { runEnd } from "./run-end.ts";
-import { runEvidence } from "./run-evidence.ts";
+import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
+import { runOutline } from "./run-outline.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
@@ -34,6 +37,7 @@ import { talk } from "./talk.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
 import { turnMeter } from "./turn-meter.ts";
 import { turnUsage } from "./turn-usage.ts";
+import { watchTiming } from "./watch-timing.ts";
 
 export const migrations: readonly Expansion[] = [
   platform,
@@ -71,4 +75,10 @@ export const migrations: readonly Expansion[] = [
   research,
   reproductions,
   projectChanges,
+  evidenceInputs,
+  watchTiming,
+  runOutline,
+  delegations,
+  handledEffects,
+  checkpoints,
 ];

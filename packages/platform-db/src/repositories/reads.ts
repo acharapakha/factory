@@ -2,22 +2,33 @@ import { validateId, validateItemId, validateSettingsSnapshotResult } from "@ach
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { direction, lastReview, researchResult, summary } from "../statements/assemblies.ts";
+import {
+  direction,
+  earlierLabels,
+  lastReview,
+  researchResult,
+  runStart,
+  selectedRun,
+  summary,
+} from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
+import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
+import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { continuation, remarks } from "../statements/remarks.ts";
-import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
+import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
-import { spendAttempts, spendStarts } from "../statements/spend.ts";
+import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
-import { intakeOf, ticketsAtWork } from "./intakes.ts";
-import { bugInput, chosenBrief, workOf, worksOf } from "./items.ts";
+import { delegation } from "./delegations.ts";
+import { activeTries, automaticPlaces, intakeOf, ticketsAtWork } from "./intakes.ts";
+import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -47,6 +58,11 @@ export function reads(tx: Tx, projectId: string) {
         return { itemId, ticket, startedAt, work };
       });
     },
+    delegation: (runId: string) => delegation(tx, known(runId)),
+    helperReports: (itemId: string, traversalId: string, parentRunId: string) =>
+      tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
+    stageFinal: async (itemId: string, traversalId: string) =>
+      (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
     traversalRuns: (itemId: string, traversalId: string) =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
     /** The last other pass in which this assignment finished a change, or null on its first pass. */
@@ -54,6 +70,10 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    /** The digest of a completed helper run's scanned report. */
+    runReport: async (runId: string) => (await tx.query(runReport, known(runId)))[0] ?? null,
+    /** The earlier-pass start commit pinned on a run's launch, if any. */
+    runStart: async (runId: string) => (await tx.query(runStart, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
     /** All owner evidence for the gate, including inputs already received by an earlier writer. */
     async ownerInput(itemId: string) {
@@ -85,6 +105,8 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
+    earlierLabels: (itemId: string, headRevision: string) =>
+      tx.query(earlierLabels, known(itemId), known(headRevision)),
     bugInput: (itemId: string, stage: "reproduce" | "implement") => bugInput(tx, known(itemId), stage),
     untrustedReproduction: async (itemId: string, traversalId: string) =>
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
@@ -93,7 +115,15 @@ export function reads(tx: Tx, projectId: string) {
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The last review of the item's finished change, if one has started. */
-    review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
+    async review(itemId: string) {
+      const [review] = await tx.query(lastReview, known(itemId));
+      if (!review) return null;
+      // A replacement may have selected its runtime but never reached assembly.
+      const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
+      return latest === review.runId ? review : null;
+    },
+    selectedRun: async (itemId: string, traversalId: string) =>
+      (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";
@@ -115,19 +145,34 @@ export function reads(tx: Tx, projectId: string) {
       const [position = 0] = await tx.query(head);
       return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
     },
+    /** The stored intervals of the item and the turn samples of its runs. */
+    async itemTiming(itemId: string): Promise<ItemTiming> {
+      return {
+        intervals: await tx.query(itemIntervals, known(itemId)),
+        turns: await tx.query(itemTurnTimings, itemId),
+      };
+    },
+    /** When the item's outline was stored, which closing a delivered item leaves as it is. */
+    async deliveredAt(itemId: string): Promise<Date | null> {
+      const [outline] = await tx.query(items.factTimes, [outlineId(projectId, known(itemId))]);
+      return outline?.at ?? null;
+    },
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
+    itemSpendAttempts: (itemId: string) => tx.query(itemSpendAttempts, known(itemId)),
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
-    /** Owner and automatic returns of the item's change, the oldest first. */
+    /** All returns of the item's change, the oldest first. */
     returns: async (itemId: string) =>
       (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
-    /** Owner returns and the citations of their words, the oldest first. */
+    /** Returns with a note and its citation, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
+    automaticPlaces: () => automaticPlaces(tx),
+    openIntakes: () => activeTries(tx.query),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });

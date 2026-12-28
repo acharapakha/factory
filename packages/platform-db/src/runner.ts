@@ -4,7 +4,7 @@ import { Client, Pool } from "pg";
 import { checkCatalog, checkRoles } from "./catalog.ts";
 import { setupLock } from "./directory.ts";
 import { type Service, type Steps, services } from "./schema.ts";
-import { OPEN_WORK } from "./statements/releases.ts";
+import { needsBuild } from "./statements/releases.ts";
 
 interface Connection {
   readonly host: string;
@@ -102,7 +102,7 @@ export function inspect(steps: Steps, rows: readonly Row[]) {
   return rows.length === steps.length ? "ready" : "expand";
 }
 
-type Inspection = "candidate" | ((client: Client) => Promise<void>);
+type Inspection = { candidate?: boolean; inspect?: (client: Client) => Promise<void> };
 
 async function checkInstalled(client: Client, steps: Steps, role: Role, database: string, read?: Inspection) {
   // Take the lock before the transaction so the snapshot includes any migration we waited for.
@@ -114,11 +114,11 @@ async function checkInstalled(client: Client, steps: Steps, role: Role, database
   const { rows } = await client.query(history);
   const action = inspect(steps, rows);
   if (read && action === "RECOVERY_PLAN_REQUIRED") return action;
-  if (action === "expand" && typeof read === "function") return action;
-  if (action !== "ready" && !(read === "candidate" && action === "expand")) throw new Error("Incompatible history");
+  if (action === "expand" && read && !read.candidate) return action;
+  if (action !== "ready" && !(read?.candidate && action === "expand")) throw new Error("Incompatible history");
   // A candidate can have steps that the installed build has never run.
   if (read) await checkCatalog(client, steps.slice(0, rows.length));
-  if (typeof read === "function") await read(client);
+  await read?.inspect?.(client);
   await client.query("commit");
   await client.query("select pg_advisory_unlock_shared(761478833)");
   return action;
@@ -211,7 +211,10 @@ async function copy(client: Client, sequence: number, step: Steps[number]) {
  * schema, so its tickets could never end.
  */
 async function neededBuild(client: Client): Promise<string | undefined> {
-  const known = await client.query("select relkind from pg_class where oid=to_regclass('public.project_setups')");
+  const known = await client.query(
+    `select to_regclass('public.stage_turns') is not null as turns, to_regclass('public.human_steps') is not null as humans
+     from pg_class where oid=to_regclass('public.project_setups')`,
+  );
   if (!known.rows.length) return undefined;
   const { rows } = await client.query("select id::text from public.projects order by id");
   for (const { id } of rows) {
@@ -219,7 +222,7 @@ async function neededBuild(client: Client): Promise<string | undefined> {
     const needed = await client.query(
       `select c->>'version' as build from public.active_release a
         join public.runtime_releases r on r.release_id=a.release_id, jsonb_array_elements(r.manifest->'components') c
-        where c->>'kind'='workflow_build' and exists(${OPEN_WORK})`,
+        where c->>'kind'='workflow_build' and (${needsBuild(known.rows[0]?.turns === true, known.rows[0]?.humans === true)})`,
     );
     if (needed.rows[0]) return String(needed.rows[0].build);
   }

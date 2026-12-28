@@ -11,6 +11,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   applyLayerPatch,
   diff,
@@ -97,6 +98,8 @@ export class SetupStepFailed extends Error {
 
 export interface SetupInput {
   readonly project: Parsed;
+  /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
+  readonly helpers: boolean;
   readonly owner: ActorRef;
   /** Names the instance in the identity of each of its services. */
   readonly instanceId: string;
@@ -134,6 +137,17 @@ function stateOf({ projectId, tag, step }: ProjectPosition): ProjectState {
   const known = SETUP_STEPS.find((name) => name === step);
   if (!known) throw new Error("Unknown setup step");
   return { projectId, tag, step: known };
+}
+
+export function lifecycleChange(projectId: ProjectPosition["projectId"], variant: "suspend" | "resume") {
+  return (tag: "active" | "suspended") => {
+    const moved = projectTransition(
+      { projectId, tag },
+      { type: variant === "suspend" ? "owner_suspend" : "owner_resume" },
+    );
+    if (moved.ok && (moved.value.state.tag === "active" || moved.value.state.tag === "suspended"))
+      return moved.value.state.tag;
+  };
 }
 
 /** An active project stays as it is. */
@@ -404,7 +418,12 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
     // A profile missing at ticket start stays out of the comparison even if it now works.
     if (pinned || !facts.pins[id]) delete storedProfiles[id];
   }
-  const manifest = runtimeManifest({ profileId, storedProfiles }, facts, input.catalogue, needed?.manifest);
+  const manifest = runtimeManifest(
+    { profileId, storedProfiles, helpers: input.helpers },
+    facts,
+    input.catalogue,
+    needed?.manifest,
+  );
   if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
   const kept =
@@ -431,16 +450,18 @@ async function recordRelease(
 
 /** Each profile has one pool. Profiles of the same provider share the host login. */
 async function planSlots({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
-  const missing = [];
+  const changes = [];
   for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
-    const providerAccountRef = provider === "claude" ? "host-login" : "codex-host-login";
-    const slot = { poolId, hostId, profileId, provider, providerAccountRef, totalSlots: 1 };
-    const pools = await readCapacityPools(ctx, profileId);
-    if (!pools.length) missing.push(slot);
-    else if (!isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
+    const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
+    const binding = { poolId, hostId, profileId, provider, providerAccountRef };
+    const [pool, ...others] = await readCapacityPools(ctx, profileId);
+    if (pool && (others.length || !isDeepStrictEqual(pool, { ...binding, totalSlots: pool.totalSlots })))
+      throw new Error("The project has another slot");
+    // All profiles can use both places. The project limit applies across them at grant time.
+    if (pool?.totalSlots !== 2) changes.push({ ...binding, totalSlots: 2 });
   }
-  return missing;
+  return changes;
 }
 
 /**
@@ -454,10 +475,41 @@ export async function setUpProject(input: SetupInput, host: SetupHost): Promise<
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 
+/**
+ * Marks an interrupted setup as failed once nobody will finish it. A project left in provisioning would hold up every
+ * update and recovery. One in any other state stays as it is.
+ */
+export async function abandonSetup(
+  { projectId, owner, instanceId }: { projectId: ProjectId; owner: ActorRef; instanceId: string },
+  directory: SetupHost["directory"],
+) {
+  await directory.exclusively(async (held) => {
+    await held();
+    const identities = { projectId, owner, services: Object.values(serviceIdentities(instanceId)) };
+    // Nobody knows how far it came. The last step is the one that it surely didn't finish.
+    await directory.move(identities, (position) =>
+      position.tag === "provisioning" ? advance({ type: "self_check_failed", step: "access" })(position) : position,
+    );
+  });
+}
+
 /** The project when it has an open ticket. A project that isn't open yet has none. */
 async function openWork({ project, owner }: SetupInput, { repositories }: SetupHost) {
   const scope = await repositories.resolveScope(owner, project.projectId);
   return scope.ok && (await hasOpenItems(scope.value)) ? scope.value : undefined;
+}
+
+export function fileIdentity(project: Parsed) {
+  const { provider, profileId, workType, allowedTeamIds, configuration } = project;
+  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const fileDigest = (settings: Parsed["settings"]) =>
+    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
+  // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
+  const earlier =
+    project.legacy || project.explicit
+      ? undefined
+      : fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
+  return { setup, fileDigest, earlier };
 }
 
 async function runSteps(
@@ -466,22 +518,16 @@ async function runSteps(
   held: () => Promise<void>,
 ): Promise<readonly ReleaseChange[] | undefined> {
   const { project, owner } = input;
-  const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
-  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const { configuration, projectId } = project;
+  const { setup, fileDigest, earlier } = fileIdentity(project);
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const busy = await openWork(input, host);
   const profile = busy ? undefined : check(input);
-  const fileDigest = (settings: Parsed["settings"]) =>
-    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }) }));
   let file = fileDigest(project.settings);
-  // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
-  // Leave their open tickets alone. The next idle setup can record that the file made no choice.
-  if (busy && !project.legacy && !project.explicit) {
-    const earlier = fileDigest({ ...project.settings, "project.bindings.{role}": project.bindings });
-    if ((await readProjectSetup(busy))?.digest === earlier) file = earlier;
-  }
+  // Leave open tickets of an earlier setup alone. The next idle setup can record that the file made no choice.
+  if (busy && earlier && (await readProjectSetup(busy))?.digest === earlier) file = earlier;
   const loosened = profile && (await loosenedSetting(input, host));
   const claimed = await directory.claim({
     ...identities,

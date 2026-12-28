@@ -1,11 +1,11 @@
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { validateSettingsKey } from "@acharapakha/factory-contracts";
-import { readProjectSetting } from "@acharapakha/factory-features/projects/api";
+import { formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
+import { abandonSetup, claimsOf, readProjectSetting } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { databaseLogin, openDatabase } from "./database.ts";
-import { clientAuth, logins } from "./logins.ts";
 
 /**
  * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
@@ -24,7 +24,8 @@ export function setting(env: Env, name: string, fallback?: string): string {
 /** The person at this terminal, by the same login their clients use. */
 export async function ownerLogin(env: Env) {
   const token = setting(env, "FACTORY_TOKEN");
-  const login = await clientAuth(token).authenticate();
+  const logins = deviceLogins(env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
+  const login = await logins.clientAuth(token).authenticate();
   if (!login.ok) {
     // Throws when the folder or the store is the reason, or nobody has logged in yet.
     await logins.list();
@@ -61,20 +62,39 @@ export async function openProjectDatabase(env: Env, closing: AsyncDisposableStac
 
 export class WorkOpen extends SetupProblem {}
 
-export async function projectOperator(verb: "inventory" | "idle", env: Env): Promise<string> {
+export async function projectOperator(verb: "inventory" | "idle", env: Env, ticketOf?: string): Promise<string> {
+  if (ticketOf !== undefined && !(validateProjectId(ticketOf) && formats.uuid(ticketOf)))
+    throw new SetupProblem("Use: project inventory [project ID]");
   const owner = await ownerLogin(env);
   await using closing = new AsyncDisposableStack();
   const { directory } = await openProjectDatabase(env, closing);
-  const result = await directory.inventory(owner).catch((error: unknown) => {
+  const result = await directory.inventory(owner, ticketOf).catch((error: unknown) => {
     if (error instanceof ProvisionError) throw error;
     throw new SetupProblem("Could not check every project. Check the database and try again.");
   });
-  if (verb === "inventory") return JSON.stringify(result);
+  if (verb === "inventory") {
+    const projects = result.projects.map(({ setup, ...project }) => ({
+      ...project,
+      ...(setup && { claims: claimsOf(setup) }),
+    }));
+    return JSON.stringify({ ...result, projects });
+  }
 
   // The directory also checks evaluations, which don't appear in the list of standard projects.
   const warning = "This check closes nothing. Close admission separately before relying on the result.";
   if (!result.idle) throw new WorkOpen(`Work is still open (${result.openKinds.join(", ")}). ${warning}`);
   return `The factory was idle at the time of the check. ${warning}`;
+}
+
+/** For the launcher, when an interrupted setup can't be finished any more. */
+export async function abandonProject(projectId: string, env: Env): Promise<string> {
+  if (!validateProjectId(projectId)) throw new SetupProblem("Use: project abandon <project ID>");
+  const { actor: owner } = await ownerLogin(env);
+  const instanceId = setting(env, "FACTORY_INSTANCE_ID");
+  await using closing = new AsyncDisposableStack();
+  const { directory } = await openProjectDatabase(env, closing);
+  await abandonSetup({ projectId, owner, instanceId }, directory);
+  return `The setup of project ${projectId} is over.`;
 }
 
 export async function installedDefaults(env: Env) {

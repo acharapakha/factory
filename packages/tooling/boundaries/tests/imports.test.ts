@@ -59,6 +59,30 @@ test("C3 is unavailable when there is no source to cruise", () => {
   });
 });
 
+// A client can format an answer without gaining access to server entries in the same package.
+test("a client may import the contracts SDK and words but not digests", () => {
+  withTree("fx-client-to-core", (dir) => {
+    const contracts = join(dir, "packages/contracts");
+    const manifest = join(contracts, "package.json");
+    const entries: Record<string, string> = { "./kernel": "./kernel/src/index.ts" };
+    for (const name of ["sdk", "words", "digest"]) {
+      entries[`./${name}`] = `./${name}.ts`;
+      writeFileSync(join(contracts, `${name}.ts`), "export {};\n");
+    }
+    writeFileSync(manifest, JSON.stringify({ name: "@fixture/contracts", exports: entries }));
+    const run = (...names: string[]) => {
+      const imports = names.map((name) => `import "@fixture/contracts/${name}";`);
+      writeFileSync(join(dir, "apps/cli/src/main.ts"), imports.join("\n"));
+      return boundaries("check", "--only", "C3", "--root", dir);
+    };
+    const allowed = run("sdk", "words");
+    assert.equal(allowed.status, 0, allowed.stdout);
+    const refused = run("digest");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /client-contracts-only .*digest\.ts/);
+  });
+});
+
 // Why: the workflow zone's contracts allowance is exact: `.` type-only and `./temporal` at
 // run time pass, so a workflow can use declared names without reaching validators or digests.
 test("a workflow may import contracts types from . and names from ./temporal", () => {
@@ -76,6 +100,29 @@ test("a workflow may import contracts types from . and names from ./temporal", (
     const run = boundaries("check", "--only", "C3", "--root", dir);
     assert.equal(run.stdout, "boundaries passed: C3 passed (15 units)\n");
     assert.equal(run.status, 0);
+  });
+});
+
+test("a client may import the HTTP operation metadata when its charter names the entry", () => {
+  withTree("fx-client-to-core", (dir) => {
+    const contracts = join(dir, "packages/contracts");
+    const manifest = join(contracts, "package.json");
+    const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { exports: Record<string, string> };
+    pkg.exports["./operations"] = "./src/operations.ts";
+    writeFileSync(manifest, JSON.stringify(pkg));
+    mkdirSync(join(contracts, "src"));
+    writeFileSync(join(contracts, "src/operations.ts"), "export const operations = [];\n");
+    const cli = join(dir, "apps/cli");
+    writeFileSync(join(cli, "src/main.ts"), 'export { operations } from "@fixture/contracts/operations";\n');
+    const check = () => boundaries("check", "--only", "C3", "--root", dir);
+    const denied = check();
+    assert.equal(denied.status, 1);
+    assert.match(denied.stdout, /C3 client-contracts-only apps\/cli\/src\/main.ts/);
+
+    const charter = join(cli, "CHARTER.md");
+    writeFileSync(charter, readFileSync(charter, "utf8").replace("[kernel]", "[contracts/operations]"));
+    const allowed = check();
+    assert.equal(allowed.status, 0, allowed.stdout);
   });
 });
 

@@ -220,6 +220,7 @@ const QUEUE_TICKET = {
 /** Only enough to count tickets of the allowed teams. */
 export const COUNT_FIELDS = SCOPE_FIELDS;
 
+export const TEAM_SEARCH_FIELDS = { key: true, name: true, url: true };
 export const TEAM_FIELDS = { url: true, private: true };
 export const TEAM_STATE_FIELDS = { url: true, issueStates: { limit: LIMIT, select: { name: true, stateType: true } } };
 export const USER_FIELDS = { role: true, organization: { select: { slug: true } } };
@@ -247,6 +248,12 @@ export const decodeFacts = entities("Issue", {
   relations: ISSUE.relations,
 });
 export const decodeIssues = entities("Issue", ISSUE);
+export const STATUS_FIELDS = { ...SCOPE_FIELDS, archivedAt: true, stateHistory: true };
+export const decodeStatus = entities("Issue", {
+  ...SCOPE,
+  archivedAt: ISSUE.archivedAt,
+  stateHistory: ISSUE.stateHistory,
+});
 export const decodeIssuePage = page(ISSUE);
 export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS });
 export const decodeCommentTimes = page(COMMENT_TIMES);
@@ -254,6 +261,14 @@ export const decodeQueuePage = page(QUEUE_TICKET);
 export const decodeCountPage = page(SCOPE);
 export const decodeTeams = entities("Team", { id: text, url: text, private: flag });
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
+export function decodeTeamSearch(value: unknown) {
+  const team = object({ id: ticketId, key: text, name: text, url: text });
+  // Linear puts the total beside the page here, unlike in its other lists.
+  const found = object({ totalCount: optional(count), page: PAGE, teams: array(team) })(value, "result");
+  const page = { ...found.page, totalCount: found.totalCount ?? found.page.totalCount };
+  checkPage(page, found.teams, "result");
+  return { page, teams: found.teams };
+}
 export const decodeMembers = (value: unknown) => {
   const shape = {
     teamId: text,

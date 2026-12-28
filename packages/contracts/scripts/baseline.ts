@@ -9,7 +9,7 @@ import { closure, EVENTS_FILE, expandEventEnvelopes, loadEvents } from "./events
 import { loadValidFixtures, type ValidFixture } from "./fixtures.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
+import { isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
 import { loadDeclarations, outputsOf, TEMPORAL_DIR } from "./temporal.ts";
 
 export const PUB = "published";
@@ -143,6 +143,58 @@ function buildCompatDocument({ published, events, envelopes }: Published): OpenA
   };
 }
 
+// Draft routes appear in the client documents but enter the baseline only at publication.
+function publishedHttp(document: OpenApiDocument): OpenApiDocument {
+  const paths: Record<string, JsonObject> = {};
+  for (const [path, methods] of Object.entries(document.paths)) {
+    if (!isObject(methods)) throw new Error(`invalid path ${path}`);
+    const published = Object.entries(methods).filter(
+      ([, operation]) => !isObject(operation) || operation["x-factory-lifecycle"] !== "draft",
+    );
+    if (published.length) paths[path] = Object.fromEntries(published);
+  }
+  const schemas = document.components.schemas;
+  const reached = new Set<string>();
+  const visit = (value: Json): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+    } else if (isObject(value)) {
+      const name =
+        typeof value.$ref === "string" ? /^#\/components\/schemas\/([^/]+)/.exec(value.$ref)?.[1] : undefined;
+      const schema = name && Object.hasOwn(schemas, name) ? schemas[name] : undefined;
+      if (name && schema !== undefined && !reached.has(name)) {
+        reached.add(name);
+        visit(schema);
+      }
+      for (const child of Object.values(value)) visit(child);
+    }
+  };
+  visit(paths);
+  const components = Object.fromEntries(Object.entries(schemas).filter(([name]) => reached.has(name)));
+  return { ...document, paths, components: { ...document.components, schemas: components } };
+}
+
+/**
+ * A published schema with the fields that its marked objects have gained. From then on they are frozen too. The gate
+ * compares with the base commit's publication, so it still refuses a new field that is required.
+ * Everything else stays as it was published, so a removed field or a changed type can't get in here.
+ */
+function grown(old: JsonObject, next: Json | undefined): JsonObject {
+  if (!isObject(next)) return old;
+  const result: Record<string, Json> = { ...old };
+  if (isObject(old.items)) result.items = grown(old.items, next.items);
+  if (isObject(old.properties) && isObject(next.properties)) {
+    const properties: Record<string, Json> = {};
+    for (const [name, field] of Object.entries(old.properties))
+      properties[name] = isObject(field) ? grown(field, next.properties[name]) : field;
+    if (old["x-factory-open"] === true)
+      for (const [name, field] of Object.entries(next.properties))
+        if (!Object.hasOwn(properties, name)) properties[name] = field;
+    result.properties = properties;
+  }
+  return result;
+}
+
 // Freeze whole operations and component schemas, including when a new method shares an old path.
 function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenApiDocument {
   if (!base) return current;
@@ -153,11 +205,10 @@ function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenA
     if (!isObject(methods) || (old !== undefined && !isObject(old))) throw new Error(`invalid path ${path}`);
     merged[path] = { ...methods, ...old };
   }
-  return {
-    ...base,
-    paths: merged,
-    components: { ...components, schemas: { ...current.components.schemas, ...components.schemas } },
-  };
+  const schemas = { ...current.components.schemas };
+  for (const [name, old] of Object.entries(components.schemas))
+    schemas[name] = isObject(old) ? grown(old, schemas[name]) : old;
+  return { ...base, paths: merged, components: { ...components, schemas } };
 }
 
 export function buildBaselines(
@@ -168,7 +219,7 @@ export function buildBaselines(
   const documents = new Map<string, OpenApiDocument>();
   const files: Record<string, string> = {};
   for (const [path, doc] of current) {
-    const merged = appendDocument(doc, base?.documents.get(path));
+    const merged = appendDocument(path === COMPAT_REL ? doc : publishedHttp(doc), base?.documents.get(path));
     documents.set(path, merged);
     files[path] = digest(merged);
   }
@@ -187,7 +238,12 @@ export function buildBaselines(
     const p = parseId(id);
     if (!p || s.family === "bootstrap" || isTemplate(s.schema)) continue;
     const g = group(p.family, p.major);
-    if (Object.hasOwn(g.schemas, id)) continue;
+    const old = g.schemas[id];
+    if (old) {
+      const schema = grown(old.schema, s.schema);
+      g.schemas[id] = { ...old, digest: digest(schema), schema };
+      continue;
+    }
     g.schemas[id] = { name: s.name, digest: digest(s.schema), schema: s.schema };
     const fx = col.fixtures.get(id);
     if (fx) g.fixtures[id] = fx;

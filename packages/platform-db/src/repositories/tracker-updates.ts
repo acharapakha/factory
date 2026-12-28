@@ -11,17 +11,27 @@ export type { TrackerStatus, TrackerUpdate } from "../statements/intakes.ts";
 type Facts = ReturnType<typeof sql.trackerFacts.decode>;
 type Desired = (facts: Pick<Facts, "status" | "accepted" | "unsettledMerge">) => sql.TrackerStatus | "pause" | null;
 
-async function reconcile(tx: Tx, project: string, facts: Facts, decide: Desired) {
+async function reconcile(
+  tx: Tx,
+  project: string,
+  facts: Facts,
+  decide: Desired,
+  missing = false,
+): Promise<sql.TrackerUpdate | undefined> {
   const { update, source, intakeId, previous, expectedStateId } = facts;
   // A possibly sent start has to be read back first. Its result determines the expected state of the end.
-  if (update?.state === "sending" || update?.state === "verifying") return update;
   const desired = decide(facts);
-  if (desired === "pause") return;
+  if (!missing && (update?.state === "sending" || update?.state === "verifying"))
+    return update.desired === desired ? update : { ...update, verifyOnly: true };
+  if (missing && (!desired || desired === "pause")) return update;
+  if (desired === "pause" || (!desired && update?.state === "needs_owner")) return;
   if (update?.desired === desired) return update;
-  if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId);
+  if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId, update.state);
   if (!desired || previous === desired) return;
   const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
   if (queued.length !== 1) invalid("Tracker update was not queued");
+  // A switched-off update stays superseded even when its team is enabled again.
+  if (!queued[0]) return;
   return {
     ...source,
     desired,
@@ -30,7 +40,7 @@ async function reconcile(tx: Tx, project: string, facts: Facts, decide: Desired)
     state: "pending",
     reason: null,
     claims: 0,
-  } as const;
+  };
 }
 
 export function readTrackerVersion(ctx: ProjectContext) {
@@ -41,13 +51,37 @@ export function readTrackerVersion(ctx: ProjectContext) {
   });
 }
 
-export function reconcileTrackerUpdates(ctx: ProjectContext, decide: Desired) {
+export function settleTrackerUpdates(
+  ctx: ProjectContext,
+  switchedOff: (update: sql.TrackerUpdate) => "superseded" | "needs_owner" | undefined,
+) {
+  return repository(ctx).run(async (tx) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    const warnings = [];
+    for (const update of await tx.query(sql.outstandingTrackerUpdates)) {
+      const state = switchedOff(update);
+      if (!state) continue;
+      const { itemId, desired, targetStateId } = update;
+      const reason = "status_updates_off";
+      await tx.query(sql.changeTrackerUpdate, itemId, desired, state, targetStateId, reason);
+      if (state === "needs_owner") warnings.push({ itemId, desired, reason });
+    }
+    return warnings;
+  });
+}
+
+export function reconcileTrackerUpdates(
+  ctx: ProjectContext,
+  decide: Desired,
+  include?: (source: Facts["source"]) => boolean,
+) {
   return repository(ctx).run(async (tx) => {
     await tx.query(sql.lockStarts, ctx.projectId);
     const updates: sql.TrackerUpdate[] = [];
     for (const facts of await tx.query(sql.trackerFacts, null)) {
+      if (include && !include(facts.source)) continue;
       const update = await reconcile(tx, ctx.projectId, facts, decide);
-      if (update) updates.push(update);
+      if (update && update.state !== "needs_owner") updates.push(update);
     }
     return updates;
   });
@@ -55,7 +89,7 @@ export function reconcileTrackerUpdates(ctx: ProjectContext, decide: Desired) {
 
 type Decision =
   | { state: "sending" | "confirmed"; targetStateId: string }
-  | { state: "verifying" }
+  | { state: "verifying" | "pending" }
   | { state: "needs_owner"; reason: string };
 
 /** Check again after the external read. Only a new claim returns a write, and only after commit. */
@@ -63,31 +97,68 @@ export function advanceTrackerUpdate(
   ctx: ProjectContext,
   seen: sql.TrackerUpdate,
   decide: Desired,
-  observe: (current: sql.TrackerUpdate) => Decision | undefined,
+  observe: ((current: sql.TrackerUpdate) => Decision | undefined) | { missing: string },
 ) {
   return repository(ctx).run(async (tx) => {
     await tx.query(sql.lockStarts, ctx.projectId);
     await tx.query(holdItem, seen.itemId);
     const [facts] = await tx.query(sql.trackerFacts, seen.itemId);
-    if (!facts) return;
-    const current = await reconcile(tx, ctx.projectId, facts, decide);
-    if (!current || current.desired !== seen.desired || current.state !== seen.state || current.claims !== seen.claims)
+    if (
+      seen.state === "sending" &&
+      seen.targetStateId &&
+      (facts?.update?.state !== "sending" || facts.update.desired !== seen.desired)
+    ) {
+      const answer =
+        typeof observe === "function" ? observe(seen) : { state: "needs_owner" as const, reason: observe.missing };
+      const outcome =
+        answer?.state === "confirmed" ? "target_seen" : answer?.state === "needs_owner" ? answer.reason : "unverified";
+      const reason = `status_updates_off_${outcome}`;
+      if (!validateId(reason)) invalid("Invalid tracker answer");
+      const [recorded] = await tx.query(
+        sql.recordLateTrackerAnswer,
+        seen.itemId,
+        seen.desired,
+        seen.claims,
+        seen.targetStateId,
+        seen.connectorInstanceId,
+        seen.issueId,
+        seen.teamId,
+        reason,
+      );
+      if (recorded) return;
+    }
+    if (!facts?.update) return;
+    const { update } = facts;
+    if (
+      update.issueId !== seen.issueId ||
+      update.teamId !== seen.teamId ||
+      update.connectorInstanceId !== seen.connectorInstanceId ||
+      update.state === "needs_owner"
+    )
       return;
-    const next = observe(current);
+    // A miss follows the same ticket across a change of desired status, never a later claim.
+    const missing = typeof observe !== "function";
+    if (update.desired === seen.desired) {
+      if (update.state !== seen.state || update.claims !== seen.claims) return;
+    } else if (!missing || update.state !== "pending") return;
+    const current = await reconcile(tx, ctx.projectId, facts, decide, missing);
+    if (!current || (!missing && current.desired !== seen.desired)) return;
+    const next: Decision | undefined = missing ? { state: "needs_owner", reason: observe.missing } : observe(current);
     if (!next) return;
     const target = "targetStateId" in next ? next.targetStateId : current.targetStateId;
     const reason = next.state === "needs_owner" ? next.reason : null;
     if (
       (target !== null && !validateId(target)) ||
       (reason !== null && !validateId(reason)) ||
-      (next.state === "sending" && current.state === "needs_owner") ||
+      (next.state === "pending" && !current.verifyOnly) ||
       (next.state === "verifying" && current.state !== "sending")
     )
       invalid("Invalid tracker transition");
     if (next.state !== "sending" && next.state === current.state && current.reason === reason) return;
     // A read can settle an obsolete send. Leave it for reconciliation instead of retrying it.
-    const state = next.state === "sending" && decide(facts) !== current.desired ? "pending" : next.state;
+    const state = next.state === "sending" && current.verifyOnly ? "pending" : next.state;
     await tx.query(sql.changeTrackerUpdate, current.itemId, current.desired, state, target, reason);
+    if (state === "needs_owner" && reason !== null) return { desired: current.desired, reason };
     if (state === "sending" && target !== null) return { issueId: current.issueId, stateId: target };
   });
 }

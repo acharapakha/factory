@@ -84,6 +84,12 @@ export const recordTransition: StandIn<"pipeline.recordTransition.v1"> = (world:
   return { itemId: input.itemId, revision: world.record(row, input), recordedAt: AT };
 };
 
+export const takeTurn: StandIn<"pipeline.takeTurn.v1"> = (world: World) => async (input) => {
+  world.traversal(input);
+  world.must(world.lastTraversal(input.itemId) === input.traversalId, `traversal ${input.traversalId} is over`);
+  return "granted";
+};
+
 export const assessStage: StandIn<"pipeline.assessStage.v1"> = (world: World) => async (input) => {
   const { requestId: _, ...stage } = input;
   const row = world.traversal(input);
@@ -242,6 +248,14 @@ export const requestApproval: StandIn<"approval.request.v1"> = (world: World) =>
     world.approvalAsked.push(row);
   }
   return { approvalId, scopeDigest, state: "pending" };
+};
+
+/** What storage says of an approval, as a delivery asks before it goes on with its turn. */
+export const readAnswer: StandIn<"approval.readAnswer.v1"> = (world: World) => async (input) => {
+  const { scope, state } = world.known(world.approvals.get(input.approvalId), `approval ${input.approvalId}`);
+  if (state === "pending") return { variant: "none" };
+  const { approvalId, scopeDigest } = scope;
+  return { variant: "resolved", resolved: { projectId: world.projectId, approvalId, scopeDigest, state } };
 };
 
 export const dispatch: StandIn<"effect.dispatch.v1"> = (world: World) => async (input) => {

@@ -1,4 +1,4 @@
-# Each mutation names the payload inside Command or MachineCommand.
+# Commands name the payload inside Command or MachineCommand. Plain JSON writes name the body.
 # resultSchemaId, when present, names the result referenced by an applied receipt.
 # A pending row reserves its route until its public shape is authored.
 operations:
@@ -52,6 +52,8 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         project_required,
         unroutable,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:intake:SubmitIntake:1
@@ -84,9 +86,34 @@ operations:
         IDEMPOTENCY_CONFLICT,
         POLICY_STORE_UNAVAILABLE,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:intake:DrainAdmission:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:intake:Admission:1
+
+  - operationId: SetAdmission
+    method: POST
+    path: /v1/projects/{projectId}/admission/policy
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        scan_timeout,
+      ]
+    payloadRevision: true
+    status: 202
+    inputSchemaId: urn:factory:intake:SetAdmission:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
     resultSchemaId: urn:factory:intake:Admission:1
 
@@ -187,6 +214,7 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:work:SubmitDirection:1
@@ -213,6 +241,40 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:work:WorkResult:1
+  - operationId: GetWorkPath
+    draft: true
+    description: Check that GetProjectCapabilities lists GetWorkPath before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/path
+    noStore: true
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkPath:1
+
+  - operationId: GetWorkTiming
+    description: Check that GetProjectCapabilities lists GetWorkTiming before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/timing
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkTiming:1
+    noStore: true
 
   - operationId: GetWorkContext
     method: GET
@@ -455,6 +517,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -507,6 +571,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:work:StopWork:1
@@ -532,6 +598,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -558,6 +626,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
@@ -699,6 +769,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:IssueApprovalChallenge:1
@@ -778,6 +850,8 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         project_required,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     stepUp: optional
@@ -801,6 +875,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:WithdrawApproval:1
@@ -809,7 +885,7 @@ operations:
   - operationId: GetApprovalReturns
     method: GET
     path: /v1/projects/{projectId}/approvals/{id}/returns
-    actors: [owner]
+    actors: [eligible_approver]
     scope: project
     idempotency: R
     problems:
@@ -828,7 +904,7 @@ operations:
   - operationId: SendBackApproval
     method: POST
     path: /v1/projects/{projectId}/approvals/{id}/send-back
-    actors: [owner]
+    actors: [eligible_approver]
     scope: project
     idempotency: C
     problems:
@@ -842,6 +918,8 @@ operations:
         project_required,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     inputSchemaId: urn:factory:human-desk:SendBackApproval:1
@@ -925,11 +1003,41 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         project_required,
         quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
     inputSchemaId: urn:factory:human-desk:HumanReportRequest:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetRunActivity
+    description: Check that GetProjectCapabilities lists GetRunActivity before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/activity
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:session:RunActivity:1
+    noStore: true
+
+  - operationId: GetRunOutput
+    draft: true
+    description: >-
+      Check that GetProjectCapabilities lists GetRunOutput before requesting it.
+      Show untrusted agent statements as plain text with controls escaped. Never use them as proof.
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/output
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:session:RunOutput:1
+    noStore: true
 
   - operationId: GetAttachInstructions
     method: GET
@@ -1241,10 +1349,37 @@ operations:
         POLICY_STORE_UNAVAILABLE,
         IDEMPOTENCY_CONFLICT,
         stale_revision,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true
     inputSchemaId: urn:factory:projects:ProjectLifecycleCommand:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: ChangeProject
+    draft: true
+    method: POST
+    path: /v1/projects/{projectId}/changes
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:projects:ChangeProjectCommand:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: PrepareEnrollment
@@ -1510,6 +1645,40 @@ operations:
     status: 202
     inputSchemaId: urn:factory:projects:CreateProjectRequest:1
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: RequestProject
+    plainJson: true
+    method: POST
+    path: /v1/instance/project-requests
+    actors: [human_owner, chat]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:projects:RequestProjectInput:1
+    outputSchemaId: urn:factory:projects:RequestProjectResult:1
+
+  - operationId: ListInstanceProjects
+    method: GET
+    path: /v1/instance/projects
+    actors: [human_owner, chat]
+    scope: instance
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:projects:InstanceProjects:1
 
   - operationId: IssueInstanceSettingsChallenge
     draft: true

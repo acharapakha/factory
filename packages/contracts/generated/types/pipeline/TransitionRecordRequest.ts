@@ -26,6 +26,10 @@ export interface TransitionRecordRequest {
   enteredStage?: {
     stageId: Id;
     traversalId: Id;
+    /**
+     * Queue this turn as the previous traversal releases its turn.
+     */
+    turnKind?: "agent" | "delivery";
   };
   reasonRef?: Id;
   ciWaitUntil?: Instant;

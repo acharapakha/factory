@@ -146,3 +146,35 @@ test("what can't be read whole is an error", async (t) => {
   assert.equal((await publishedTexts({ ...asked, headSha: "f".repeat(40) })).ok, false);
   assert.equal((await publishedTexts({ ...asked, mirrorPath: join(root, "none") })).ok, false);
 });
+
+test("a joined push shows what its earlier commits published and excludes main's files and lines", async (t) => {
+  const { root, git, commit } = repository(t);
+  const start = commit("start", {});
+  const first = commit("first", { ours: "change\n", removed: "secret\n" });
+  git("rm", "-q", "removed");
+  const pushed = commit("work", {});
+  git("checkout", "-qb", "target", start);
+  const baseSha = commit("others", { theirs: "main only\n" });
+  const tree = git("merge-tree", "--write-tree", pushed, baseSha);
+  const headSha = git("commit-tree", tree, "-p", pushed, "-p", baseSha, "-m", "Join");
+  const read = await publishedTexts({ mirrorPath: root, headSha, baseSha, joins: [headSha] });
+  assert.ok(read.ok);
+  assert.deepEqual(
+    read.value.commits.map(({ id }) => id),
+    [first, pushed, headSha],
+  );
+  assert.deepEqual(read.value.names, ["ours", "removed"]);
+  assert.deepEqual(read.value.added, [
+    { path: "ours", text: "change\nchange" },
+    { path: "removed", text: "secret" },
+  ]);
+
+  // A later push goes on top of that join, after main moved again.
+  git("checkout", "-q", baseSha);
+  const later = commit("more", { newer: "main only\n" });
+  const next = git("merge-tree", "--write-tree", headSha, later);
+  const again = git("commit-tree", next, "-p", headSha, "-p", later, "-m", "Join");
+  const both = await publishedTexts({ mirrorPath: root, headSha: again, baseSha: later, joins: [headSha, again] });
+  assert.ok(both.ok);
+  assert.deepEqual(both.value.names, ["ours", "removed"]);
+});

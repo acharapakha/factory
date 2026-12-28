@@ -13,6 +13,7 @@ import {
   type OwnerCommandDisposition,
   type PipelineApprovalResolved,
   type RunStart,
+  type RuntimeResolution,
   type SettingsSnapshotResult,
   type ShipPlan,
   type StageRequest,
@@ -22,6 +23,8 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { forReplay } from "@acharapakha/factory-testkit/replay";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -207,7 +210,7 @@ export function workType(...stageIds: string[]): WorkDefinition {
 }
 
 /** Every setting has a value in a snapshot, so the contract's own example stands in for one. */
-const SETTINGS: SettingsSnapshotResult = JSON.parse(
+export const SETTINGS: SettingsSnapshotResult = JSON.parse(
   readFileSync(
     new URL("../../../contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
     "utf8",
@@ -294,6 +297,7 @@ export function healthy(): Fakes {
       stored.revision += 1;
       return { itemId, revision: stored.revision, recordedAt: AT };
     },
+    "pipeline.takeTurn.v1": async () => "granted",
     "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => ({
       variant: "passed",
       evidence: { ...stageOf, assessmentRef: `sa-${requestId}`, outputs: [], checkpoints: [] },
@@ -371,29 +375,44 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
   // Every worker parses the bundle and its source map. A map without the sources' text takes half the time, and an
   // error still names its file and line.
   bundling ??= bundleWorkflowCode({
+    logger: temporalLog,
     workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
     webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
   });
   return bundling;
 }
 
+const sinks = { timing: { run: { fn: () => {} } } };
+
 export class Lab {
   readonly env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
+  readonly #replayed: ReturnType<typeof forReplay>;
   #count = 0;
 
   private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
     this.env = env;
     this.#bundle = bundle;
+    this.#replayed = forReplay(bundle);
   }
 
-  static async open(): Promise<Lab> {
-    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), await bundle());
+  static async open(workflowsPath?: string): Promise<Lab> {
+    const code = workflowsPath ? await bundleWorkflowCode({ workflowsPath, logger: temporalLog }) : await bundle();
+    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
+  }
+
+  async replay(history: Parameters<typeof Worker.runReplayHistory>[1]) {
+    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
+  }
+
+  async replayChild(workflowId: string) {
+    const history = await this.env.client.workflow.getHandle(workflowId).fetchHistory();
+    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);
   }
 
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
   async item(
-    given: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans">,
+    { helpers, ...given }: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans"> & { helpers?: () => boolean },
     fakes: Fakes,
     script: (item: Item) => Promise<void>,
   ): Promise<void> {
@@ -414,11 +433,19 @@ export class Lab {
         return (fake as (input: never) => Promise<unknown>)(input);
       },
     ]);
+    const activities = contractChecked(Object.fromEntries(all) as Fakes);
+    const resolveRuntime = activities["releases.resolveRuntime.v1"];
+    if (helpers && resolveRuntime)
+      activities["releases.resolveRuntime.v1"] = async (input) => {
+        const value = (await resolveRuntime(input)) as RuntimeResolution;
+        return helpers() && value.variant === "resolved" ? { ...value, helpers: true } : value;
+      };
     const worker = await Worker.create({
       connection: this.env.nativeConnection,
       taskQueue: itemId,
       workflowBundle: this.#bundle,
-      activities: contractChecked(Object.fromEntries(all) as Fakes),
+      sinks,
+      activities,
     });
     const start: WorkItemStart = {
       kind: "start",
@@ -444,7 +471,7 @@ export class Lab {
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
-      await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
+      await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
     });
   }
 }

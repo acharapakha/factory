@@ -24,4 +24,21 @@ export interface RunStart {
     runId: RunId;
     reason: "redirect" | "failover" | "revoke" | "resume";
   };
+  /**
+   * Identifies a run started for a published delegation in this traversal: a helper for one part, a closing run after all parts ended, or a writer continuing alone after a refusal.
+   */
+  delegation?:
+    | {
+        variant: "helper";
+        parentRunId: RunId;
+        partIndex: number;
+      }
+    | {
+        variant: "closing";
+        parentRunId: RunId;
+      }
+    | {
+        variant: "alone";
+        parentRunId: RunId;
+      };
 }

@@ -7,7 +7,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { dockerRuntime } from "../../packages/connectors/container-docker/src/index.ts";
 import type { ContainerRuntime, ContainerRuntimeResult } from "../../packages/ports/src/container-runtime/index.ts";
 
@@ -19,6 +22,8 @@ const socketPath =
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: this test runs directly, not as a cached task
 const image = process.env.SANDBOX_BASE ?? "sandbox-base:local";
 const nodeImage = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
+/** Its shell can set a route. */
+const routeImage = "node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33";
 const registry = "registry.npmjs.org";
 const docker = (...args: string[]) =>
   execFileSync("docker", args, {
@@ -89,17 +94,20 @@ async function startRun(runId: string) {
 }
 
 type Run = Awaited<ReturnType<typeof startRun>>;
-function allow(runs: readonly { readonly run: Run; readonly hosts: readonly string[] }[]) {
-  const content = {
-    version: 1,
-    runs: runs.map(({ run: { token, proxyAddress }, hosts }) => ({
-      tokenSha256: createHash("sha256").update(token).digest("hex"),
-      proxyAddress,
-      hosts,
-    })),
-  };
+const secondFile = join(settings, `${randomUUID()}.json`);
+function allow(run: Run, hosts: readonly string[]) {
+  const tokenSha256 = createHash("sha256").update(run.token).digest("hex");
+  const content = { version: 1, runs: [{ tokenSha256, proxyAddress: run.proxyAddress, hosts }] };
   writeFileSync(join(settings, "new"), JSON.stringify(content));
-  renameSync(join(settings, "new"), join(settings, "settings.json"));
+  renameSync(join(settings, "new"), run === one ? join(settings, "settings.json") : secondFile);
+}
+
+async function applied(after = 0) {
+  for (let i = 0; i < 20; i++) {
+    if (docker("logs", proxyId).slice(after).includes('"settings":"applied","runs":2')) return;
+    await pause(100);
+  }
+  assert.fail("The proxy did not load both project files");
 }
 
 /** In the container: ask the proxy for a host, greet it by a name, and print what came of it. */
@@ -125,13 +133,18 @@ before(async () => {
   for (const path of [dataRoot, settings]) mkdirSync(path, { mode: path === settings ? 0o755 : 0o700 });
   // As in the proxy's charter.
   proxyId = docker(
-    ...["run", "--detach", "--label", `factory.proxy-live=${instanceId}`, "--user", "10001:10001", "--read-only"],
+    ...["run", "--detach", "--label", `factory.proxy-live=${instanceId}`, "--user", "10002:10002", "--read-only"],
     ...["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--sysctl", "net.ipv4.ip_forward=0"],
     ...["--memory", "256m", "--pids-limit", "64"],
     ...["--mount", `type=bind,src=${join(root, "apps/proxy")},dst=/app,readonly`],
     ...["--mount", `type=bind,src=${settings},dst=/settings,readonly`],
-    ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", nodeImage, "node", "/app/src/main.ts"],
+    ...["--env", "FACTORY_PROXY_SETTINGS=/settings", nodeImage, "node", "/app/src/main.ts"],
   );
+  // Before that, a run's network would count as the default one.
+  for (let i = 0; !docker("logs", proxyId).includes('"ready":true'); i++) {
+    assert.ok(i < 100, "The proxy is not ready");
+    await pause(100);
+  }
   runtime = value(
     dockerRuntime({
       socketPath,
@@ -149,10 +162,9 @@ before(async () => {
   );
   one = await startRun("one");
   two = await startRun("two");
-  allow([
-    { run: one, hosts: [registry] },
-    { run: two, hosts: [] },
-  ]);
+  allow(one, [registry]);
+  allow(two, []);
+  await applied();
 });
 
 after(() => {
@@ -192,12 +204,58 @@ test("no other host, no direct connection and no outside name", async () => {
   assert.equal(await asked(one, at, one.token, registry, "example.com"), "closed");
   const refusal = JSON.stringify({ host: registry, sent: 0, received: 0, answer: "wrong_greeting" });
   assert.ok(docker("logs", proxyId).slice(before.length).split("\n").includes(refusal));
-  const direct = `const dns = require("dns").promises; const net = require("net");
-    const reach = (host) => new Promise((done) => net.connect({ host, port: 443, timeout: 3000 })
-      .on("connect", () => done("connected")).on("error", () => done("no")).on("timeout", () => done("no")));
-    (async () => console.log(await reach("1.1.1.1"), await reach("${registry}"),
-      await dns.lookup("${registry}").catch(() => "no"), await dns.resolve("example.com").catch(() => "no")))()`;
-  assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no no no");
+  const direct = `const net = require("net");
+    const reach = (host) => new Promise((done) => {
+      const socket = net.connect({ host, port: 443, timeout: 3000 });
+      const end = (answer) => { socket.destroy(); done(answer); };
+      socket.on("connect", () => end("connected")).on("error", () => end("no")).on("timeout", () => end("no"));
+    });
+    (async () => console.log(await reach("1.1.1.1"), await reach("${registry}")))()`;
+  assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no");
+  // The same resolver answers for a neighbour and refuses the outside names. /etc/hosts has no say in these questions.
+  const proxyName = docker("inspect", "--format", "{{.Name}}", proxyId).slice(1);
+  const resolve = `const { resolve4 } = require("dns").promises;
+    (async () => { for (const name of process.argv.slice(1))
+      console.log(await resolve4(name).then(String, (error) => error.code)); })()`;
+  const answers = await one.inside("node", "-e", resolve, proxyName, registry, "example.com");
+  assert.deepEqual(answers.out.trim().split("\n"), [at, "ESERVFAIL", "ESERVFAIL"]);
+});
+
+// Why: every container without a network of its own is on the default one, and could take the places of new runs.
+test("a caller on the default network gets no answer while a run still gets through", async () => {
+  const address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", proxyId);
+  assert.match(address, /^\d+\.\d+\.\d+\.\d+$/);
+  const call = `const socket = require("net").connect(8080, process.argv[1], () => {
+      console.log("connected"); socket.write("CONNECT ${registry}:443 HTTP/1.1\\r\\n\\r\\n"); });
+    let got = 0; socket.on("data", (part) => { got += part.length; }).on("error", () => {});
+    socket.on("close", () => { console.log("closed", got); process.exit(); });
+    socket.setTimeout(3000, () => { console.log("open", got); process.exit(); });`;
+  assert.equal(docker("run", "--rm", nodeImage, "node", "-e", call, address), "connected\nclosed 0");
+  // One that may set its own routes reaches a run's address over the default network, too. Even more connections than a
+  // run has places leave all of them to the run.
+  const many = `const { connect } = require("net");
+    const one = () => new Promise((done) => { let got = 0; const socket = connect(8080, process.argv[1]);
+      socket.on("data", (part) => { got += part.length; }).on("error", () => {});
+      socket.on("close", () => done("closed " + got)).setTimeout(3000, () => done("open " + got)); });
+    Promise.all(Array.from({ length: 300 }, one)).then((all) => { console.log([...new Set(all)].join()); process.exit(); });`;
+  const detour = [
+    "sh",
+    "-c",
+    `ip route add "$2/32" via "$1" && exec node -e "$0" "$2"`,
+    many,
+    address,
+    one.proxyAddress,
+  ];
+  assert.equal(docker("run", "--rm", "--cap-add", "NET_ADMIN", routeImage, ...detour), "closed 0");
+  assert.equal(await asked(one, one.proxyAddress, one.token, registry), "open true");
+});
+
+test("the proxy runs as a user of its own without capabilities", () => {
+  const status = docker("exec", proxyId, "cat", "/proc/1/status");
+  assert.match(status, /^Uid:(\s+10002){4}$/m);
+  assert.match(status, /^Gid:(\s+10002){4}$/m);
+  for (const set of ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"])
+    assert.match(status, new RegExp(`^${set}:\\s+0+$`, "m"));
 });
 
 // Why: the networks and tokens are all that separates two runs at the one proxy they share.
@@ -208,15 +266,28 @@ test("another run gets nothing with its own token, with a stolen one or from the
   assert.match(await asked(two, one.proxyAddress, one.token, registry), /^(no way|E[A-Z]+)$/);
 });
 
-test("taking the registry off the list closes an open connection", async () => {
-  const held = await one.exec("node", "-e", ask, one.proxyAddress, one.token, registry, registry, "hold");
-  let seen = "";
-  for await (const chunk of held.stdout) {
-    // The list changes only once the connection is open.
-    if (seen === "") allow([{ run: one, hosts: [] }]);
-    seen += Buffer.from(chunk).toString();
+test("removing a project closes only its tunnel, then removing the other host closes the survivor", async () => {
+  const before = docker("logs", proxyId).length;
+  allow(two, [registry]);
+  await applied(before);
+  async function hold(run: Run) {
+    const held = await run.exec("node", "-e", ask, run.proxyAddress, run.token, registry, registry, "hold");
+    const output = createInterface({ input: Readable.from(held.stdout) })[Symbol.asyncIterator]();
+    const next = async () => (await output.next()).value;
+    assert.equal(await next(), "open true");
+    return next;
   }
-  assert.equal(seen, "open true\nclosed\n");
-  assert.match(docker("logs", proxyId), /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/);
+  const first = await hold(one);
+  const second = await hold(two);
+  const removed = /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/;
+  rmSync(secondFile);
+  assert.equal(await second(), "closed");
+  assert.match(docker("logs", proxyId).slice(before), removed);
+  assert.equal(await asked(two, two.proxyAddress, two.token, registry), "407");
+
+  const mark = docker("logs", proxyId).length;
+  allow(one, []);
+  assert.equal(await first(), "closed");
+  assert.match(docker("logs", proxyId).slice(mark), removed);
   assert.equal(await asked(one, one.proxyAddress, one.token, registry), "403");
 });

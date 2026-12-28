@@ -12,9 +12,13 @@ const command = args.length === 1 ? args[0] : undefined;
 try {
   if (
     args.length > 1 ||
-    (command !== undefined && command !== "verify" && command !== "inventory" && command !== "check")
+    (command !== undefined &&
+      command !== "verify" &&
+      command !== "inventory" &&
+      command !== "directory" &&
+      command !== "check")
   )
-    throw new Reason("Expected no arguments, verify, inventory or check.");
+    throw new Reason("Expected no arguments, verify, inventory, directory or check.");
   const root = process.env.FACTORY_SECRETS_ROOT ?? "";
   if (!isAbsolute(root)) throw new Reason(unusableRoot);
   const store = fileSecretStore({ root });
@@ -41,13 +45,16 @@ try {
   if (outcome === "unreachable") throw new Reason("The database at PGHOST and PGPORT can't be reached.");
   if (outcome === "refused login") throw new Reason("The database refused the password of factory_migrator.");
   if (command !== "check" && outcome === "expand") throw new Reason("The database schema is older than this build.");
-  if ((command === "inventory" || command === "check") && outcome === "RECOVERY_PLAN_REQUIRED")
+  if (
+    (command === "inventory" || command === "directory" || command === "check") &&
+    outcome === "RECOVERY_PLAN_REQUIRED"
+  )
     throw new Reason("The database schema is newer than this build.");
   if (command === "check" && (outcome === "ready" || outcome === "expand")) {
     process.stdout.write(`${outcome}\n`);
   } else if (typeof outcome === "object" && "state" in outcome) {
     process.stdout.write(`${JSON.stringify(outcome)}\n`);
-    if (outcome.state !== "complete") process.exitCode = 1;
+    if (outcome.state === "incomplete") process.exitCode = 1;
   } else if (typeof outcome === "object")
     throw new Reason(
       `This version changes the database, and only build ${outcome.openTicketsNeed} can end the open tickets. ` +

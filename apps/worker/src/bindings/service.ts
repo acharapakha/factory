@@ -1,29 +1,35 @@
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { type githubCodeHost, githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
+import { type BrokerDependencies, recoverShipment } from "@acharapakha/factory-features/broker/activities";
 import {
   githubRepository,
   machineDefaults,
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
+import { canAbandonTurn, hostClean } from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
-import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
+  isProjectActive,
   type ProjectContext,
+  readAdmission,
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
+  recoverStageTurns,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
-import { calledActivities, controlActivities } from "./activities.ts";
-import { type CheckLogHost, workerGitHub } from "./check-log.ts";
+import { calledActivities, clock, controlActivities } from "./activities.ts";
+import { accountEmails, type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
+import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 
@@ -56,6 +62,8 @@ export function stepReader(place: Place, repoId: string, stored: Pick<StoredSetu
 
 /** The project as it was set up, or why this worker can't serve it. */
 async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
+  // An archived project still opens for reading, but nothing may work on it or publish a build.
+  if (!(await isProjectActive(context))) throw new Error(`Project ${projectId} is not active`);
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
   if (!stored || !release) throw new Error(`Project ${projectId} is not set up`);
   const { configuration } = stored.setup;
@@ -73,14 +81,15 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
   const providers = release.manifest.profiles.map(({ provider }) => provider);
   const reader = stepReader(place, repo.repoId, stored);
-  const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
+  const values = stored.snapshot?.values;
+  const used = new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
   return {
     reader,
     repoId: repo.repoId,
     baseRef: repo.baseRef,
     connectorInstanceId: repo.codeHostInstanceId,
     place,
-    codex,
+    used,
     providers,
   };
 }
@@ -88,7 +97,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
-  const { criticalPaths, passthrough } = config;
+  const { criticalPaths, passthrough, helpers } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
   gone.promise.catch(() => {});
@@ -130,11 +139,13 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       service: actor,
       criticalPaths,
       passthrough,
+      helpers,
       build: buildId,
       packs,
-      defaults: machineDefaults({ image, dataRoot, codex: repository.codex }, packs),
+      defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),
       files,
       scanner: scanner.value,
+      accountEmails: () => accountEmails(config.accountFile, repository.providers),
       report,
       host,
       async updateSource() {
@@ -151,13 +162,18 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         return err(kind);
       },
     });
-    const registrations = await controlRegistrations(config, activities, calledActivities);
+    const registrations = await controlRegistrations(config, context, activities, calledActivities);
     const { client, serveBuild, close: disconnect } = await connectProject(temporalAddress, projectId);
     closing.push(disconnect);
     await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
       await serveBuild(buildId, stop.signal);
       process.stdout.write(`Worker ready for ${projectId}\n`);
+      const root = join(dataRoot, projectId, "host");
+      const canAbandon = canAbandonTurn.bind(null, root);
+      const progress = { reported: new Set<string>() };
       const relay = runRelay({
+        turnReports: { ...progress, report },
+        canAbandon,
         context,
         client,
         // Every reader asks again after a while, so nobody listens for a wake.
@@ -168,6 +184,41 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         },
       });
       closing.push(() => relay.catch(() => {}));
+      const sink = outboxSink(client);
+      const { signal } = stop;
+      const probes = {
+        context: brokerContext,
+        host,
+        clock,
+        connectorInstanceId: repository.connectorInstanceId,
+        repositories: [{ ...place.repo, defaultBranch: baseRef }],
+      };
+      const removeEndedCopies = endedCopies({
+        dataRoot,
+        projectId,
+        active: async () => (await readAdmission(context)).activeItemIds,
+        report,
+      });
+      const sweep = async () => {
+        while (!signal.aborted) {
+          await recoverStageTurns(context, {
+            progress,
+            signal,
+            report,
+            inspect: (target, deadline) => sink.inspect(target, { signal, deadline }),
+            clean: (runIds) => hostClean(root, runIds),
+            canAbandon,
+            async probe(id) {
+              if ((await recoverShipment(probes, id)) === "needs_owner")
+                report(`Operation ${id} needs an owner check. Use project recheck ${projectId} ${id}`);
+            },
+          }).catch(() => report("Stage turn inspection unavailable. Will retry."));
+          await removeEndedCopies().catch(() => report("Joined copies could not be checked. Will retry."));
+          await delay(60_000, undefined, { signal }).catch(() => {});
+        }
+      };
+      const recovery = sweep();
+      closing.push(() => recovery);
       await Promise.race([relay, gone.promise]);
     });
     failed = false;

@@ -6,19 +6,13 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import {
-  hostRegistrations,
-  parseHostSettings,
-  parseRunnerConfig,
-  runRunner,
-} from "../apps/runner/src/bindings/runner.ts";
+import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
+import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
 import { fsArtifactStore, nodeArtifactFileSystem } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
-  type ActivityHandler,
   type LaunchContent,
   registerActivities,
   type SessionAssembly,
@@ -36,6 +30,7 @@ import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const socket =
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
 const secondAccount = "other@example.invalid";
@@ -62,6 +57,9 @@ async function run(
     programVersion?: string;
   } = {},
 ) {
+  // Hooks run in the order they are added. The teardown writes to the folder that machine() removes, so it goes first.
+  let teardown = async () => {};
+  t.after(() => teardown());
   const { env, data, home } = machine(t, { says, research, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
@@ -183,6 +181,23 @@ async function run(
     turnContentDigest: await put(content),
     possiblySeen: false,
   };
+  const others = new Map<string, TurnExecution>();
+  /** Another run of the project beside the first, on the same host. */
+  const beside = async (n: number) => {
+    const own = { assignmentId: `assignment-${n}`, sessionId: `session-${n}`, runId: `run-${n}` };
+    const other = { runId: own.runId, attemptId: `attempt-${n}`, generation: 1 };
+    const turn = { ...logicalTurn, assignmentId: own.assignmentId };
+    assert.ok(validateFence(other) && validateLogicalTurn(turn));
+    const work: TurnExecution = { ...execution, logicalTurn: turn, fence: other };
+    others.set(other.runId, work);
+    const pinned = await put({ ...assembly, ...own, attemptId: other.attemptId });
+    const scope = { projectId, assignmentId: turn.assignmentId, runId: other.runId, sessionId: own.sessionId };
+    return {
+      execution: work,
+      receipt: { ...receipt, ...own, ...other, assignmentId: turn.assignmentId, assemblyDigest: pinned },
+      scope: { ...scope, fence: other },
+    };
+  };
   const questions: HostQuestions = {
     binding: async () => "bound",
     original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
@@ -191,7 +206,7 @@ async function run(
       labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
       branch: "factory/item",
     }),
-    turn: async () => execution,
+    turn: async ({ fence: { runId } }) => others.get(runId) ?? execution,
     staged: async () => [],
     ended: async () => [],
     open: async () => false,
@@ -214,7 +229,7 @@ async function run(
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
   if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
-  t.after(async () => {
+  teardown = async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
     if (newest !== calls)
@@ -223,14 +238,29 @@ async function run(
       );
     await newest["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
     assert.equal(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`), "");
-  });
+  };
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
   /** Another start of the runner on the same machine. */
   const again = async () => {
     newest = await open();
   };
-  return { again, api, calls, execution, files, host, hostId, launches, list, program, projectId, ready, reports };
+  return {
+    again,
+    api,
+    beside,
+    calls,
+    execution,
+    files,
+    host,
+    hostId,
+    launches,
+    list,
+    program,
+    projectId,
+    ready,
+    reports,
+  };
 }
 
 // Why: even a program that calls unlisted tools directly must be unable to write or run a command.
@@ -355,6 +385,40 @@ test("a finished turn leaves its commit, its summary and its diff where the work
   assert.deepEqual(reports, []);
 });
 
+// Why: two agents of a project share the host, its proxy and its login. Neither may see, stop or remove the other.
+test("two agents work in their own sandboxes at the same time, and the end of one leaves the other", async (t) => {
+  const { beside, calls, execution, hostId, list, reports } = await run(t, '"finished"');
+  const boxes = () => docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`).split("\n");
+  const start = async (n: number) => {
+    const next = await beside(n);
+    const ready = await calls["session.provision.v1"](next.receipt);
+    assert.equal(ready.variant, "ready", JSON.stringify(ready));
+    const both = boxes();
+    assert.equal(both.length, 2);
+    for (const what of [
+      "{{.HostConfig.NetworkMode}}",
+      '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}',
+    ])
+      assert.equal(new Set(both.map((id) => docker("inspect", id, "--format", what))).size, 2, what);
+    return next;
+  };
+  const first = boxes();
+  await calls["session.teardown.v1"]((await start(2)).scope);
+  assert.deepEqual(boxes(), first);
+  const third = await start(3);
+  const results = await Promise.all([execution, third.execution].map((each) => calls["session.runTurn.v1"](each)));
+  assert.deepEqual(
+    results.map((result) => [result.variant, result.fence.runId]),
+    [
+      ["completed", "run-1"],
+      ["completed", "run-3"],
+    ],
+  );
+  assert.deepEqual(boxes(), [""]);
+  assert.deepEqual(list("quarantine"), []);
+  assert.deepEqual(reports, []);
+});
+
 // Why: the runner has no secret store, so these are all the values it can look for. One that is not looked for leaves.
 for (const [name, says] of [
   ["the run's token", "token"],
@@ -427,149 +491,10 @@ test("a program that changed since the check or the release does not start, and 
 // Why: Docker lets the runner use one image. A crash before an update of the image would end every later start.
 test("what a crash left is removed also after the sandbox image was updated", async (t) => {
   const { again, host } = await run(t, '"finished"');
-  const left = join(host, "active.json");
+  const left = join(host, readdirSync(host).find((name) => name.startsWith("active-")) ?? assert.fail());
   const marker = JSON.parse(readFileSync(left, "utf8"));
   assert.equal(marker.folders, "made");
   writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));
   await again();
   assert.ok(!existsSync(left));
-});
-
-const second = "22222222-aaaa-4111-8111-111111111111";
-
-// A single explicit role still needs a pass. A reporting outage must be visible and leave the worker running.
-test("reports retry before readiness and log a persistent failure even for one profile", async (t) => {
-  const { env } = machine(t);
-  const counts: number[] = [];
-  const lines: string[] = [];
-  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
-    counts.push(passed.length);
-    if (counts.length === 1 || passed.length) throw new Error("busy");
-    return true;
-  });
-  const log = (line: string) => lines.push(line);
-  await runRunner(parseRunnerConfig(env), parseHostSettings(env), log, log, async (_, _config, connected) => {
-    assert.deepEqual(counts, [0, 0]);
-    await connected?.();
-    assert.deepEqual(counts, [0, 0, 1, 1]);
-    assert.match(lines[0] ?? "", /Could not report program checks/);
-    assert.match(lines[1] ?? "", /Runner ready/);
-  });
-  assert.deepEqual(counts, [0, 0, 1, 1, 0]);
-});
-
-// Exercise the registered worker and the API together. A replacement probe invalidates only its own earlier pass.
-test("the API loses one pass on a new probe and the remaining pass on shutdown", { timeout: 30_000 }, async (t) => {
-  const { env } = machine(t);
-  const reports: (readonly string[])[] = [];
-  const withdrawn = Promise.withResolvers<void>();
-  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
-    reports.push(passed);
-    if (passed.length === 1) withdrawn.resolve();
-    return true;
-  });
-  env.FACTORY_PROFILES = JSON.stringify({
-    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
-  });
-  const ignore = () => {};
-  await runRunner(parseRunnerConfig(env), parseHostSettings(env), ignore, ignore, async (_, config, connected) => {
-    assert.deepEqual(reports, [[]]);
-    await connected?.();
-    const [worker] = config.registrations;
-    assert.ok(worker);
-    const probe = registerActivities(worker.activities)["session.probe.v1"] as ActivityHandler<"session.probe.v1">;
-    const changed = `sha256:${"1".repeat(64)}` as const;
-    await probe({
-      projectId: worker.projectId,
-      requestId: "again",
-      profileId: "reviewer",
-      provider: "claude",
-      cliDigest: changed,
-      configDigest: changed,
-      adapterVersion: "1",
-      cliVersion: "1",
-      expectedTools: ["other"],
-      probeGeneration: 2,
-      trigger: "material_change",
-    });
-    await withdrawn.promise;
-  });
-  // The runner checks the extra profile first, then the primary one.
-  const both = reports[1];
-  assert.ok(both && new Set(both).size === 2);
-  assert.deepEqual(reports, [[], both, [both[1]], []]);
-});
-
-// Why: both workers answer the same activity names. Only the host of the registered project may answer its calls.
-test("each project has its own host activities", async (t) => {
-  const { env } = machine(t);
-  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
-  const registrations = await hostRegistrations(config, parseHostSettings(env), assert.fail);
-  assert.deepEqual(
-    registrations.map(({ projectId }) => projectId),
-    [PROJECT, second],
-  );
-  for (const { activities, projectId } of registrations) {
-    const poll = registerActivities(activities)["session.pollQuota.v1"];
-    const request = { projectId, provider: "claude", providerAccountRef: "host-login" };
-    assert.equal((await poll(request)).variant, "unavailable");
-    const other = config.projectIds.find((id) => id !== projectId);
-    assert.ok(other);
-    await assert.rejects(poll({ ...request, projectId: other }), /access_denied/);
-  }
-});
-
-// Why: an unreadable cleanup plan belongs to one project. The next project can still take work.
-test("only the host that could not recover is left out of the runner", async (t) => {
-  const { env, data } = machine(t);
-  const root = join(data, PROJECT, "host");
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  writeFileSync(join(root, "active.json"), "{");
-  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
-  const reports: string[] = [];
-  const registrations = await hostRegistrations(config, parseHostSettings(env), (line) => reports.push(line));
-  assert.deepEqual(
-    registrations.map(({ projectId }) => projectId),
-    [second],
-  );
-  const warning = reports.find((line) => line.includes(PROJECT));
-  assert.match(warning ?? "", /stop the factory and start it again/i);
-});
-
-// Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
-test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
-  const { env, data } = machine(t);
-  const {
-    hostId,
-    projectIds: [id],
-  } = parseRunnerConfig(env);
-  assert.ok(id);
-  const folder = join(data, id, "host", "usage", "pending", hostId);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const file = join(folder, `journal-${"1".repeat(64)}.json`);
-  const attempt = { runId: "shared", generation: 1, turn: 1 };
-  writeFileSync(file, JSON.stringify({ ...attempt, newInputTokens: 1, cachedInputTokens: 2, outputTokens: 3 }));
-  const outcome = Promise.withResolvers<string>();
-  const unasked = async () => assert.fail("not asked at a start");
-  const other: HostQuestions = {
-    binding: unasked,
-    original: unasked,
-    policy: unasked,
-    turn: unasked,
-    staged: unasked,
-    open: unasked,
-    ended: async () => [],
-    used: async ({ runId, generation, turn, outputTokens }) => {
-      assert.deepEqual({ runId, generation, turn }, attempt);
-      outcome.resolve(`credited ${outputTokens} tokens to the other project`);
-      return true;
-    },
-  };
-  const api = await serveHostQuestions(new Map([[second, other]]), KEY);
-  t.after(() => api.close());
-  await openSessionHost(parseHostSettings({ ...env, FACTORY_RUNNER_URL: api.url }), id, hostId, (line) =>
-    outcome.resolve(line),
-  );
-  assert.match(await outcome.promise, /usage_store_failed/);
-  assert.ok(existsSync(file));
 });

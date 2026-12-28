@@ -4,6 +4,7 @@ import { openItems } from "./items.ts";
 import { clientAuth } from "./logins.ts";
 import { startMcp } from "./mcp.ts";
 import { linearTracker, type OpenTracker } from "./project-source.ts";
+import { projectReadiness } from "./readiness.ts";
 import { startRunnerAnswers } from "./runner.ts";
 import { approvalNeedsCode, programsMayApprove } from "./switches.ts";
 
@@ -21,19 +22,20 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
 
   const approvalCode = await approvalNeedsCode(env, host);
   const passthrough = programsMayApprove(env, approvalCode);
-  const items = await openItems(env, outside.tracker, { approvalCode, passthrough });
+  const readiness = projectReadiness(env, passthrough);
+  const items = await openItems(env, outside.tracker, { approvalCode, passthrough }, readiness);
   const server = await startHttp(
     {
       host,
       port: Number(port),
       clientAuth,
-      ...(items && { visibleProjects: items.visibleProjects, checks: items.checks }),
+      ...(items && { visibleProjects: items.visibleProjects, archived: items.archived, checks: items.checks }),
     },
     items?.bindings ?? [],
   );
   // Agents and the runner get an answer only once everything before works.
   const tools = await startMcp(env, items?.checks);
-  const answers = await startRunnerAnswers(env, items?.checked);
+  const answers = await startRunnerAnswers(env, readiness, items?.checked, items?.runner);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -41,7 +43,12 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    server.close(() => items?.close().catch(() => {}));
+    const settled = Promise.all([items?.delivery.stop(), items?.auto.stop()]);
+    items?.stopReads();
+    server.close(async () => {
+      await settled;
+      await items?.close().catch(() => {});
+    });
     tools?.close().catch(() => {});
     answers?.close().catch(() => {});
     server.closeIdleConnections();
@@ -49,7 +56,9 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  if (env.FACTORY_PROJECTS === undefined && passthrough === undefined)
+  items?.delivery.start();
+  items?.auto.start();
+  if (!items && env.FACTORY_PROJECTS === undefined && passthrough === undefined)
     process.stderr.write("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 }

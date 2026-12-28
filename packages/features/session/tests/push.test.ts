@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,6 +26,10 @@ function gitInput(cwd: string, input: string, ...args: string[]) {
       LC_ALL: "C",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
+      // After a commit Git would tidy up in the background, while the check reads the same objects.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "maintenance.auto",
+      GIT_CONFIG_VALUE_0: "false",
       GIT_TERMINAL_PROMPT: "0",
       GIT_AUTHOR_NAME: "Test",
       GIT_AUTHOR_EMAIL: "test@example.org",
@@ -468,4 +473,235 @@ test("a submodule declaration alone is untrusted", async (t) => {
   const { commit, input, denied } = fixture(t);
   const head = commit({ ".gitmodules": '[submodule "child"]\n path = child\n url = ../child\n' });
   await denied(input(head), "untrusted_fetch");
+});
+
+// Why: a helper symlink whose target traverses an existing symlink in the commit tree (including case-folded aliases)
+// or forms a cycle must be refused by checkPush scope enforcement while plain in-scope links remain allowed.
+test("helper scope refuses links through existing case-folded tree links and cycles", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "inside"), { recursive: true });
+  mkdirSync(join(runPath, "outside"), { recursive: true });
+  writeFileSync(join(runPath, "inside", "a.txt"), "ok\n");
+  writeFileSync(join(runPath, "outside", "secret.txt"), "out\n");
+  symlinkSync("../outside", join(runPath, "inside", "Alias"));
+  const startHead = commit({});
+  const scope = { startHead, allowedPaths: ["inside/**"] };
+
+  symlinkSync("alias/secret.txt", join(runPath, "inside", "via-folded"));
+  await denied({ ...input(commit({})), scope }, "out_of_scope");
+
+  git(runPath, "reset", "--hard", startHead);
+  symlinkSync("b", join(runPath, "inside", "a"));
+  symlinkSync("a", join(runPath, "inside", "b"));
+  await denied({ ...input(commit({})), scope }, "out_of_scope");
+
+  git(runPath, "reset", "--hard", startHead);
+  symlinkSync("a.txt", join(runPath, "inside", "plain"));
+  assert.ok((await session.checkPush(host, { ...input(commit({})), scope })).ok);
+});
+
+// Why: a new link pointing to an existing link in main reaches the protected target without naming it in the diff.
+test("a new link reaching a protected folder through an existing link is refused from the committed tree", async (t) => {
+  const { commit, input, denied, runPath } = fixture(t);
+  symlinkSync("rules/private", join(runPath, "alias"));
+  const baseRevision = commit({});
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../alias", join(runPath, "docs/latest"));
+  const head = commit({});
+  // Altering the working folder afterward must not hide what the committed tree resolves to.
+  rmSync(join(runPath, "alias"));
+  symlinkSync("old", join(runPath, "alias"));
+  await denied({ ...input(head), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: symlinks in the middle of a path, multi-hop chains, cycles and overly deep chains must all be resolved strictly.
+test("links in the middle, multi-hop chains, cycles and deep chains are refused", async (t) => {
+  const { commit, input, denied, runPath } = fixture(t);
+  symlinkSync("rules", join(runPath, "alias"));
+  symlinkSync("hop2", join(runPath, "hop1"));
+  symlinkSync("rules/private", join(runPath, "hop2"));
+  const baseRevision = commit({});
+
+  // Link in the middle of a path.
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../alias/deep", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Two links in a row.
+  git(runPath, "reset", "--hard", baseRevision);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../hop1", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Passing through a protected place on the way to an unprotected one (neither direct target nor end is protected).
+  git(runPath, "reset", "--hard", baseRevision);
+  mkdirSync(join(runPath, "rules"));
+  symlinkSync("../old", join(runPath, "rules/hop"));
+  symlinkSync("rules/hop", join(runPath, "via-protected"));
+  const midBase = commit({});
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../via-protected", join(runPath, "docs/latest"));
+  await denied({ ...input(commit({})), baseRevision: midBase, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // A circle.
+  git(runPath, "reset", "--hard", baseRevision);
+  symlinkSync("b", join(runPath, "a"));
+  symlinkSync("a", join(runPath, "b"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+
+  // Too many steps.
+  git(runPath, "reset", "--hard", baseRevision);
+  for (let i = 0; i < 42; i++) symlinkSync(i === 41 ? "old" : `step-${i + 1}`, join(runPath, `step-${i}`));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: redirecting an existing link can make an unchanged link lead into a protected folder, while untouched links in main stay allowed.
+test("redirecting a link on an unchanged link's way is refused, while untouched links in main and ordinary links pass", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("safe", join(runPath, "alias"));
+  symlinkSync("../alias/private", join(runPath, "docs/latest"));
+  symlinkSync("rules/private/preexisting", join(runPath, "legacy"));
+  symlinkSync("old", join(runPath, "plain-alias"));
+  const baseRevision = commit({});
+
+  // Redirecting alias changes what unchanged docs/latest leads to, even though alias itself targets rules, not rules/private/**.
+  rmSync(join(runPath, "alias"));
+  symlinkSync("rules", join(runPath, "alias"));
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] }, "protected_path");
+
+  // Adding an ordinary link to an unprotected file (directly or through an unprotected link) passes despite untouched legacy link in main.
+  git(runPath, "reset", "--hard", baseRevision);
+  symlinkSync("../old", join(runPath, "docs/direct"));
+  symlinkSync("../plain-alias", join(runPath, "docs/chained"));
+  assert.ok(
+    (await session.checkPush(host, { ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] })).ok,
+  );
+});
+
+// Why: a link back to its own directory still has a filename to resolve.
+test("a link through docs/here to a file is finite", async (t) => {
+  const { commit, input, host, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync(".", join(runPath, "docs/here"));
+  // This invalid link never reaches latest because the first directory is absent.
+  symlinkSync("missing/../latest", join(runPath, "unrelated"));
+  const baseRevision = commit({ "docs/file": "ok" });
+  symlinkSync("docs/here/file", join(runPath, "latest"));
+  assert.ok((await session.checkPush(host, { ...input(commit({})), baseRevision })).ok);
+});
+
+// Why: even a target that cannot be validated can depend on a link later in the path.
+for (const [target, alias, protectedPath] of [
+  ["docs/here/alias/policy", "docs/alias", "docs/rules/policy"],
+  ["dir/../alias/policy", "alias", "rules/policy"],
+  ["d\uff0fx/../alias/policy", "alias", "rules/policy"],
+] as const) {
+  test(`an unchanged link to ${target} follows the redirected alias`, async (t) => {
+    const { commit, input, denied, runPath } = fixture(t);
+    mkdirSync(join(runPath, "docs"));
+    symlinkSync(".", join(runPath, "docs/here"));
+    symlinkSync(target, join(runPath, "latest"));
+    symlinkSync("safe", join(runPath, alias));
+    const baseRevision = commit({ "dir/file": "ok", "d\uff0fx/file": "ok" });
+    rmSync(join(runPath, alias));
+    symlinkSync("rules", join(runPath, alias));
+    const request = { ...input(commit({})), baseRevision };
+    await denied({ ...request, protectedPaths: [protectedPath] }, "protected_path");
+    if (target.includes("..")) await denied({ ...request, protectedPaths: ["unrelated"] }, "protected_path");
+  });
+}
+
+// Why: a folder link often ends with a slash, also when it leads through another link.
+test("redirecting a link below a link with a slash at its end is allowed when nothing protected is reached", async (t) => {
+  const { commit, input, host, runPath } = fixture(t);
+  symlinkSync("alias/sub/", join(runPath, "latest"));
+  symlinkSync("safe1", join(runPath, "alias"));
+  const baseRevision = commit({ "safe1/sub/file": "ok", "safe2/sub/file": "ok" });
+  rmSync(join(runPath, "alias"));
+  symlinkSync("safe2", join(runPath, "alias"));
+  const request = { ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] };
+  assert.ok((await session.checkPush(host, request)).ok);
+});
+
+// Why: replacing a link also changes the links that used to pass through it.
+for (const replacement of ["file", "folder"]) {
+  test(`replacing a link with a ${replacement} changes policy/current even for a scoped helper`, async (t) => {
+    const { commit, input, denied, runPath } = fixture(t);
+    for (const dir of ["policy", "inside"]) mkdirSync(join(runPath, dir));
+    symlinkSync("../inside/alias", join(runPath, "policy/current"));
+    symlinkSync("other", join(runPath, "inside/alias"));
+    const baseRevision = commit({});
+    rmSync(join(runPath, "inside/alias"));
+    const head = commit({ [replacement === "file" ? "inside/alias" : "inside/alias/file"]: "new" });
+    const request = { ...input(head), baseRevision };
+    await denied(request, "protected_path");
+    await denied({ ...request, scope: { startHead: baseRevision, allowedPaths: ["inside/**"] } }, "out_of_scope");
+  });
+}
+
+/** Links made in Git alone, so that the checkout need not distinguish case. */
+function stagedLinks(runPath: string) {
+  return {
+    stage(target: string, ...paths: string[]) {
+      const id = gitInput(runPath, target, "hash-object", "-w", "--stdin");
+      const entries = paths.map((path) => `120000 ${id}\t${path}\n`).join("");
+      gitInput(runPath, entries, "-c", "core.ignorecase=false", "update-index", "--index-info");
+    },
+    commit() {
+      git(runPath, "commit", "-qm", "links");
+      return git(runPath, "rev-parse", "HEAD");
+    },
+  };
+}
+
+// Why: two ways at each of 30 steps are a billion, and the check would never end.
+test("links that double their ways at each step are refused in time", { timeout: 60_000 }, async (t) => {
+  const { input, runPath, denied } = fixture(t);
+  const { stage, commit } = stagedLinks(runPath);
+  for (let i = 0; i < 30; i++) {
+    stage(`l${i + 1}/p`, `l${i}`);
+    stage(`l${i + 1}/q`, `L${i}`);
+  }
+  await denied({ ...input(commit()), protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: every chain has six links even when case folding gives two choices at each step.
+test("case alternatives share the same remaining chain without consuming its depth", async (t) => {
+  const { input, host, runPath, denied } = fixture(t);
+  const { stage, commit } = stagedLinks(runPath);
+  const chain = "abcde";
+  for (const [i, name] of [...chain].entries()) stage(chain[i + 1] ?? "old", name, name.toUpperCase());
+  stage("rules", "ab", "Ab/alias");
+  const baseRevision = commit();
+  stage("a", "latest");
+  assert.ok((await session.checkPush(host, { ...input(commit()), baseRevision })).ok);
+  // A real directory beside a folded match must also be followed.
+  stage("Ab/alias/file", "through-dir");
+  await denied({ ...input(commit()), baseRevision, protectedPaths: ["Ab/rules/file"] }, "protected_path");
+});
+
+// Why: a single new link must not start a Git process per existing target.
+test("existing link blobs share one batch read", async (t) => {
+  const { commit, input, host, runPath } = fixture(t, "sha256");
+  for (let i = 0; i < 3000; i++) symlinkSync(`file-\n${i}`, join(runPath, `link-${i}`));
+  const baseRevision = commit({});
+  symlinkSync("link-1", join(runPath, "latest"));
+  const request = { ...input(commit({})), baseRevision };
+  let batches = 0;
+  let singles = 0;
+  function record(message: unknown) {
+    const { args } = (message as { options: { args: string[] } }).options;
+    const command = args[args.indexOf("cat-file") + 1];
+    if (command === "--batch") batches++;
+    if (command === "blob") singles++;
+  }
+  const channel = "tracing:child_process.spawn:start";
+  subscribe(channel, record);
+  t.after(() => {
+    unsubscribe(channel, record);
+  });
+  assert.ok((await session.checkPush(host, request)).ok);
+  assert.equal(singles, 1); // The new blob was already read for scanning.
+  assert.equal(batches, 1);
 });

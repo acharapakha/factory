@@ -5,7 +5,8 @@ import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contrac
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
-import { hitLines, type Mark, markOf } from "./mark.ts";
+import { agentReview, hitLines, type Mark, markOf } from "./mark.ts";
+import { checkLines } from "./named-checks.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -139,6 +140,13 @@ const OTHER_MARKS = {
   unknown: "Critical or not: unknown, because the factory has no judgment that belongs to this approval.",
 } as const;
 
+const REVIEW = {
+  none: "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  missing: "No valid review of this change is available. Only you can approve it.",
+  ask_owner: "The reviewer raised an objection. Read it in the item's status before approving.",
+  approve: "A second agent reviewed this change and raised no objection. That does not approve it.",
+} as const;
+
 /** As the wire counts them. */
 const lengthOf = (text: string) => {
   let count = 0;
@@ -158,7 +166,8 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
-  wasSentBack: boolean,
+  review: string,
+  returns: Awaited<ReturnType<Reads["returns"]>>,
   joined: Joined | null,
   messageLimit: number,
 ): string {
@@ -210,11 +219,17 @@ function describe(
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
     `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+    ...(joined ? checkLines(joined.checks, quoted, true) : checkLines(summary.checks, quoted)),
     ...(named.length > 0
       ? []
       : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
-    ...(wasSentBack
+    ...returns.flatMap(({ program }) => {
+      if (!program) return [];
+      const note = messageLimit === MESSAGE_LIMITS[0] ? quoted(program.text) : shortened(program.text, messageLimit);
+      return [`The program ${program.via} sent an earlier version back with the untrusted note ${note}`];
+    }),
+    ...(returns.some(({ kind, program }) => kind === "sent_back" && !program)
       ? [
           "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
         ]
@@ -222,8 +237,7 @@ function describe(
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
-    // No work type with a validating agent can reach this gate yet.
-    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+    review,
   ].join("\n");
   const room = MAX_TEXT - lengthOf(before) - lengthOf(after) - 1;
   return [before, ...jobLines(op.steps, quoted, room), after].join("\n");
@@ -269,15 +283,33 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     !bundle?.items.some(({ variant, digest }) => variant === "diff" && digest === summary.diffDigest)
   )
     return unshown("the list of changed files cannot be read.");
-  // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
-  const mark = await markOf(read, { state, bundle, waiter });
-  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
-  const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
+  const answer = await agentReview(read, { state, bundle, waiter }, item);
+  const mark = await markOf(read, { state, bundle, waiter }, answer);
+  const joined = await joinedOf(
+    read,
+    effect.proposal.scope.itemId,
+    operation.headRevision,
+    effect.proposal.scope.traversalId,
+  );
+  if (joined === "stale") return unshown("the change has since been joined with the target branch.");
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const objection = mark.mark?.hits.some((hit) => hit.rule === "review_objection");
+  const review = joined && answer === "missing" && objection ? "ask_owner" : answer;
+  if (
+    review === "stale" ||
+    (review !== "none" && item.route.at(-1)?.traversalId !== effect.proposal.scope.traversalId) ||
+    (review === "missing" && !mark.mark?.hits.some((hit) => hit.rule === "missing_review")) ||
+    (review === "ask_owner" && !objection)
+  )
+    return unshown("the review does not match this approval.");
+  const history = await read.returns(waiter.itemId);
+  const own = history.findIndex(({ approvalId }) => approvalId === scope.approvalId);
+  const returns = own < 0 ? history : history.slice(0, own);
   const checks = effect.steps[2]?.checks;
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
+  // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
-    const text = describe(operation, summary, checks, mark, wasSentBack, joined, limit);
+    const text = describe(operation, summary, checks, mark, REVIEW[review], returns, joined, limit);
     if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
   }
   return unshown("the change is too large to show in full.");

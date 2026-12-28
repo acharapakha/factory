@@ -1,4 +1,5 @@
 import type {
+  ActorRef,
   Destination,
   Digest,
   EffectProposal,
@@ -31,6 +32,7 @@ import type {
   CodeHostLiveFacts,
   CodeHostProbeObservation,
   CodeHostRepo,
+  LivePrState,
   MergeMethod,
   MergeReceipt,
   PrReceipt,
@@ -88,6 +90,8 @@ export interface ShipSource {
   openPr: number | null;
   /** The pull request text proved before a return. A later edit must not become the approved starting point. */
   expectedPreviousRepresentationDigest?: Digest;
+  /** The pull request may still show this base until the joined push is visible. */
+  previousBaseSha?: string;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }
@@ -114,6 +118,7 @@ export interface BrokerStore {
 }
 
 export interface BrokerTransaction {
+  readonly verifiedOwner?: ActorRef;
   operation: BrokerOperation | null;
   /** Claim in project scope, rejecting a prior command for a different operation. */
   claim(proposal: EffectProposal): Promise<void>;
@@ -165,6 +170,19 @@ export interface FailedCheck extends Pick<CheckEntry, "name" | "kind" | "appId">
   readonly times: number;
 }
 
+export interface FactoryResolution {
+  factory: true;
+  decisionRef: string;
+  evidence: Pick<
+    LivePrState,
+    "prNumber" | "state" | "merged" | "headRef" | "headSha" | "baseRef" | "representationDigest"
+  > & {
+    checkedAtMs: number;
+    branchSha: string;
+    baseSha?: string;
+  };
+}
+
 export interface BrokerOperation {
   operationId: string;
   proposal: EffectProposal;
@@ -174,6 +192,17 @@ export interface BrokerOperation {
   steps: Snapshot[];
   attempts: Attempt[];
   observations: Observation[];
+  resolution?: FactoryResolution | { owner: ActorRef; decisionRef: string; evidenceRef?: string };
+  /** What the owner said about a push that was found after it had been given up. It is said once. */
+  pushAnswer?: {
+    answer: "accept" | "by-hand";
+    commit: string;
+    owner: ActorRef;
+    /** An RFC 3339 instant. */
+    at: string;
+    decisionRef: string;
+    evidenceRef: string;
+  };
   /** The approval that started this operation. */
   approvalId?: string;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */

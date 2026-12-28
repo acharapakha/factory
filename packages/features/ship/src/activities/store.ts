@@ -25,12 +25,14 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
-import { type JoinOutcome, joinId, joinRecord } from "./join.ts";
+import { type JoinOutcome, joinId, joinRecord, joinSpent, type PushedChange } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
-/** What the app knows beyond storage. All run inside the store's transaction and read storage only through `read`. */
+/** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
+  /** Closes the earlier delivery in the broker's own transaction, before Git starts. */
+  closeForJoin(input: BaseJoinRequest): Promise<PushedChange | null>;
   /** The checked change of the current traversal and its configured destination. Null when there is no head. */
   source(input: StageRequest, read: Reads): Promise<ShipSource | null>;
   /**
@@ -40,15 +42,15 @@ export interface ShipResolver {
   join(
     input: BaseJoinRequest,
     read: Reads,
-  ): Promise<(() => Promise<JoinOutcome>) | Extract<BaseJoin, { variant: "refused" }> | null>;
+  ): Promise<((pushed?: PushedChange) => Promise<JoinOutcome>) | Extract<BaseJoin, { variant: "refused" }> | null>;
   /** The gate's inputs besides the plan, the operation and the change summary. */
   facts(
     input: GateAssessmentInput,
     source: ShipSource,
     read: Reads,
-    firstFailedHead: string | undefined,
+    firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
   ): Promise<
-    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput"> & {
+    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput" | "reviewer"> & {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
     }
   >;
@@ -125,22 +127,26 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     }
   };
   /** The lease moves with each push. The comparison for the owner always starts at the first failure. */
-  async function returnHistory(read: Reads, itemId: string, baseRevision: string) {
+  async function returnHistory(read: Reads, itemId: string) {
     const history = await read.returns(itemId);
-    const sentBack = history.some(({ kind }) => kind === "sent_back");
+    const sentBack = history.some(({ kind, program }) => kind === "sent_back" && !program);
+    const programs = history.flatMap(({ approvalId, program }) =>
+      program ? [{ approvalId, citationRef: program.citationRef }] : [],
+    );
     const first = history.find(({ kind }) => kind === "automatic_return");
-    if (!first) return { sentBack, firstFailedHead: undefined };
+    if (!first) return { sentBack, programs, firstFailed: undefined };
     const body = (await read.shipRecord(first.kind, first.recordId))?.body;
     if (
       !record(body) ||
       body.projectId !== context.projectId ||
       body.itemId !== itemId ||
-      body.baseRevision !== baseRevision ||
+      typeof body.baseRevision !== "string" ||
+      !GIT_OBJECT_ID.test(body.baseRevision) ||
       typeof body.headRevision !== "string" ||
       !GIT_OBJECT_ID.test(body.headRevision)
     )
       refuse("gate.assess.v1", "automatic_return");
-    return { sentBack, firstFailedHead: body.headRevision };
+    return { sentBack, programs, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
   }
   /** The item is at work on the stage that the request names. */
   async function atStage(
@@ -165,6 +171,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     async join(input) {
       const activity = "gate.joinBase.v1";
       own(activity, input.projectId);
+      const spent = { variant: "refused", reason: "base_moved_after_push" } as const;
       const before = await final(
         activity,
         readTogether(context, async (read) => {
@@ -172,20 +179,24 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
           await atStage(activity, input, read, true);
+          if (await joinSpent(read, input)) return { work: spent };
           return { work: await resolver.join(input, read) };
         }),
       );
       if ("body" in before) return joinedBefore(before.body, input);
       if (!before.work) refuse(activity, "change");
       if (typeof before.work !== "function") return before.work;
-      const outcome = await before.work();
+      const pushed = input.pushed ? await resolver.closeForJoin(input) : undefined;
+      if (pushed === null) return spent;
+      const outcome = await before.work(pushed);
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
         keepShipRecord(context, "joined", joinId(input), async (read) => {
           await atStage(activity, input, read, true);
+          if (await joinSpent(read, input)) return { body: joinRecord(input, spent), subjectId: input.itemId };
           return {
-            body: joinRecord(input, outcome),
+            body: joinRecord(input, outcome, pushed),
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };
@@ -222,23 +233,38 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { itemId } = input.scope;
           const found = await shipped(read, input.operationKey);
           if (!found || !itemId) return null;
+          const item = await read.item(itemId);
+          if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
+          const previous = item.route.at(-2);
+          const reviewer =
+            previous?.stageId === "review"
+              ? { traversalId: previous.traversalId, run: await read.review(itemId) }
+              : null;
+          if (!reviewer && item.workType === "ticket_with_review") return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const { firstFailedHead, sentBack } = await returnHistory(read, itemId, source.baseRevision);
-          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailedHead);
-          const critical = observed?.afterRed?.headRevision === firstFailedHead ? observed : null;
+          const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
+          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
+          const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
           return {
             ...facts,
             critical: critical && {
               ...critical,
               ticketNamed,
-              takenBack: await takenBack(read, input.previousApprovalId),
+              // A program note is untrusted ticket input. Only its own citation is accounted for here.
+              ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
+              takenBack: await takenBack(
+                read,
+                input.previousApprovalId,
+                programs.map((p) => p.approvalId),
+              ),
               sentBack,
             },
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },
             steps,
+            reviewer,
             ownerInput: await read.ownerInput(itemId),
             summary: await read.changeSummary(itemId, source.headRevision),
           };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -12,36 +12,55 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, type TestContext, test } from "node:test";
+import { promisify } from "node:util";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
+  type AssemblyRequest,
   type ClientPrincipal,
   type CommandReceipt,
+  type EffectProposal,
   type ProjectId,
   type SettingsValues,
+  validateCommandId,
+  validateContract,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
-import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { machineDefaults, SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
+import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
+import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
+import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
+import {
+  machineDefaults,
+  parseProjectFileWithLaunch,
+  SERVED_TOOLS,
+  servedTools,
+  serviceIdentities,
+} from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
 import { takeSnapshot } from "@acharapakha/factory-features/settings/activities";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
+  bindRunToken,
   fenceAttempt,
   openRepositories,
   readActiveRelease,
   readCapacityPools,
   readItem,
+  readMailbox,
   readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
@@ -49,12 +68,15 @@ import {
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
+  reserveTurn,
   revokeRuntimeRelease,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { waitForApi } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
 const data = join(root, "data");
@@ -67,7 +89,22 @@ const program = join(root, "claude");
 writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 });
 
 const accountFile = join(root, "account");
-writeFileSync(accountFile, "claude: first@example.invalid\ncodex: owner@example.invalid\n", { mode: 0o600 });
+writeFileSync(
+  accountFile,
+  "claude: first@example.invalid\ncodex: owner@example.invalid\nagy: third@example.invalid\n",
+  { mode: 0o600 },
+);
+
+function rejectClose(driver: "Client" | "Pool") {
+  return `
+    import { ${driver} as Driver } from "pg";
+    const end = Driver.prototype.end;
+    Driver.prototype.end = function (...args) {
+      const closing = end.apply(this, args);
+      return closing?.then(() => { throw new Error("close failed"); });
+    };
+  `;
+}
 
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
@@ -87,6 +124,22 @@ const command = `
   };
   const broken = async () => { throw new Error("driver said gho_synthetic_canary"); };
   const outside = {
+    async repository(repository) {
+      if (repository !== "octo/docs") return broken();
+      return {ok:true, hostname:"github.com", account:"author", repo:{owner:"octo", name:"docs"}, baseBranch:"trunk"};
+    },
+    async team(query) {
+      if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
+      if (query === "Many") {
+        const matches = Array.from({length:250}, (_, i) => ({key:"DOC" + i, name:"\u{1f98a}".repeat(100)}));
+        return {ok:false, code:"team_ambiguous", matches};
+      }
+      if (query === "Same") {
+        return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
+      }
+      if (query !== "Docs") return broken();
+      return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
+    },
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
       if (wait === "copy") await pause();
@@ -121,14 +174,18 @@ const command = `
           : { namespace: async () => {} }),
   };
   try {
-    console.log(await projectCommand(args, process.env, outside));
+    if (args[0] === "launcher") {
+      const { runProject, places } = await import("../../deploy/local/factory.ts");
+      process.exitCode = await runProject(args.slice(1), places(process.env.HOME), process.env, undefined,
+        async () => [{ projectId: args[2], state: "registered", running: [] }]);
+    } else console.log(await projectCommand(args, process.env, outside));
   } catch (error) {
-    console.error(setupMessage(error));
+    console.error(args[0] === "launcher" ? error.message : setupMessage(error));
     process.exitCode = 1;
   }`;
 interface Conditions {
   terminal?: boolean;
-  fail?: "copy" | "namespace";
+  fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
   rule?: string;
   wait?: "copy" | "namespace";
@@ -140,7 +197,8 @@ interface Conditions {
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
   const input = JSON.stringify({ args, live: process.env.TEMPORAL_ADDRESS !== undefined, ...conditions });
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", command, input], {
+  const script = conditions.fail === "close" ? rejectClose("Pool") + command : command;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script, input], {
     cwd: new URL("../", import.meta.url),
     env: { ...environment(), ...env },
   });
@@ -267,6 +325,13 @@ async function within(projectId: string, text: string) {
   await operator.query("commit");
 }
 /** Every row with the transaction that wrote it last. A row that is written again gets another one. */
+async function inside(projectId: string, query: string) {
+  await operator.query("begin");
+  await operator.query(`set local app.project_id='${projectId}'`);
+  const { rows } = await operator.query(query);
+  await operator.query("rollback");
+  return rows;
+}
 async function rows(...projects: string[]) {
   const all: unknown[] = [];
   for (const scope of [...projects, "00000000-0000-4000-8000-000000000000"]) {
@@ -297,16 +362,9 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   rmSync(file);
   // A driver can reject at shutdown even though the command already has its answer.
   const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
-    const inject = `
-      import { ${failClose} as Driver } from "pg";
-      const end = Driver.prototype.end;
-      Driver.prototype.end = function (...args) {
-        const closing = end.apply(this, args);
-        return closing?.then(() => { throw new Error("close failed"); });
-      };
-      await import("./src/main.ts");
-    `;
-    const args = failClose ? ["--input-type=module", "--eval", inject, "main"] : ["src/main.ts"];
+    const args = failClose
+      ? ["--input-type=module", "--eval", `${rejectClose(failClose)}await import("./src/main.ts");`, "main"]
+      : ["src/main.ts"];
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
       env: environment(),
@@ -319,7 +377,15 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   };
   assert.match(read("idle", 0, "Client"), /idle.*closes nothing.*admission/);
   const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
-  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false, openKinds: [] };
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const stored = {
+    projectId,
+    lifecycle: "active",
+    version: rows[0]?.version,
+    openWork: false,
+    openKinds: [],
+    claims,
+  };
   assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true, openKinds: [] });
 
   await within(
@@ -420,7 +486,11 @@ test("the API names a missing runner project at startup", async () => {
   const missing = crypto.randomUUID();
   const api = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
-    env: apiEnvironment(`${known.projectId},${missing}`),
+    env: {
+      ...apiEnvironment(`${known.projectId},${missing}`),
+      FACTORY_BOOT_ID: crypto.randomUUID(),
+      FACTORY_READINESS_FILE: join(root, "not-yet-published"),
+    },
     timeout: 30_000,
   });
   let message = "";
@@ -431,6 +501,79 @@ test("the API names a missing runner project at startup", async () => {
   const [code] = await once(api, "close");
   assert.equal(code, 1, message);
   assert.ok(message.includes(missing), message);
+});
+
+// The runner reports its checks before the launcher can mark a new project ready.
+test("runner answers follow publication and still require the gateway grant", async () => {
+  const { projectId, run } = project("published");
+  await run();
+  const added = project("added");
+  await added.run();
+  const code = `
+    import assert from "node:assert/strict";
+    import { writeFileSync } from "node:fs";
+    import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
+    import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
+    import { startRunnerAnswers } from "./src/bindings/runner.ts";
+    import { waiting } from "./tests/fixtures/readiness.ts";
+    const added = process.argv[1];
+    const { FACTORY_PROJECTS: projectId, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } = process.env;
+    const publish = (served, id = bootId) =>
+      writeFileSync(file, JSON.stringify({ bootId: id, served, ready: [] }), { mode: 0o600 });
+    const checked = [];
+    const server = await startRunnerAnswers(process.env, projectReadiness(process.env), async q => {
+      checked.push(q.projectId);
+      return true;
+    });
+    const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
+    try {
+      await assert.rejects(ask(projectId));
+      publish([projectId]);
+      assert.equal(await ask(projectId), true);
+      assert.equal(await host(projectId).open({ projectId }), false);
+      publish([projectId, added]);
+      assert.equal(await ask(added), true);
+      // Starting before publication must still leave room for eight simultaneous lookups.
+      const operator = await operatorClient();
+      try {
+        await operator.query("begin");
+        await operator.query("select id from public.projects where id=$1 for update", [added]);
+        const reads = Promise.allSettled(Array.from({ length: 8 }, () => host(added).open({ projectId: added })));
+        await waiting(operator, 8);
+        await operator.query("commit");
+        assert.ok((await reads).every(result => result.status === "fulfilled" && result.value === false));
+      } finally {
+        await operator.end();
+      }
+      const unknown = crypto.randomUUID();
+      publish([projectId, unknown]);
+      const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
+        method: "POST",
+        headers: { authorization: "Bearer " + "k".repeat(43) },
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
+      });
+      assert.equal(refused.status, 409);
+      assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
+      publish([]);
+      await assert.rejects(ask(projectId));
+      publish([projectId], crypto.randomUUID());
+      await assert.rejects(ask(projectId));
+      assert.deepEqual(checked, [projectId, added]);
+    } finally {
+      await server.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, added.projectId], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      ...apiEnvironment(projectId),
+      FACTORY_BOOT_ID: crypto.randomUUID(),
+      FACTORY_READINESS_FILE: join(root, "ready"),
+    },
+    timeout: 30_000,
+  });
 });
 
 // A half-made project must stay closed, say which step is missing and be finished by the same command.
@@ -446,6 +589,11 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.match(text, new RegExp(`failed at step ${step}.*isn't open yet`));
     if (step === "runtime_release") assert.match(text, /profile main.*claude --version/i);
     assert.equal(await lifecycle(projectId), 5);
+    const inventory = await start(["inventory"]).ended;
+    assert.ok(inventory.ok, inventory.output);
+    assert.partialDeepStrictEqual(JSON.parse(inventory.output).projects, [
+      { projectId, lifecycle: "provisioning_failed", step, unused: true },
+    ]);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
     await db.close();
@@ -466,6 +614,40 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     assert.equal(scope.ok, opens);
     await db.close();
   }
+});
+
+// Another project may take the repository of one that never came to life, but not of one that has worked.
+test("an interrupted setup can be given up, and one that was active before still counts", async () => {
+  const { projectId, write, run, refused } = project("given-up");
+  const command = async (...args: string[]) => {
+    const { ok, output } = await start(args).ended;
+    assert.ok(ok, output);
+    return output;
+  };
+  const inventory = async () => {
+    const { projects }: { projects: { projectId: string; version: number }[] } = JSON.parse(await command("inventory"));
+    const found = projects.find((each) => each.projectId === projectId);
+    assert.ok(found);
+    const { version: _, ...row } = found;
+    return row;
+  };
+  await refused({ fail: "copy" });
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  await within(projectId, "update public.project_setups set failed_step=null");
+  const claims = { repositories: ["github.com/octo/widget"], teams: [] };
+  const row = { projectId, openWork: false, openKinds: [], claims };
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning" });
+  for (let again = 0; again < 2; again++) {
+    await command("abandon", projectId);
+    assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "access", unused: true });
+  }
+  // The owner can still finish it.
+  await run();
+  await command("abandon", projectId);
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "active" });
+  write("project.parallelism.max_sessions: 2");
+  await refused({ fail: "copy" });
+  assert.deepEqual(await inventory(), { ...row, lifecycle: "provisioning_failed", step: "repository_copy" });
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
@@ -606,10 +788,12 @@ test("an active project refuses another slot or a revoked release and keeps ever
   write(undefined, undefined, "claude-test-2");
   await unchanged(/capacity.*stays active/, { env: { FACTORY_HOST_ID: "elsewhere" } });
   write();
-  await within(projectId, "update public.capacity_pools set total_slots=2");
-  await unchanged(/capacity.*stays active/);
+  // An existing installation can grow the same pool without replacing its binding.
   await within(projectId, "update public.capacity_pools set total_slots=1");
   await run();
+  assert.deepEqual(await inside(projectId, "select pool_id,total_slots from public.capacity_pools"), [
+    { pool_id: "main", total_slots: 2 },
+  ]);
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);
@@ -666,7 +850,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
     [projectId],
   );
   assert.match(await refused(), /never opens it again/);
-  assert.match((await start(["archive", projectId]).ended).output, /isn't supported yet/);
+  assert.match((await start(["archive", projectId]).ended).output, /factory.ts project archive.*factory stopped/);
 
   const foreign = project("foreign");
   await operator.query("insert into public.principals values (sha256('other'),1,1)");
@@ -804,6 +988,39 @@ for (const holds of ["author", "file"] as const)
     assert.equal(await lifecycle(projectId), 5);
   });
 
+// A refused write has no uncertain result. The real owner command can give up the operation offline.
+test("recheck settles a rejected step without a GitHub read", async () => {
+  const { projectId, run } = project("recheck");
+  await run();
+  const fixture = <T>(path: string) => {
+    const file = new URL(`../../../packages/contracts/fixtures/valid/effects/${path}.json`, import.meta.url);
+    return (JSON.parse(readFileSync(file, "utf8")) as { value: T }).value;
+  };
+  const proposal = fixture<EffectProposal>("EffectProposal/one-step");
+  proposal.scope.projectId = projectId;
+  const { operationKey, inputDigest } = proposal;
+  const facts = { ...fixture<object>("StepScopeFacts/merge"), operationKey, stepId: "s-1" };
+  const rejected = { attempts: 3, applied: "not_applied", lastDispatchAt: 1, invocation: "released" };
+  const receipt = { ...rejected, tag: "needs_owner", cause: "retry_budget_spent", stepKey: "s-1" };
+  const plan = { ...proposal, tag: "needs_owner", waitingFor: "step_owner", steps: [{ stepKey: "s-1", receipt }] };
+  const source = { repo: { owner: "octo", name: "widget" }, openPr: null };
+  const stored = { source, attempts: [], observations: [], bindingDigest: inputDigest };
+  const body = { ...stored, operationId: "old", proposal, plan, steps: [{ action: "merge", facts }] };
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item-1','task','failed',0,'{"variant":"stable"}',null,'[]',1,'origin');
+    insert into public.operations values ('${projectId}','old','${operationKey}','${inputDigest}','${JSON.stringify(proposal)}','needs_owner','${inputDigest}','${JSON.stringify(body)}');
+    insert into public.steps values ('${projectId}','old','s-1',0,'${JSON.stringify(facts)}','${JSON.stringify(receipt)}')`,
+  );
+  const result = execFileSync(process.execPath, ["deploy/local/recheck.ts", projectId, "old"], {
+    cwd: new URL("../../..", import.meta.url),
+    env: environment(),
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(result.trim(), "Settled.");
+});
+
 // Why: a project could never get other settings or another work type after its first ticket.
 test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {
   const { projectId, file, write, run, refused } = project("changing");
@@ -843,7 +1060,8 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), before);
   await within(
     projectId,
-    `insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    `update public.outbox set state=2,attempt_count=1 where target_ref='item-7';
+     insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
   );
 
   const own = readFileSync(file, "utf8");
@@ -858,6 +1076,21 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   const values = (await readProjectSetup(scope.value))?.snapshot?.values;
   assert.equal(values?.["project.parallelism.max_sessions"], 2);
 
+  // Why: the owner chose that their line is enough for helpers. A project with tickets behind it must take it, too,
+  // and its stored settings stay as they are.
+  const settings = async () => (await readProjectSetup(scope.value))?.snapshot?.snapshotHash;
+  const delegates = async () =>
+    (await readRuntimeRelease(scope.value))?.manifest.tools.some(({ family }) => family === "delegate");
+  const hash = await settings();
+  assert.equal(await delegates(), false);
+  const plain = readFileSync(file, "utf8");
+  writeFileSync(file, `${plain}\nhelpers: true\n`);
+  await run();
+  assert.deepEqual([await delegates(), await settings()], [true, hash]);
+  writeFileSync(file, plain);
+  await run();
+  assert.deepEqual([await delegates(), await settings()], [false, hash]);
+
   // Stricter is always possible. Taking it out again loosens a protection, although the file names no setting then.
   write("ci.tainted_mode: deny");
   await run();
@@ -870,7 +1103,7 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), strict);
 });
 
-async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId) {
+async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId, replay = false) {
   const code = `
     import { once } from "node:events";
     import { openRepositories } from "@acharapakha/factory-platform-db";
@@ -907,7 +1140,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } },
         { projectId },
       );
-    console.log(JSON.stringify([await start("early"), await start("again"), reads, closed]));
+    console.log(JSON.stringify([await start("${replay ? "overtaken" : "early"}"), await start("${replay ? "overtaken" : "again"}"), reads, closed]));
     await db.close();
   `;
   const input = JSON.stringify({ caller, projectId });
@@ -933,6 +1166,375 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number, number];
   };
 }
+
+// Only the launcher is a stand-in. It takes the actual request through the operator, leaving readiness stale.
+test("a stop overtakes a tracker read, refuses a ticket that started first, and a start takes what came in meanwhile", async (t) => {
+  const { projectId, file, run } = project("suspend");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const finish = await pauseStart(t, login.value, projectId, true);
+  const folder = realpathSync(mkdtempSync(join(root, "controls-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+    OPERATOR_ROOT: process.env.FACTORY_SECRETS_ROOT,
+  };
+  writeFileSync(
+    env.FACTORY_READINESS_FILE,
+    JSON.stringify({
+      bootId: env.FACTORY_BOOT_ID,
+      served: [projectId],
+      ready: [projectId],
+      additions: { open: true },
+    }),
+    { mode: 0o600 },
+  );
+  const control = (variant: string, commandId: string, cancel = "") => {
+    const code = `
+      import assert from "node:assert/strict";
+      import { existsSync, rmSync } from "node:fs";
+      import { setTimeout as pause } from "node:timers/promises";
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      import { projectCommand } from "./src/bindings/projects.ts";
+      const env = process.env;
+      const [variant, commandId, cancel] = process.argv.slice(1);
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
+      const row = async () => (await call("ListInstanceProjects")).projects[0];
+      try {
+        const { revision: expectedRevision } = await row();
+        assert.ok(expectedRevision);
+        const send = () => call("ControlProjectLifecycle", { commandId, expectedRevision,
+          schemaId: "urn:factory:projects:ProjectLifecycleCommand:1", payload: { variant } });
+        const pending = send();
+        const file = env.FACTORY_PROJECT_REQUESTS + "/" + projectId + ".control.json";
+        while (!existsSync(file)) await pause(10);
+        await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
+        // The launcher still starts or ends the programs. The answer doesn't wait for that.
+        const answered = performance.now();
+        const receipt = await pending;
+        assert.ok(performance.now() - answered < 10_000);
+        rmSync(file);
+        assert.deepEqual(await send(), receipt);
+        assert.equal((await call("GetAdmission")).projectId, projectId);
+        if (cancel) {
+          const command = { commandId: "cancel", schemaId: "urn:factory:work:CancelWork:1",
+            payload: { target: { variant: "item" }, reason: "Too late" } };
+          const { disposition } = await new Map(items.bindings).get("CancelWork")(owner, command, { projectId, id: cancel });
+          assert.equal(disposition, "accepted");
+        }
+        console.log(JSON.stringify({ receipt, state: (await row()).state }));
+      } finally {
+        await items.close();
+      }
+    `;
+    return JSON.parse(
+      execFileSync(process.execPath, ["--input-type=module", "--eval", code, variant, commandId, cancel], {
+        cwd: new URL("../", import.meta.url),
+        env,
+        timeout: 30_000,
+        encoding: "utf8",
+      }),
+    );
+  };
+  assert.partialDeepStrictEqual(control("suspend", "pause"), { state: "paused", receipt: { disposition: "applied" } });
+  assert.equal((await finish())[0].decline?.code, "unroutable");
+  // The owner may change the file while the project is stopped. Setup takes it after the start, as for any project.
+  writeFileSync(file, readFileSync(file, "utf8").replace("effort: high", "effort: medium"));
+  assert.equal(control("resume", "back").receipt.disposition, "applied");
+  assert.match(await run(), /is active/);
+  const started = await pauseStart(t, login.value, projectId);
+  assert.equal((await started())[1].disposition, "applied");
+  assert.partialDeepStrictEqual(control("suspend", "busy"), {
+    state: "ready",
+    receipt: {
+      disposition: "declined",
+      decline: { recovery: { recoveryRef: "open_item:EX-1" } },
+    },
+  });
+
+  // Why: no worker runs while the project is stopped, so a start that waited for this delivery would never come.
+  const item = "(select item_id from public.intakes where try_number is not null)";
+  await within(
+    projectId,
+    `update public.outbox set state=2,attempt_count=1 where target_ref=${item};
+     insert into public.items_projection values ('${projectId}',${item},'ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const [closed] = await inside(projectId, "select item_id from public.items_projection");
+  assert.equal(control("suspend", "idle", String(closed?.item_id)).receipt.disposition, "applied");
+  const waiting = () => inside(projectId, "select contract from public.outbox where state=1 and kind=1");
+  assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
+  assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
+  assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
+});
+
+// Why: the receipt is all that a client has after a lost answer. It must come once, and only for what the launcher will find.
+test("a change is taken in once, whatever was stored before the answer was lost", async () => {
+  const { projectId, run } = project("changing");
+  await run();
+  const folder = realpathSync(mkdtempSync(join(root, "changes-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const { FACTORY_BOOT_ID: bootId } = env;
+  const readiness = { bootId, served: [projectId], ready: [projectId], additions: { open: true } };
+  writeFileSync(env.FACTORY_READINESS_FILE, JSON.stringify(readiness), { mode: 0o600 });
+  type Command = [commandId: string, revision: string, payload: object, projectId?: string];
+  /** Sends the commands one after the other, or all at once. Each gives its receipt, or the code of the refusal. */
+  const send = (...commands: Command[]) => sendAll(false, commands);
+  const sendAll = async (together: boolean, commands: Command[]) => {
+    const code = `
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      const env = process.env;
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body, id = projectId) => new Map(items.bindings).get(name)(owner, body, { projectId: id });
+      try {
+        const { together, commands } = JSON.parse(process.argv[1]);
+        const answers = [];
+        for (const [commandId, expectedRevision, payload, id] of commands) {
+          const sent = call("ChangeProject", { commandId, expectedRevision, payload,
+            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }, id).catch((error) => error.code ?? String(error));
+          answers.push(together ? sent : await sent);
+        }
+        console.log(JSON.stringify({ answers: await Promise.all(answers), rows: (await call("ListInstanceProjects")).projects }));
+      } finally {
+        await items.close();
+      }
+    `;
+    const input = JSON.stringify({ together, commands });
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", code, input], {
+      cwd: new URL("../", import.meta.url),
+      env,
+      timeout: 30_000,
+      encoding: "utf8",
+    });
+    return JSON.parse(stdout);
+  };
+  const requests = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
+  const [first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const change = { linearTeams: ["Docs"], effort: "low" };
+  const { rows: before } = await send();
+  const revision: string = before[0].revision;
+  const stale = { disposition: "declined", decline: { code: "stale_revision" } };
+
+  // Whichever of the two is answered first, a refused one may leave nothing for the launcher.
+  const both = crypto.randomUUID();
+  const { answers: raced } = await sendAll(true, [
+    [both, "0", change],
+    [both, revision, change],
+  ]);
+  const kept = requests();
+  assert.equal(raced.filter((answer: unknown) => answer === "IDEMPOTENCY_CONFLICT").length, 1, JSON.stringify(raced));
+  assert.equal(kept.length, raced[1].disposition === "accepted" ? 1 : 0);
+  for (const file of kept) rmSync(join(folder, file));
+
+  // Another kind of command with this ID is being stored, and nobody can see it yet.
+  const taken = crypto.randomUUID();
+  const other = {
+    ...(raced[0].commandId ? raced[0] : raced[1]),
+    commandId: taken,
+    normalizedInputDigest: digest("other"),
+  };
+  const writer = await operatorClient();
+  try {
+    await writer.query("begin");
+    await writer.query(`set local app.project_id='${projectId}'`);
+    await writer.query(
+      `insert into public.command_receipts(project_id,principal_scope_id,command_id,command_key,input_digest,receipt)
+       values ($1,$2,$3,$4,decode($5,'hex'),$6)`,
+      [projectId, other.principalScopeId, taken, crypto.randomUUID(), other.normalizedInputDigest.slice(7), other],
+    );
+    const { rows: self } = await writer.query("select pg_backend_pid() as pid");
+    const late = send([taken, revision, change]);
+    for (let waiting = false; !waiting; await new Promise((resolve) => setTimeout(resolve, 20))) {
+      const sql = "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))";
+      waiting = (await operator.query(sql, [self[0]?.pid])).rows.length > 0;
+    }
+    await writer.query("commit");
+    assert.deepEqual((await late).answers, ["IDEMPOTENCY_CONFLICT"]);
+    assert.deepEqual(requests(), []);
+  } finally {
+    await writer.end();
+  }
+
+  const { answers, rows } = await send(
+    ["no-uuid", revision, change],
+    [first, revision, {}],
+    [first, revision, { effort: "low", passthrough: true }],
+    [second, "0", change],
+    [first, revision, change],
+    [first, revision, change],
+    [first, revision, { effort: "low" }],
+    [third, revision, change],
+  );
+  assert.deepEqual(answers.slice(0, 3), ["invalid_request", "invalid_request", "invalid_request"]);
+  assert.partialDeepStrictEqual(answers[3], stale);
+  assert.partialDeepStrictEqual(answers[4], { commandId: first, disposition: "accepted" });
+  assert.equal(answers[4].resultingRef, undefined);
+  assert.deepEqual(answers[5], answers[4]);
+  assert.equal(answers[6], "IDEMPOTENCY_CONFLICT");
+  // The first one will leave other settings than this caller has seen.
+  assert.partialDeepStrictEqual(answers[7], stale);
+  assert.partialDeepStrictEqual(rows, [
+    { projectId, requestId: first, changeOf: projectId, state: "checking", revision },
+  ]);
+  const [file, ...more] = requests();
+  assert.ok(file && !more.length);
+  const request = JSON.parse(readFileSync(join(folder, file), "utf8"));
+  assert.deepEqual(request.change, { projectId, expectedRevision: revision, ...change });
+
+  // The launcher is done and has forgotten the request. A repeat of the command asks for nothing new.
+  rmSync(join(folder, file));
+  assert.deepEqual((await send([first, revision, change])).answers, [answers[4]]);
+  assert.deepEqual(requests(), []);
+
+  // The API ended between the request and its receipt, and the launcher has moved the project on since.
+  const { instanceId, principalScopeId } = request;
+  const lost = crypto.randomUUID();
+  const path = join(folder, digest({ instanceId, principalScopeId, requestId: lost }).slice(7));
+  writeFileSync(`${path}.request.json`, JSON.stringify({ ...request, requestId: lost }), { mode: 0o600 });
+  await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
+  const { answers: repeated } = await send(
+    [lost, revision, { effort: "low" }],
+    [lost, String(Number(revision) + 1), change],
+    [lost, revision, change],
+    [lost, revision, change],
+  );
+  const [conflict, newer, receipt, again] = repeated;
+  assert.deepEqual([conflict, newer], ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"]);
+  assert.partialDeepStrictEqual(receipt, { commandId: lost, disposition: "accepted" });
+  assert.deepEqual(again, receipt);
+  assert.equal(requests().length, 1);
+
+  // Setup closes the project meanwhile. That must not look like a project that is gone, and the list still shows it.
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  const closed = await send([lost, revision, change]);
+  assert.deepEqual(closed.answers, ["POLICY_STORE_UNAVAILABLE"]);
+  assert.partialDeepStrictEqual(closed.rows, [{ projectId, requestId: lost, state: "checking" }]);
+  // Without a change of its own under way, a login can't tell a closed project from one that doesn't exist.
+  for (const file of requests()) rmSync(join(folder, file));
+  const nowhere = await send(
+    [crypto.randomUUID(), revision, change],
+    [crypto.randomUUID(), revision, change, crypto.randomUUID()],
+  );
+  assert.deepEqual(nowhere.answers, [null, null]);
+  await operator.query("update public.projects set lifecycle=2 where id=$1", [projectId]);
+});
+
+// Why: clients keep one login and one API for days. A new project must open to them, and a stopped one keeps its history.
+test("a login made before a project opens it without a restart, also while it is stopped", async (t) => {
+  const first = project("before");
+  await first.run();
+  const board = (await deviceLogins(logins, fileSecretStore).create("board", undefined, "web"))();
+  const folder = realpathSync(mkdtempSync(join(root, "publication-")));
+  const env = {
+    ...apiEnvironment(first.projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const publish = (served: string[], ready = served) =>
+    writeFileSync(
+      env.FACTORY_READINESS_FILE,
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, additions: { open: true } }),
+      { mode: 0o600 },
+    );
+  publish([first.projectId]);
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(api, "close");
+  t.after(async () => {
+    api.kill("SIGKILL");
+    await closed;
+  });
+  const baseUrl = await waitForApi(api.stdout, closed);
+  const client = (projectId?: ProjectId) =>
+    createClient({ baseUrl, token: board, ...(projectId !== undefined && { projectId }) });
+  const boardClient = client();
+  assert.deepEqual((await boardClient.getCapabilities()).authorizedChoices, [first.projectId]);
+  assert.deepEqual(
+    (await boardClient.listInstanceProjects()).projects.map(({ projectId }) => projectId),
+    [first.projectId],
+  );
+
+  const added = project("after");
+  await added.run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(board).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, added.projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start-history",
+      operationName: "SubmitIntake",
+      target: "HISTORY-1",
+      preconditions: {},
+      payload: { ticketRef: "HISTORY-1" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start-history" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "history",
+      ticket: { identifier: "HISTORY-1", objective: { text: "Keep the history", labels } },
+      workType: "ticket_with_review",
+    },
+    () => ({ ok: true, value: { itemId: "refused" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  await rejectedChange(added.projectId);
+  publish([first.projectId, added.projectId]);
+  const own = client(added.projectId);
+  const read = async () => {
+    const { projects } = await boardClient.listInstanceProjects();
+    const { authorizedChoices } = await boardClient.getCapabilities();
+    const { operations } = await own.getProjectCapabilities();
+    const { items } = await own.listWork({});
+    const { entries } = await own.getInbox({ state: "all" });
+    const state = projects.find(({ projectId }) => projectId === added.projectId)?.state;
+    return {
+      state,
+      choice: authorizedChoices.includes(added.projectId),
+      stops: operations.includes("ControlProjectLifecycle"),
+      items: items.map(({ ticket, status }) => [ticket?.key, status.projectId, status.itemId, status.status]),
+      entries: entries.map(({ entryId }) => entryId),
+    };
+  };
+  const readable = {
+    choice: true,
+    stops: true,
+    items: [["HISTORY-1", added.projectId, "refused", "failed"]],
+    entries: ["rejected"],
+  };
+  assert.deepEqual(await read(), { state: "ready", ...readable });
+  await operator.query("update public.projects set lifecycle=3 where id=$1", [added.projectId]);
+  publish([first.projectId, added.projectId], [first.projectId]);
+  assert.deepEqual(await read(), { state: "paused", ...readable });
+});
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
 test("a start is refused when the project gets another file while its ticket is read", async (t) => {
@@ -983,7 +1585,6 @@ test("a start refuses a different work type pack in the active release", async (
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, file, write, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -1004,6 +1605,16 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
       values: { ...before.values, "policy.hard_deny": ["skill:owner-denied"] },
     },
   );
+  await runnable(t, "ticket_without_validation");
+});
+
+test("a writer of a ticket with review stages one plan in its own open turn without publishing it", async (t) => {
+  await runnable(t, "ticket_with_review");
+});
+
+async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_without_validation") {
+  const { projectId, file, write, run, refused } = project(type);
+  write(undefined, type);
   await run();
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
@@ -1019,7 +1630,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const pools = await readCapacityPools(context, "main", "mac");
   assert.deepEqual(
     pools.map(({ totalSlots, provider }) => [totalSlots, provider]),
-    [[1, "claude"]],
+    [[2, "claude"]],
   );
 
   // The worker loads the packs the same way and compares them with the release.
@@ -1027,10 +1638,30 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const digests = Object.fromEntries(shippedPacks.map(({ packId, digest }) => [packId, digest]));
   const ticket = workTypes.find(({ definition }) => definition.typeId === setup.setup.workType);
   assert.ok(ticket);
+  assert.equal(ticket.definition.typeId, type);
   const at = new Date().toISOString();
+  if (type === "ticket_with_review") {
+    // Stand in for a release that explicitly serves the extra tool.
+    const active = await readRuntimeRelease(context);
+    const [tool] = aRelease({ tools: ["delegate"] }).manifest.tools;
+    assert.ok(active && tool);
+    const manifest = { ...active.manifest, manifestId: "runtime-helpers", digest: digest("helpers") };
+    manifest.components.push(tool);
+    manifest.tools.push(tool);
+    await recordRuntimeRelease(
+      context,
+      { workflowId: "helpers", effectSeq: 0 },
+      {
+        releaseId: "helpers",
+        manifest,
+        createdAt: at,
+        compatibilityEvidenceRef: manifest.compatibilityEvidenceRefs[0] ?? assert.fail(),
+      },
+    );
+  }
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
   const defaults = machineDefaults(
-    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, codex: false },
+    { image: environment().FACTORY_SANDBOX_IMAGE, dataRoot: data, used: new Set() },
     { common, presets },
   );
   // As the worker does it: a service can't open the reserved project that holds the owner's settings.
@@ -1044,7 +1675,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     context,
     hostId: "mac",
     packs: { roles, workTypes, digests },
-    writerProvider: async () => undefined,
+    writers: async () => undefined,
   });
   const workType = ticket.definition.typeId;
   const manifest = await promotion["releases.resolveItemManifest.v1"]({
@@ -1120,7 +1751,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.equal((await scheduling["scheduling.admit.v1"](slot)).variant, "granted");
 
   const files = new Map<string, unknown>();
-  const receipt = await recordAssembly({
+  const host: AssemblyHost = {
     context,
     packs: { common, roles, workTypes, digests },
     catalogue,
@@ -1135,7 +1766,8 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
         return { ok: true, value: { projectId: owner, digest, size: bytes.byteLength } };
       },
     },
-  }).run({
+  };
+  const request: AssemblyRequest = {
     ...stage,
     assignmentId,
     fence,
@@ -1146,7 +1778,8 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     profileId: choice.profileId,
     roleMode: "default",
     purpose: "standard",
-  });
+  };
+  const receipt = await recordAssembly(host).run(request);
   assert.ok(!("refused" in receipt), JSON.stringify(receipt));
   const assembly = files.get(receipt.assemblyDigest);
   const content = files.get(receipt.launchContentDigest);
@@ -1159,7 +1792,57 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     { workflowId: "denies", effectSeq: 0 },
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
-  assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
+  if (type === "ticket_without_validation") assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
+
+  await t.test(`delegation on ${type}`, async () => {
+    const enabled: AssemblyHost = { ...host, servedTools: servedTools(true), helpers: true };
+    const { runId, attemptId } = aFence({ runId: "writer", attemptId: "writing" });
+    const fence = await fenceAttempt(
+      context,
+      { projectId, runId, attemptId, variant: "new_attempt", requestId: "writing" },
+      testRunRules,
+    );
+    const writer = { ...request, fence, sessionId: "writer" };
+    if (type === "ticket_without_validation") {
+      const result = await recordAssembly(enabled).run(writer);
+      assert.ok(!("refused" in result));
+      const saved = files.get(result.assemblyDigest);
+      assert.ok(validateSessionAssembly(saved));
+      assert.ok(!saved.resolvedComponents.some(({ family }) => family === "delegate"));
+      return;
+    }
+    await assert.rejects(recordAssembly(enabled).run(writer), /cannot run delegation helpers/);
+    const result = await recordAssembly({ ...enabled, delegationRole: async () => "writer" }).run(writer);
+    assert.ok(!("refused" in result));
+    const tokenHash = digestBytes(randomBytes(32));
+    const binding = { projectId, fence, tokenHash, assemblyDigest: result.assemblyDigest };
+    await bindRunToken(context, binding, new Date(Date.now() + 60_000).toISOString());
+    const logicalTurn = await reserveTurn(context, { projectId, fence, assignmentId, requestId: "turn" }, testRunRules);
+    const gateway = gatewayStore({ db, principal: services.gateway, servingBuild: "test" });
+    const signal = new AbortController().signal;
+    const admitted = await gateway.admit(tokenHash, signal);
+    assert.ok(admitted.ok);
+    const { delegate } = gateway.handlers;
+    assert.ok(delegate);
+    const plan = { parts: [{ objective: "Check the parser", paths: ["src"] }] };
+    const first = await delegate(admitted.value, plan, signal);
+    assert.ok(first.ok);
+    assert.equal(first.value.disposition, "staged");
+    assert.match(first.value.next, /Commit.*end your turn.*writer/);
+    assert.deepEqual(await delegate(admitted.value, plan, signal), first);
+    assert.deepEqual(await delegate(admitted.value, { ...plan, requestHandle: "another" }, signal), {
+      ok: false,
+      error: "IDEMPOTENCY_CONFLICT",
+    });
+    const { staged } = await readMailbox(context, { logicalTurn, fence });
+    assert.deepEqual(
+      staged.map((s) => s.requestIdentity),
+      [first.value.requestIdentity],
+    );
+    assert.equal(await readTogether(context, (read) => read.delegation(runId)), null);
+  });
+
+  if (type === "ticket_with_review") return;
   // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
   const kept = await rows(projectId);
   const newer = join(root, "newer-claude");
@@ -1210,40 +1893,61 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
   assert.match(updated, /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/);
   assert.doesNotMatch(updated, /The model/);
-});
+}
 
-// A ticket's stored start must name both programs. No failed check can be covered by another profile's pass.
-for (const [writer, reviewer, type] of [
-  ["main", "second", "ticket_with_review"],
-  ["second", "main-review", "ticket_with_review"],
-  ["second", "main", "ticket_without_validation"],
-  ["main", "main", "ticket_with_review"],
+// Each fixed profile needs its own pass. A chain can start with just the fallback checked.
+for (const [writer, reviewer, type, second] of [
+  ["chain", "main-review", "ticket_with_review", "codex"],
+  ["main", "second", "ticket_with_review", "codex"],
+  ["second", "main-review", "ticket_with_review", "codex"],
+  ["second", "main", "ticket_without_validation", "codex"],
+  ["main", "main", "ticket_with_review", "codex"],
+  ["chain", "main-review", "ticket_with_review", "agy"],
+  ["main", "second", "ticket_with_review", "agy"],
+  ["second", "main-review", "ticket_with_review", "agy"],
+  ["main", "main", "ticket_with_review", "agy"],
 ] as const) {
-  test(`start with ${writer} writing and ${reviewer} reviewing`, async (t) => {
+  test(`start with ${writer} writing and ${reviewer} reviewing beside ${second}`, async (t) => {
     const { projectId, file, write, run, refused } = project("choice");
     const explicit = writer !== reviewer;
     const bindings = {
-      lead: { chain: [writer] },
-      ...(type === "ticket_with_review" && { validator: { chain: [reviewer] } }),
+      lead: { chain: writer === "chain" ? ["main", "second"] : [writer] },
+      ...(type === "ticket_with_review" && {
+        validator: { chain: [reviewer], ...(writer === "chain" && { distinct_provider_from: "lead" }) },
+      }),
     };
     write(explicit ? `"project.bindings.{role}": ${JSON.stringify(bindings)}` : undefined, type);
     withTracker(file, "linear:agent:0b1c:example");
-    const modelClass = writer === "second" ? "coding" : "review";
+    const modelClass = writer !== "main" ? "coding" : "review";
     appendFileSync(
       file,
       `profiles:
-  second: { provider: codex, model: test, effort: high, modelClass: ${modelClass} }
+  second: { provider: ${second}, model: gemini-test, effort: high, modelClass: ${modelClass} }
 `,
     );
-    if (explicit) assert.match(await refused({ env: { FACTORY_CODEX_PROGRAM: "" } }), /FACTORY_CODEX_PROGRAM.*second/);
-    await run({ env: installCodex("1.2.3", ["test"]) });
+    const variable = second === "agy" ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM";
+    if (explicit) assert.match(await refused({ env: { [variable]: "" } }), new RegExp(`${variable}.*second`));
+    await run({ env: second === "agy" ? installAgy("1.6.1") : installCodex("1.2.3", ["gemini-test"]) });
     const { db, scope } = await open("worker", projectId);
     t.after(() => db.close());
     assert.ok(scope.ok);
     const release = await readRuntimeRelease(scope.value);
     assert.ok(release);
     const setup = await readProjectSetup(scope.value);
-    assert.equal(setup?.snapshot?.values["machine.providers.codex"].adapter, explicit ? "codex" : "disabled");
+    // A provider that no role uses leaves no trace in the settings of a project.
+    for (const id of ["codex", "agy"] as const)
+      assert.equal(
+        setup?.snapshot?.values[`machine.providers.${id}`].adapter,
+        explicit && id === second ? id : "disabled",
+      );
+    const pools = await readCapacityPools(scope.value, "second");
+    assert.deepEqual(
+      pools.map(({ providerAccountRef }) => providerAccountRef),
+      [`${second}-host-login`],
+    );
+    // The explanation needs the same machine defaults as the setup, also when only a fallback uses this provider.
+    const { contributors } = await setting(projectId, "explain", `machine.providers.${second}`);
+    assert.equal(contributors[0].value.adapter, explicit ? second : "disabled");
     const checks = release.manifest.profiles.map(({ profileId, provider, adapter, cli }) => [
       profileId,
       digest([profileId, provider, adapter.version, adapter.digest, cli.version, cli.digest]),
@@ -1255,32 +1959,59 @@ for (const [writer, reviewer, type] of [
       import assert from "node:assert/strict";
       import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
       import { openItems } from "./src/bindings/items.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
       import { startRunnerAnswers } from "./src/bindings/runner.ts";
       import { itemSource } from "./tests/fixtures/items-service.ts";
       const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
       const { reader } = await itemSource(projectId);
+      let now = 0;
+      const readiness = projectReadiness(process.env);
       const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
           const { value } = await reader.getIssue(ref);
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true });
-      const server = await startRunnerAnswers(process.env, items.checked);
+      }), { approvalCode: true }, readiness, () => now);
+      const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
-      const start = (commandId) => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
-        payload: { ticketRef: "EX-6", workType: "ticket_with_review" } }, { projectId });
+      const start = (commandId, workType = "ticket_with_review") => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
+        payload: { ticketRef: "EX-6", workType } }, { projectId });
       try {
+        const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
+        const first = writer === "chain" ? "main" : writer;
+        // Only the fallback writer passed its check.
+        const all = checks.filter(([id]) => writer !== "chain" || id !== "main").map(([, check]) => check);
+        const blocked = async (commandId, profile) =>
+          assert.equal((await start(commandId)).decline?.recovery.recoveryRef, "profile_not_checked:" + profile);
+        await blocked("before", first);
         if (explicit) {
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + writer);
-          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
-          await live.checked({ projectId, passed: others });
-          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
-          await live.checked({ projectId, passed: checks.map(([, check]) => check) });
+          // Research has no binding of its own. It waits for the check of the project's profile.
+          assert.equal((await start("research", "research")).decline?.recovery.recoveryRef, "profile_not_checked:main");
+          await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
+          await blocked("partial", reviewer);
+          if (writer === "chain") {
+            // Both roles have a checked profile, but both would use Claude.
+            await report(1, 2, checks.filter(([id]) => id !== "second").map(([, check]) => check));
+            await blocked("same", "second");
+          }
+        }
+        await report(1, 4, []);
+        await report(1, 3, all);
+        await blocked("withdrawn", first);
+        await report(2, 1, []);
+        await report(1, 5, all);
+        await blocked("restarted", first);
+        await report(2, 2, all);
+        if (!explicit) {
+          now = 150_000;
+          await report(2, 2, all);
+          await blocked("expired", first);
+          await report(2, 3, all);
         }
         assert.equal((await start("ready")).disposition, "applied");
-        await live.checked({ projectId, passed: [] });
+        await report(2, 4, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();
@@ -1296,6 +2027,7 @@ for (const [writer, reviewer, type] of [
     await operator.query(`set local app.project_id='${projectId}'`);
     const starts = await operator.query(
       `select plan #> '{implement,tasks,0,profileId}' as writer, plan #> '{implement,tasks,0,provider}' as writing,
+              plan #> '{implement,tasks,0,role}' as role,
               plan #> '{review,tasks,0,profileId}' as reviewer, plan #> '{review,tasks,0,provider}' as reviewing,
               plan #> '{review,timeLimitMs}' as deadline, plan #> '{ship,tasks}' as shipping
        from (select preconditions->'start'->'stagePlans' as plan from public.outbox where project_id=$1) starts`,
@@ -1304,15 +2036,60 @@ for (const [writer, reviewer, type] of [
     await operator.query("rollback");
     assert.deepEqual(starts.rows, [
       {
-        writer,
+        writer: writer === "chain" ? null : writer,
+        role: writer === "chain" ? "lead" : null,
         reviewer,
-        writing: writer === "second" ? "codex" : "claude",
-        reviewing: reviewer === "second" ? "codex" : "claude",
+        writing: writer === "chain" ? null : writer === "second" ? second : "claude",
+        reviewing: reviewer === "second" ? second : "claude",
         deadline: 30 * 60_000,
         shipping: [],
       },
     ]);
   });
+}
+
+// Why: the service can start before the first login. A chat's login made after that must not wait for a restart.
+test("a chat reads with a login that was made after the service started", async () => {
+  const { projectId, write, run } = project("first-login");
+  write();
+  await run();
+  const env = apiEnvironment(projectId);
+  const empty = mkdtempSync(join(root, "logins-"));
+  const code = `
+    import assert from "node:assert/strict";
+    import { copyFileSync } from "node:fs";
+    import { openItems } from "./src/bindings/items.ts";
+    import { logins } from "./src/bindings/logins.ts";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
+    const [projectId, store] = process.argv.slice(1);
+    const items = await openItems(process.env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(process.env));
+    try {
+      copyFileSync(store, process.env.FACTORY_LOGIN_ROOT + "/logins");
+      const token = (await logins.create("chats", undefined, undefined, true))();
+      const login = await logins.clientAuth(token).authenticate();
+      assert.ok(login.ok);
+      const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
+      assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
+      assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
+      const [, list] = items.bindings.find(([name]) => name === "ListInstanceProjects");
+      assert.equal((await list(login.value))?.acceptsProjects, false);
+    } finally {
+      await items.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, projectId, join(logins, "logins")], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...env, FACTORY_LOGIN_ROOT: empty },
+    timeout: 30_000,
+  });
+});
+
+/** As the package manager installs it: a small script before the program. */
+function installAgy(version: string) {
+  const agy = join(root, "agy");
+  writeFileSync(`${agy}.real`, `#!/bin/sh\n[ "$*" = --version ] && echo '${version}'\n`, { mode: 0o755 });
+  writeFileSync(agy, `#!/bin/bash\nexec "${agy}.real" "$@"\n`, { mode: 0o755 });
+  return { FACTORY_AGY_PROGRAM: agy };
 }
 
 function installCodex(version: string, names: string[], instructions = version) {
@@ -1360,6 +2137,28 @@ test("setup warns about a changed program or model list used by the validator", 
   );
   assert.match(await run({ env: installCodex("1.1.0", ["test"]) }), /next turn is refused/);
   assert.match(await run({ env: installCodex("1.0.0", ["test"], "changed") }), /next turn is refused/);
+});
+
+// Why: the owner must learn which program to put back, and by which name.
+test("setup names Antigravity when an open ticket needs its earlier version", async () => {
+  const { projectId, file, write, run } = project("antigravity");
+  write('"project.bindings.{role}": { lead: { chain: [second] } }');
+  appendFileSync(
+    file,
+    "profiles:\n  second: { provider: agy, model: gemini-test, effort: high, modelClass: coding }\n",
+  );
+  await run({ env: installAgy("1.6.1") });
+  // The reader of the settings has to resolve them as setup did, or it can't explain any.
+  const provider = await setting(projectId, "explain", "machine.providers.agy");
+  assert.equal(provider.contributors[0].value.adapter, "agy");
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const changed = await run({ env: installAgy("1.7.0") });
+  assert.match(changed, /Antigravity is version 1\.7\.0.*1\.6\.1/);
+  assert.match(changed, /next turn is refused/);
+  assert.match(await run({ env: { FACTORY_AGY_PROGRAM: join(root, "missing") } }), /Antigravity could not.*1\.6\.1/);
 });
 
 // An unused program may change or lose one model. Neither should prevent access to a running ticket.
@@ -1526,6 +2325,7 @@ test("setup pins every profile, shares components and keeps the pools across cha
   );
   const before = await rows(projectId);
   assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.equal((await find(file)).found.ok, true, "a new project can still be drafted from it");
   assert.match(await run({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } }), /Codex.*1\.2\.3/);
   configure(extras);
   assert.match(await refused({ env }), /ticket is still open/);
@@ -1827,9 +2627,29 @@ test("settings history lists only this key's additions and links terminal snapsh
   }
 });
 
+function confirmation(secrets = mkdtempSync(join(root, "confirmation-"))) {
+  const env = { FACTORY_SECRETS_ROOT: secrets };
+  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
+  const seed = randomBytes(20);
+  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
+  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
+  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
+  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
+  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  let last = 0;
+  const code = () => {
+    const counter = Buffer.alloc(8);
+    last = Math.max(last + 1, Math.floor(Date.now() / 30000));
+    counter.writeBigUInt64BE(BigInt(last));
+    const mac = createHmac("sha1", seed).update(counter).digest();
+    return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+  };
+  return { env, record, code };
+}
+
 // A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
 test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
-  const { projectId, write, run } = project("addition");
+  const { projectId, file, write, run } = project("addition");
   write("policy.protected_paths: [tools/old/**]\n  project.parallelism.max_sessions: 1");
   await run();
   const { db, scope } = await open("worker", projectId);
@@ -1840,15 +2660,7 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(before?.snapshot);
   const path = "tools/new/**";
   const args = ["settings", "add", projectId, protectedPaths, path];
-  const secrets = mkdtempSync(join(root, "confirmation-"));
-  const env = { FACTORY_SECRETS_ROOT: secrets };
-  for (const dir of ["postgres", "stepup"]) mkdirSync(join(secrets, dir), { mode: 0o700 });
-  const seed = randomBytes(20);
-  const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["b".repeat(64)] };
-  assert.ok(process.env.FACTORY_MIGRATOR_PASSWORD);
-  writeFileSync(join(secrets, "postgres/factory_app"), password, { mode: 0o600 });
-  writeFileSync(join(secrets, "postgres/factory_migrator"), process.env.FACTORY_MIGRATOR_PASSWORD, { mode: 0o600 });
-  writeFileSync(join(secrets, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+  const { env, record, code } = confirmation();
   const attempt = (words: string[], extra?: Record<string, string>) =>
     start(words, { env: { ...env, ...extra } }).ended;
   const refused = async (words: string[], why: RegExp, extra?: Record<string, string>) => {
@@ -1860,11 +2672,7 @@ test("settings add confirms one new path and recovers its receipt after restart"
   await refused(args, /cannot be reconstructed/, { FACTORY_SANDBOX_IMAGE: "other" });
 
   const { child, ended } = start(args, { env, terminal: true });
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const mac = createHmac("sha1", seed).update(counter).digest();
-  const code = String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
-  child.stdin.end(`${code}\n`);
+  child.stdin.end(`${code()}\n`);
   const { ok, output } = await ended;
   assert.ok(ok, output);
   assert.ok(!output.includes(record.seedHex));
@@ -1880,6 +2688,11 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.deepEqual(after.snapshot.values, {
     ...before.snapshot.values,
     [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
+  });
+  await t.test("a new project inherits a protection the terminal added outside the file", async () => {
+    const { draft } = await find(file);
+    const parsed = await readDraft(draft);
+    assert.deepEqual(parsed.project.settings[protectedPaths], [path]);
   });
   // Terminal snapshots have no setup activity recording the defaults.
   const explanation = await setting(projectId, "explain", "project.parallelism.max_sessions");
@@ -1915,4 +2728,520 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(replay.ok, replay.output);
   assert.deepEqual(JSON.parse(replay.output), receipt);
   assert.deepEqual(await rows(projectId), saved);
+});
+
+// A denied change still has a diff. The owner must be able to read those bytes after restarting with no workers.
+async function rejectedChange(projectId: ProjectId) {
+  const change = Buffer.from("diff --git a/file b/file\n-old\n+new\n");
+  const files = fsArtifactStore({ root: join(data, "artifacts") });
+  assert.ok((await files.put(projectId, change)).ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["ticket"] };
+  const ref = {
+    projectId,
+    id: "change",
+    kind: "diff",
+    schemaId: "urn:factory:common:Ref:1",
+    labels,
+    provenanceRef: "ticket",
+  };
+  const operationKey = "ship";
+  const bundle = { operationKey, labels, items: [{ variant: "diff", ref, digest: digestBytes(change) }] };
+  const evidenceDigest = digest(bundle);
+  const step = {
+    operationKey,
+    stepId: "push",
+    action: "git_push",
+    targetRef: { system: "git", object: "org/repo" },
+    audience: digest("readers"),
+    finalRepresentationDigest: digest("push"),
+    evidenceDigest,
+    artifactRevision: "1".repeat(40),
+    conditions: [],
+    maximumInvocations: 1 as const,
+  };
+  const approval = {
+    approvalId: "rejected",
+    kind: "gate" as const,
+    actorRef: services.worker,
+    approverEligibilityRef: "owner",
+    policyRevision: "policy",
+    riskTier: "T3" as const,
+    evidenceRefs: [ref.id],
+    evidenceDigest,
+    steps: [{ ...step, stepScopeDigest: stepScopeDigest(step) }],
+  };
+  const scope = { ...approval, scopeDigest: approvalScopeDigest(approval) };
+  await within(
+    projectId,
+    `insert into public.items_projection values
+    ('${projectId}','finished','ticket_with_review','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin'),
+    ('${projectId}','refused','ticket_with_review','failed',0,'{"variant":"stable"}','manifest','[]',1,'origin');
+    insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,bundle,opened_at,changed_at)
+    values ('${projectId}','rejected','refused','${JSON.stringify(scope)}','${digest("plan")}','denied','${JSON.stringify(bundle)}',1,2)`,
+  );
+}
+
+/** What the launcher needs to archive with the factory stopped. The owner gets a new authenticator each time. */
+async function archiving(t: TestContext, projectId: ProjectId) {
+  const secrets = join(root, "secrets");
+  rmSync(secrets, { recursive: true, force: true });
+  mkdirSync(secrets, { mode: 0o700 });
+  const { code, env: credentials } = confirmation(secrets);
+  const env = { ...credentials, HOME: root, PATH: `${root}:${process.env.PATH}`, FACTORY_PORT: "31570" };
+  writeFileSync(
+    join(root, "docker"),
+    `#!/bin/sh
+[ "$1" = ps ] && exit 0
+echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[{"published":${process.env.POSTGRES_PORT}}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}'
+`,
+    { mode: 0o700 },
+  );
+  // An earlier test's authenticator had another seed.
+  await within(
+    "00000000-0000-4000-8000-000000000000",
+    `delete from public.step_up_store where owner_id=(
+    select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
+  );
+  /** Runs until it asks for the code. */
+  const review = async (args: string[]) => {
+    const run = start(args, { env, terminal: true });
+    t.after(() => run.child.kill());
+    const prompting = new Promise<void>((resolve) =>
+      run.child.stdout.on("data", (text) => {
+        if (String(text).includes("Authenticator code")) resolve();
+      }),
+    );
+    await Promise.race([prompting, run.ended.then(({ output }) => assert.fail(output))]);
+    return run;
+  };
+  return { secrets, credentials, env, code, review };
+}
+
+// Why: both commands change the same state, and an archive can't be taken back.
+test("a stop during the review of an archive wins, and a stopped project is archived for good", async (t) => {
+  const { projectId, run } = project("archive-stopped");
+  await run();
+  const { credentials, code, review } = await archiving(t, projectId);
+  const folder = mkdtempSync(join(root, "control-"));
+  const bootId = crypto.randomUUID();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const { instanceId } = login.value.actor;
+  const control = async (variant: "suspend" | "resume") => {
+    const [row] = (await operator.query("select version from public.projects where id=$1", [projectId])).rows;
+    const file = join(folder, `${projectId}.control.json`);
+    const input = { projectId, bootId, instanceId, channel: "cli", commandId: variant, variant };
+    writeFileSync(file, JSON.stringify({ ...input, expectedRevision: String(row?.version) }), { mode: 0o600 });
+    const env = { ...credentials, FACTORY_BOOT_ID: bootId, FACTORY_PROJECTS: projectId };
+    return start(["control", file], { env }).ended;
+  };
+  const archive = ["launcher", "archive", projectId];
+  const overtaken = await review(archive);
+  const stop = await control("suspend");
+  assert.ok(stop.ok, stop.output);
+  overtaken.child.stdin.end(`${code()}\n`);
+  assert.match((await overtaken.ended).output, /project changed\. Review the archive again/);
+  assert.equal(await lifecycle(projectId), 3);
+
+  const next = await review(archive);
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.equal(await lifecycle(projectId), 4);
+  assert.match((await control("resume")).output, /archived/);
+  assert.equal(await lifecycle(projectId), 4);
+});
+
+test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
+  const { projectId, run, refused } = project("archive");
+  await run();
+  await rejectedChange(projectId);
+  const { secrets, credentials, env, code, review } = await archiving(t, projectId);
+  const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
+  const attempt = () => start(args, { env }).ended;
+  await operator.query("update public.projects set version=7 where id=$1", [projectId]);
+  // A crashed launcher can leave a worker behind after releasing its lock.
+  writeFileSync(join(root, "ps"), "#!/bin/sh\necho today\n", { mode: 0o700 });
+  writeFileSync(join(root, "running.json"), JSON.stringify([{ name: "worker", pid: process.pid, since: "today" }]));
+  assert.match((await attempt()).output, /earlier start still runs/);
+  writeFileSync(join(root, "running.json"), "[]");
+  const first = await review(args);
+  try {
+    assert.match((await attempt()).output, /Another start/);
+    await within(projectId, `update public.approvals set state='approved'`);
+  } finally {
+    first.child.stdin.end(`${code()}\n`);
+  }
+  assert.match((await first.ended).output, /approval rejected/);
+  const waiting = (await attempt()).output;
+  assert.match(waiting, /approval rejected/);
+  assert.doesNotMatch(waiting, /settled yet/);
+  // Waiting may not help with this one, so the refusal has to say it.
+  await within(
+    projectId,
+    `insert into public.run_fences values ('${projectId}','ended',2,null,'attempt','stop',false,'{"tag":"stopped","runId":"ended"}',2);
+     insert into public.runs values ('${projectId}','ended','finished','stage','assignment','provider',null);
+     insert into public.attempts values ('${projectId}','ended',1,'attempt');
+     insert into public.turns values ('${projectId}','assignment',1,'ended',1,'attempt','[]',true)`,
+  );
+  assert.match((await attempt()).output, /turn ended\..*can't be settled yet/);
+  await within(
+    projectId,
+    "delete from public.turns; delete from public.attempts; delete from public.runs; delete from public.run_fences",
+  );
+  assert.equal(await lifecycle(projectId), 2);
+  await within(projectId, "update public.approvals set state='denied'");
+  await within(
+    projectId,
+    `insert into public.intakes values
+    ('${projectId}','start','tracker','issue',1,'finished','task','{"disposition":"admitted"}','{"tracker":{"teamId":"team","stateId":"todo"}}',null,null,now());
+    insert into public.tracker_updates values ('${projectId}','finished','start','started','todo','working','verifying',null,1,null)`,
+  );
+  assert.match((await attempt()).output, /tracker_update finished/);
+  const { db, scope } = await open("gateway", projectId);
+  try {
+    assert.ok(scope.ok);
+    assert.deepEqual(await settleDisabledUpdates(scope.value, () => false), [
+      { itemId: "finished", desired: "started", reason: "status_updates_off" },
+    ]);
+  } finally {
+    await db.close();
+  }
+  const next = start(args, { env, terminal: true });
+  next.child.stdin.end(`${code()}\n`);
+  const { ok, output } = await next.ended;
+  assert.ok(ok, output);
+  assert.match(output, /permanently.*\nProject version 7 → 8\nCommand archive-one/);
+  const receipt = JSON.parse(output.slice(output.indexOf("{")));
+  assert.equal(receipt.disposition, "applied");
+  assert.equal(receipt.resultingRef.revision, "8");
+  assert.equal(await lifecycle(projectId), 4);
+  await operator.query(`set app.project_id='${projectId}'`);
+  assert.deepEqual(
+    (await operator.query("select operation,old_revision::int,new_revision::int from public.project_changes")).rows,
+    [{ operation: "archive", old_revision: 7, new_revision: 8 }],
+  );
+  await operator.query("reset app.project_id");
+  const replay = await attempt();
+  assert.ok(replay.ok, replay.output);
+  assert.deepEqual(JSON.parse(replay.output), receipt);
+  assert.match(await refused(), /archived/);
+  // Its services can still open it for its history. A worker left behind must not publish its build again.
+  const worker = spawnSync(process.execPath, ["../worker/src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...environment(),
+      ...credentials,
+      PGDATABASE: "factory",
+      FACTORY_PROJECTS: projectId,
+      FACTORY_SCANNER: "/unused",
+      FACTORY_APPROVAL_CODE: "false",
+    },
+  });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /is not active/);
+
+  mkdirSync(join(secrets, "runner"), { mode: 0o700 });
+  writeFileSync(join(secrets, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const scanner = execFileSync(
+    process.execPath,
+    [new URL("../../../packages/platform/scan/scripts/fetch-gitleaks.ts", import.meta.url).pathname],
+    { encoding: "utf8" },
+  ).trim();
+  const server = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      ...environment(),
+      ...credentials,
+      FACTORY_API_PORT: "0",
+      FACTORY_SCANNER: scanner,
+      FACTORY_ARCHIVED_PROJECTS: projectId,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(server, "close");
+  t.after(async () => {
+    server.kill();
+    await closed;
+  });
+  const [line] = await Promise.race([once(createInterface({ input: server.stdout }), "line"), closed]);
+  const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
+  assert.ok(address, String(line));
+  const { ApiError, createClient } = await import("@acharapakha/factory-contracts/sdk");
+  const history = createClient({ baseUrl: address, token, projectId });
+  assert.equal((await history.getAdmission()).draining, true);
+  const commandId = "reopen";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    history.drainAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: false },
+    }),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
+  const { operations } = await history.getProjectCapabilities();
+  assert.ok(operations.includes("GetAdmission") && !operations.includes("DrainAdmission"));
+  const result = spawnSync(process.execPath, ["../cli/src/main.ts", "--project", projectId, "diff", "rejected"], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    timeout: 15000,
+    env: { FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: root, PATH: process.env.PATH },
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /^\+new$/m);
+});
+
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const {
+    actor: { instanceId },
+    principalScopeId,
+  } = login.value;
+  const requestId = crypto.randomUUID();
+  const identity = { instanceId, principalScopeId, requestId };
+  const key = digest(identity).slice(7);
+  const file = join(root, `${key}.request.json`);
+  const request = { ...identity, name: "docs", repository: "octo/docs", linearTeam, since: new Date().toISOString() };
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  const draft = join(root, `${key}.draft.yaml`);
+  if (linearTeam === "Other") writeFileSync(draft, "earlier draft", { mode: 0o600 });
+  const found = join(root, `${key}.found.json`);
+  const projectId = crypto.randomUUID();
+  const result = await start(["find", file, first, projectId], conditions).ended;
+  assert.ok(result.ok, result.output);
+  assert.equal(statSync(found).mode & 0o777, 0o600);
+  return { draft, projectId, file: found, found: JSON.parse(readFileSync(found, "utf8")) };
+}
+
+async function readDraft(file: string) {
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const parsed = parseProjectFileWithLaunch(readFileSync(file, "utf8"), defaults);
+  assert.ok(parsed.ok);
+  return parsed.value;
+}
+
+test("find changes the repository and team while keeping review, profiles and effective denies", async () => {
+  const { file, write, run } = project("first");
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  const settings = `"project.bindings.{role}": ${JSON.stringify(bindings)}
+  policy.protected_paths: ["**/secrets/**", "tools/release/**"]
+  project.parallelism.max_sessions: 1`;
+  const configure = (deny: boolean) => {
+    write(settings + (deny ? "\n  policy.hard_deny: [effect:git_push]" : ""), "ticket_with_review");
+    appendFileSync(
+      file,
+      `profiles:
+  second: { provider: claude, model: test, effort: high, modelClass: review }
+allowedHosts: [docs.example.org]
+approvalCode: false
+criticalPaths: ["**/keys/**", "local/**"]
+helpers: true
+`,
+    );
+  };
+  configure(true);
+  await run();
+  configure(false);
+  await run();
+  const { draft, projectId, found } = await find(file);
+  assert.deepEqual(found, {
+    ok: true,
+    repository: "octo/docs",
+    account: "author",
+    baseBranch: "trunk",
+    team: { key: "DOC", name: "Docs" },
+    profile: "main",
+    model: "claude-test-1",
+    effort: "high",
+    workType: "ticket_with_review",
+    allowedHosts: [],
+    skippedPaths: ["tools/release/**", "local/**"],
+  });
+  const { project: next, launch } = await readDraft(draft);
+  assert.equal(next.projectId, projectId);
+  assert.equal(next.workType, "ticket_with_review");
+  assert.deepEqual(next.bindings, bindings);
+  assert.deepEqual(next.profiles.second, { provider: "claude", model: "test", effort: "high", modelClass: "review" });
+  assert.deepEqual(next.allowedTeamIds, ["new-team"]);
+  assert.deepEqual(next.configuration.repos, [
+    {
+      repoId: "main",
+      codeHostInstanceId: "github:gh:github.com:author",
+      externalRepoId: "octo:docs",
+      baseRef: "trunk",
+    },
+  ]);
+  assert.deepEqual(
+    next.configuration.connectors.map((c) => c.connectorInstanceId),
+    ["github:gh:github.com:author", "linear:agent:org:example"],
+  );
+  assert.equal(next.settings["project.parallelism.max_sessions"], 1);
+  assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
+  assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
+  // A chat can ask for this draft, and only the owner's own line may switch helpers on.
+  assert.deepEqual(launch, {
+    approvalCode: false,
+    passthrough: false,
+    helpers: false,
+    criticalPaths: ["**/keys/**"],
+    allowedHosts: [],
+  });
+  const missing = await find(file, "Other");
+  assert.deepEqual(missing.found, { ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });
+  assert.ok(!existsSync(missing.draft));
+  // The refusal must be one that a client can be shown: it names at least two different teams and fits its record.
+  const many = await find(file, "Many");
+  const { ok, ...ambiguous } = many.found;
+  assert.equal(ok, false);
+  assert.equal(ambiguous.code, "team_ambiguous");
+  assert.ok(ambiguous.matches.length > 100 && ambiguous.matches.length < 250);
+  assert.ok(
+    validateContract("urn:factory:projects:InstanceProjects:1", {
+      acceptsProjects: true,
+      projects: [
+        {
+          name: "docs",
+          repository: "octo/docs",
+          linearTeam: "Many",
+          state: "refused",
+          problem: { step: "checking", ...ambiguous },
+        },
+      ],
+    }).ok,
+  );
+  assert.ok(statSync(many.file).size < 63 * 1024);
+  assert.deepEqual((await find(file, "Same")).found, { ok: false, code: "linear_login" });
+  write();
+  const changed = await find(file);
+  assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(changed.draft));
+});
+
+/** The launcher's edit of a project's file: the request, the copy of the file as it is, and what comes back. */
+async function edit(first: string, change: Record<string, unknown>, ...taken: string[]) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const projectId = crypto.randomUUID();
+  const { actor, principalScopeId } = login.value;
+  const identity = { instanceId: actor.instanceId, principalScopeId, requestId: crypto.randomUUID() };
+  const request = {
+    ...identity,
+    name: "docs",
+    change: { projectId, ...change },
+    since: new Date().toISOString(),
+  };
+  const path = join(root, digest(identity).slice(7));
+  const [file, earlier, draft] = [`${path}.request.json`, `${path}.earlier.yaml`, `${path}.draft.yaml`];
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  writeFileSync(earlier, readFileSync(first), { mode: 0o600 });
+  const result = await start(["edit", file, ...taken]).ended;
+  assert.ok(result.ok, result.output);
+  return { draft, earlier, answer: JSON.parse(readFileSync(`${path}.found.json`, "utf8")) };
+}
+
+// Why: a project keeps its profile name after its first ticket, and that name can be another project's too. Setup must
+// take the new profiles then, and it must be able to go back: the launcher does that whenever a change fails.
+test("a changed project gets its own model beside a shared profile name, and can go back", async () => {
+  const { projectId, file, write, run } = project("edited");
+  write("project.parallelism.max_sessions: 2", "ticket_with_review");
+  withTracker(file, "linear:agent:org:example");
+  await run();
+  const item = (id: string, status: string) =>
+    within(
+      projectId,
+      `insert into public.items_projection values ('${projectId}','${id}','ticket_with_review','${status}',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    );
+  await item("done", "closed");
+  const { draft, earlier, answer } = await edit(file, { linearTeams: ["Docs"], model: "claude-test-2" }, "main");
+  const own = `p-${projectId.slice(0, 8)}`;
+  assert.deepEqual(answer, { ok: true, ownProfile: own });
+  assert.equal(readFileSync(earlier, "utf8"), readFileSync(file, "utf8"));
+  const stored = async () => {
+    const { db, scope } = await open("worker", projectId);
+    try {
+      assert.ok(scope.ok);
+      const setup = await readProjectSetup(scope.value);
+      const values = setup?.snapshot?.values;
+      const lead = values?.["project.bindings.{role}"].lead?.chain[0] ?? "";
+      return [lead, values?.["user.model_profiles.{id}"][lead]?.model, setup?.setup.allowedTeamIds];
+    } finally {
+      await db.close();
+    }
+  };
+  const before = await stored();
+  for (const [path, expected] of [
+    [draft, [own, "claude-test-2", ["new-team"]]],
+    [earlier, before],
+    [draft, [own, "claude-test-2", ["new-team"]]],
+  ] as const) {
+    const { ok, output } = await start(["setup", path]).ended;
+    assert.ok(ok, output);
+    assert.deepEqual(await stored(), expected);
+  }
+
+  const inventory = async () => {
+    const { ok, output } = await start(["inventory", projectId]).ended;
+    assert.ok(ok, output);
+    const { projects }: { projects: { projectId: string; ticket?: string }[] } = JSON.parse(output);
+    return projects.find((p) => p.projectId === projectId);
+  };
+  assert.equal((await inventory())?.ticket, undefined);
+  await item("open", "running");
+  assert.equal((await inventory())?.ticket, "open");
+  const { ok, output } = await start(["setup", earlier]).ended;
+  assert.ok(!ok && output.includes("still open"), output);
+  await within(projectId, "update public.items_projection set status='closed'");
+});
+
+test("an edit refuses what the file can't hold and a team of another organization", async () => {
+  const { file, write } = project("not-edited");
+  withTracker(file, "linear:agent:other:elsewhere");
+  for (const [change, code] of [
+    [{ linearTeams: ["Docs"] }, "team_not_found"],
+    [{ effort: "HIGH" }, "setup_failed"],
+    [{ workType: "research" }, "setup_failed"],
+  ] as const) {
+    const refused = await edit(file, change);
+    assert.deepEqual(refused.answer, { ok: false, code });
+    assert.ok(!existsSync(refused.draft));
+  }
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  write(`"project.bindings.{role}": ${JSON.stringify(bindings)}`, "ticket_with_review");
+  appendFileSync(file, "profiles:\n  second: { provider: claude, model: test, effort: high, modelClass: review }\n");
+  assert.deepEqual((await edit(file, { model: "claude-test-2" })).answer, { ok: false, code: "custom_profiles" });
+});
+
+test("a completed lookup survives a pool close failure", async () => {
+  const { file, run } = project("close");
+  await run();
+  const completed = await find(file, "Docs", { fail: "close" });
+  assert.equal(completed.found.ok, true);
+  await readDraft(completed.draft);
+});
+
+test("suspended and archived projects cannot supply drafts", async () => {
+  const { file, projectId, run } = project("pattern");
+  await run();
+  for (const lifecycle of [3, 4]) {
+    await operator.query("update public.projects set lifecycle=$1 where id=$2", [lifecycle, projectId]);
+    const refused = await find(file);
+    assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+    assert.ok(!existsSync(refused.draft));
+  }
+});
+
+test("a list of skipped paths must fit in the stored answer even after JSON escaping", async () => {
+  const { file, run } = project("long-path");
+  await run();
+  // Each path is valid, and the file is small enough. Only the escaped answer is too long.
+  const paths = Array.from({ length: 40 }, (_, index) => `'${index}${"\\".repeat(1000)}'`);
+  appendFileSync(file, `criticalPaths: [${paths.join(", ")}]\n`);
+  const refused = await find(file);
+  assert.deepEqual(refused.found, { ok: false, code: "project_files_invalid" });
+  assert.ok(!existsSync(refused.draft));
 });

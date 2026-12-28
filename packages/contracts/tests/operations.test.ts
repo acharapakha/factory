@@ -23,3 +23,9 @@ test("exports route metadata for every served HTTP operation", () => {
     ),
   );
 });
+
+test("the return read and command name the same callers as the approval decision", () => {
+  const actors = (id: string) => catalogue.operations.find(({ operationId }) => operationId === id)?.actors;
+  for (const id of ["GetApprovalReturns", "SendBackApproval"])
+    assert.deepEqual(actors(id), actors("SubmitApprovalDecision"));
+});

@@ -6,7 +6,7 @@ import {
   type HostSessionTag,
   hostSessionStep,
 } from "./machines/host_session.generated.ts";
-import { type ErrorClass, HostProblem, isLeftBehind, OutputProblem } from "./problem.ts";
+import { type ErrorClass, HostProblem, isLeftBehind, OutputProblem, Untracked } from "./problem.ts";
 import { type Command, launch, type Running, settles } from "./process.ts";
 import { type RunFolder, removeFolder } from "./settings.ts";
 
@@ -81,6 +81,8 @@ export interface TurnHandle<E> {
   turn(input: TurnInput): AsyncGenerator<E | Ended>;
   interrupt(reason: Stop): Promise<void>;
   close(): Promise<void>;
+  /** The start of the program was never tried, so nothing of the input can have left. */
+  unsent(): boolean;
 }
 
 const ended = () => new OutputProblem("transient", "preparation_ended");
@@ -136,10 +138,12 @@ function presentation(input: TurnInput): readonly string[] {
 class Turn<P, E> {
   #state: HostSessionTag = HOST_SESSION_INITIAL;
   #running: Running | undefined;
+  /** Set before the start: one that fails may still have sent the input. */
+  #tried = false;
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
-  /** What a short question to the program left before the start. */
+  /** What a short question or an escaped process left outside this handle's reach. */
   #left: HostProblem | undefined;
   readonly #preparing = new AbortController();
   /** Starts with the result: whether the program then ended by itself. If not, it is stopped. */
@@ -161,25 +165,35 @@ class Turn<P, E> {
     return true;
   }
 
-  async stop(reason: Stop): Promise<void> {
+  unsent(): boolean {
+    return !this.#tried;
+  }
+
+  stop(reason: Stop): Promise<void> {
     const unused = this.#state === "prepared";
     if (this.#step("stop")) {
       this.#stopped ??= reason;
       this.#preparing.abort();
       if (unused) this.#cleaned.resolve();
-      // The reader may have paused, so this doesn't wait for it to get to the end.
-      if (this.#running !== undefined) return this.#leaveNothing(this.#running);
     }
+    // A paused reader need not finish. Only preparation can still acquire a new resource.
+    if (this.#running || this.#state === "failed") return this.#leaveNothing(this.#running);
     return this.#cleaned.promise;
   }
 
-  /** Runs once, so that it can't remove the folder of a later run in the same place. */
+  /** Share an attempt and never remove a later turn's folder after a successful removal. */
   #leaveNothing(running: Running | undefined): Promise<void> {
     this.#nothingLeft ??= (async () => {
       const folder = this.#folder;
       const left: unknown[] = [];
       // One step that fails doesn't keep the next from its work.
-      for (const step of [() => running?.stop(), () => folder && removeFolder(folder)])
+      for (const step of [
+        () => running?.stop(),
+        async () => {
+          if (folder) await removeFolder(folder);
+          this.#folder = undefined;
+        },
+      ])
         try {
           await step();
         } catch (error) {
@@ -188,7 +202,11 @@ class Turn<P, E> {
         }
       if (left.length > 1) throw new HostProblem("fatal", "run_left_behind");
       if (left.length > 0) throw left[0];
-    })();
+      if (this.#left) throw new Untracked(this.#left.errorClass, this.#left.reason);
+    })().catch((error: unknown) => {
+      this.#nothingLeft = undefined;
+      throw error;
+    });
     return this.#nothingLeft;
   }
 
@@ -224,6 +242,7 @@ class Turn<P, E> {
       this.#folder = folder;
     });
     this.#plan.stillChecked?.();
+    this.#tried = true;
     const running = await launch({ ...command, input });
     this.#running = running;
     // A stop that came during the launch: `#clean` ends the program.
@@ -295,5 +314,6 @@ export function openTurn<P, E>(plan: TurnPlan<P, E>): TurnHandle<E> {
     turn: (input) => turn.run(input),
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
+    unsent: () => turn.unsent(),
   };
 }

@@ -21,14 +21,15 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 - **Owns:** the agent's command line and environment, the gate in front of its calls, the check of its event stream, strict decoding of Linear's tool results, the limits to one workspace and its teams, and the confirmation of writes.
 - **Does not own:** any login. It never reads, stores or passes a token. The agent finds its own login through the home folder.
-- **May import:** its own port, the quota reset bound from `contracts`, `platform-host-program`, `marked` and Node's built-in modules.
+- **May import:** its own port, the quota reset bound and project identifier validator from `contracts`, `platform-host-program`, `marked` and Node's built-in modules.
 
 ## Interface
 
+- `findLinearTeam(query, options)` checks the login's workspace with `GetCurrentUser` and searches it with up to five `ListTeams` calls before a team allowlist exists. A complete search must identify exactly one team by key or name for setup. A search that is still incomplete after five calls is ambiguous. Suggestions are teams it saw whose key or name contains the text.
 - `linearAgentWorkSource(options)` returns a `WorkSource` with `dispose()`, which kills running agents and waits for them.
   - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID. For another workspace its reason is `other_organization:<ID>:<name>` of the login's own one, because Linear shows that ID nowhere.
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
-  - `linearAgentCalls(quota?)` supplies the optional `calls` queue. Readers sharing it start one program at a time. Each launch checks the account's limit and outage deadlines. A rejection records the reset before the next launch. A quota read or save has five seconds. A failed read prevents launch. A failed save keeps the longest pause locally. Closing a reader cancels its queued calls and quota reads immediately. A missing, elapsed or implausible reset pauses calls for 30 seconds.
+  - `linearAgentCalls(quota?)` supplies the optional `calls` queue. Readers sharing it start one program at a time. A waiting background status read gives the owner up to six turns to queue more calls, enough for one full board refresh. A claimed status write and its read-back each take their place immediately in arrival order. Each launch checks the account's limit and outage deadlines. A rejection records the reset before the next launch. A quota read or save has five seconds. A failed read prevents launch. A failed save keeps the longest pause locally. Closing a reader cancels its queued calls and quota reads immediately. A missing, elapsed or implausible reset pauses calls for 30 seconds.
   - `run` is the test seam for the process. The default uses `platform-host-program` to start a watched process group and ends the whole group on a deadline, too much output or `dispose()`.
 
   - `getIssueFacts(ids)` reads identity, team, state, revision and relations in one tracker call without text or comments. Missing or out-of-team tickets refuse the batch.
@@ -45,6 +46,8 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 - Hooks inside the named plugin cannot be switched off. If one starts during a session, the call fails; another `PreToolUse` hook is not noticed. Name only a plugin that you trust.
 
 ## Writes
+
+`syncIssueStatus(issueId, claim, writeFailed?)` holds the ticket's turn while it reads the current state and asks the caller for a committed claim. Only a returned state ID permits a write. It sends just the issue and state IDs, then reads the state again even if the answer was lost. It passes the write error to `writeFailed` and returns the read-back for reconciliation, without fetching ticket text or comments. During service shutdown, `stopReads()` cancels ordinary calls and leaves claimed status writes and their read-backs running. Wait for those before calling `dispose()`. Linear offers no conditional write. A person can still change the state between the read and the write.
 
 Look, write once, look again in a separate process. If the wanted state is already there, nothing is sent. Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated. `probe` finds out what happened.
 

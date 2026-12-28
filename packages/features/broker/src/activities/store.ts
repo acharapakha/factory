@@ -29,18 +29,36 @@ function decode(body: unknown): BrokerOperation {
 
 /** Binds the broker's store to the project's database. A final storage error becomes a refusal that ends the retries. */
 export function brokerStore(context: ProjectContext, resolver: BrokerResolver): BrokerStore {
+  return store(context, resolver);
+}
+
+/** For ended items only. These transactions cannot authorize another dispatch. */
+export function recoveryStore(context: ProjectContext): BrokerStore {
+  return store(context, "recovery");
+}
+
+function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): BrokerStore {
   return {
     async transaction(operationId, work) {
       try {
-        return await effectTransaction(context, operationId, decode, (draft) => {
+        return await effectTransaction(context, operationId, decode, async (draft) => {
           const { read } = draft;
+          if (resolver === "recovery") {
+            const itemId = draft.operation?.proposal.scope.itemId;
+            const item = itemId && (await read.item(itemId));
+            if (!item || !["failed", "cancelled", "closed"].includes(item.status)) throw new Refusal("item_not_ended");
+          }
+          function live() {
+            if (resolver === "recovery") throw new Refusal("recovery_only");
+            return resolver;
+          }
           const lock = draft.lockApproval;
           // Work changes the draft and the locked approval in place, so both keep their identity.
           return work(
             Object.assign(draft, {
               resolve: (proposal: EffectProposal, recorded?: PullRequestText) =>
-                resolver.resolve(proposal, read, recorded),
-              access: (request: StepDispatchRequest, decision: Decision) => resolver.access(request, decision, read),
+                live().resolve(proposal, read, recorded),
+              access: (request: StepDispatchRequest, decision: Decision) => live().access(request, decision, read),
               waitsUntil: async ({ itemId }: Scope) =>
                 itemId === undefined ? null : ((await read.item(itemId))?.ciWaitUntil ?? null),
               // Nothing receives a notification yet, so none is stored. The approval keeps its cause and time.
@@ -161,7 +179,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   const fact = snapshot?.live?.checks_on_head;
   const pull = snapshot?.live?.pr_state;
   const visibility = snapshot?.live?.repo_visibility;
-  const until = redUntil(body);
+  const until = redUntil(body, fact);
   const { repo, branch, headRevision, baseBranch, baseRevision } = source;
   const representationDigest = body.steps.find((s) => s.facts.stepId === pr.stepId)?.rendered?.digest;
   if (

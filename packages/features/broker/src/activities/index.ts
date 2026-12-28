@@ -1,4 +1,5 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import { dispatch } from "./dispatch.ts";
 import { probe, reconcile } from "./probe.ts";
 import { propose } from "./propose.ts";
@@ -7,6 +8,8 @@ import type { BrokerDependencies } from "./types.ts";
 
 /** What a resolver throws when the change can't be read just now. The step then waits, and nothing is refused. */
 export { host_unreadable } from "@acharapakha/factory-ports/code-host";
+export { answerFoundPush, type FoundPush, type PushAnswer, readRecovery } from "./found-push.ts";
+export { closeForJoin, recoverShipment } from "./probe.ts";
 export { type PublishedChange, publishedChange, type TicketPlace } from "./published.ts";
 export { type PullRequestText, pullRequestText } from "./request-text.ts";
 export { type BrokerResolver, brokerStore, readFailedMerge, readShipment } from "./store.ts";
@@ -39,7 +42,7 @@ export function brokerActivities(bindings: BrokerDependencies) {
   const deps = { ...bindings, repositories: structuredClone(bindings.repositories) };
   return registerActivities([
     implementActivity("effect.propose.v1", (input) => run("effect.propose.v1", propose(deps, input))),
-    implementActivity("effect.dispatch.v1", (input) => run("effect.dispatch.v1", dispatch(deps, input))),
+    implementActivity("effect.dispatch.v1", (input) => alive(() => run("effect.dispatch.v1", dispatch(deps, input)))),
     implementActivity("effect.probe.v1", (input) => run("effect.probe.v1", probe(deps, input))),
     implementActivity("effect.reconcile.v1", (input) => run("effect.reconcile.v1", reconcile(deps, input))),
   ]);

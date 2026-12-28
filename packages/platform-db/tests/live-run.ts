@@ -136,8 +136,12 @@ export async function startRun(
     item = name,
     traversal = name,
     expiresAt = later(),
+    baseRevision,
     writing,
+    withCheckpoint = false,
+    helper,
     reviews,
+    research,
     diffDigest = digest("diff"),
     provider = "local",
     model = "model",
@@ -148,7 +152,12 @@ export async function startRun(
     expiresAt?: string;
     /** The commit under review, for a run that reviews. */
     reviews?: string;
+    /** The kind of result, for a run that researches. It needs a base revision and gets no tools. */
+    research?: "brief" | "report" | "triage" | "test";
+    baseRevision?: string;
     writing?: string;
+    withCheckpoint?: boolean;
+    helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
     /** The change under review. */
     diffDigest?: Digest;
     provider?: string;
@@ -188,7 +197,9 @@ export async function startRun(
     provenanceRef: "provenance",
     contractRefs: [],
   });
-  const tools = toolCatalogue.filter((entry) => served.includes(entry.name));
+  const tools = toolCatalogue.filter(({ name }) =>
+    name === "checkpoint" ? withCheckpoint : !research && served.includes(name),
+  );
   const assembly: SessionAssembly = {
     ...selectors,
     runId,
@@ -217,7 +228,10 @@ export async function startRun(
     sandboxImageDigest: assembly.sandboxImageDigest,
     skills: [],
     rules: "rules",
+    ...(baseRevision && { workspace: { repository: "repo", baseRevision } }),
+    ...(helper && { delegation: helper }),
     ...(writing && { writer: true, workspace: { repository: "repo", baseRevision: writing } }),
+    ...(research && { research: { kind: research, itemId, traversalId } }),
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },
       review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },
@@ -227,7 +241,10 @@ export async function startRun(
     ...selectors,
     fence,
     selectionRevision: 1,
-    roleMode: "default",
+    ...(helper && {
+      delegation: { variant: helper.variant, parentRunId: helper.parentRunId, partIndex: helper.partIndex },
+    }),
+    roleMode: research ? "code" : "default",
     purpose: "standard",
   };
   const data = { assembly, content, snapshotId: snapshotRef.id };

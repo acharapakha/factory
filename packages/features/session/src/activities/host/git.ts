@@ -126,6 +126,26 @@ export function mirror(cwd: string, length: number) {
     return size;
   }
 
+  async function commitsBetween(base: string, head: string) {
+    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
+    requireValid(lines);
+    return lines.split("\n").map((line) => {
+      const [id, parent, ...rest] = line.split(" ");
+      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
+      return { id, parent, parents: [parent, ...rest] };
+    });
+  }
+
+  async function isAncestor(ancestor: string, descendant: string) {
+    try {
+      if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
+      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
@@ -133,31 +153,36 @@ export function mirror(cwd: string, length: number) {
     await git(["fsck", "--strict", "--full", "--no-dangling", head]);
     for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
     await git(["merge-base", "--is-ancestor", base, head]);
-    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
-    requireValid(lines);
-    return lines.split("\n").map((line) => {
-      const [id, parent, ...rest] = line.split(" ");
-      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
-      return { id, parent };
-    });
+    return commitsBetween(base, head);
   }
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
   let emptyTree: string | undefined;
-  async function treeNames(id: string) {
+  async function tree(id: string) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
+    const directories: string[] = [];
+    const symlinks = new Map<string, string>();
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
       const tab = entries.indexOf(9, start);
-      requireValid(tab > start + length && end > tab + 1 && entries.toString("ascii", tab - length, tab) !== emptyTree);
+      requireValid(tab > start + length && end > tab + 1);
+      const oid = entries.toString("ascii", tab - length, tab);
+      requireValid(oid !== emptyTree);
       // Decode each path separately so retaining one name cannot pin the whole listing.
-      names.push(text(entries.subarray(tab + 1, end)));
+      const path = text(entries.subarray(tab + 1, end));
+      names.push(path);
+      const mode = entries.toString("ascii", start, start + 12);
+      if (mode === "040000 tree ") directories.push(path);
+      if (mode === "120000 blob ") {
+        requireValid(objectId(oid, length));
+        symlinks.set(path, oid);
+      }
       start = end + 1;
     }
-    return names;
+    return { names, directories, symlinks };
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
@@ -167,7 +192,7 @@ export function mirror(cwd: string, length: number) {
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     const blobs = new Set<string>();
-    const symlinks: { path: string; blob: string }[] = [];
+    const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
       const header = fields[2 * i];
@@ -176,13 +201,13 @@ export function mirror(cwd: string, length: number) {
       requireValid(header && path && stat && path.toLowerCase() !== ".gitmodules");
       // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
       const match =
-        /^:(?:100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
+        /^:(100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, mode, blob, kind] = match;
+      const [, oldMode, mode, blob, kind] = match;
+      if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
-        if (mode === "120000") symlinks.push({ path, blob });
         blobs.add(blob);
       }
       files.push({
@@ -195,7 +220,23 @@ export function mirror(cwd: string, length: number) {
     }
     const patch = await git([...diff, "--binary", "--full-index", base, head, "--"]);
     requireValid(Boolean(patch.length) === Boolean(files.length));
-    return { files, blobs, symlinks, patch };
+    return { base, head, files, blobs, symlinks, patch };
+  }
+
+  // The same output limit as every Git read applies to the whole batch. Targets can contain newlines.
+  async function readBlobs(ids: ReadonlySet<string>, cache: Map<string, Buffer>) {
+    if (!ids.size) return;
+    const bytes = await git(["cat-file", "--batch"], Buffer.from(`${[...ids].join("\n")}\n`));
+    let at = 0;
+    for (const id of ids) {
+      const start = bytes.indexOf(10, at) + 1;
+      const [, found, size] = /^([0-9a-f]+) blob (\d+)\n$/.exec(bytes.toString("latin1", at, start)) ?? [];
+      const end = start + Number(size);
+      requireValid(found === id && bytes[end] === 10);
+      cache.set(id, bytes.subarray(start, end));
+      at = end + 1;
+    }
+    requireValid(at === bytes.length);
   }
 
   async function patchId(patch: Buffer) {
@@ -244,7 +285,7 @@ export function mirror(cwd: string, length: number) {
   const treeOf = async (commit: string) => text(await git(["rev-parse", "--verify", `${commit}^{tree}`])).trim();
 
   /** One commit on top of `main`. The same content always gives the same one: its time is that of `main`. */
-  async function commitOn(main: string, tree: string, message: string) {
+  async function commitOn(main: string, tree: string, message: string, pushed?: string) {
     const time = text(await git(["log", "-1", "--no-show-signature", "--format=%ct", main, "--"])).trim();
     requireValid(/^\d+$/.test(time));
     const by = { NAME: "Factory", EMAIL: "factory@example.invalid", DATE: `@${time} +0000` };
@@ -252,7 +293,7 @@ export function mirror(cwd: string, length: number) {
       [`GIT_AUTHOR_${key}`, value],
       [`GIT_COMMITTER_${key}`, value],
     ]);
-    const args = ["commit-tree", tree, "-p", main, "-F", "-"];
+    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"];
     const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
     requireValid(objectId(id, length));
     return id;
@@ -267,8 +308,11 @@ export function mirror(cwd: string, length: number) {
     treeOf,
     commitOn,
     fetch,
-    treeNames,
+    commitsBetween,
+    isAncestor,
+    tree,
     changes,
+    readBlobs,
     patchId,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),

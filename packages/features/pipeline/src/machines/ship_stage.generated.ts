@@ -60,6 +60,8 @@ export type ShipStageTransitionId =
   | "planning.plan_refused.escalated"
   | "planning.rejected.finding"
   | "planning.sent_back.finding"
+  | "planning.target_moved.joining"
+  | "planning.target_moved.finding"
   | "assessing.owner_required.awaiting_approval"
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
@@ -140,6 +142,10 @@ export function shipStageStep(
       }
       if (type === "sent_back") {
         return { id: "planning.sent_back.finding", to: "finding" };
+      }
+      if (type === "target_moved") {
+        if (guard("may_join")) return { id: "planning.target_moved.joining", to: "joining" };
+        return { id: "planning.target_moved.finding", to: "finding" };
       }
       if (type === "runtime_revoked") {
         return { id: "planning.runtime_revoked.planning", to: "planning" };

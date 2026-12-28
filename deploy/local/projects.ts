@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { githubRepository, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
+import { validateProjectName } from "../../packages/contracts/src/index.ts";
+import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
 const MAX_FILE = 64 * 1024;
@@ -48,11 +49,47 @@ function readProjectFile(file: string, legacy: boolean, notices?: string[]): str
   }
 }
 
+type ConflictField = "name" | "repository" | "team" | "projectId" | "profileId";
+
+export class ProjectConflict extends Error {
+  readonly field: ConflictField;
+  readonly file: string;
+  readonly earlier: string;
+
+  constructor(field: ConflictField, file: string, earlier: string) {
+    const descriptions = {
+      name: "same project name",
+      repository: "configuration.repos names the same repository",
+      team: "allowedTeamIds overlap in one Linear organization",
+      projectId: "projectId",
+      profileId: "profileId has different provider, model, effort or modelClass",
+    };
+    super(`${file} conflicts with ${earlier}: ${descriptions[field]}.`);
+    this.field = field;
+    this.file = file;
+    this.earlier = earlier;
+  }
+}
+
+export function projectFileProblem(error: unknown, destination: string) {
+  if (error instanceof ProjectConflict) {
+    if (error.field === "name") return "name_in_use";
+    if (error.file !== destination && error.earlier !== destination) return "project_files_invalid";
+    if (error.field === "repository") return "repository_in_use";
+    if (error.field === "team") return "team_in_use";
+  }
+  return "project_files_invalid";
+}
+
+/** A file that isn't at its place yet: of a new project, or the next version of a file that is there. */
+export type Draft = { readonly file: string } & ({ readonly name: string } | { readonly replaces: string });
+
 /** Read the legacy project first, then the named project files in filename order. */
 export function readProjects(
   home: string,
   defaults: Parameters<typeof parseProjectFileWithLaunch>[1],
   legacyAllowedHosts = "",
+  draft?: Draft,
 ) {
   privateFolder(home);
   const legacy = join(home, "project.yaml");
@@ -65,56 +102,33 @@ export function readProjects(
     }
   }
 
+  // Check every file, including those skipped at startup. The draft already counts against legacy permissions.
+  const name = draft && "name" in draft ? draft.name : undefined;
+  if (name !== undefined && !validateProjectName(name)) throw new Error("Invalid project name.");
+  const destination = draft && ("replaces" in draft ? draft.replaces : join(folder, `${draft.name}.yaml`));
+  if (draft && destination && name !== undefined) {
+    const prior = files.find(({ label }) => label.toLowerCase() === name);
+    if (prior) throw new ProjectConflict("name", draft.file, prior.file);
+    if (lstatSync(destination, { throwIfNoEntry: false })) throw new ProjectConflict("name", draft.file, destination);
+    const next = files.findIndex(({ file }) => file !== legacy && file > destination);
+    files.splice(next < 0 ? files.length : next, 0, { file: destination, label: name });
+  }
+
   const ids = new Map<string, string>();
-  const repositories = new Map<string, string>();
-  const teams = new Map<string, string>();
-  const profiles = new Map<string, { file: string; definition: string }>();
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
     const single = file === legacy && files.length === 1;
-    const text = readProjectFile(file, single, notices);
+    const source = draft && file === destination ? draft.file : file;
+    const text = readProjectFile(source, single, notices);
     const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
-    const conflict = (field: string, earlier: string) => {
-      throw new Error(`${file} conflicts with ${earlier}: ${field}.`);
-    };
-    const unique = (seen: Map<string, string>, key: string, field: string) => {
-      const earlier = seen.get(key);
-      if (earlier && earlier !== file) conflict(field, earlier);
-      seen.set(key, file);
-    };
-    unique(ids, project.projectId, "projectId");
-    for (const entry of project.configuration.repos) {
-      const remote = githubRepository(entry);
-      if (!remote) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
-      const {
-        hostname,
-        repo: { owner, name },
-      } = remote;
-      unique(
-        repositories,
-        `${hostname}/${owner}/${name}`.toLowerCase(),
-        "configuration.repos names the same repository",
-      );
-    }
-    // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
-    const tracker = project.configuration.connectors.find(({ port }) => port === "work-source");
-    if (tracker) {
-      const organization = /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(
-        tracker.connectorInstanceId,
-      )?.[1];
-      if (!organization) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
-      for (const team of project.allowedTeamIds)
-        unique(teams, JSON.stringify([organization, team]), "allowedTeamIds overlap in one Linear organization");
-    }
-    for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
-      const definition = JSON.stringify([provider, model, effort, modelClass]);
-      const earlier = profiles.get(id);
-      if (earlier && earlier.definition !== definition)
-        conflict("profileId has different provider, model, effort or modelClass", earlier.file);
-      profiles.set(id, { file, definition });
-    }
+    const previous = ids.get(project.projectId);
+    if (previous) throw new ProjectConflict("projectId", file, previous);
+    ids.set(project.projectId, file);
+    const { repositories, teams } = claimsOf(project);
+    if (!repositories) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
+    if (!teams) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
 
     let allowedHosts = launch.allowedHosts ?? [];
     if (file === legacy && launch.allowedHosts === undefined) {
@@ -126,9 +140,36 @@ export function readProjects(
     }
     // Setup opens this file again. Never serve a different set of switches than the one we checked.
     const checkFile = () => {
-      if (text !== readProjectFile(file, single)) throw new Error(`${file} changed during startup. Start again.`);
+      if (text !== readProjectFile(source, single)) throw new Error(`${file} changed during startup. Start again.`);
     };
-    return { file, label, project, ...launch, allowedHosts, checkFile };
+    return { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
   });
+  if (draft) checkConflicts(projects);
   return { projects, notices };
+}
+
+/** Only projects that will run together can conflict. A draft counts against every file. */
+export function checkConflicts(
+  projects: readonly (Pick<ReturnType<typeof readProjects>["projects"][number], "file" | "project"> & {
+    readonly claims: { readonly repositories: readonly string[]; readonly teams: readonly string[] };
+  })[],
+) {
+  const repositories = new Map<string, string>();
+  const teams = new Map<string, string>();
+  const profiles = new Map<string, { file: string; definition: string }>();
+  for (const { file, project, claims } of projects) {
+    const unique = (seen: Map<string, string>, key: string, field: ConflictField) => {
+      const earlier = seen.get(key);
+      if (earlier && earlier !== file) throw new ProjectConflict(field, file, earlier);
+      seen.set(key, file);
+    };
+    for (const name of claims.repositories) unique(repositories, name, "repository");
+    for (const team of claims.teams) unique(teams, team, "team");
+    for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
+      const definition = JSON.stringify([provider, model, effort, modelClass]);
+      const earlier = profiles.get(id);
+      if (earlier && earlier.definition !== definition) throw new ProjectConflict("profileId", file, earlier.file);
+      profiles.set(id, { file, definition });
+    }
+  }
 }

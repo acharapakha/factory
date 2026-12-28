@@ -7,6 +7,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import type { JsonObject } from "../scripts/schemas.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -421,6 +422,407 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
       r.findings.some((f) => f.rule === "directional-old-to-new"),
       JSON.stringify(r.findings),
     );
+  });
+});
+
+// Why: old validators reject extra fields even when the new fixtures never use them.
+test("compat rejects new fields in published closed objects independently of oasdiff and fixtures", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+      const original = readFileSync(item, "utf8");
+      const req = join(dir, "schemas", "demo", "Req.schema.yaml");
+      const reqSchema = original.replaceAll("Item", "Req");
+      writeFileSync(req, reqSchema);
+      const toolReq = join(dir, "schemas", "demo", "ToolReq.schema.yaml");
+      const toolSchema = reqSchema.replaceAll("Req", "ToolReq");
+      writeFileSync(toolReq, toolSchema);
+      writeFileSync(
+        join(dir, "documents", "mcp-catalogue.v1.json"),
+        JSON.stringify({
+          tools: [
+            {
+              name: "lookup",
+              inputSchemaId: "urn:factory:demo:ToolReq:1",
+              outputSchemaId: "urn:factory:demo:Status:1",
+            },
+            {
+              name: "record",
+              inputSchemaId: "urn:factory:demo:DemoEventData:1",
+              outputSchemaId: "urn:factory:demo:Status:1",
+            },
+          ],
+        }),
+      );
+      const document = join(dir, "documents", "openapi.public.v1.json");
+      writeFileSync(
+        document,
+        readFileSync(document, "utf8").replaceAll('"Req"', '"Req_v1"').replace('/Req"', '/Req_v1"'),
+      );
+      const publishedHttp: {
+        paths: { "/v1/items": { post: Record<string, JsonObject> } };
+        components: { schemas: Record<string, JsonObject> };
+      } = JSON.parse(readFileSync(document, "utf8"));
+      const operation = publishedHttp.paths["/v1/items"].post;
+      operation["x-factory-result"] = {
+        $ref: "#/components/schemas/DemoEventData_v1",
+        properties: { id: { maxLength: 20 } },
+      };
+      publishedHttp.components.schemas.DemoEventData_v1 = {
+        type: "object",
+        additionalProperties: false,
+        properties: { id: { type: "string" } },
+      };
+      writeFileSync(document, JSON.stringify(publishedHttp));
+      const variant = (tag: string) => `        - type: object
+          additionalProperties: false
+          required: [variant]
+          properties:
+            variant: { const: ${tag} }
+            ${tag}: { type: string }
+`;
+      const details = `  details:
+    type: array
+    items:
+      type: object
+      discriminator: { propertyName: variant }
+      oneOf:
+`;
+      const text = variant("text");
+      const link = variant("link");
+      writeFileSync(item, original + details + text + link);
+      const baseline = run(["baseline", "--root", dir]);
+      assert.equal(baseline.code, 0, baseline.err);
+      commitAll(dir, "publish item details");
+
+      const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      writeFileSync(item, original + details + link + text);
+      const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+      writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+      writeFileSync(req, `${reqSchema}  extra: { type: string }\n`);
+      writeFileSync(toolReq, `${toolSchema}  extra: { type: string }\n`);
+      const fixtureDir = join(dir, "fixtures", "valid", "demo", "Req");
+      mkdirSync(fixtureDir);
+      writeFileSync(
+        join(fixtureDir, "extra.json"),
+        JSON.stringify({ value: { id: "item-1", status: "open", extra: "yes" } }),
+      );
+      const http: {
+        components: { schemas: Record<"Req_v1" | "Res" | "DemoEventData_v1", { properties: Record<string, unknown> }> };
+      } = JSON.parse(readFileSync(document, "utf8"));
+      http.components.schemas.Req_v1.properties.extra = { type: "string" };
+      writeFileSync(document, JSON.stringify(http));
+      assert.deepEqual(check().findings, []);
+      if (OASDIFF_BIN)
+        assert.deepEqual(compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings, []);
+
+      writeFileSync(
+        item,
+        `${original}  extra: { type: string }\n${details}${link}${text}            summary: { type: string }\n`,
+      );
+      const event = join(dir, "schemas", "demo", "DemoEventData.schema.yaml");
+      writeFileSync(event, `${readFileSync(event, "utf8")}  extra: { type: string }\n`);
+      http.components.schemas.Res.properties.extra = { type: "string" };
+      http.components.schemas.DemoEventData_v1.properties.extra = { type: "string" };
+      writeFileSync(document, JSON.stringify(http));
+      const r = check();
+      assert.equal(r.code, 1, JSON.stringify(r.findings));
+      assert.deepEqual(
+        r.findings.filter((f) => f.rule === "closed-object-field-added").map(({ file, what }) => [file, what]),
+        [
+          ["schemas/demo/DemoEventData.schema.yaml", "urn:factory:demo:DemoEventData:1 adds /properties/extra"],
+          ["schemas/demo/Item.schema.yaml", "urn:factory:demo:Item:1 adds /properties/extra"],
+          [
+            "schemas/demo/Item.schema.yaml",
+            "urn:factory:demo:Item:1 adds /properties/details/items/oneOf/variant=text/properties/summary",
+          ],
+          [
+            "http/operations.yaml",
+            "POST /v1/items 200 application/json #/components/schemas/Res adds /properties/extra",
+          ],
+        ],
+      );
+      assert.match(
+        r.findings.find((f) => f.rule === "closed-object-field-added")?.fix ?? "",
+        /old closed validators reject unknown fields.*new major version.*new contract or route/,
+      );
+      assert.ok(!r.findings.some((f) => f.rule.startsWith("directional-")), JSON.stringify(r.findings));
+    },
+    { commitBaseline: false },
+  );
+});
+
+// Why: an answer that may grow is worth its marker only if a new field passes, and only as long as nothing that a client
+// or an earlier factory relies on changes with it. oasdiff alone judges removed fields and changed types.
+for (const [label, rule, needsOasdiff, edit] of [
+  ["a new optional field", undefined, false, (text: string) => `${text}  extra: { type: string }\n`],
+  [
+    "a new required field",
+    "open-object-field-required",
+    false,
+    (text: string) => `${text.replace("required: [", "required: [extra, ")}  extra: { type: string }\n`,
+  ],
+  [
+    "a field that becomes required",
+    "open-object-field-required",
+    false,
+    (text: string) => text.replace("required: [", "required: [note, "),
+  ],
+  ["a removed field", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "")],
+  ["a changed type", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "  note: { type: boolean }\n")],
+] as const) {
+  test(`an answer that may grow: ${label}`, { skip: needsOasdiff && SKIP_REAL_OASDIFF }, () => {
+    withMiniRepo(
+      ({ dir, stub }) => {
+        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+        writeFileSync(item, open);
+        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        commitAll(dir, "publish an item that may grow");
+        const changed = edit(open);
+        assert.notEqual(changed, open);
+        writeFileSync(item, changed);
+        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+        writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
+        if (rule === undefined) assert.deepEqual(findings, []);
+        else
+          assert.ok(
+            findings.some((finding) => finding.rule === rule),
+            JSON.stringify(findings),
+          );
+      },
+      { commitBaseline: false },
+    );
+  });
+}
+
+// Why: a field that a client reads since the second version is as much of a promise as one of the first.
+for (const [label, rule, edit] of [
+  ["removed", "breaking", (text: string) => text.replace(/ {2}extra:.*\n/, "")],
+  ["of another type", "breaking", (text: string) => text.replace(/extra:.*/, "extra: { type: boolean }")],
+  [
+    "given a field of its own",
+    "closed-object-field-added",
+    (text: string) => text.replace("{ a: {", "{ b: { type: string }, a: {"),
+  ],
+  ["unchanged", undefined, (text: string) => text],
+] as const) {
+  test(`a field that a growing answer gained is then ${label}`, {
+    skip: rule === "breaking" && SKIP_REAL_OASDIFF,
+  }, () => {
+    withMiniRepo(
+      ({ dir, stub }) => {
+        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+        const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]).findings;
+        const publish = (text: string, version: string) => {
+          writeFileSync(item, text);
+          writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
+          assert.equal(run(["baseline", "--root", dir]).code, 0);
+        };
+        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+        publish(open, "1.0.0");
+        commitAll(dir, "publish an item that may grow");
+        const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
+        const second = `${open}  extra: ${extra}\n`;
+        writeFileSync(item, second);
+        assert.ok(
+          judge().some((finding) => finding.rule === "baseline-modified"),
+          "the new field has to be published",
+        );
+        publish(second, "1.1.0");
+        assert.deepEqual(judge(), []);
+        commitAll(dir, "publish the new field");
+        publish(edit(second), rule ? "1.2.0" : "1.1.0");
+        const findings = judge();
+        if (rule === undefined) assert.deepEqual(findings, []);
+        else
+          assert.ok(
+            findings.some((finding) => finding.rule === rule),
+            JSON.stringify(findings),
+          );
+      },
+      { commitBaseline: false },
+    );
+  });
+}
+
+test("compat checks the authored target when a response field switches references", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const path = (name: string) => join(dir, "schemas", "demo", `${name}.schema.yaml`);
+      const draft = readFileSync(path("DraftNote"), "utf8");
+      const original = readFileSync(path("Item"), "utf8");
+      const item = (name: string) => `${original}  child: { $ref: "urn:factory:demo:${name}:1" }\n`;
+      writeFileSync(path("Item"), item("DraftNote"));
+      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      commitAll(dir, "publish item child");
+      writeFileSync(path("DraftReply"), `${draft.replaceAll("DraftNote", "DraftReply")}  extra: { type: string }\n`);
+      writeFileSync(path("Item"), item("DraftReply"));
+      const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      assert.ok(
+        findings.some(
+          ({ rule, file, what }) =>
+            rule === "closed-object-field-added" &&
+            file === "schemas/demo/Item.schema.yaml" &&
+            what.endsWith("/properties/child/properties/extra"),
+        ),
+        JSON.stringify(findings),
+      );
+    },
+    { commitBaseline: false },
+  );
+});
+
+test("compat compares the schemas served by each HTTP operation", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const file = join(dir, "documents", "openapi.public.v1.json");
+      const str = { type: "string" };
+      const closed = (properties: JsonObject): JsonObject => ({
+        type: "object",
+        additionalProperties: false,
+        properties,
+      });
+      const simple = closed({ name: str });
+      const extra = closed({ name: str, extra: str });
+      const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+      const tag = (kind: string, schema: JsonObject) => closed({ kind: { const: kind }, data: schema });
+      const tagged = (oneOf: readonly JsonObject[]) => ({ discriminator: { propertyName: "kind" }, oneOf });
+      const conditional = (properties: JsonObject) => ({
+        ...simple,
+        if: { required: ["name"] },
+        // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditional keyword.
+        then: { properties },
+      });
+      const base: Record<string, JsonObject> = {
+        switched: ref("Old"),
+        inline: ref("Old"),
+        sibling: ref("Old"),
+        combined: { allOf: [simple] },
+        conditional: conditional({ name: str }),
+        dependent: { ...simple, dependentSchemas: { name: { properties: { name: str } } } },
+        alternate: { anyOf: [simple] },
+        tuple: { prefixItems: [simple] },
+        local: { $ref: "#/components/schemas/Local/$defs/old" },
+        recursive: ref("Recursive"),
+        opening: simple,
+        allowing: closed({ name: str }),
+        addingPattern: simple,
+        tagged: tagged([tag("text", simple), tag("link", closed({ url: str }))]),
+        map: { additionalProperties: false, patternProperties: { "^x": simple } },
+      };
+      const next: Record<string, JsonObject> = {
+        switched: ref("New"),
+        inline: extra,
+        sibling: { ...ref("Old"), properties: { extra: str } },
+        combined: { allOf: [simple, { properties: { extra: str } }] },
+        conditional: conditional({ name: str, extra: str }),
+        dependent: { ...simple, dependentSchemas: { name: { properties: { extra: str } } } },
+        alternate: { anyOf: [extra] },
+        tuple: { prefixItems: [extra] },
+        local: { $ref: "#/components/schemas/Local/$defs/new" },
+        recursive: ref("Recursive"),
+        opening: { type: "object", properties: { name: str } },
+        allowing: { type: "object", additionalProperties: true, properties: { name: str } },
+        addingPattern: { ...simple, patternProperties: { "^x": str } },
+        tagged: tagged([tag("link", closed({ url: str })), tag("text", extra)]),
+        map: { additionalProperties: false, patternProperties: { "^y": extra } },
+      };
+      const content = (schema: JsonObject, type = "application/json") => ({
+        description: "OK",
+        content: { [type]: { schema } },
+      });
+      const write = (current: boolean) => {
+        const responses = Object.fromEntries(
+          Object.entries(current ? next : base).map(([name, schema]) => [
+            `/v1/${name}`,
+            { get: { responses: { "200": content(schema) } } },
+          ]),
+        );
+        const paths = {
+          ...responses,
+          "/v1/command": {
+            post: {
+              requestBody: content(current ? simple : { type: "object", properties: { name: str } }),
+              "x-factory-result": current ? extra : simple,
+              responses: {
+                "200": content(current ? simple : { type: "object", properties: { name: str } }),
+                "409": content({ anyOf: [current ? extra : simple] }, "application/problem+json"),
+              },
+            },
+          },
+          "/v1/widen": {
+            post: {
+              requestBody: content(current ? { type: "object" } : simple),
+              responses: { "200": { description: "OK" } },
+            },
+          },
+          "/v1/draft": {
+            get: { "x-factory-lifecycle": "draft", responses: { "200": content(current ? extra : simple) } },
+          },
+        };
+        writeFileSync(
+          file,
+          minimalOas("Public", paths, {
+            ...(current ? { New: extra } : {}),
+            Old: simple,
+            Local: { $defs: { old: simple, new: extra } },
+            Recursive: closed({ child: ref("Recursive"), node: current ? extra : simple }),
+          }),
+        );
+      };
+      write(false);
+      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      commitAll(dir, "publish HTTP operations");
+      write(true);
+      // Appending the new component preserves the existing published routes.
+      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      const changes = findings.map(({ what }) => what);
+      const expected = [
+        ["GET /v1/switched", "/properties/extra"],
+        ["GET /v1/inline", "/properties/extra"],
+        ["GET /v1/sibling", "/properties/extra"],
+        ["GET /v1/combined", "/properties/extra"],
+        ["GET /v1/conditional", "/then/properties/extra"],
+        ["GET /v1/dependent", "/dependentSchemas/name/properties/extra"],
+        ["GET /v1/alternate", "/anyOf/0/properties/extra"],
+        ["GET /v1/tuple", "/prefixItems/0/properties/extra"],
+        ["GET /v1/local", "/properties/extra"],
+        ["GET /v1/recursive", "/properties/node/properties/extra"],
+        ["GET /v1/opening", "opens /"],
+        ["GET /v1/allowing", "opens /"],
+        ["GET /v1/addingPattern", "opens /"],
+        ["GET /v1/tagged", "/oneOf/kind=text/properties/data/properties/extra"],
+        ["GET /v1/map", "/patternProperties/^y/properties/extra"],
+        ["POST /v1/command request", "closes /"],
+        ["POST /v1/command result", "/properties/extra"],
+        ["POST /v1/command 409 application/problem+json", "/anyOf/0/properties/extra"],
+      ] as const;
+      const mismatches = expected.filter(
+        ([prefix, suffix]) =>
+          changes.filter((change) => change.startsWith(prefix) && change.endsWith(suffix)).length !== 1,
+      );
+      assert.deepEqual(mismatches, [], JSON.stringify(findings));
+      assert.equal(findings.length, 18, JSON.stringify(findings));
+    },
+    { commitBaseline: false },
+  );
+});
+
+test("compat reports a missing generated HTTP document", () => {
+  withMiniRepo(({ dir, stub, logFile }) => {
+    rmSync(join(dir, "documents", "openapi.instance.v1.json"));
+    const { code, findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+    assert.equal(code, 1);
+    assert.deepEqual(
+      findings.map(({ rule, file }) => [rule, file]),
+      [["missing-document", "documents/openapi.instance.v1.json"]],
+    );
+    assert.equal(existsSync(logFile), false);
   });
 });
 

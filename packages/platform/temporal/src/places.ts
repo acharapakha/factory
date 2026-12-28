@@ -82,6 +82,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     project: ["projectId?", "logicalTurn.projectId?"],
     run: ["runId?", "fence.runId?"],
   },
+  "pipeline.advanceDelegation.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.assessStage.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.readOperationDecision.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.recordTransition.v1": {
@@ -90,6 +91,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     item: ["itemId", "stageEvidence.itemId?"],
     workflowId: "workflowId",
   },
+  "pipeline.takeTurn.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "projects.create.v1": promotionOnly,
   "publication.plan.v1": { ...itemOnly, project: [] },
   "publication.readBack.v1": { ...itemOnly, project: [] },
@@ -132,6 +134,11 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     run: FENCE,
   },
   "session.fenceAttempt.v1": { ...runOnly, project: PROJECT, run: RUN },
+  "session.meterTurn.v1": {
+    ...runOnly,
+    project: ["projectId", "logicalTurn.projectId", "snapshotRef.projectId"],
+    run: FENCE,
+  },
   "session.pollQuota.v1": { ...runOnly, project: PROJECT },
   "session.prepareCommit.v1": { ...runOnly, project: TURN, run: FENCE },
   "session.probe.v1": { ...runOnly, project: PROJECT },

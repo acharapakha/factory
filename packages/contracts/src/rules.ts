@@ -4,9 +4,15 @@
 
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
+import type { InstanceProjectState } from "../generated/types/projects/InstanceProjectState.ts";
+import type { InstanceProjects } from "../generated/types/projects/InstanceProjects.ts";
+import type { ProjectRequestProblemCode } from "../generated/types/projects/ProjectRequestProblemCode.ts";
+import type { RequestProjectResult } from "../generated/types/projects/RequestProjectResult.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
+import { uuid } from "./formats.ts";
+import { foldLiteralRoot } from "./policy/paths.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
@@ -48,6 +54,7 @@ export const RULES = [
   "adoption-keeps-request",
   "adoption-from-staged",
   "instance-consistent",
+  "instance-projects",
   "command-supersedes-other",
   "command-id-bound",
   "receipt-disposition",
@@ -103,6 +110,8 @@ export const RULES = [
   "run-transition-source",
   "review-workspace",
   "research-workspace",
+  "delegation-workspace",
+  "delegation-run-bound",
   "run-start-bound",
   "profile-binding",
   "successor-run-bound",
@@ -3045,6 +3054,24 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
             ];
         }
       }
+      if (isRecord(node.delegation)) {
+        if (node.delegation.parentRunId === node.runId)
+          return [
+            { rule: "delegation-run-bound", path: "/delegation/parentRunId", what: "run cannot delegate to itself" },
+          ];
+        if (node.purpose !== "standard")
+          return [{ rule: "delegation-run-bound", path: "/purpose", what: "delegated runs require standard purpose" }];
+      }
+      break;
+    case "urn:factory:session:AssemblyRequest:1":
+      if (isRecord(node.delegation)) {
+        if (isRecord(node.fence) && node.delegation.parentRunId === node.fence.runId)
+          return [
+            { rule: "delegation-run-bound", path: "/delegation/parentRunId", what: "run cannot delegate to itself" },
+          ];
+        if (node.purpose !== "standard")
+          return [{ rule: "delegation-run-bound", path: "/purpose", what: "delegated runs require standard purpose" }];
+      }
       break;
     case "urn:factory:session:LaunchContent:1":
       if (
@@ -3056,6 +3083,33 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
         ];
       if (node.review !== undefined && node.workspace === undefined)
         return [{ rule: "review-workspace", path: "/workspace", what: "a review requires the commit under review" }];
+      if (isRecord(node.delegation)) {
+        if (
+          node.writer !== true ||
+          !isRecord(node.workspace) ||
+          node.review !== undefined ||
+          node.research !== undefined
+        )
+          return [
+            {
+              rule: "delegation-workspace",
+              path: "/delegation",
+              what: "delegated launch requires a writer workspace without review or research",
+            },
+          ];
+        if (
+          node.delegation.variant === "helper" &&
+          Array.isArray(node.delegation.allowedPaths) &&
+          node.delegation.allowedPaths.some((p) => typeof p !== "string" || foldLiteralRoot(p) === undefined)
+        )
+          return [
+            {
+              rule: "delegation-workspace",
+              path: "/delegation/allowedPaths",
+              what: "helper allowedPaths must be valid literal roots",
+            },
+          ];
+      }
       break;
     case "urn:factory:scheduling:SlotRelease:1":
       if ((node.reservationIds === undefined) !== (node.generation === undefined))
@@ -3138,6 +3192,187 @@ function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
+const INSTANCE_PROJECTS_SCHEMA = "urn:factory:projects:InstanceProjects:1";
+
+/** Newer values are allowed on the wire. A rule below that depends on a value applies only to these. */
+const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
+  "checking",
+  "setting_up",
+  "starting",
+  "ready",
+  "down",
+  "paused",
+  "refused",
+  "archived",
+]);
+export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
+  "repository_not_found",
+  "repository_empty",
+  "no_push_access",
+  "github_login",
+  "linear_login",
+  "team_not_found",
+  "team_ambiguous",
+  "team_in_use",
+  "repository_in_use",
+  "name_in_use",
+  "too_many_projects",
+  "passthrough_on",
+  "project_files_invalid",
+  "factory_outdated",
+  "setup_failed",
+  "database_unavailable",
+  "ticket_open",
+  "project_stopped",
+  "custom_profiles",
+]);
+
+/** Every field of an answer that may grow, down to its values. A field that the schema gains is missing here until it is added. */
+type Fields<T> = T extends string | number | boolean
+  ? true
+  : T extends readonly (infer Item)[]
+    ? Fields<Item>
+    : { readonly [Key in keyof T]-?: Fields<NonNullable<T[Key]>> };
+type FieldTree = true | { readonly [key: string]: FieldTree };
+const team = { key: true, name: true } as const;
+const GROWING_ANSWERS = {
+  [INSTANCE_PROJECTS_SCHEMA]: {
+    acceptsProjects: true,
+    closedBecause: true,
+    projects: {
+      name: true,
+      projectId: true,
+      revision: true,
+      requestId: true,
+      changeOf: true,
+      repository: true,
+      linearTeam: true,
+      state: true,
+      since: true,
+      found: {
+        repository: true,
+        account: true,
+        baseBranch: true,
+        team,
+        profile: true,
+        model: true,
+        effort: true,
+        workType: true,
+        allowedHosts: true,
+        skippedPaths: true,
+      },
+      problem: { step: true, code: true, subject: true, ticket: true, matches: team },
+    },
+  } satisfies Fields<InstanceProjects>,
+  "urn:factory:projects:RequestProjectResult:1": {
+    requestId: true,
+    name: true,
+    state: true,
+    since: true,
+  } satisfies Fields<RequestProjectResult>,
+} as const;
+
+/** The value without what this version doesn't know. No rule can say what a newer field means. */
+function knownFields(value: unknown, fields: FieldTree): unknown {
+  if (fields === true) return value;
+  if (Array.isArray(value)) return value.map((item) => knownFields(item, fields));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([key, inner]) =>
+      Object.hasOwn(value, key) ? [[key, knownFields(value[key], inner)]] : [],
+    ),
+  );
+}
+
+function growingAnswer(value: unknown, schemaId: string | undefined): FieldTree {
+  const isList = () =>
+    isRecord(value) && typeof value.acceptsProjects === "boolean" && SCHEMA_VALIDATORS[INSTANCE_PROJECTS_SCHEMA](value);
+  const id = schemaId ?? (isList() ? INSTANCE_PROJECTS_SCHEMA : "");
+  return Object.entries(GROWING_ANSWERS).find(([growing]) => growing === id)?.[1] ?? true;
+}
+
+function instanceProjectRules(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  out: RuleViolation[],
+  rowPaths: Set<string> | undefined,
+) {
+  const fail = (at: string, what: string) => out.push({ rule: "instance-projects", path: at, what });
+  if (node.acceptsProjects === Object.hasOwn(node, "closedBecause"))
+    fail(`${path}/closedBecause`, "Give a reason exactly when project requests are closed");
+  if (!Array.isArray(node.projects)) return;
+  const ids = { projectId: new Set<string>(), requestId: new Set<string>() };
+  for (const [i, project] of node.projects.entries()) {
+    if (!isRecord(project)) continue;
+    const at = `${path}/projects/${i}`;
+    rowPaths?.add(at);
+    const { state, projectId, requestId, changeOf, repository, linearTeam, found, problem } = project;
+    const needsId = PROJECT_STATES.has(state) && state !== "checking" && state !== "refused";
+    if ((needsId && typeof projectId !== "string") || (typeof projectId === "string" && !uuid(projectId)))
+      fail(`${at}/projectId`, "Expected a project UUID");
+    for (const field of ["projectId", "requestId"] as const) {
+      const id = project[field];
+      if (typeof id !== "string") continue;
+      if (ids[field].has(id)) fail(`${at}/${field}`, `A second row names the same ${field}`);
+      ids[field].add(id);
+    }
+
+    const request =
+      state === "checking" ||
+      state === "refused" ||
+      state === "setting_up" ||
+      [requestId, found, repository, linearTeam].some((value) => value !== undefined);
+    // A request to change a project names neither: the project's file knows its teams only by their IDs.
+    const named = [repository, linearTeam].filter((value) => value !== undefined).length;
+    // Once a change has ended, its ID stays on the project without them.
+    const ended = named === 0 && found === undefined && !["checking", "refused", "setting_up"].includes(String(state));
+    if (changeOf === undefined ? request && named !== 2 && !ended : named > 0 || found !== undefined)
+      fail(at, "A request must include both the submitted repository and team, or only changeOf for a change");
+    // A state that this version doesn't know may have a project's ID or none.
+    const going = ["checking", "setting_up", "starting"].includes(String(state));
+    const over = ["ready", "down", "paused", "archived"].includes(String(state));
+    if (
+      changeOf !== undefined &&
+      (over || (projectId === undefined ? going : state === "refused" || changeOf !== projectId))
+    )
+      fail(
+        `${at}/changeOf`,
+        "Only a change under way, on its project's row, or a refused one without projectId has it",
+      );
+
+    const problemPath = `${at}/problem`;
+    if (!isRecord(problem)) {
+      if (state === "refused") fail(problemPath, "A refused request must include the problem");
+      continue;
+    }
+    const { code, step, subject, matches } = problem;
+    const known = PROJECT_PROBLEMS.has(code);
+    if (
+      known &&
+      PROJECT_STATES.has(state) &&
+      !(
+        (state === "refused" && code !== "database_unavailable") ||
+        (state === "setting_up" && code === "database_unavailable") ||
+        (state === "down" && (code === "name_in_use" || (code === "setup_failed" && step !== "checking")))
+      )
+    )
+      fail(problemPath, "The problem must apply to the project's state");
+    // Without a subject the repository or team belongs to a project that this caller may not see.
+    if (code === "name_in_use" && subject === undefined) fail(`${problemPath}/subject`, "Name the taken name");
+    if (code === "team_ambiguous") {
+      const keys = new Set(
+        Array.isArray(matches)
+          ? matches.flatMap((match) => (isRecord(match) && typeof match.key === "string" ? [match.key] : []))
+          : [],
+      );
+      if (!Array.isArray(matches) || keys.size < 2 || keys.size !== matches.length)
+        fail(`${problemPath}/matches`, "Give at least two matches with distinct team keys");
+    } else if (known && matches !== undefined && code !== "team_not_found") {
+      fail(`${problemPath}/matches`, "Only team lookup problems can include matches");
+    }
+  }
+}
+
 /**
  * Runs every rule over `value` and everything inside it. Each shape is recognised by its fields:
  * labels by `sensitive` with `sSources` and `untrusted` with `uSources`; a Content envelope by `labels`
@@ -3153,9 +3388,11 @@ function pointer(key: string): string {
  * their owner's shape, and any list whose entries are all references; and a project ID by its `projectId` field: one value never spans
  * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
-export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
+export function checkRules(given: unknown, context: RuleContext = {}): RuleViolation[] {
+  const value = knownFields(given, growingAnswer(given, context.schemaId));
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
+  const instanceProjectRows = context.projectId === undefined ? new Set<string>() : undefined;
   const factSchemas = new Map<string, string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
@@ -3166,6 +3403,14 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     }
     if (!isRecord(node)) return;
     const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
+    if (
+      schemaId === INSTANCE_PROJECTS_SCHEMA ||
+      (path === "" &&
+        schemaId === undefined &&
+        typeof node.acceptsProjects === "boolean" &&
+        SCHEMA_VALIDATORS[INSTANCE_PROJECTS_SCHEMA](node))
+    )
+      instanceProjectRules(node, path, out, instanceProjectRows);
     const report = "urn:factory:human-desk:HumanReportRequest:1";
     const claim = schemaId === report ? node : node.schemaId === report ? node.payload : undefined;
     if (isRecord(claim) && ("text" in claim || "output" in claim))
@@ -3259,7 +3504,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     );
   }
   visit(value, "");
-  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
+  // An instance inventory names each project on its own row.
+  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path) && !instanceProjectRows?.has(path));
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;

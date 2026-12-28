@@ -8,6 +8,7 @@
   },
   "packageManager": "pnpm@12.30.1",
   "scripts": {
+    "prepare": "node scripts/git-hooks.ts install",
     "lint": "biome ci .",
     "public-text": "node scripts/public-text.ts",
     "format": "biome check --write .",
@@ -24,6 +25,7 @@
     "factory:up": "node deploy/local/factory.ts up",
     "factory:board": "node deploy/local/factory.ts board",
     "factory:secrets": "node deploy/local/factory.ts secrets",
+    "factory:tickets": "node deploy/local/tickets.ts",
     "stack:up": "deploy/local/stack.sh up",
     "stack:down": "deploy/local/stack.sh down",
     "stack:reset": "deploy/local/stack.sh reset",
@@ -32,7 +34,7 @@
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.6.12",
     "ajv": "8.20.0",
     "turbo": "^2.11.17",

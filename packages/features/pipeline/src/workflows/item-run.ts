@@ -5,6 +5,7 @@ import type {
   BoundIntakeSignal,
   CheckInGateSignal,
   CheckInOccurrence,
+  DelegationProgress,
   HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
@@ -15,6 +16,7 @@ import type {
   ResolutionScope,
   RunCommandSignal,
   RunOutcome,
+  RunStart,
   StageEvidence,
   TransitionRecordRequest,
   VerifiedHumanOutcome,
@@ -69,6 +71,9 @@ export class RuntimeRevoked extends Error {
 const RANKS = ["first", "step", "result"] as const;
 type Rank = (typeof RANKS)[number];
 
+type Part = NonNullable<DelegationProgress["part"]>;
+type ActiveHelper = Pick<Part, "index" | "runId"> & { stop?: "time_up" | "cancelled" | "failed" };
+
 const MAX_REPLACEMENTS = 10;
 
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
@@ -96,6 +101,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** A revocation that came while an effect was under way. */
+  #deferred: ReleaseRevoked | null = null;
   /** Settles when the child of each run started here has closed. */
   readonly #closed: Promise<unknown>[] = [];
   /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
@@ -390,6 +397,11 @@ export class ItemRun {
 
   // Runs
 
+  /** Only a single-writer stage uses the last child's identity. */
+  lastRunId?: RunId;
+  #helper: ActiveHelper | undefined;
+  part?: Part;
+
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
     const failed: string[] = [];
@@ -416,10 +428,14 @@ export class ItemRun {
    * tasks, so no result of theirs counts. Between stages, and once a ship step may have been sent, it changes
    * nothing: the next selection sees it, and an effect that has begun must be brought to its end.
    */
-  async revoke({ revocationId, componentDigest, affectedManifestRefs }: ReleaseRevoked): Promise<void> {
+  async revoke(release: ReleaseRevoked): Promise<void> {
+    const { revocationId, componentDigest, affectedManifestRefs } = release;
     const { stage, operation } = this.state;
     if (stage === null || stage.tag === "pending" || stage.tag === "exited" || isOver(this.state.item)) return;
-    if (operation !== null && operation.tag !== "planned") return;
+    if (operation !== null && operation.tag !== "planned") {
+      this.#deferred = release;
+      return;
+    }
     if (stage.tag !== "blocked_runtime") {
       const { tag } = await this.stage({ type: "runtime_revoked", digests: affectedManifestRefs });
       if (tag !== "resolving_runtime") return;
@@ -435,6 +451,14 @@ export class ItemRun {
     await this.cancelTasks(revocationId);
   }
 
+  /** The effect was closed and the stage begins another, which must not run under a runtime revoked meanwhile. */
+  async operationClosed(): Promise<void> {
+    this.state.operation = null;
+    const deferred = this.#deferred;
+    this.#deferred = null;
+    if (deferred) await this.revoke(deferred);
+  }
+
   taskStates(): TaskState[] {
     return Object.values(this.state.tasks);
   }
@@ -444,7 +468,9 @@ export class ItemRun {
   }
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
-  follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
+  follow(runId: RunId, result: Promise<unknown>, byRole: boolean, selector?: RunStart["delegation"]): void {
+    this.lastRunId = runId;
+    if (selector?.variant === "helper") this.#helper = { index: selector.partIndex, runId };
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -503,7 +529,27 @@ export class ItemRun {
     ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
+    if (this.#helper?.runId === runId) {
+      for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
+      if (!saysSafe(returned, error, true) || (returned && returned.runId !== runId))
+        return this.#endsWith("run_end_unproven");
+      const { index, stop } = this.#helper;
+      this.#helper = undefined;
+      const outcome =
+        returned?.variant === "completed"
+          ? "done"
+          : endedBy(error, "out_of_scope")
+            ? "out_of_scope"
+            : returned?.variant === "cancelled" && stop
+              ? stop
+              : "failed";
+      this.part = { index, runId, outcome };
+      if (own?.tag === "running") await this.task(assignmentId, runEnded(returned));
+      else if (own) await this.task(assignmentId, { type: "task_cancelled" }, { causeRef: "unfinishable" });
+      return;
+    }
     if (own && !this.#mayFail()) {
+      for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
@@ -565,6 +611,12 @@ export class ItemRun {
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
     const { projectId, runs } = this.state;
     if (runs[runId] === undefined) return;
+    if (kind === "cancel" && this.#helper?.runId === runId) {
+      if ("commandKey" in cause) this.#helper.stop ??= "cancelled";
+      else
+        this.#helper.stop ??=
+          cause.causeRef === "helper_time_over" || cause.causeRef === "stage_time_over" ? "time_up" : "failed";
+    }
     const command: RunCommandSignal = { projectId, kind, ...cause };
     await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));
   }
@@ -597,6 +649,7 @@ export class ItemRun {
   async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
+    if (this.#helper?.runId === runId) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
     if (this.#mayFail()) this.givenUp ??= "unfinishable";
     else this.#endsWith("run_needs_another_provider");
   }
@@ -880,15 +933,24 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
+const SPEND = ["spend_limit", "spend_unknown"] as const;
 
 /**
  * Whether the run itself says that work may go on without it: nothing of it can write any more, and no turn of it may
  * have shown a protected value. Every end that doesn't say so, whatever it is, counts as one that nobody may pass over.
  */
-function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
+function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): boolean {
   // A run returns its outcome only then, or when it completed before anybody cancelled it. Otherwise it fails.
   if (returned !== null) return true;
-  return [...MISFITS, ...NOT_RESUMED].some((type) => {
+  return [
+    ...(helper ? ["out_of_scope"] : []),
+    ...MISFITS,
+    ...NOT_RESUMED,
+    ...SPEND,
+    "quota_retries_exhausted",
+    "quota_reset_too_far",
+    "quota_unreadable",
+  ].some((type) => {
     const said: unknown = endedBy(error, type)?.details?.[1];
     return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
   });

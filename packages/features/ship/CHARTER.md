@@ -7,13 +7,13 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: Join heartbeats and the remaining attempts to read a check log
-  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries in the check log tests }
+    reason: The remaining attempts to read a check log
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
   owns: [ship_records]
 activities:
-  imports: [contracts, domain-decisions, domain-policy, platform-db, ports/code-host]
+  imports: [contracts, domain-decisions, domain-policy, platform-db, platform-temporal, ports/code-host]
   implements:
     - gate.assess.v1
     - gate.joinBase.v1
@@ -36,7 +36,7 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host, ci?)` and the storage types.
-`shipStore(context, { source, join, facts, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
@@ -45,8 +45,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
-- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. After an automatic
-  return the app refuses before a join starts, so the store writes no join record. Otherwise the app
+- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push or merge.
+  After a push the store checks the whole item for a previous such join before closing the operation and again when storing the proof with the join. Such a join
+  also rules out any other in the same pass, but not in a later one, which ships a correction. The app
   makes the commit after the reads; the store keeps the first result per number, with the summary of the
   joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
   stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
@@ -60,11 +61,14 @@ a given item and traversal. It answers false on a miss and throws when storage f
   that the approval covers names that mark. Every assessment binds the item's owner citations and
   their digests, including the question and option IDs for answers. A remark stays open for O6
   after delivery. Either a remark or an answer reserves approval for the owner on every later head.
+  A review counts only for its pass, commit and diff. The evidence names the completed answer.
+  A missing answer or objection requires the owner. A recorded refusal names why the review stopped.
   Once the owner sent a change of the item back, every
-  later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
-  the new head with the first failed head. A missing comparison prevents approval. The first hit
+  later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts
+  as untrusted input from this ticket. Earlier rejections and withdrawals still count. After an automatic return, the gate asks the app to compare
+  the new head with the first failed head, without what only the target branch changed. A missing comparison prevents approval. The first hit
   is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
-  the inputs unresolved. `contentMatters` tells the app which files need their texts.
+  the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
   The record also says whether the work type can take the change back (`mayReturn`, from the
   app). The desk offers that way only then.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward

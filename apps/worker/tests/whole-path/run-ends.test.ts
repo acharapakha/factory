@@ -162,7 +162,28 @@ const CANCELS: readonly Step[] = ["turn", "cancel"];
 const PAUSE: readonly Step[] = ["turn", "pause the item", "resume the item"];
 /** What the review meets, by which way the item goes on, or the reason why it ends, and what the owner does. */
 type Row = readonly [name: string, lines: readonly Line[], end: string, steps?: readonly Step[]];
+// Exercise both workflows together. Only the run's ordinary closing fence can authorize a skipped review.
+function capped(decision: "spend_limit" | "spend_unknown", writer = false): Line[] {
+  return [
+    standIn("settings.snapshot.v1", (world) => async (input) => {
+      const settings = await run.snapshot(world)(input);
+      settings.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+      return settings;
+    }),
+    standIn("session.meterTurn.v1", (world) => async ({ logicalTurn, fence }) => ({
+      logicalTurn,
+      fence,
+      decision: writer || reviewing(world) ? decision : "allow",
+    })),
+  ];
+}
+
 const ROWS: readonly Row[] = [
+  ["a writer at its spending limit", capped("spend_limit", true), "spend_limit"],
+  ["a writer with unknown spending", capped("spend_unknown", true), "spend_unknown"],
+  ["a review at its spending limit", capped("spend_limit"), WITHOUT],
+  ["a review with unknown spending", capped("spend_unknown"), WITHOUT],
+  ["a spending refusal without a closing fence", [...capped("spend_limit"), refusedFence], UNPROVEN],
   ["nothing", [], IN_TIME],
   ["a cut off turn with its journal", turn(["lost"]), WITHOUT],
   ["a late good end", turn(["lost"], "well"), WITHOUT],
@@ -195,13 +216,24 @@ const ROWS: readonly Row[] = [
   ["a shown value, and an end that can't be recorded", [...turn(["exposed"]), refusedEnd], SHOWN],
   ["a shown value, and a refused fence", [...turn(["exposed"]), refusedFence], SHOWN],
 
+  // The host saw no turn and the run proved its fence. Only the review can be skipped.
+  ["session.provision.v1 failing", [fails("session.provision.v1")], WITHOUT],
+  [
+    "the writer's session.provision.v1 failing",
+    [
+      standIn("session.provision.v1", () => async () => {
+        throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+      }),
+    ],
+    "task_failed_after_retries",
+  ],
+
   // A call that the run needs fails for good. What it did before is not known then, so its end shows nothing.
   ...(
     [
       "scheduling.chooseProfile.v1",
       "scheduling.admit.v1",
       "session.recordAssembly.v1",
-      "session.provision.v1",
       "session.bindRunToken.v1",
       "session.recordTransition.v1",
       "session.reserveTurn.v1",
@@ -216,14 +248,21 @@ const ROWS: readonly Row[] = [
 ];
 /** The run has to wait for its own limits here. */
 const ENDLESS: readonly Row[] = [
-  // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
+  // Every step has a limit. Only the host must confirm that its session is gone.
   ...(
     ["scheduling.release.v1", "session.teardown.v1", "messaging.scanMailbox.v1", "context.recordSummary.v1"] as const
-  ).flatMap((name): Row[] => [
-    [`${name} failing at the end`, [fails(name, "for good", atEnd)], IN_TIME],
-    [`${name} without an end`, [fails(name, "for ever", atEnd)], IN_TIME],
-    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], WITHOUT],
-  ]),
+  ).flatMap((name): Row[] => {
+    const end = name === "session.teardown.v1" ? UNPROVEN : IN_TIME;
+    return [
+      [`${name} failing at the end`, [fails(name, "for good", atEnd)], end],
+      [`${name} without an end`, [fails(name, "for ever", atEnd)], end],
+      [
+        `${name} without an end after a cancel`,
+        [...turn(["lost"]), fails(name, "for ever", atEnd)],
+        end === UNPROVEN ? end : WITHOUT,
+      ],
+    ];
+  }),
   [
     "a call that fails, and a release without an end",
     [fails("messaging.present.v1"), fails("scheduling.release.v1", "for ever", atEnd)],
@@ -366,6 +405,8 @@ for (const [title, rows] of [
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
               if (name.endsWith(" failing")) assert.equal(ticket.world.count("context.recordSummary.v1"), 1);
             }
+            if (named.has("session.meterTurn.v1"))
+              assert.equal(ticket.world.count("session.runTurn.v1"), ticket.world.runs.size - 1);
           },
           start,
         );

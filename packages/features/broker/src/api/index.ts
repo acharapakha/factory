@@ -66,7 +66,10 @@ function waitOf(op: BrokerOperation): StoredWait | undefined {
   if (last?.answer?.receiptState === "proposed") {
     if (last.reason === HOST_UNREADABLE) return { step: "proposed", kind: "code_host" };
     const { recoveryRef: reason } = last.answer;
-    const until = reason?.split(":")[0] === CI_FAILED ? redUntil(op) : undefined;
+    const until =
+      reason?.split(":")[0] === CI_FAILED
+        ? redUntil(op, (last.refusal ?? last).snapshot?.live?.checks_on_head)
+        : undefined;
     return {
       step: "proposed",
       kind: "checks",

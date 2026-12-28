@@ -19,7 +19,13 @@ const failOnce = [
 // a fresh final check; the third must go to the owner, or a rejected call is retried forever.
 test("a definite failure retries within three attempts and goes to the owner on the third", () => {
   const second = step(fresh, [...failOnce, ...failOnce]);
-  assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2, applied: "not_applied" });
+  assert.deepEqual(second.state, {
+    tag: "proposed",
+    stepKey: "push",
+    attempts: 2,
+    lastDispatchAt: T0,
+    applied: "not_applied",
+  });
   // Each rejected call gives its reserved invocation back, or the retry's final check would find none left.
   assert.deepEqual(second.effects.at(-1), { type: "release_authority", stepKey: "push" });
   assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
@@ -28,6 +34,7 @@ test("a definite failure retries within three attempts and goes to the owner on 
     tag: "needs_owner",
     stepKey: "push",
     attempts: 3,
+    lastDispatchAt: T0,
     cause: "retry_budget_spent",
     invocation: "released",
     applied: "not_applied",
@@ -38,7 +45,13 @@ test("a definite failure retries within three attempts and goes to the owner on 
 test("a call that never left spends no attempt", () => {
   const unsent = [...failOnce.slice(0, 2), { type: "call_never_left" }] as const;
   const { state, effects } = step(fresh, [...failOnce, ...unsent, ...unsent, ...unsent]);
-  assert.deepEqual(state, { tag: "proposed", stepKey: "push", attempts: 1, applied: "not_applied" });
+  assert.deepEqual(state, {
+    tag: "proposed",
+    stepKey: "push",
+    attempts: 1,
+    lastDispatchAt: T0,
+    applied: "not_applied",
+  });
   assert.deepEqual(effects.at(-1), { type: "release_authority", stepKey: "push" });
 });
 
@@ -74,6 +87,7 @@ test("reconciliation stops at two hours after the last dispatch", () => {
     stepKey: "push",
     attempts: 1,
     cause: "reconcile_budget_spent",
+    lastDispatchAt: T0,
     invocation: "reserved",
     applied: "unknown",
   });
@@ -90,11 +104,42 @@ test("a conflicting target goes to the owner, who may adopt it", () => {
     tag: "verified",
     how: "owner_adopted",
     decisionRef: "decision-1",
+    lastDispatchAt: T0,
     stepKey: "push",
     attempts: 1,
     applied: "unknown",
   });
   assert.deepEqual(run.effects.at(-1), { type: "record_completion", stepKey: "push", how: "owner_adopted" });
+});
+
+// Why: the push of a dead sender can land after its absence released the step. Whatever the owner says about it, the step
+// must no longer count as never applied, and only an answer "by hand" may say that nobody waits for it.
+test("an effect found after its release goes to the owner and stays possibly applied", () => {
+  const released = step(reconciling, [{ type: "probe_absent_authoritative", at: instant(T0 + 6 * MINUTE) }]).state;
+  const denied = step(released, [{ type: "final_check_denied" }]).state;
+  assert.deepEqual([released.tag, denied.tag], ["proposed", "denied"]);
+  for (const from of [released, denied]) {
+    const found = step(from, [{ type: "found_after_release" }]);
+    assert.partialDeepStrictEqual(found.state, {
+      tag: "needs_owner",
+      cause: "found_after_release",
+      applied: "unknown",
+    });
+    const adopted = step(found.state, [{ type: "owner_adopt", decisionRef: "d" }]).state;
+    assert.partialDeepStrictEqual(adopted, { tag: "verified", how: "owner_adopted", applied: "unknown" });
+    const byHand = step(found.state, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]).state;
+    assert.partialDeepStrictEqual(byHand, { tag: "abandoned", handled: "by_hand", applied: "unknown" });
+  }
+  // Also where an absence had been proved, or where the use was still reserved.
+  const conflict = step(reconciling, [{ type: "probe_present_conflicting" }]).state;
+  const absent = step(reconciling, [{ type: "probe_absent_authoritative", at: instant(T0 + 3 * HOUR) }]).state;
+  for (const [from, invocation] of [
+    [conflict, "consumed"],
+    [absent, "released"],
+  ] as const) {
+    const { state } = step(from, [{ type: "owner_abandon", decisionRef: "d", handled: "by_hand" }]);
+    assert.partialDeepStrictEqual(state, { applied: "unknown", invocation });
+  }
 });
 
 // Why: an event the state does not accept is a typed rejection that keeps the state and event, never a silent
@@ -127,6 +172,7 @@ test("an authoritative absence past either budget goes to the owner, never to an
   for (const run of [step(reconcilingAt(3), [absentAt(MINUTE)]), step(reconcilingAt(1), [absentAt(2 * HOUR)])]) {
     assert.ok(run.state.tag === "needs_owner");
     assert.equal(run.state.cause, "absent_past_budget");
+    assert.equal(run.state.lastDispatchAt, T0);
     assert.deepEqual(run.effects, [{ type: "release_authority", stepKey: "push" }]);
   }
 });

@@ -1,20 +1,34 @@
-import { type BatchRequest, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
-import { digest, digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
+import {
+  type BatchRequest,
+  implementActivity,
+  type Labels,
+  registerActivities,
+  validateDigest,
+} from "@acharapakha/factory-contracts";
+import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { presentationCheck } from "@acharapakha/factory-domain/policy";
 import {
   bindBatch,
   type ProjectContext,
   presentObjective,
+  type RunEvidence,
   readTogether,
   readTurnSources,
   recordTurnObjective,
-  StorageRefusal,
+  StorageError,
   scanMailbox,
+  withheld,
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
-import { objectiveContent, objectiveDerivation, ownersWords, returnReason } from "../objective.ts";
+import {
+  type DelegationObjective,
+  objectiveContent,
+  objectiveDerivation,
+  returnReason,
+  returnWords,
+} from "../objective.ts";
 
 export interface MessagingOptions {
   /** The one project this worker serves. */
@@ -32,12 +46,21 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
-    if (error instanceof StorageRefusal) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    if (error instanceof StorageError && error.final) throw ApplicationFailure.nonRetryable(error.message, error.code);
     throw error;
   }
 }
 
-/** The mailbox side of a turn. A turn gets its objective and no message; every other delivery is refused. */
+// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input, except the check output that the writer has to act on.
+function receive(evidence: RunEvidence, content: Labels) {
+  const { labels } = evidence;
+  const result = presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] });
+  if (result.kind !== "present" || withheld(evidence, result.after.labels))
+    refuse("access_denied", "Unsafe turn content");
+  return result.after.labels;
+}
+
+/** Assemble the objective and the run's pending mail once, in publication order. */
 export function messagingActivities({ context, files }: MessagingOptions) {
   const { projectId } = context;
 
@@ -55,7 +78,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
   }
 
   async function bind(request: BatchRequest) {
-    const { logicalTurn, objectiveRef } = request;
+    const { objectiveRef } = request;
     const found = await readTurnSources(context, request);
     if (found.bound) {
       const { batch, objectiveDigest } = found.bound;
@@ -66,8 +89,8 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (objectiveRef !== undefined) refuse("invalid_request", "The requested objective is not stored");
     const ticket = found.evidence.artifacts.findLast((a) => a.mediaKind === "ticket_objective");
     if (!ticket) return refuse("invalid_request", "No ticket text is stored for this item");
-    const words = ownersWords(found.evidence, found.sentBack);
-    if (!words) return refuse("invalid_request", "What the owner wrote is not stored for this item");
+    const words = returnWords(found.evidence, found.sentBack);
+    if (!words) return refuse("invalid_request", "A return note is missing or has a different sender");
     const returned = returnReason(found, words);
     if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const { finding } = returned;
@@ -124,56 +147,137 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
-    const content = objectiveContent(
-      work,
-      reason,
-      words.map(({ text: said }) => said),
-      returned,
-      found.remarks.map(({ text }) => text),
-    );
-    // The bytes come first, so a stored digest always has its content.
-    const put = await files.put(projectId, content.bytes, content.digest);
-    if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
-    const stored = await recordTurnObjective(
-      context,
-      request,
-      { digest: content.digest, size: content.size, remarkIds: found.remarks.map((c) => c.citationId) },
-      (now) => objectiveDerivation(now.labels, used, [...words, ...found.remarks]),
-    );
-    return bindBatch(
+    const received: Labels[] = [];
+    const helperReports: RunEvidence["artifacts"][number][] = [];
+    let delegationObjective: DelegationObjective | undefined;
+    if (found.delegation) {
+      const { delegation } = found;
+      const traversalId = item.route.at(-1)?.traversalId;
+      const { parent, reports } = await readTogether(context, async (read) => {
+        const parent = await read.delegation(delegation.parentRunId);
+        const reports =
+          parent && delegation.variant === "closing"
+            ? await read.helperReports(parent.itemId, parent.traversalId, parent.runId)
+            : [];
+        return { parent, reports };
+      });
+      if (!parent?.completed || parent.itemId !== run.itemId || parent.traversalId !== traversalId)
+        refuse("invalid_request", "Missing parent delegation");
+      received.push(
+        parent.labels.untrusted ? parent.labels : { ...parent.labels, untrusted: true, uSources: [parent.runId] },
+      );
+      if (delegation.variant === "helper") {
+        const part = parent.plan.parts[delegation.partIndex];
+        if (parent.decision?.reason !== "accepted" || !part) refuse("invalid_request", "Invalid helper delegation");
+        delegationObjective = {
+          variant: "helper",
+          partIndex: delegation.partIndex,
+          objective: part.objective,
+          paths: part.paths,
+        };
+      } else if (delegation.variant === "alone") {
+        if (!parent.decision || parent.decision.reason === "accepted")
+          refuse("invalid_request", "Invalid refused delegation");
+        delegationObjective = { variant: "alone", refusal: parent.decision, plan: parent.plan };
+      } else {
+        if (parent.decision?.reason !== "accepted" || parent.ends.length !== parent.plan.parts.length)
+          refuse("invalid_request", "Incomplete delegation for closing run");
+        let headRevision = parent.head.headRevision;
+        const parts: Extract<DelegationObjective, { variant: "closing" }>["parts"][number][] = [];
+        for (const [partIndex, part] of parent.plan.parts.entries()) {
+          const end = parent.ends[partIndex];
+          if (!end) refuse("invalid_request", `Missing delegation end for part ${partIndex}`);
+          if (end.outcome === "done" && end.head) headRevision = end.head.headRevision;
+          let report: string | undefined;
+          if ("reportRef" in end && end.reportRef !== undefined) {
+            if (!validateDigest(end.reportRef))
+              refuse("invalid_request", `Invalid helper report reference for part ${partIndex}`);
+            const produced = reports.find((r) => r.partIndex === partIndex);
+            if (!produced || produced.reportDigest !== end.reportRef)
+              refuse("invalid_request", `Missing helper report checkpoint for part ${partIndex}`);
+            const source = artifacts.find(
+              (a) =>
+                a.id === produced.checkpointId && a.mediaKind === "helper_report" && a.digest === produced.reportDigest,
+            );
+            if (!source) refuse("invalid_request", `Missing helper report artifact for part ${partIndex}`);
+            report = await text(produced.reportDigest);
+            helperReports.push(source);
+          }
+          parts.push({
+            partIndex,
+            objective: part.objective,
+            paths: part.paths,
+            ...(part.dependsOn && { dependsOn: part.dependsOn }),
+            outcome: end.outcome,
+            ...("head" in end && end.head ? { headRevision: end.head.headRevision } : {}),
+            ...(report !== undefined ? { report } : {}),
+          });
+        }
+        delegationObjective = { variant: "closing", headRevision, parts };
+      }
+    }
+    const remarks = found.remarks.map((row) => {
+      if (!("selection" in row)) return row.citation.text;
+      const { question, label: selected, labels } = row.selection;
+      received.push(labels);
+      return { question, selected };
+    });
+    const messages = found.deliveries.map(({ delivery, message }) => {
+      const { labels, value } = message.body;
+      if (
+        message.pipelineId !== found.evidence.run.itemId ||
+        message.address !== "run" ||
+        message.targetRef !== request.fence.runId ||
+        message.artifactRefs.length ||
+        value.variant !== "inline"
+      )
+        return refuse("invalid_request", "Unsupported delivery");
+      received.push(labels);
+      return { deliveryId: delivery.deliveryId, labels, body: JSON.stringify(value.data) };
+    });
+    const citations = [...words, ...found.remarks.map((r) => r.citation)];
+    const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
+    if (withheld(found.evidence, derive(found.evidence.labels).labels))
+      refuse("invalid_request", "Unsafe turn content");
+    const content = objectiveContent(work, reason, words, returned, remarks, messages, delegationObjective);
+    return recordTurnObjective(
       context,
       request,
       {
-        variant: "objective_only",
-        batchId: `batch-${digest({ ...logicalTurn }).slice(7)}`,
-        logicalTurn,
-        objectiveRef: stored.objectiveRef,
-        possiblySeen: false,
-        refused: [],
+        digest: content.digest,
+        size: content.size,
+        remarkIds: found.remarks.map((r) => r.citation.citationId),
+        deliveryIds: messages.map((m) => m.deliveryId),
+        possiblySeen:
+          found.remarks.some((r) => r.possiblySeen) || found.deliveries.some(({ delivery }) => delivery.possibly_seen),
+      },
+      (now) => derive(now.labels),
+      async () => {
+        const put = await files.put(projectId, content.bytes, content.digest);
+        if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
       },
       { deliveryTransition },
-      stored.digest,
     );
   }
 
   return registerActivities([
-    implementActivity("messaging.scanMailbox.v1", async (input) => {
-      const scan = await settle(scanMailbox(context, input, { deliveryTransition, stagedMessageTransition }));
-      // No turn can be given a message yet. Say so instead of leaving one unread.
-      if (scan.pendingDeliveryIds.length) refuse("invalid_request", "Delivering messages is not supported yet");
-      return scan;
-    }),
+    implementActivity("messaging.scanMailbox.v1", (input) =>
+      settle(scanMailbox(context, input, { deliveryTransition, stagedMessageTransition })),
+    ),
     implementActivity("messaging.bindBatch.v1", (input) => settle(bind(input))),
     implementActivity("messaging.present.v1", async (input) => {
-      const shown = await settle(
-        presentObjective(
-          context,
-          input,
-          (labels, content) =>
-            presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after.labels,
-        ),
-      );
+      const shown = await settle(presentObjective(context, input, receive));
       await text(shown.digest);
+      if (shown.deliveryIds.length)
+        return {
+          variant: "presented",
+          batchId: input.batchId,
+          turnContentDigest: shown.digest,
+          presentedDeliveryIds: shown.deliveryIds,
+          strippedDeliveryIds: [],
+          objectiveStripped: false,
+          refused: [],
+        };
       return {
         variant: "objective_only",
         batchId: input.batchId,

@@ -57,13 +57,16 @@ export const RUNTIME_ERROR_CLASSES: readonly RuntimeErrorClass[] = [
 export class RuntimeFault extends Error {
   readonly errorClass: RuntimeErrorClass;
   readonly reason: string;
+  /** A failed close has no process or folder it can retry. The owner must check the host. */
+  readonly requiresHostCheck: boolean;
 
-  constructor(errorClass: RuntimeErrorClass, reason: string) {
+  constructor(errorClass: RuntimeErrorClass, reason: string, requiresHostCheck = false) {
     if (!REASON_CODE.test(reason)) throw new RangeError("a runtime fault reason must be a fixed code");
     super(reason);
     this.name = "RuntimeFault";
     this.errorClass = errorClass;
     this.reason = reason;
+    this.requiresHostCheck = requiresHostCheck;
   }
 }
 
@@ -184,6 +187,8 @@ export interface SessionHandle<V extends RuntimeValues> {
   turn(input: TurnInput<V>): AsyncIterable<RuntimeEvent<V>>;
   interrupt(reason: InterruptReason): Promise<void>;
   close(): Promise<void>;
+  /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
+  unsent?(): boolean;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   advanceTrackerUpdate,
   type ProjectContext,
   reconcileTrackerUpdates,
+  settleTrackerUpdates,
   type TrackerStatus,
   type TrackerUpdate,
 } from "@acharapakha/factory-platform-db";
@@ -24,21 +25,48 @@ function desired({
   return "started";
 }
 
-export const trackerUpdates = (context: ProjectContext) => reconcileTrackerUpdates(context, desired);
+const MAX_CLAIMS = 3;
+
+/** Switching off leaves confirmations, superseded updates and earlier owner decisions alone. */
+export function settleDisabledUpdates(
+  context: ProjectContext,
+  enabled: (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) => boolean,
+) {
+  return settleTrackerUpdates(context, (update) => {
+    if (enabled(update)) return;
+    // A read-back can return a claimed update to pending while its item is stopping.
+    if (update.state === "pending" && update.claims === 0 && update.targetStateId === null) return "superseded";
+    // Sending, verifying and pending with evidence of a claim all need the owner.
+    return "needs_owner";
+  });
+}
+
+export const trackerUpdates = async (
+  context: ProjectContext,
+  include?: (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) => boolean,
+) => {
+  const updates = await reconcileTrackerUpdates(context, desired, include);
+  return updates.map((update) => ({
+    ...update,
+    ...((update.verifyOnly || update.claims >= MAX_CLAIMS) && { skipWorkflow: true }),
+  }));
+};
 
 export interface TrackerObservation {
   readonly connectorInstanceId: string;
   readonly teamId: string;
   readonly issueId: string;
   readonly stateId: string;
-  readonly states: readonly WorkflowStateInfo[];
+  readonly archived?: boolean;
+  /** Without the workflow a prior claim can be checked but no write can be claimed. */
+  readonly states?: readonly WorkflowStateInfo[];
   /** Explicit permission for these transitions on this team. */
   readonly authorized: boolean;
 }
 
 const names = { unstarted: "todo", started: "inprogress", completed: "done" };
 
-function mapping({ teamId, states }: TrackerObservation) {
+function mapping(teamId: string, states: readonly WorkflowStateInfo[]) {
   const ids = new Map<TrackerStatus, string>();
   for (const category of ["unstarted", "started", "completed"] as const) {
     const [state, ...others] = states.filter(
@@ -50,8 +78,16 @@ function mapping({ teamId, states }: TrackerObservation) {
   if (new Set(ids.values()).size === ids.size) return ids;
 }
 
-/** Supply a fresh read, or null after a send whose outcome isn't known. Never sends a request. */
-export function observeTrackerUpdate(context: ProjectContext, update: TrackerUpdate, read: TrackerObservation | null) {
+/** Only an explicit miss for this issue or its team settles its disappearance. A lost answer is null. */
+export function observeTrackerUpdate(
+  context: ProjectContext,
+  update: TrackerUpdate,
+  read: TrackerObservation | "not_found" | "team_not_found" | null,
+) {
+  if (typeof read === "string")
+    return advanceTrackerUpdate(context, update, desired, {
+      missing: read === "not_found" ? "issue_changed" : "team_not_found",
+    });
   return advanceTrackerUpdate(context, update, desired, (current) => {
     if (!read) return current.state === "sending" ? { state: "verifying" } : undefined;
     if (read.connectorInstanceId !== current.connectorInstanceId || read.issueId !== current.issueId) {
@@ -60,15 +96,15 @@ export function observeTrackerUpdate(context: ProjectContext, update: TrackerUpd
       if (current.state === "verifying") return;
       return { state: "needs_owner", reason: "issue_changed" };
     }
-    if (read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
-    const targetStateId = mapping(read)?.get(current.desired);
+    if (read.archived || read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
+    const targetStateId = read.states ? mapping(read.teamId, read.states)?.get(current.desired) : current.targetStateId;
     if (!targetStateId || (current.targetStateId && current.targetStateId !== targetStateId))
       return { state: "needs_owner", reason: "state_mapping" };
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };
     if (read.authorized !== true) return { state: "needs_owner", reason: "not_authorized" };
     if (read.stateId !== current.expectedStateId) return { state: "needs_owner", reason: "state_conflict" };
-    if (current.state === "needs_owner") return;
-    if (current.claims >= 3) return { state: "needs_owner", reason: "write_not_applied" };
-    return { state: "sending", targetStateId };
+    if (current.verifyOnly) return { state: "pending" };
+    if (current.claims >= MAX_CLAIMS) return { state: "needs_owner", reason: "write_not_applied" };
+    if (read.states) return { state: "sending", targetStateId };
   });
 }

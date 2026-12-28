@@ -257,6 +257,13 @@ describe("the ship stage", () => {
       await approve(item, "appr-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, [...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+      // Each pass is stored as an entry of its own, so whoever counts them sees the return.
+      const entries = records(item).flatMap(({ enteredStage }) => enteredStage ?? []);
+      assert.deepEqual(
+        entries.map(({ stageId }) => stageId),
+        ["build", "ship", "build", "ship"],
+      );
+      assert.equal(new Set(entries.map(({ traversalId }) => traversalId)).size, 4);
     });
   });
 
@@ -524,10 +531,10 @@ describe("the ship stage", () => {
     }
 
     // Why: neither a wait nor another approval can help then, and "a step was refused" would tell the owner nothing.
-    for (const [step, before] of [
-      ["push", 0],
-      ["pr", 1],
-      ["merge", 2],
+    for (const [step, before, reason] of [
+      ["push", 0, "base_moved"],
+      ["pr", 1, "base_moved"],
+      ["merge", 2, "base_moved_after_push"],
     ] as const) {
       test(`a target branch that moved before ${step} ends it with that reason`, async () => {
         const { host, fakes } = codeHost(["green"]);
@@ -543,7 +550,7 @@ describe("the ship stage", () => {
         };
         await lab.item(given, moved, async (item) => {
           await approve(item, "appr-1");
-          await endsWith(item, "base_moved");
+          await endsWith(item, reason);
           assert.equal(host.sent.length, before);
           assert.equal(item.inputs("approval.request.v1").length, 1);
         });

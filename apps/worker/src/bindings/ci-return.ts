@@ -33,10 +33,16 @@ export function ciReturns(
       proof.branch !== `factory/${request.itemId}`
     )
       return "ci_evidence_changed";
-    if (await lastJoin(read, request)) return "ci_joined_head_unsupported";
     const change = await writer(request, read);
     if (!change) return "ci_evidence_changed";
-    if (change.headRevision !== proof.headRevision || change.baseRevision !== proof.baseRevision)
+    // The failed commit is the writer's own, or a stored join made it of that one.
+    const joined = await lastJoin(read, request);
+    const { headRevision, baseRevision } = joined ?? change;
+    if (
+      headRevision !== proof.headRevision ||
+      baseRevision !== proof.baseRevision ||
+      (joined && joined.from !== change.headRevision)
+    )
       return "ci_joined_head_unsupported";
     return { proof, assignmentId: change.assignmentId };
   }

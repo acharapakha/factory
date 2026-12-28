@@ -13,8 +13,8 @@ import { closure } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
-import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
-import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
+import { type Authored, isJson, isObject, type Json, type JsonObject, parseId, subschemas } from "./schemas.ts";
+import { envelope, jsonRequestId, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
@@ -26,10 +26,13 @@ const PROBLEM = "urn:factory:common:Problem:1";
 const CORE = "urn:factory:bootstrap:BootstrapProblem:1";
 const SDK = `${DOCUMENTS}/sdk.ts`;
 const OPERATIONS = `${DOCUMENTS}/operations.ts`;
+/** The only calls whose answer may get new fields later (CHARTER.md says why). A further one is a decision. */
+const MAY_GROW: ReadonlySet<string> = new Set(["ListInstanceProjects", "RequestProject"]);
 
-// Mirrors operations.schema.json. A write's input is the payload without its command envelope.
+// Mirrors operations.schema.json. A command's input is the payload without its envelope.
 export interface Operation {
   readonly operationId: string;
+  readonly description?: string;
   readonly method: "GET" | "POST" | "PATCH";
   readonly path: string;
   readonly actors: readonly string[];
@@ -45,6 +48,7 @@ export interface Operation {
   readonly reservedTenant?: true;
   readonly stepUp?: "optional" | "required";
   readonly binaryUpload?: true;
+  readonly plainJson?: true;
   readonly draft?: true;
   readonly pending?: true;
   readonly noStore?: true;
@@ -135,12 +139,22 @@ function validPath(o: Operation): boolean {
   return /^\/[a-z][a-z-]*(?:\/\{(?:id|machineId|layer)\})?(?:\/[a-z][a-z-]*)*$/.test(path);
 }
 
+function hasOpenObject(node: JsonObject): boolean {
+  if (node["x-factory-open"] === true && node.type === "object") return true;
+  return subschemas(node, "").some(([, child]) => hasOpenObject(child));
+}
+
 function lint(rows: Operation[], schemas: readonly Authored[], report: (line: string) => void): Finding[] {
   const out: Finding[] = [];
   const ids = new Set<string>();
   const routes = new Set<string>();
   const authored = new Map(schemas.map((s) => [String(s.schema.$id), s.schema]));
-  const published = new Map(expand(schemas).map((s) => [String(s.schema.$id), s.schema]));
+  const expanded = expand(schemas);
+  const published = new Map(expanded.map((s) => [String(s.schema.$id), s.schema]));
+  const open = new Set(expanded.filter(({ schema }) => hasOpenObject(schema)).map((s) => String(s.schema.$id)));
+  const openIn = (id: string) =>
+    published.has(id) ? closure(expanded, [id]).filter((s) => open.has(String(s.schema.$id))) : [];
+  const mayGrow = new Set<string>();
   for (const o of rows) {
     const { operationId: id, method, path, scope, inputSchemaId: input, outputSchemaId: output, resultSchemaId } = o;
     const route = `${method} ${path.replace(/\{\w+\}/g, "{}")}`;
@@ -163,7 +177,28 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         "has an invalid upload declaration",
         "Use the enrollment upload route and binary transport",
       );
-    if (method === "GET") {
+    if (o.plainJson) {
+      if (
+        method !== "POST" ||
+        scope !== "instance" ||
+        !input ||
+        !jsonRequestId(authored.get(input), authored.get(output)) ||
+        o.idempotency !== "C" ||
+        o.status !== 202 ||
+        output === receipt(scope) ||
+        resultSchemaId ||
+        o.requiresRevision ||
+        o.payloadRevision ||
+        o.reservedTenant ||
+        o.stepUp ||
+        o.binaryUpload
+      )
+        fail(
+          "plain-json",
+          "has an invalid plain JSON declaration",
+          "Use an instance POST returning its result with 202 and require a UUID requestId in both schemas",
+        );
+    } else if (method === "GET") {
       if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)
         fail("read", "is not a read", "Use R and 200 with a single response schema");
       if (input && (queryOf(o) || (authored.has(input) && !readFields(o, authored.get(input)))))
@@ -201,6 +236,15 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         `names missing ${missing.join(" and ")}`,
         'Name authored schemas or mark the operation "pending: true"',
       );
+    const answers = openIn(output).map((s) => String(s.schema.$id));
+    if (MAY_GROW.has(id)) for (const answer of answers) mayGrow.add(answer);
+    const others = [input, resultSchemaId].flatMap((id) => (id ? openIn(id) : []));
+    if (others.length || (answers.length && !MAY_GROW.has(id)))
+      fail(
+        "open-object",
+        "carries an object marked x-factory-open",
+        "Close it. Only the answers in MAY_GROW may be open",
+      );
     if (input && authored.has(input)) {
       const fields = authorityFields(published, input);
       if (fields.length)
@@ -218,6 +262,8 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
       }
     }
   }
+  for (const id of open)
+    if (!mayGrow.has(id)) out.push(finding("open-object", `${id} is open outside an answer that may grow`, "Close it"));
   for (const [id, path, output] of [
     ["GetVersions", "/versions", VERSIONS],
     ["GetCommand", PROJECT + LOOKUP, receipt("project")],
@@ -300,7 +346,8 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
         },
       };
     }
-    const request = o.inputSchemaId && method !== "GET" ? ref(envelopeId(o)) : undefined;
+    const request =
+      o.inputSchemaId && method !== "GET" ? ref(o.plainJson ? o.inputSchemaId : envelopeId(o)) : undefined;
     const body =
       request && o.requiresRevision
         ? { ...request, required: ["expectedRevision"] }
@@ -309,6 +356,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
           : request;
     const entry: Record<string, Json> = {
       operationId,
+      ...(o.description ? { description: o.description } : {}),
       parameters,
       responses,
       "x-factory-actors": o.actors,
@@ -377,6 +425,7 @@ function envelopeId(o: Operation) {
 
 function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
   const { inputSchemaId: schemaId } = o;
+  if (schemaId && o.plainJson) return { kind: "json", schemaId };
   const schema = schemaId && byId.get(schemaId);
   const properties = schema && isObject(schema.properties) ? schema.properties : {};
   if (schemaId && o.method !== "GET") {
@@ -421,7 +470,7 @@ function build(root: string, report: (line: string) => void = () => {}) {
   if (findings.length) return { findings, documents };
   const served = rows.filter((o) => !o.pending);
   const uses: Authored[] = served.flatMap((o) =>
-    o.inputSchemaId && o.method !== "GET"
+    o.inputSchemaId && o.method !== "GET" && !o.plainJson
       ? [
           {
             file: FILE,
@@ -466,6 +515,7 @@ function build(root: string, report: (line: string) => void = () => {}) {
       path: o.path,
       scope: o.scope,
       status: o.status,
+      noStore: o.noStore,
       input: inputMetadata(o, byId),
     }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));

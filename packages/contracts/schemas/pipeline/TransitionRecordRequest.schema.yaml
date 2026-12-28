@@ -39,5 +39,9 @@ properties:
     properties:
       stageId: { $ref: "urn:factory:common:Id:1" }
       traversalId: { $ref: "urn:factory:common:Id:1" }
+      turnKind:
+        description: Queue this turn as the previous traversal releases its turn.
+        type: string
+        enum: [agent, delivery]
   reasonRef: { $ref: "urn:factory:common:Id:1" }
   ciWaitUntil: { $ref: "urn:factory:common:Instant:1" }

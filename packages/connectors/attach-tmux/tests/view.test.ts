@@ -682,8 +682,7 @@ test("failed startup reaps both processes before returning", async (t) => {
     }
     return emit.call(this, event, ...args);
   });
-  const result = await view.start("run");
-  assert.equal(result.ok, false);
+  assert.match(outcome(await view.start("run")), /: the renderer did not get ready"/);
   assert.ok(alive);
   assert.equal(inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}"), sibling);
   assert.deepEqual(alive(), []);
@@ -718,8 +717,129 @@ test("a failed session command leaves no process behind", async (t) => {
     alive = suspendRenderer(t, root);
     return true;
   });
-  const result = await view.start("run");
-  assert.equal(result.ok, false);
+  assert.match(outcome(await view.start("run")), /: tmux did not open the session"/);
   assert.ok(alive);
   assert.deepEqual(alive(), []);
+});
+
+/** Runs `script` with Python in the place of the tmux server. Its arguments are tmux and what tmux was called with. */
+function serverThrough(t: TestContext, script: string, called?: (args: string[]) => unknown) {
+  const spawned = (message: unknown) => {
+    const child = typeof message === "object" && message && "process" in message && message.process;
+    assert.ok(child instanceof ChildProcess);
+    const spawn: unknown = Reflect.get(child, "spawn");
+    assert.ok(typeof spawn === "function");
+    Reflect.set(child, "spawn", (options: { file: string; args: string[] }) => {
+      called?.(options.args);
+      const args = ["python3", "-I", "-c", script, ...options.args];
+      return spawn.call(child, options.args.includes("-D") ? { ...options, file: "python3", args } : options);
+    });
+  };
+  subscribe("child_process", spawned);
+  t.after(() => unsubscribe("child_process", spawned));
+}
+
+/** Calls `connected` for each connection that a client socket of this process gets or is refused. */
+function watchConnections(t: TestContext, connected: (outcome: "accepted" | "refused") => void) {
+  const emit = Socket.prototype.emit;
+  t.mock.method(Socket.prototype, "emit", function (this: Socket, event: string, ...args: unknown[]) {
+    if (event === "connect") connected("accepted");
+    if (event === "error" && (args[0] as NodeJS.ErrnoException).code === "ECONNREFUSED") connected("refused");
+    return emit.call(this, event, ...args);
+  });
+}
+
+// Why: tmux binds its socket and only then listens on it. On a busy machine a client can come in between.
+test("a session is opened only once the server accepts a connection", limit, async (t) => {
+  const { root, start } = fixture(t);
+  const dir = makeRoot();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = join(dir, "gate");
+  execFileSync("mkfifo", [gate]);
+  const events: string[] = [];
+  // The first server never listens. Once it has refused a connection, the real one takes its place.
+  const script = `
+import os, socket, sys
+os.umask(0o177)
+early = socket.socket(socket.AF_UNIX)
+early.bind(sys.argv[-1])
+open(${JSON.stringify(gate)}).read()
+os.umask(0o022)
+os.execvp(sys.argv[1], sys.argv[1:])
+`;
+  serverThrough(t, script, (args) => args.includes("new-session") && events.push("session"));
+  watchConnections(t, (outcome) => {
+    events.push(outcome);
+    if (events.length > 1) return;
+    const path = socket(root);
+    const early = lstatSync(path).ctimeMs;
+    writeFileSync(gate, "\n");
+    // The connector must not see one server's socket replaced by the other's, so nothing else runs until it is.
+    const deadline = Date.now() + 5000;
+    while ((lstatSync(path, { throwIfNoEntry: false })?.ctimeMs ?? early) === early) assert.ok(Date.now() < deadline);
+  });
+  await start();
+  assert.equal(events[0], "refused");
+  assert.deepEqual(events.slice(-2), ["accepted", "session"]);
+});
+
+// Why: a socket that others can use may not be ours, so not even the look for a listening server may connect to it.
+test("a shared server socket gets no connection", limit, async (t) => {
+  const { view } = fixture(t);
+  const script = `
+import os, socket, sys, time
+os.umask(0)
+shared = socket.socket(socket.AF_UNIX)
+shared.bind(sys.argv[-1])
+shared.listen()
+time.sleep(60)
+`;
+  serverThrough(t, script);
+  const connections: string[] = [];
+  watchConnections(t, (outcome) => connections.push(outcome));
+  assert.match(outcome(await view.start("run")), /: the tmux server did not start"/);
+  assert.deepEqual(connections, []);
+});
+
+// Why: one common reason leaves nothing to look for when a view does not start, and an error's own text can hold a path.
+test("a view that does not start says which step failed", async (t) => {
+  const reason = (text: string) => JSON.stringify({ kind: "unavailable", reason: `viewer is unavailable: ${text}` });
+  const { root, view } = fixture(t);
+  const long = join(root, "x".repeat(80));
+  mkdirSync(long, { mode: 0o700 });
+  const far = tmuxAttachView({ root: long, authority: { check: async () => true } });
+  assert.equal(outcome(await far.start("run")), reason("its private folder could not be made"));
+
+  const emit = Server.prototype.emit;
+  const feed = t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "listening") return emit.call(this, "error", new Error(root));
+    return emit.call(this, event, ...args);
+  });
+  assert.equal(outcome(await view.start("run")), reason("its feed could not be opened"));
+  feed.mock.restore();
+
+  serverThrough(t, "exit(1)");
+  assert.equal(outcome(await view.start("run")), reason("the tmux server did not start"));
+});
+
+// A failed directory removal must leave the view closed to clients but still removable.
+test("a view retries directory removal once for concurrent stops", async (t) => {
+  const { root, view, start } = fixture(t);
+  const handle = await start();
+  chmodSync(root, 0o500);
+  try {
+    await assert.rejects(view.stop(handle));
+    assert.deepEqual(view.append(handle, { sequence: 1, phase: "running" }), {
+      ok: false,
+      error: { kind: "unknown_view" },
+    });
+    assert.equal(readdirSync(root).length, 1);
+  } finally {
+    chmodSync(root, 0o700);
+  }
+  const retry = view.stop(handle);
+  const concurrent = view.stop(handle);
+  await Promise.all([retry, concurrent]);
+  assert.equal(retry, concurrent);
+  assert.deepEqual(readdirSync(root), []);
 });

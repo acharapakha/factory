@@ -6,9 +6,10 @@ owner: core
 imports: []
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: a retry at the end of a settle time }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Dispatch heartbeat tests }
 entries: ["./activities", "./api"]
 activities:
-  imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
+  imports: [contracts, kernel, domain-effects, domain-policy, platform-db, platform-temporal, ports/code-host]
   implements:
     - effect.dispatch.v1
     - effect.probe.v1
@@ -35,7 +36,7 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `pullRequestText(commits)` makes the title and text from the commit messages. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof.
+storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof.
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended
 the operation for a failed check. After a refused call the broker keeps the new reading beside the one that
 allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
@@ -43,11 +44,16 @@ allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhau
 waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
-- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host. A push whose
+- `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host. A push whose
   approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
-  Owner decisions and effects outside the code host are unsupported.
+  The workflow cannot make an owner decision.
+- `closeForJoin` closes a delivery whose merge was denied because the target moved, after checking the verified push and matching open, unmerged pull request. A retry reads the stored evidence. After the new push, a pull request still showing the previous base waits for the host to catch up.
+- For an ended item, `recoverShipment` checks the stored target without sending another write. It returns `pending`, `needs_owner` or `settled`. After a verified push and pull request the worker can abandon the operation if the merge was never claimed, or if every attempt was rejected or released before it was sent. The same holds after a verified push whose update of the pull request was never sent. A push found after a proved absence still needs the owner. The worker reads the branch and pull request again and records the factory's decision with the matching commit and unmerged pull request evidence. A host that can't be read for the moment waits for another sweep. A conflict needs the owner, and so does a lasting refusal, such as a rejected login or a missing permission.
+- A verified owner can adopt a matching result or abandon the rest of the operation once no step is uncertain. Only authoritative absence can release a reserved use. An owner check rechecks uncertain writes and prior absences. A verified step stays verified after later edits. A step whose attempts were all rejected needs no further proof. If a probe once judged one of them absent, that write is looked for again. The decision records the owner and cites the probe when one was needed.
+- `readRecovery(context, operationId)` says where the operation of an ended item stands, how many observations it has and which found push waits for its owner. `answerFoundPush(deps, operationId, { answer, commit })` stores the owner's answer with owner, time and evidence, once per operation. It covers a push that landed after its absence had released it, and another commit on the branch. The branch is read again first, and `commit` has to be the one seen last. `accept` needs the approved commit, no denied step, and an approval that nothing but the end of the item closed. `by-hand` leaves the step's effect unknown, but the step then holds up nothing. A plain check adopts a match unasked only while that approval stands. Finding a released push changes no receipt, because an unsettled step would hold up the project's deliveries.
+- **Limit.** There is no command to abandon an unknown outcome where no push was seen. A conflicting merge, a missing success or an absence that cannot become authoritative can hold the claim and block updates indefinitely. Compare the stored operation and its last observation with the remote branch, pull request, merge commit and parents before rechecking.
 
 ## State
 
@@ -73,11 +79,12 @@ again, and a new attempt goes through the whole check.
 What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
 awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryRef` says what it waits for, unless a
 check simply still runs, so the end of the wait can be explained.
-A failed check is awaited, too, for 30 minutes from the first time that one was read as failed. A person can run it again
+The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
+has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
 fails starts it again. Each check that failed is stored, too, also while others still run, and has to be seen as passed itself: the same name, kind
 and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
-from the checks when a new run began, so one that is first seen after the 30 minutes still counts, unless the failure
+from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
 was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is

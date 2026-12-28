@@ -66,6 +66,58 @@ const notProvided = [
 
 export const definitions = [
   {
+    name: "checkpoint",
+    description:
+      "Before each larger step, say in plain words what you do now and what you expect next. Skip single commands. Rephrase refused text. After enough, continue without checkpoints.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["now"],
+      properties: {
+        now: { type: "string", minLength: 1, maxLength: 120 },
+        next: { type: "array", maxItems: 6, items: { type: "string", minLength: 1, maxLength: 120 } },
+      },
+    },
+  },
+  {
+    name: "delegate",
+    description:
+      "Stage parts of one change in order. Each helper uses a separate run and counts against this ticket's limits. Commit your changes and end the turn. Only a final result submits the plan for a decision.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["parts"],
+      properties: {
+        requestHandle: id,
+        parts: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["objective", "paths"],
+            properties: {
+              objective: { type: "string", minLength: 1, maxLength: 4096 },
+              paths: {
+                type: "array",
+                description: "Disjoint repository-relative files or directories. A trailing /** includes the subtree.",
+                minItems: 1,
+                maxItems: 64,
+                items: { type: "string", minLength: 1, maxLength: 1024 },
+              },
+              dependsOn: {
+                type: "array",
+                description: "Zero-based indexes of earlier parts that must succeed first.",
+                items: { type: "integer", minimum: 0, maximum: 62 },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     name: "evidence_read",
     description: "Read a reference or search evidence by text, item, kind or standing.",
     inputSchema: {

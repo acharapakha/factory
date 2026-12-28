@@ -22,6 +22,12 @@ criticalPaths: []
 # then names that program. Only together with approvalCode: false. Without this line it is false.
 passthrough: false
 
+# true: the agent that writes a large change may split it among up to 4 helpers. They work one after another, each at most
+# 30 minutes in a container of its own, and you approve one change. It counts for tickets with a review: set workType
+# below, or start one ticket with --work-type ticket_with_review. Change this line while no ticket is open.
+# Without this line it is false.
+helpers: false
+
 # Implement a ticket and ship it after your approval. No second agent validates the work. With ticket_with_review a second
 # agent reads the finished change before you are asked. "status" shows what it says, and it decides nothing.
 workType: ticket_without_validation
@@ -57,6 +63,13 @@ configuration:
 
 settings:
   project.parallelism.max_sessions: 1
+  # Optional. A limit covers one start, including reviews, returns and resumes. A new start gets a fresh limit.
+  # Each turn may finish. Reaching the limit or missing a usage report stops the next turn.
+  # Only listed Claude models have USD prices. For other models or providers use a token limit.
+  # Choose one positive limit. Without one, warnings alone never stop work.
+  # spend.hard_cap: { variant: tokens, limit: <positive integer> }
+  # spend.hard_cap: { variant: money, limit: { amount: "<positive decimal>", currency: USD } }
+  # spend.warn_thresholds: [0.5, 1, 2]
 
 # For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
 # An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.

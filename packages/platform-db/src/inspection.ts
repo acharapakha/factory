@@ -1,11 +1,11 @@
 import { type ItemState, validateId, validateItemState, validateOperationState } from "@acharapakha/factory-contracts";
 import type { Client } from "pg";
+import { lifecycle } from "./directory.ts";
 import { verify } from "./runner.ts";
 import type { Steps } from "./schema.ts";
 import { counter } from "./statements/core.ts";
 import * as sql from "./statements/projects.ts";
 import { problems } from "./statements/relay.ts";
-import { OPEN_WORK } from "./statements/releases.ts";
 
 function id(value: unknown) {
   if (!validateId(value)) throw new Error("Invalid inventory identifier");
@@ -14,20 +14,32 @@ function id(value: unknown) {
 
 const optionalId = (value: unknown) => (value === null ? null : id(value));
 
-async function readProject(client: Client, projectId: string) {
+async function readProject(client: Client, projectId: string, archived: boolean) {
+  // Permanent history needs no relay or workflow inspection, even on a later build with different decoders.
+  if (archived) {
+    const empty = { rows: [] };
+    return {
+      work: empty,
+      ended: empty,
+      steps: empty,
+      runs: empty,
+      deliveries: empty,
+      turns: empty,
+      approvals: empty,
+      effects: empty,
+    };
+  }
   await client.query(`set local app.project_id=${client.escapeLiteral(projectId)}`);
   const scope = await client.query("select current_setting('app.project_id') as id");
   if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
 
-  const work = await client.query(`${OPEN_WORK} order by item_id`);
+  const work = await client.query(`${sql.OPEN_WORK} order by item_id`);
   // Temporal can still be finishing a workflow after its last database write.
   const ended = await client.query(`select item_id as id, true as item from public.items_projection
     where status in ('failed','closed','cancelled')
     union all select run_id, false from public.run_fences where run_state->>'tag' in ${sql.endedPhases}
     order by id`);
-  const steps = await client.query(
-    "select step_id,outcome is not null as ended from public.human_steps order by step_id",
-  );
+  const steps = await client.query(`${sql.humanSteps} order by step_id`);
   const runs = await client.query(`${sql.runs} order by f.run_id`);
   const deliveries = await client.query(`${sql.deliveries} order by id`);
   const turns = await client.query(`${sql.turns} order by assignment_id,logical_turn_seq`);
@@ -94,19 +106,34 @@ function project(projectId: string, entry: Record<string, unknown>, data: Awaite
   };
 }
 
+/** Project identities are in the original directory, even before a candidate build expands the schema. */
+export async function directory(steps: Steps, config: Parameters<typeof verify>[1]) {
+  const projects: { projectId: string; lifecycle: string }[] = [];
+  const outcome = await verify(steps, config, {
+    candidate: true,
+    async inspect(client) {
+      for (const row of (await client.query(sql.projectEntries.text)).rows) {
+        const { standard, tag } = sql.projectRow.decode(row);
+        if (standard) projects.push({ projectId: sql.projectEntries.decode(row), lifecycle: tag });
+      }
+    },
+  });
+  return outcome === "ready" || outcome === "expand" ? { state: outcome, projects } : outcome;
+}
+
 /** A failed scope must never look empty. Keep only whole projects from the same read-only snapshot. */
 export async function inventory(steps: Steps, config: Parameters<typeof verify>[1]) {
   const projects: ReturnType<typeof project>[] = [];
   const unread: { projectId: string; reason: "read_failed" | "invalid_row" }[] = [];
   let entries: { projectId: string; row: Record<string, unknown> }[] | undefined;
-  const outcome = await verify(steps, config, async (client) => {
+  const read = async (client: Client) => {
     const directory = await client.query(sql.projectEntries.text);
     entries = directory.rows.map((row) => ({ projectId: sql.projectEntries.decode(row), row }));
     for (const { projectId, row } of entries) {
       await client.query("savepoint project");
       let reason: "read_failed" | "invalid_row" = "read_failed";
       try {
-        const data = await readProject(client, projectId);
+        const data = await readProject(client, projectId, row.lifecycle === lifecycle.archived);
         reason = "invalid_row";
         projects.push(project(projectId, row, data));
       } catch {
@@ -115,7 +142,8 @@ export async function inventory(steps: Steps, config: Parameters<typeof verify>[
       }
       await client.query("release savepoint project");
     }
-  });
+  };
+  const outcome = await verify(steps, config, { inspect: read });
   if (outcome === "ready" && !unread.length) return { state: "complete" as const, projects };
   if (!entries) return outcome;
   // A lost connection can prevent even the rollback to the project's savepoint.

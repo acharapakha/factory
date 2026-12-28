@@ -46,8 +46,11 @@ const CONTROL: ActivityOptions = {
  * heartbeat tells of a killed worker within a minute.
  */
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
-/** The same work and then a merge. A code host that stays away for two hours ends it. */
-const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
+/**
+ * The same work and then a merge. A code host that stays away for two hours ends it. An owner may wait for it, so a
+ * killed worker is noticed sooner. No step of a join may keep the worker from its heartbeat for that long.
+ */
+const JOIN: ActivityOptions = { ...ADMISSION, heartbeatTimeout: "30s", scheduleToCloseTimeout: "2h" };
 /** Time for two whole attempts and the wait between them. The second one can recover an answer that got lost. */
 const RETURN_CI: ActivityOptions = {
   startToCloseTimeout: "90s",
@@ -63,7 +66,11 @@ const STEP: ActivityOptions = { startToCloseTimeout: "1m", retry: { ...CONTROL.r
  * A lost answer to a dispatch can hide a merge that is done, so the same attempt is asked about for about two hours of
  * failures. The broker then says that it may have been sent, and a probe looks.
  */
-const DISPATCH: ActivityOptions = { ...STEP, retry: { ...CONTROL.retry, maximumAttempts: 125 } };
+const DISPATCH: ActivityOptions = {
+  ...STEP,
+  heartbeatTimeout: "30s",
+  retry: { ...CONTROL.retry, maximumAttempts: 125 },
+};
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
@@ -137,6 +144,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
     recordTransition: sequenced(((i) =>
       callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
+    takeTurn: counted(((i) => callActivity("pipeline.takeTurn.v1", CONTROL, i)) as Activity<"pipeline.takeTurn.v1">),
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
@@ -152,12 +160,15 @@ export function declaredCalls(workflowId: string, count: () => number) {
         "session.reproduce.v1",
         {
           taskQueue: hostQueue(i.hostId),
-          scheduleToCloseTimeout: "5m",
+          // The host waits up to ten minutes of it for a place beside the sessions.
+          scheduleToCloseTimeout: "15m",
           heartbeatTimeout: "30s",
           retry: { maximumAttempts: 1 },
         },
         i,
       )) as Activity<"session.reproduce.v1">),
+    advanceDelegation: counted(((i) =>
+      callActivity("pipeline.advanceDelegation.v1", CONTROL, i)) as Activity<"pipeline.advanceDelegation.v1">),
     assessStage: counted(((i) =>
       callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),

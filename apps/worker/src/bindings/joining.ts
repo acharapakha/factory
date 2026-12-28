@@ -1,4 +1,4 @@
-// Joins a finished change with a target branch that moved before the push, in copies of the repository that belong to the
+// Joins a finished change with a target branch that moved before the push or merge, in copies of the repository that belong to the
 // factory. The worker fetches the branch with the host's login, as at the start of a ticket. Nothing else has a login.
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
@@ -7,7 +7,7 @@ import type { Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { IntakeOptions } from "@acharapakha/factory-features/intake/activities";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
-import { joinBase } from "@acharapakha/factory-features/session/activities/host";
+import { type JoinRequest, joinBase } from "@acharapakha/factory-features/session/activities/host";
 import { clashReason, type JoinOutcome } from "@acharapakha/factory-features/ship/activities";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
@@ -28,12 +28,18 @@ export interface FinishedChange {
   readonly itemId: string;
   readonly branch: string;
   readonly mirrorPath: string;
+  readonly from: string;
+  readonly pushed: boolean;
   readonly baseRevision: string;
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
+  /** The last push of an earlier pass, which the joined commit goes on top of. */
+  readonly onto?: JoinRequest["onto"];
+  /** What earlier joins of the item made. */
+  readonly joins?: JoinRequest["joins"];
 }
 
 const COPY = /^(.+)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.work)?$/;
@@ -61,6 +67,44 @@ export async function copies(dataRoot: string, projectId: string): Promise<Copy[
   return found.flat();
 }
 
+/**
+ * One pass removes the copies of items that are no longer at work. A removal that fails is reported once and tried
+ * again with the next pass.
+ */
+export function endedCopies({
+  dataRoot,
+  projectId,
+  active,
+  report,
+  remove = (path) => rm(path, { recursive: true, force: true }),
+}: {
+  readonly dataRoot: string;
+  readonly projectId: string;
+  /** The items still at work. */
+  readonly active: () => Promise<readonly string[]>;
+  readonly report: (line: string) => void;
+  readonly remove?: (path: string) => Promise<void>;
+}) {
+  const reported = new Set<string>();
+  return async () => {
+    // The copies are read before the items: an item that begins its join in between isn't among the copies.
+    const found = await copies(dataRoot, projectId);
+    if (found.length === 0) return;
+    const atWork = new Set(await active());
+    await Promise.all(
+      found
+        .filter(({ itemId }) => !atWork.has(itemId))
+        .map(({ name }) =>
+          remove(join(copiesOf(dataRoot, projectId), name)).catch(() => {
+            if (reported.has(name)) return;
+            reported.add(name);
+            report(`Cannot remove the joined copy ${name}. Will retry.`);
+          }),
+        ),
+    );
+  };
+}
+
 export async function joinChange(
   { projectId, dataRoot, repository, files, scanner, updateSource, report }: JoiningOptions,
   change: FinishedChange,
@@ -73,12 +117,13 @@ export async function joinChange(
   const updated = await updateSource();
   if (!updated.ok) return { variant: "refused", reason: "join_failed" };
   const revision = updated.value.baseRevision;
-  if (revision === change.latestBase) return { variant: "unmoved" };
+  // A change that lacks what an earlier join added has to be joined wherever the branch is now.
+  if (revision === change.latestBase && !change.onto?.path) return { variant: "unmoved" };
 
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const mirror = `${change.itemId}.${randomUUID()}`;
-  const { itemId, branch, baseRevision, headRevision, labels, protectedPaths } = change;
-  // Always from the commit that the agent made, so a second join doesn't build on the first.
+  const { itemId, branch, baseRevision, headRevision, labels, protectedPaths, onto, joins } = change;
+  // A verified push must stay in the history, even when it was itself a join.
   const made = await joinBase(
     {
       scanner,
@@ -92,17 +137,20 @@ export async function joinChange(
       mirrorPath: join(folder, mirror),
       repository: repoId,
       branch,
+      pushed: change.pushed,
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
       protectedPaths,
+      ...(onto && { onto }),
+      ...(joins && { joins }),
     },
   );
   switch (made.variant) {
     case "joined":
       return {
         variant: "joined",
-        from: headRevision,
+        from: change.from,
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,

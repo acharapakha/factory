@@ -5,10 +5,19 @@ import { type BoundBatch, type JournalRef, validateLogicalTurn } from "@acharapa
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
-import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { now, openOwner, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { liveAnswers } from "../src/activities/host/index.ts";
-import { hostStore, projectSpend, serveHostQuestions } from "../src/api/index.ts";
+import {
+  activityBuffer,
+  hostStore,
+  outputBuffer,
+  projectSpend,
+  readRunOutput,
+  serveHostQuestions,
+} from "../src/api/index.ts";
+import { execution } from "./host-fixture.ts";
+import { streamText } from "./live-output.ts";
 
 const objective = digestBytes(Buffer.from("objective"));
 
@@ -331,4 +340,93 @@ test("an older report keeps its totals and gets no detail on retry", async (t) =
   const [attempt] = await readTogether(context, (read) => read.itemAttemptUsage(itemId));
   assert.deepEqual(attempt?.counts, original);
   assert.equal(attempt?.receivedAt, null);
+});
+
+// A replacement must cut off live rows immediately. Timing still belongs to the attempt that did the work.
+test("only the current reservation can publish activity, but a replaced attempt can finish reporting timing", async (t) => {
+  const project = await openProject(t);
+  const { projectId, db, actor, asOwner } = project;
+  const { runId, logicalTurn, fence, replace } = await startRun(project, "watch");
+  const activity = activityBuffer();
+  const store = hostStore({ db, principal: actor, projectId, activity });
+  const key = randomBytes(32).toString("base64url");
+  const server = await serveHostQuestions(new Map([[projectId, store]]), key);
+  t.after(() => server.close());
+  const live = liveAnswers({ url: server.url, projectId, key });
+  const batch = { logicalTurn, fence, startedAtMs: 100, role: "writer" as const, batch: 1, rows: [] };
+  const stale = { message: "attempt_superseded" };
+  await assert.rejects(live.activity(batch), stale);
+  const running = (turn: typeof logicalTurn) =>
+    asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      runId,
+      JSON.stringify({ tag: "in_turn", runId, attachActive: false, turn }),
+    ]);
+  const other = { ...logicalTurn, logicalTurnSeq: 99 };
+  assert.ok(validateLogicalTurn(other));
+  await running(other);
+  await assert.rejects(live.activity(batch), stale);
+  await assert.rejects(live.activity({ ...batch, logicalTurn: other }), stale);
+  await running(logicalTurn);
+  await assert.rejects(live.activity({ ...batch, fence: aFence({ runId, attemptId: "another" }) }), stale);
+  assert.equal(activity.read(batch), undefined);
+  assert.equal(await live.activity(batch), true);
+  assert.equal(activity.read(batch)?.freshness, "running");
+  const next = await replace();
+  await assert.rejects(live.activity({ ...batch, batch: 2 }), stale);
+  await assert.rejects(live.activity({ ...batch, fence: next }), stale);
+  const sample = { logicalTurn, fence, startMs: 105, endMs: 190, toolMs: 42, callCount: 2, incomplete: true };
+  await assert.rejects(live.timing({ ...sample, fence: next }), stale);
+  assert.equal(await live.timing(sample), true);
+  assert.deepEqual(
+    await asOwner("select attempt_id, tool_ms::int, incomplete from public.turn_timing where run_id=$1", [runId]),
+    [{ attempt_id: fence.attemptId, tool_ms: 42, incomplete: true }],
+  );
+});
+
+// The runtime is a stand-in. The host, worker, question, live reservation and owner read are real.
+test("only the owner's current execution can publish and show agent text", { timeout: 30_000 }, async (t) => {
+  const project = await openProject(t);
+  const { projectId, db, actor, asOwner } = project;
+  const owner = await openOwner(project);
+  const { runId, logicalTurn, fence, replace } = await startRun(project, "output");
+  const output = outputBuffer();
+  const store = hostStore({ db, principal: actor, projectId, output });
+  const put = store.output;
+  assert.ok(put);
+  const text = "I will look at the tests.";
+  const update = { logicalTurn, fence, state: "text" as const, message: { sequence: 2, at: now, text, cut: false } };
+  await assert.rejects(put(update), { code: "attempt_superseded" });
+  await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+    runId,
+    JSON.stringify({ tag: "in_turn", runId, attachActive: false, turn: logicalTurn }),
+  ]);
+  const published = Promise.withResolvers<void>();
+  const f = await streamText(
+    t,
+    {
+      ...store,
+      async output(sample) {
+        await put(sample);
+        published.resolve();
+        return true;
+      },
+    },
+    [[text]],
+    { ...execution, logicalTurn, fence },
+  );
+  const running = f.run();
+  await published.promise;
+  assert.equal(await readRunOutput(project.context, runId, output), undefined);
+  const read = () => readRunOutput(owner.context, runId, output);
+  assert.deepEqual(
+    (await read())?.messages.map((m) => m.text),
+    [text],
+  );
+  await replace();
+  await assert.rejects(put(update), { code: "attempt_superseded" });
+  assert.equal(output.read(projectId, runId, update).messages.length, 1);
+  assert.deepEqual((await read())?.messages, []);
+  assert.equal(output.read(projectId, runId, update).state, "none");
+  f.finish();
+  assert.equal((await running).variant, "completed");
 });

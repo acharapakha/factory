@@ -4,19 +4,25 @@ import {
   type IntakeRecord,
   type ItemState,
   type Labels,
+  type QuotaQuery,
   type Ref,
   validateContract,
   validateId,
   validateItemId,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/intakes.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
+import type { QuotaAccount } from "../statements/quota.ts";
+import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
+import { labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
+import { lockQuotaAccount } from "./quota.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
@@ -75,20 +81,41 @@ const isRef = (value: object): value is Ref => validateContract("urn:factory:com
 export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
   item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
-const activeTries = async (query: Tx["query"]) => (await query(sql.openTries)).filter((found) => !over(found));
+export const activeTries = async (query: Tx["query"]) =>
+  (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
 /** Projects without a policy, including those set up before the table existed, keep their original behaviour. */
-async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
+export async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
   return (await tx.query(sql.admissionPolicy))[0] ?? { mode: "manual", maxOpen: 1, revision: 0, draining: false };
+}
+
+/** The session host of a project has as many places. */
+export const MAX_AGENTS = 2;
+export const agentLimit = (maxOpen: number) => Math.min(maxOpen, MAX_AGENTS);
+
+async function agentPlaces(tx: Tx, active: Awaited<ReturnType<typeof activeTries>>, maxOpen: number) {
+  const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);
+  const [occupied] = await tx.query(sql.occupiedAgents, pending);
+  if (occupied === undefined) throw new Error("Missing agent count");
+  return Math.max(0, agentLimit(maxOpen) - occupied);
+}
+
+/** A hint before asking the tracker. Each start checks again under the project and label locks. */
+export async function automaticPlaces(tx: Tx) {
+  const { mode, draining, maxOpen } = await policy(tx);
+  if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
+  const active = await activeTries(tx.query);
+  return active.length >= maxOpen ? 0 : Math.min(maxOpen - active.length, await agentPlaces(tx, active, maxOpen));
 }
 
 /** Every occupied place, including a start still with the relay. Other work can still prevent shutdown. */
 export function readAdmission(ctx: ProjectContext) {
   return repository(ctx).snapshot(async (tx) => ({
     ...(await policy(tx)),
+    ...(!(await tx.query(projectActive))[0] && { draining: true }),
     activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
   }));
 }
@@ -121,6 +148,8 @@ export async function changeAdmission(ctx: ProjectContext, request: CommandReque
       maxOpen = payload.maxOpen;
     } else invalid("Invalid admission change");
     if (current.mode !== mode || current.maxOpen !== maxOpen || current.draining !== draining) {
+      // Serialize changes to the agent limit with grants across all profiles.
+      if (agentLimit(current.maxOpen) !== agentLimit(maxOpen)) await labelCursor(tx);
       revision++;
       await tx.query(sql.saveAdmissionPolicy, ctx.projectId, mode, maxOpen, revision, draining);
     }
@@ -140,6 +169,29 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promis
   return new Map(working.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
 }
 
+type OwnerStart = [
+  request: CommandRequest,
+  input: Source,
+  build: (tryNumber: number) => Result<Start, string>,
+  refuse: (reason: string) => NonNullable<CommandReceipt["decline"]>,
+  ready?: () => boolean,
+];
+interface AutomaticStart extends Automatic {
+  readonly source: Source & { setupDigest: string; releaseId: string };
+  readonly build: (tryNumber: number) => Result<Start, string>;
+  readonly ready: () => boolean;
+}
+interface Automatic {
+  readonly blockerIds: readonly string[];
+  readonly account: QuotaQuery;
+  readonly deadlines: (account: QuotaAccount) => { limit: number; outage: number };
+}
+type Decision =
+  | { variant: "applied"; resultingRef: Ref }
+  | { variant: "refused"; reason: string; unroutable?: boolean; itemId?: string; intakeId?: string };
+
+/** A service has no command receipt. Only a successful claim leaves an intake and relay entry. */
+export function submitIntake(ctx: ProjectContext, automatic: AutomaticStart): Promise<Decision>;
 /**
  * The first start stores the ticket, its intake and the start for the relay,
  * in one transaction. A second start of its ticket with the same work type is stored as a duplicate, and its receipt
@@ -148,14 +200,43 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promis
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
  */
+export function submitIntake(ctx: ProjectContext, ...request: OwnerStart): Promise<CommandReceipt>;
 export async function submitIntake(
   ctx: ProjectContext,
-  request: CommandRequest,
+  ...args: OwnerStart | [AutomaticStart]
+): Promise<Decision | CommandReceipt> {
+  if (args.length === 1) return admitAuto(ctx, args[0]);
+  const [request, input, build, refuse, ready = () => true] = args;
+  const decide = startIntake(ctx, input, build, ready);
+  return disposeCommand(ctx, request, async (tx, key) => {
+    const result = await decide(tx, key);
+    if (result.variant === "applied") return result;
+    const decline = refuse(result.reason);
+    return { variant: "declined", decline: result.unroutable ? { ...decline, code: "unroutable" } : decline };
+  });
+}
+
+function admitAuto(
+  ctx: ProjectContext,
+  { source: input, build, ready, blockerIds, account, deadlines }: AutomaticStart,
+) {
+  const { actor, client, run } = repository(ctx);
+  if (client || actor.kind !== "service") invalid("Service required");
+  const { connectorInstanceId, sourceObjectId } = input;
+  if (!input.setupDigest || !input.releaseId || !blockerIds.every(validateId) || blockerIds.includes(sourceObjectId))
+    invalid("Invalid automatic start");
+  const key = `auto-${digest([ctx.projectId, connectorInstanceId, sourceObjectId]).slice(7)}`;
+  const decide = startIntake(ctx, input, build, ready, { ...structuredClone({ blockerIds, account }), deadlines });
+  return run((tx) => decide(tx, key));
+}
+
+function startIntake(
+  ctx: ProjectContext,
   input: Source,
   build: (tryNumber: number) => Result<Start, string>,
-  refuse: (reason: string) => NonNullable<CommandReceipt["decline"]>,
-  ready: () => boolean = () => true,
-): Promise<CommandReceipt> {
+  ready: () => boolean,
+  auto?: Automatic,
+) {
   const source = structuredClone(input);
   const { projectId } = ctx;
   const { connectorInstanceId, sourceObjectId, ticket, workType, setupDigest, releaseId } = source;
@@ -164,28 +245,52 @@ export async function submitIntake(
   if (ticket.tracker && (!validateId(ticket.tracker.teamId) || !validateId(ticket.tracker.stateId)))
     throw new Error("Invalid initial tracker state");
   rejectNul(ticket);
-  return disposeCommand(ctx, request, async (tx, key) => {
+  const refused = (reason: string): Decision => ({ variant: "refused", reason });
+  return async (tx: Tx, key: string): Promise<Decision> => {
     await tx.query(sql.lockStarts, projectId);
-    if (!(await tx.query(projectActive))[0] || !ready())
-      return { variant: "declined", decline: { ...refuse("project_not_ready"), code: "unroutable" } };
-    const { draining, maxOpen } = await policy(tx);
-    if (draining) return { variant: "declined", decline: refuse("admission_draining") };
+    const [activeProject] = await tx.query(projectActive);
+    if (auto && !activeProject) return refused("project_suspended");
+    if (!activeProject || !ready()) return { variant: "refused", reason: "project_not_ready", unroutable: true };
+    const { draining, maxOpen, mode, revision } = await policy(tx);
+    if (draining) return refused("admission_draining");
+    if (auto) {
+      if (mode !== "auto") return refused("manual_mode");
+      // Accounting locks its row before labels. Stage changes and host cleanup hold the label lock.
+      const account = await lockQuotaAccount(tx, projectId, auto.account);
+      await labelCursor(tx);
+      const [now] = await tx.query(clock);
+      if (now === undefined) throw new Error("Missing database time");
+      const { limit, outage } = auto.deadlines(account);
+      if (limit > now) return refused("quota_limited");
+      if (outage > now) return refused("provider_unavailable");
+    }
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
     if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
-      return { variant: "declined", decline: refuse(PROJECT_CHANGED) };
+      return refused(PROJECT_CHANGED);
     if (releaseId !== undefined) {
       const release = await runtimeReleaseOf(tx);
-      if (release?.releaseId !== releaseId || release.revoked)
-        return { variant: "declined", decline: refuse(WORK_TYPE_RELEASE_MISMATCH) };
+      if (release?.releaseId !== releaseId || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
-    const running = last !== undefined && !over(last);
-    if (running && last.workType !== workType)
-      return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
+    if (auto && last)
+      return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
+    const active = await activeTries(tx.query);
+    if (auto) {
+      if (
+        active.some(
+          ({ record: { sourceObject: obj } }) =>
+            obj.connectorInstanceId === connectorInstanceId && auto.blockerIds.includes(obj.sourceObjectId),
+        )
+      )
+        return refused("blocker_open");
+      if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
+        return refused("blocker_unknown");
+      if (!(await agentPlaces(tx, active, maxOpen))) return refused("agent_busy");
+    }
+    const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
+    if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {
-      const active = await activeTries(tx.query);
-      if (active[0] && active.length >= maxOpen)
-        return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${active[0].itemId}`) };
+      if (active[0] && active.length >= maxOpen) return refused(`${OPEN_ITEM}:${active[0].itemId}`);
       if (last) {
         const [conflict] = await tx.query(
           sql.trackerStartConflict,
@@ -193,12 +298,12 @@ export async function submitIntake(
           sourceObjectId,
           source.trackerVersion ?? 0,
         );
-        if (conflict) return { variant: "declined", decline: refuse(conflict) };
+        if (conflict) return refused(conflict);
       }
     }
     const tryNumber = (last?.tryNumber ?? 0) + 1;
     const start = running ? undefined : build(tryNumber);
-    if (start && !start.ok) return { variant: "declined", decline: refuse(start.error) };
+    if (start && !start.ok) return refused(start.error);
     const itemId = start?.value.itemId ?? last?.itemId;
     if (!validateItemId(itemId)) throw new Error("Invalid item start");
 
@@ -237,7 +342,7 @@ export async function submitIntake(
       itemId,
       workType,
       JSON.stringify(record),
-      JSON.stringify(ticket),
+      JSON.stringify(auto ? { ...ticket, automaticRevision: revision } : ticket),
       receivedAt,
     );
     if (start) {
@@ -256,7 +361,7 @@ export async function submitIntake(
       variant: "applied",
       resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
     };
-  });
+  };
 }
 
 /** The intake that made the item, with the ticket's text. Give the text on only with its labels. */

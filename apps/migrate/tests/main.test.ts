@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
+import "@acharapakha/factory-testkit/leftovers";
 
 // Not spawnSync: the server that the program talks to runs in this process.
 async function migrate(env: Record<string, string>, ...args: string[]) {
@@ -117,6 +118,8 @@ test("gives no reason for any other failure", async (t) => {
 });
 
 test("refuses an unrecognized command before binding migration credentials", async () => {
-  for (const args of [["verfiy"], ["verify", "extra"], ["inventory", "extra"], ["check", "extra"]])
-    assert.deepEqual(await migrate({}, ...args), stopped("Expected no arguments, verify, inventory or check."));
+  const error = stopped("Expected no arguments, verify, inventory, directory or check.");
+  assert.deepEqual(await migrate({}, "verfiy"), error);
+  for (const command of ["verify", "inventory", "directory", "check"])
+    assert.deepEqual(await migrate({}, command, "extra"), error);
 });

@@ -13,10 +13,11 @@ import {
   type BrokerDependencies,
   brokerActivities,
   brokerStore,
+  closeForJoin,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
-import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
+import { contextActivities } from "@acharapakha/factory-features/context/activities";
 import {
   approvalActivities,
   closeItemApprovals,
@@ -26,7 +27,7 @@ import {
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
-import { SERVED_TOOLS } from "@acharapakha/factory-features/projects/api";
+import { servedTools } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { ingestJournalActivity } from "@acharapakha/factory-features/recovery/activities";
 import { releaseLeasesActivity } from "@acharapakha/factory-features/resources/activities";
@@ -41,6 +42,7 @@ import { settingsActivities, takeSnapshot } from "@acharapakha/factory-features/
 import {
   acceptedLookup,
   type GateHost,
+  joinLabels,
   shipActivities,
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
@@ -63,6 +65,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly brokerContext: ProjectContext;
   readonly reader: StepOptions["reader"];
   readonly build: string;
+  readonly helpers?: boolean;
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
@@ -70,7 +73,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
-const clock: Clock = {
+export const clock: Clock = {
   now() {
     const time = Date.now();
     if (!isInstant(time)) throw new Error("Invalid clock");
@@ -104,7 +107,7 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
       const found = await files.get(projectId, digest);
       if (found.ok) return found.value;
       if (found.error.kind === "not_found") return undefined;
-      if (found.error.kind === "digest_mismatch") return new Uint8Array();
+      if (found.error.kind === "digest_mismatch") return new Uint8Array([0]);
       throw new Error("The result file cannot be read");
     },
   };
@@ -127,6 +130,7 @@ const listed = (handlers: Handlers) => activityNames.flatMap((name) => handlerOf
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
+  const { helpers = false } = options;
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -138,37 +142,53 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
   };
   const resolver = shipping({ ...options, workTypes, writes });
+  const broker = {
+    store: brokerStore(brokerContext, resolver),
+    host,
+    connectorInstanceId: repository.connectorInstanceId,
+    repositories: [{ ...repository.place.repo, defaultBranch: repository.baseRef }],
+    clock,
+  };
   return [
     assessCheckInActivity,
     ingestJournalActivity,
     createQuotaStateActivity((query) => readQuotaAccount(context, query)),
     ...listed(quotaWrites(context)),
-    recordSummaryActivity,
+    ...listed(contextActivities({ context, build })),
     releaseLeasesActivity,
     ...unsupported,
     ...stepActivities(options),
     ...listed(settingsActivities(settings)),
-    ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot })),
+    ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot, helpers })),
     ...listed(
       schedulingActivities({
         context,
         hostId: machineId,
         packs: loaded,
-        writerProvider: (itemId, traversalId) =>
-          readTogether(context, (read) => resolver.writerProvider(itemId, traversalId, read)),
+        writers: (itemId, traversalId) =>
+          readTogether(context, async (read) => (await resolver.reviewed(itemId, traversalId, read))?.writers),
       }),
     ),
     recordAssembly({
       context,
       packs: loaded,
       catalogue,
-      servedTools: SERVED_TOOLS,
+      servedTools: servedTools(helpers),
+      helpers,
+      delegationRole: async (request) =>
+        request.delegation?.variant === "helper"
+          ? "helper"
+          : request.delegation?.variant === "alone"
+            ? "alone"
+            : "writer",
       snapshot,
       workspace: (scope) =>
         readTogether(context, async (read) => {
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = await resolver.earlier(scope, read);
+          const start = scope.delegation
+            ? await read.runStart(scope.delegation.parentRunId)
+            : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
           return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
         }),
@@ -188,13 +208,16 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...listed(intakeActivities({ context, producer: service, files, updateSource: options.updateSource })),
     ...listed(
       pipelineActivities({
+        joinLabels,
         context,
+        helpers,
         hostId: machineId,
         producer: service,
         servingBuild: build,
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
+        workTypes,
         writes,
       }),
     ),
@@ -209,18 +232,18 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     }),
     ...listed(
       shipActivities(
-        shipStore(context, { ...resolver, shipment: readShipment }),
+        shipStore(context, {
+          ...resolver,
+          shipment: readShipment,
+          closeForJoin: (input) => closeForJoin(broker, input),
+        }),
         host,
         ciReturns(options, resolver.writer),
       ),
     ),
     ...listed(
       brokerActivities({
-        store: brokerStore(brokerContext, resolver),
-        host,
-        connectorInstanceId: repository.connectorInstanceId,
-        repositories: [{ ...repository.place.repo, defaultBranch: repository.baseRef }],
-        clock,
+        ...broker,
         // Nobody has said who belongs to the project or which runners are closed, so neither may be taken as safe.
         audience: () => "unknown",
         runner: () => ({ listedRunner: false, probeCurrent: "unknown", destinationsInside: "unknown" }),
@@ -263,8 +286,10 @@ export const calledActivities: readonly ActivityName[] = [
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
+  "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.takeTurn.v1",
   "recovery.ingestJournal.v1",
   "releases.checkMigration.v1",
   "releases.resolveItemManifest.v1",
@@ -276,6 +301,7 @@ export const calledActivities: readonly ActivityName[] = [
   "session.bindRunToken.v1",
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
+  "session.meterTurn.v1",
   "session.prepareCommit.v1",
   "session.readTurn.v1",
   "session.recordAssembly.v1",

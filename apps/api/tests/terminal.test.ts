@@ -4,8 +4,10 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { type TestContext, test } from "node:test";
+import { validateCommandId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
-import { createClient } from "@acharapakha/factory-contracts/sdk";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import "@acharapakha/factory-testkit/leftovers";
 
 async function open(t: TestContext, routes: string) {
   const child = spawn(
@@ -20,7 +22,7 @@ async function open(t: TestContext, routes: string) {
     const proofs = [];
     const capture = (_principal, _input, _params, stepUp) => { proofs.push(stepUp ?? null); return {}; };
     const server = await startHttp({
-      host: "127.0.0.1", port: 0, clientAuth,
+      host: "127.0.0.1", port: 0, clientAuth, archived: new Set(["history"]),
       visibleProjects: ({ principalScopeId }) =>
         principalScopeId === "alice" ? [{ projectId: "proj-1", name: "one" }] : [],
     }, [${routes}]);
@@ -62,21 +64,42 @@ test("capabilities describe registration and hide inaccessible projects", async 
   assert.deepEqual((await alice.getProjectCapabilities()).operations, ["GetProjectCapabilities", "GetWorkStatus"]);
   assert.deepEqual((await client("synthetic-bob").getCapabilities()).authorizedChoices, []);
   const problems = [];
-  for (const [token, project] of [
-    ["synthetic-bob", "proj-1"],
-    ["synthetic-alice", "missing"],
+  for (const [token, path] of [
+    ["synthetic-bob", "proj-1/capabilities"],
+    ["synthetic-alice", "missing/capabilities"],
+    ["synthetic-alice", "proj-1/runs/run-1/activity"],
+    ["synthetic-alice", "proj-1/work/item-1/timing"],
   ] as const) {
-    const response = await fetch(`${baseUrl}/v1/projects/${project}/capabilities`, {
+    const response = await fetch(`${baseUrl}/v1/projects/${path}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     assert.equal(response.status, 404);
+    assert.equal(response.headers.get("cache-control"), "no-store");
     const value: unknown = await response.json();
-    assert.ok(typeof value === "object" && value !== null && "correlationId" in value);
+    assert.ok(typeof value === "object" && value !== null && "correlationId" in value && "code" in value);
     const { correlationId, ...problem } = value;
     assert.equal(typeof correlationId, "string");
     problems.push(problem);
   }
-  assert.deepEqual(problems[0], problems[1]);
+  assert.equal(problems[0]?.code, "access_denied");
+  for (const problem of problems.slice(1)) assert.deepEqual(problem, problems[0]);
+});
+
+// A caller can bypass discovery and post directly. Refuse before reaching the write handler.
+test("an archived admission gate answers a direct command with access denied", async (t) => {
+  const { baseUrl, proofs } = await open(t, '["DrainAdmission", capture]');
+  const client = createClient({ baseUrl, token: "synthetic-alice", projectId: "history" });
+  const commandId = "drain";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    client.drainAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: true },
+    }),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
+  assert.deepEqual(await proofs(), []);
 });
 
 // Use raw header lines so Node cannot coalesce duplicates before the request reaches the server.

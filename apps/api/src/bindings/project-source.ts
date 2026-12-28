@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
+import { linearAgentCalls, linearAgentWorkSource, type StatusSync } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
-import type { WorkSource } from "@acharapakha/factory-ports/work-source";
+import type { QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
@@ -18,7 +18,10 @@ export interface Tracker {
 }
 /** Reads a project's tickets and says whether its login can. */
 export type TicketReader = IntakeSource["reader"] &
-  Pick<WorkSource, "health" | "listQueue"> & {
+  Partial<StatusSync & Pick<WorkSource, "listWorkflowStates">> &
+  Pick<WorkSource, "health" | "listQueue"> &
+  Partial<Pick<QueueReader, "instanceId" | "getIssueFacts">> & {
+    stopReads?(): void;
     dispose?(): Promise<void>;
   };
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
@@ -37,17 +40,22 @@ function linearServer(folder: string) {
  * Linear through the installed Claude program and the plugin that carries the owner's integration. A project with
  * another tracker has no reader.
  */
-export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
+export function linearAgentSettings(env: NodeJS.ProcessEnv) {
   const { FACTORY_CLAUDE_PROGRAM: executable, FACTORY_LINEAR_PLUGIN: pluginDir } = env;
-  if (!executable || !pluginDir) return () => undefined;
+  if (!executable || !pluginDir) return;
   const server = linearServer(pluginDir);
   const { name: plugin } = JSON.parse(readFileSync(join(pluginDir, ".claude-plugin/plugin.json"), "utf8"));
   if (!server || typeof plugin !== "string")
     throw new StartError("FACTORY_LINEAR_PLUGIN must be the folder of a Claude plugin with Linear's server");
+  return { executable, pluginDir, plugin, server };
+}
+
+export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
+  const agent = linearAgentSettings(env);
+  if (!agent) return () => undefined;
   return ({ connectorInstanceId, allowedTeamIds }, calls) => {
     const [, id, slug] = LINEAR.exec(connectorInstanceId) ?? [];
     if (!id || !slug) return undefined;
-    const agent = { executable, pluginDir, plugin, server };
     return linearAgentWorkSource({
       instanceId: connectorInstanceId,
       organization: { id, slug },
@@ -66,8 +74,10 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
     string,
     { calls: ReturnType<typeof linearAgentCalls>; current?: { digest: string; reader: TicketReader } }
   >();
-  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+  let stopping = false;
+  const source = async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
+    if (stopping) return;
     const { projectId } = context;
     const known = readers.get(projectId);
     // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
@@ -125,4 +135,13 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
       },
     };
   };
+  return Object.assign(source, {
+    stopReads() {
+      stopping = true;
+      for (const { current } of readers.values()) current?.reader.stopReads?.();
+    },
+    async dispose() {
+      await Promise.allSettled(Array.from(readers.values(), ({ current }) => current?.reader.dispose?.()));
+    },
+  });
 }

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
-import { ActivityContractError, validateContract, validateId } from "@acharapakha/factory-contracts";
+import {
+  ActivityContractError,
+  type ReviewAnswer,
+  validateContract,
+  validateId,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
   digest,
@@ -8,6 +15,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import {
   type CiReturns,
@@ -83,7 +91,8 @@ test("a network error or cancellation while reading a log records no refusal", a
 // The connector also reports a failed download as an unavailable log.
 test("an unavailable log closes the request only on the last activity attempt", async () => {
   const read = () => withLog(async () => ({ kind: "unavailable", reason: "log_unavailable" }));
-  const attempt = (attempt: number) => new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } });
+  const attempt = (attempt: number) =>
+    new MockActivityEnvironment({ attempt, retryPolicy: { maximumAttempts: 2 } }, { logger: temporalLog });
   await assert.rejects(attempt(1).run(read), /log unavailable/i);
   assert.deepEqual(await attempt(2).run(read), { variant: "ineligible", reason: "ci_log_unavailable" });
 });
@@ -933,6 +942,71 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
 });
 
+// Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
+test("only a completed answer for this review pass, head and diff counts", async () => {
+  const { snapshot, assess, store } = await fixture();
+  const runId = "review-1";
+  assert.ok(validateRunId(runId));
+  const diffDigest = digest("diff");
+  const answer: ReviewAnswer = {
+    schemaVersion: 1,
+    headRevision: head,
+    diffDigest,
+    answer: "approve",
+    summary: "Read.",
+    reasons: [],
+    lookedAt: [],
+  };
+  const traversalId = "reading";
+  const run = { runId, traversalId, headRevision: head, phase: "completed", answer };
+  const check = async (reviewer: NonNullable<ShipSnapshot["reviewer"]>) => {
+    snapshot.reviewer = reviewer;
+    const verdict = await assess();
+    assert.equal(verdict.variant, "owner_required");
+    const record = store.records.get(verdict.assessmentRef);
+    assert.ok(record?.mark && record.bundle);
+    const named = record.bundle.items.find(({ ref }) => ref.kind === "agent_review");
+    return { verdict, record, named };
+  };
+  const first = await check({ traversalId, run });
+  assert.equal(first.named?.digest, digest({ ...answer }));
+  assert.ok(!first.verdict.reasons.includes("abstention"));
+  for (const other of [
+    { ...run, traversalId: "before" },
+    { ...run, phase: "cancelled" },
+    { ...run, headRevision: merged },
+    { ...run, answer: { ...answer, headRevision: merged } },
+    { ...run, answer: { ...answer, diffDigest: digest("before") } },
+  ]) {
+    const { verdict, record, named } = await check({ traversalId, run: other });
+    assert.ok(verdict.reasons.includes("abstention"));
+    assert.ok(record.mark?.hits.some((hit) => hit.rule === "missing_review"));
+    assert.equal(named, undefined);
+    assert.notEqual(verdict.approvalScope.scopeDigest, first.verdict.approvalScope.scopeDigest);
+  }
+  // An answer completed before cancellation stays an objection even if a later call was refused.
+  const objection: ReviewAnswer = {
+    ...answer,
+    answer: "ask_owner",
+    reasons: [{ code: "unsure", text: "Look.", paths: [] }],
+  };
+  const refusal = { decision: "spend_unknown", diffDigest } as const;
+  const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
+  assert.ok(timely.verdict.reasons.includes("unfavourable"));
+  assert.ok(!timely.verdict.reasons.includes("abstention"));
+  assert.equal(timely.named?.digest, digest({ ...objection }));
+  const without = { ...run, phase: "failed", answer: null };
+  const latest = await check({ traversalId, run: { ...without, refusal } });
+  assert.equal(latest.record.facts?.review, "spend_unknown");
+  assert.deepEqual(latest.record.facts?.reviewedChange, { traversalId, runId, headRevision: head, diffDigest });
+  const stale = await check({
+    traversalId,
+    run: { ...without, refusal: { ...refusal, diffDigest: digest("before") } },
+  });
+  assert.equal(stale.record.facts?.review, "unanswered");
+  assert.notEqual(stale.verdict.approvalScope.scopeDigest, latest.verdict.approvalScope.scopeDigest);
+});
+
 // Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
 test("the mark is stored with the assessment and is part of what the approval covers", async () => {
   const { snapshot, assess, store } = await fixture();
@@ -963,6 +1037,7 @@ test("the mark is stored with the assessment and is part of what the approval co
     [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
     [{ critical: { ...critical, takenBack: true } }, "taken_back"],
     [{ critical: { ...critical, sentBack: true } }, "sent_back"],
+    [{ critical: { ...critical, commands: [{ command: "pnpm test" }] } }, "ticket_command"],
     // The change itself is not private, but the evidence is.
     [{ evidence }, "private_text"],
   ];
@@ -1020,6 +1095,7 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
     covered: unknown = mark,
     state: object = { tag: "voided", cause: "digest_changed" },
     more: readonly object[] = [],
+    programReturns: readonly string[] = [],
   ) => {
     const items = bundle.items.map((item) =>
       item.ref.kind === "critical_mark"
@@ -1030,13 +1106,25 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
       state: { ...state, scope },
       bundle: { ...bundle, items: [...items, ...more] },
     });
-    return takenBack({ approval: async () => approval, shipRecords: async () => [{ mark }] }, scope.approvalId);
+    return takenBack(
+      { approval: async () => approval, shipRecords: async () => [{ mark }] },
+      scope.approvalId,
+      programReturns,
+    );
   };
   const none = { hits: [] };
   const no = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
   assert.equal(await after(none), false);
   assert.equal(await after(no), true);
   assert.equal(await after(none, none, { tag: "denied" }), true);
+  // Only a program return for this exact denial can leave the next change ordinary. It never clears history.
+  const program = (mark: unknown, covered = mark, state: object = { tag: "denied" }) =>
+    after(mark, covered, state, [], [scope.approvalId]);
+  assert.equal(await program(none), false);
+  assert.equal(await program(no), true);
+  assert.equal(await program(none, no), "unknown");
+  assert.equal(await program(none, none, { tag: "voided", cause: "revoked" }), true);
+  assert.equal(await after(none, none, { tag: "denied" }, [], ["other"]), true);
   // Evidence that names two marks is damaged, and either could be the right one.
   const second = { variant: "other", digest: digest(no), ref: { kind: "critical_mark", id: "second" } };
   for (const lost of [
@@ -1047,6 +1135,29 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   ])
     assert.equal(await lost, "unknown");
   assert.equal(await takenBack({ approval: async () => null, shipRecords: async () => [] }, "gone"), "unknown");
+});
+
+// Why: the pipeline gives up a join that it doesn't hear for 30 seconds, and a large repository takes minutes.
+test("a join that takes long shows every ten seconds that it is alive", async (t) => {
+  const store = new Store();
+  const began = Promise.withResolvers<void>();
+  const end = Promise.withResolvers<void>();
+  store.join = async () => {
+    began.resolve();
+    await end.promise;
+    return { variant: "unmoved" };
+  };
+  const activity = new MockActivityEnvironment({ heartbeatTimeoutMs: 30_000 }, { logger: temporalLog });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const answer = activity.run(() => store.run["gate.joinBase.v1"]({ ...stage, number: 1 }));
+  await began.promise;
+  for (let beat = 0; beat < 3; beat += 1) {
+    const heard = once(activity, "heartbeat", { signal: AbortSignal.timeout(1000) });
+    t.mock.timers.tick(10_000);
+    await heard;
+  }
+  end.resolve();
+  assert.deepEqual(await answer, { variant: "unmoved" });
 });
 
 // Why: a ticket can pass the ship stage more than once. A join of an earlier pass is of work that was done again since.

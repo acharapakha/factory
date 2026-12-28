@@ -5,9 +5,10 @@ import type {
   VersionsResponse,
 } from "@acharapakha/factory-contracts";
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
+import { mayCall } from "./chat-login.ts";
 import type { Binding } from "./http.ts";
 
-type Project = Pick<ProjectCapabilities, "projectId" | "name">;
+type Project = Pick<ProjectCapabilities, "projectId" | "name"> & { archived?: boolean };
 export type VisibleProjects = (caller: ClientPrincipal) => readonly Project[] | Promise<readonly Project[]>;
 
 export function capabilityBindings(
@@ -22,7 +23,7 @@ export function capabilityBindings(
         versions: versions(),
         authorizedChoices: [...new Set((await visibleProjects(caller)).map(({ projectId }) => projectId))].sort(),
         operations: registered
-          .filter(({ scope }) => scope !== "project")
+          .filter(({ scope, operationId }) => scope !== "project" && mayCall(caller, operationId))
           .map(({ operationId }) => operationId)
           .sort(),
       }),
@@ -37,7 +38,10 @@ export function capabilityBindings(
             name: project.name,
             versions: versions(),
             operations: registered
-              .filter(({ scope }) => scope === "project")
+              .filter(
+                ({ scope, method, operationId }) =>
+                  scope === "project" && (!project.archived || method === "GET") && mayCall(caller, operationId),
+              )
               .map(({ operationId }) => operationId)
               .sort(),
             channels: [],

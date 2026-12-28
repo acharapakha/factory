@@ -1,0 +1,31 @@
+import type { Id } from "../common/Id.ts";
+import type { Instant } from "../common/Instant.ts";
+import type { ItemId } from "../common/ItemId.ts";
+import type { ProjectId } from "../common/ProjectId.ts";
+import type { RunId } from "../common/RunId.ts";
+import type { TurnSeq } from "../common/TurnSeq.ts";
+import type { CheckpointInput } from "../tools/CheckpointInput.ts";
+
+/**
+ * Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped.
+ */
+export interface WorkPath {
+  projectId: ProjectId;
+  itemId: ItemId;
+  passes: {
+    traversalId: Id;
+    stageId: string | null;
+    startedAt: string | null;
+    endedAt: string | null;
+    checkpoints: {
+      runId: RunId;
+      logicalTurnSeq: TurnSeq;
+      /**
+       * One-based within the run.
+       */
+      number: number;
+      recordedAt: Instant;
+      step: CheckpointInput;
+    }[];
+  }[];
+}

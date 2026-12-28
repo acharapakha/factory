@@ -5,10 +5,14 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "The authoritative wire schemas and Temporal declarations, with generated types, validators and the client SDK.",
+  "ci": {
+    "testShards": 3
+  },
   "exports": {
     ".": "./src/index.ts",
     "./temporal": "./src/temporal.ts",
     "./sdk": "./src/sdk.ts",
+    "./words": "./src/words/index.ts",
     "./digest": "./src/digest.ts",
     "./operations": "./src/operations.ts",
     "./kernel": "./kernel/src/index.ts"
@@ -20,6 +24,7 @@
     "compat": "node scripts/cli.ts compat",
     "baseline": "node scripts/cli.ts baseline",
     "generate": "node scripts/cli.ts generate",
+    "client-package": "node scripts/client-package.ts",
     "test": "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts' 'kernel/tests/**/*.test.ts'"
   },
   "dependencies": {
@@ -35,6 +40,7 @@
     "eventsource": "5.1.7",
     "json-schema-to-typescript": "16.0.0",
     "openapi-fetch": "0.17.0",
+    "rolldown": "1.6.0",
     "yaml": "2.9.1"
   }
 }

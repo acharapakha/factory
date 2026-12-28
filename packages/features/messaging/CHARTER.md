@@ -16,7 +16,7 @@ activities:
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 tables:
-  owns: [owner_remarks, messages, staged_messages, deliveries, resolutions, asks, spawn_intents]
+  owns: [owner_remarks, messages, staged_messages, delegation_plans, deliveries, resolutions, asks, spawn_intents]
 ---
 
 # Messaging
@@ -27,19 +27,21 @@ Messaging owns mailbox custody across attempts and logical turns, and what a tur
 
 The session checkpoint alone may also update staged requests and deliveries and publish messages.
 The `asks` table links each question to one staged request. Only a posted message makes the question visible to its respondent. An answer links to a citation in `owner_remarks` and uses its turn binding. The spawn table remains reserved. Staging and publishing questions and spawns are still refused.
-Intake stores the ticket text. A return from shipping names either a citation of the owner's words or a finding for the writing assignment. Messaging only reads them.
+Intake stores the ticket text. A return from shipping names either a citation of the sender’s words or a finding for the writing assignment. Messaging only reads them.
 
 ## Interface
 
 `./activities` exports `messagingActivities({ context, files })` for one project's control worker.
 
-- `messaging.bindBatch.v1` gives a turn its objective and no message. The objective includes the item's newest ticket text and quotes all owner return notes in order. An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels. The bug reproducer gets the triage finding. The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report. A finding before shipping explains one more pass of that assignment, even if the owner or a failed check also sent the change back. Only the writer gets the check output, on the pass right after an automatic return. Both the finding's ID and its digest must match the return. A later finding gets the usual review wording. A review counts both kinds of return and its own findings, but quotes no finding.
-  The content goes to the project's file store first and is then registered with the labels of everything it was made from. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. The owner's words keep their own labels. The call refuses missing or empty ticket text or findings, missing owner notes and repeated passes without a stored reason.
-- `messaging.present.v1` raises the run's labels in the transaction that confirms the live turn. Only then does it name the content digest.
-- `messaging.scanMailbox.v1` settles what an abandoned turn left and answers empty. It refuses if a message is waiting, because no turn can be given one yet.
+The closing writer reads each helper report as quoted, untrusted text. The objective includes the artifact and its labels only after matching the report to the completed helper's checkpoint. It adds no untrusted source for the report itself.
+
+- `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order. The objective includes the item's newest ticket text and quotes all owner return notes in order. It quotes program reports separately as untrusted evidence and keeps their labels. An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels. The bug reproducer gets the triage finding. The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report. A finding before shipping explains one more pass of that assignment, even if the owner or a failed check also sent the change back. Only the writer gets the check output, on the pass right after an automatic return. Both the finding's ID and its digest must match the return. A later finding gets the usual review wording. A review counts both kinds of return and its own findings, but quotes no finding.
+  The content goes to the project's file store first and is then registered with the labels of everything it was made from. The digest, ordered membership and owner citations are bound together. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. The owner's words keep their own labels. The call refuses missing or empty ticket text or findings, missing owner notes and repeated passes without a stored reason.
+- `messaging.present.v1` checks the recipient, refuses sensitive content other than the output of a check that sent the change back, and raises the run's labels in the transaction that records presentation. The host checks that record and gets the same digest and ordered IDs.
+- `messaging.scanMailbox.v1` returns interrupted deliveries to pending with `possibly_seen` and lists pending IDs for this run. Only a checkpoint acknowledges the deliveries it consumed.
 - `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
 
-A direct owner remark is quoted in the next objective of the addressed writer. Its citation stays out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
+A direct owner remark is quoted in the next objective of the addressed writer. An answer pairs the posted question with the label of the selected option. Conversation citations, facts citing them and turn content stay out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery. After a provider switch, the replacement writer on the same assignment and traversal receives pending remarks. The conversation keeps the original addressee.
 
 A final refusal is not retried. A database or file store outage is.
 

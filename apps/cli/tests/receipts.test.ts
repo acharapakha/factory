@@ -6,6 +6,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { compiled } from "./terminal-fixture.ts";
 
 const APP = join(import.meta.dirname, "..");
 const SCHEMA = "urn:factory:human-desk:DiscardDraft:1";
@@ -35,9 +36,10 @@ function problem(res: ServerResponse, code: string, status: number) {
   );
 }
 
-async function fixture(t: TestContext) {
-  const stateDir = await mkdtemp(join(tmpdir(), "factory-cli-"));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
+  const stateDir = options.stateDir ?? (await mkdtemp(join(tmpdir(), "factory-cli-")));
+  // A shared folder belongs to the fixture that made it.
+  if (options.stateDir === undefined) t.after(() => rm(stateDir, { recursive: true, force: true }));
   const posted: { path: string; body: string; token: string | undefined; recorded: boolean }[] = [];
   const paths: string[] = [];
   const commands = new Map<string, string>();
@@ -135,6 +137,7 @@ async function fixture(t: TestContext) {
           cwd: APP,
           timeout: 10_000,
           env: {
+            ...compiled,
             FACTORY_API_URL: apiUrl ?? `http://127.0.0.1:${address.port}`,
             FACTORY_TOKEN: bearer,
             FACTORY_STATE_DIR: stateDir,
@@ -408,6 +411,45 @@ test("two processes cannot overwrite an ID's input or lose two independent recor
   assert.deepEqual(f.posted[3], f.posted[4]);
   assert.equal(f.commands.size, 4);
   for (const id of ["cmd-race", "cmd-one", "cmd-One", "cmd-replay"]) assert.equal((await f.lookup(id)).status, 0);
+});
+
+test("two factories that share a state folder keep their command records apart", async (t) => {
+  const first = await fixture(t);
+  const second = await fixture(t, { stateDir: first.stateDir });
+  const id = "cmd-shared";
+  const otherRevision = "other-revision";
+  const sentFirst = await first.send(id);
+  assert.equal(sentFirst.status, 0, sentFirst.stderr);
+  assert.deepEqual(await second.lookup(id), {
+    status: 3,
+    stdout: `{"status":"unknown","commandId":"${id}"}\n`,
+    stderr: "",
+  });
+  assert.deepEqual(second.paths, []);
+  const sentSecond = await second.send(id, otherRevision);
+  assert.equal(sentSecond.status, 0, sentSecond.stderr);
+
+  const factories = [
+    { own: first, other: second, changed: otherRevision },
+    { own: second, other: first, changed: REVISION },
+  ];
+  for (const { own, other, changed } of factories) {
+    const ownSeen = own.paths.length;
+    const otherSeen = other.paths.length;
+    const found = await own.lookup(id);
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(JSON.parse(found.stdout).status, "applied");
+    assert.ok(own.paths.slice(ownSeen).includes(`${PROJECT}/commands/${id}`));
+    assert.equal(other.paths.length, otherSeen);
+
+    const refused = await own.send(id, changed);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(JSON.parse(refused.stderr).code, "IDEMPOTENCY_CONFLICT");
+  }
+  assert.deepEqual(
+    [first, second].map((f) => f.posted.map((p) => JSON.parse(p.body).expectedRevision)),
+    [[REVISION], [otherRevision]],
+  );
 });
 
 async function recordFiles(stateDir: string) {

@@ -1,13 +1,17 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -21,9 +25,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
+import { findBoard, installBoard } from "../board.ts";
 import {
   accountProblem,
   type Machine,
@@ -35,11 +41,16 @@ import {
   readStack,
   stackState,
   startLogins,
+  writeReadiness,
 } from "../factory.ts";
-import { type Program, type Supervision, supervise } from "../supervisor.ts";
+import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
+import { freePorts } from "./free-ports.ts";
+import "../../../packages/testkit/src/leftovers.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
+/** The checkout has no board of its own. */
+const BOARD = { FACTORY_BOARD_APP: join(repository, "scripts/stand-in-board") };
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const machine: Machine = {
   project: {
@@ -52,6 +63,7 @@ const machine: Machine = {
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
+    helpers: false,
   },
   build: "build-1",
   linearPlugin: "/plugin",
@@ -89,6 +101,9 @@ async function waitForExit(pid: number): Promise<void> {
   await pause(10);
 }
 
+/** For a test that waits for a line or a call. It runs in real time, also if the test has its own clock. */
+const LIMIT = { timeout: 60_000 };
+
 /** A program that says it is ready and notes in `log` when it was told to stop. */
 const lasting = (name: string, log: string, more = ""): Program => ({
   name,
@@ -103,12 +118,30 @@ const lasting = (name: string, log: string, more = ""): Program => ({
      setInterval(() => {}, 1000); say("start ${name}"); ${more}; console.log("ready");`,
   ],
 });
+/** It fails once `file` is there. Before that, its last line could overtake the one that says it is ready. */
+const failsOnce = (file: string) => `setInterval(() => {
+  if (!require("node:fs").existsSync(${JSON.stringify(file)})) return;
+  console.error('lost');
+  process.exit(4);
+}, 5)`;
 const step = (name: string, code: string, undo?: string): Program => ({
   name,
   cwd: tmpdir(),
   env: {},
   command: [process.execPath, "-e", code],
   ...(undo === undefined ? {} : { undo: [process.execPath, "-e", undo] }),
+});
+
+/** It ends at once, and what it started says the readiness line after that. */
+const exitsBeforeItsLine = (name: string, exitCode: number): Program => ({
+  ...step(
+    name,
+    `require("node:child_process").spawn("sh", ["-c", "sleep 0.2; echo ready; sleep 0.2"],
+       { detached: true, stdio: "inherit" }).unref();
+     process.exitCode = ${exitCode};`,
+  ),
+  env: { PATH: "/bin:/usr/bin" },
+  ready: /^ready$/,
 });
 
 /** Runs the programs and gives what was reported, what they noted and every process ID they had. */
@@ -122,12 +155,18 @@ async function run(
   const pids = new Set<number>();
   const stop = new AbortController();
   const { running: onRunning, ...rest } = more;
+  let current: number[] = [];
+  // A test that ran out of time leaves them behind.
+  t.after(() => {
+    for (const pid of current.filter(alive)) process.kill(-pid, "SIGKILL");
+  });
   const result = await supervise({
     programs: programs(log),
     signal: stop.signal,
     report: (line) => reported.push(line),
     running: async (all) => {
-      for (const { pid } of all) pids.add(pid);
+      current = all.map(({ pid }) => pid);
+      for (const pid of current) pids.add(pid);
       await onRunning?.(all);
     },
     onReady: () => stop.abort(),
@@ -136,6 +175,7 @@ async function run(
     () => "stopped",
     (error: Error) => error.message,
   );
+  current = [];
   assert.deepEqual([...pids].filter(alive), [], "a program is still running");
   return {
     result,
@@ -229,39 +269,44 @@ test("startup continues past opt-outs and later stages receive the readiness lin
 });
 
 // Why: 75 only opts out during startup. Even a worker that exited while its PID was being saved was ready.
-test("exit 75 after readiness fails supervision even during a slow PID record", async (t) => {
-  const { result, noted, reported } = await run(
-    t,
-    (log) => [
-      lasting("api", log),
-      { ...lasting("worker", log, "setImmediate(() => process.exit(75))"), maySitOut: "continue" },
-      () => assert.fail("planned a runner after the worker died"),
-    ],
-    {
-      running: async (all) => {
-        const worker = all.find(({ name }) => name === "worker");
-        if (worker) await waitForExit(worker.pid);
-      },
-    },
-  );
+test("exit 75 after readiness fails supervision even if the readiness line comes late", async (t) => {
+  const { result, noted, reported } = await run(t, (log) => [
+    lasting("api", log),
+    { ...exitsBeforeItsLine("worker", 75), maySitOut: "continue" },
+    () => assert.fail("planned a runner after the worker died"),
+  ]);
   assert.equal(result, "worker ended with exit code 75");
   assert.ok(reported.includes("[worker] ready"));
-  assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
+  assert.deepEqual(noted, ["start api", "stop api"]);
 });
 
 // Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
-test("a timeout still fails startup when the stopped worker exits 75", async (t) => {
-  const { result, noted } = await run(t, (log) => [
+test("a timeout still fails startup when the stopped worker exits 75", LIMIT, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { result, noted } = await run(
+    t,
+    (log) => [
+      {
+        ...lasting(
+          "worker",
+          log,
+          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => { say("exit 75"); process.exit(75); })',
+        ),
+        maySitOut: "continue",
+        ready: /^never$/,
+        withinMs: 300,
+      },
+      lasting("runner", log),
+    ],
     {
-      ...lasting("worker", log, 'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => process.exit(75))'),
-      maySitOut: "continue",
-      ready: /^never$/,
-      withinMs: 300,
+      // Not before the worker could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[worker] ready") t.mock.timers.tick(300);
+      },
     },
-    lasting("runner", log),
-  ]);
+  );
   assert.equal(result, "worker was not ready in 0.3 s");
-  assert.deepEqual(noted, ["start worker"]);
+  assert.deepEqual(noted, ["start worker", "exit 75"]);
 });
 
 test("a project timeout stops its partner and allows the next project to start", async (t) => {
@@ -328,18 +373,56 @@ test("teardown waits for an asynchronous stopping hook", async (t) => {
 });
 
 // Why: a stop received while recording a PID takes precedence over a startup result waiting to be handled.
-test("stopping during a slow PID record wins over the program's exit", async (t) => {
+// Why: a program that isn't on record yet would be left behind if this process died now. So it may do nothing before.
+test("a program runs only once its PID is on record, and never if everything stops before that", async (t) => {
   const stop = new AbortController();
-  const { result } = await run(t, () => [step("worker", "process.exit(2)")], {
+  const { result, noted } = await run(t, (log) => [lasting("api", log), lasting("worker", log)], {
     signal: stop.signal,
-    running: async ([worker]) => {
-      assert.ok(worker);
-      await waitForExit(worker.pid);
+    running: async (all) => {
+      if (!all.some(({ name }) => name === "worker")) return;
+      await pause(300);
       stop.abort();
     },
     onReady: () => assert.fail("published readiness after stopping"),
   });
   assert.equal(result, "stopped");
+  assert.deepEqual(noted, ["start api", "stop api"]);
+});
+
+// Why: the shell that holds a program may live a while longer. It must not get the word to start it in that time.
+for (const more of [{}, { aside: "Start everything again." }])
+  test(`a program ${"aside" in more ? "that the others don't need " : ""}is never let go once everything stops`, async (t) => {
+    const stop = new AbortController();
+    const { result, noted } = await run(t, (log) => [lasting("api", log), { ...lasting("board", log), ...more }], {
+      signal: stop.signal,
+      running: (all) => {
+        if (all.some(({ name }) => name === "board")) stop.abort();
+      },
+      // Long enough for the program to start and say so, if it could.
+      onStopping: () => pause(500),
+    });
+    assert.equal(result, "stopped");
+    assert.deepEqual(noted, ["start api", "stop api"]);
+  });
+
+// Why: the next start only finds what is on record. Whatever isn't must end with the process that started it.
+test("a program that isn't on record yet ends when its supervisor is killed", async (t) => {
+  const log = join(home(t), "log");
+  const code = `
+    import { supervise } from ${JSON.stringify(new URL("../supervisor.ts", import.meta.url).href)};
+    await supervise({ programs: [${JSON.stringify({ ...lasting("worker", log), ready: undefined })}],
+      signal: new AbortController().signal, report: () => {},
+      running: ([{ pid }]) => { process.stdout.write(String(pid)); return new Promise((done) => setTimeout(done, 60_000)); } });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  const [pid]: unknown[] = await once(child.stdout, "data");
+  assert.ok(alive(Number(String(pid))));
+  child.kill("SIGKILL");
+  await waitForExit(Number(String(pid)));
+  assert.ok(!existsSync(log));
 });
 
 // Why: a stop during planning must prevent the programs the stage just returned from starting.
@@ -362,54 +445,453 @@ test("stopping inside a stage skips its returned programs", async (t) => {
 });
 
 // Why: a failed startup must cancel pending retries even when the failed program takes time to stop.
-for (const failure of ["readiness timeout", "PID record failure"]) {
-  test(`an aside does not start again during teardown after a ${failure}`, async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const workerStarted = Promise.withResolvers<void>();
-    const reported: string[] = [];
-    const { result } = await run(
-      t,
-      (log) => [
-        { ...step("board", "process.exit(1)"), aside: "Start everything again." },
-        {
-          ...lasting(
-            "worker",
-            log,
-            'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
-          ),
-          ready: /^never$/,
-          withinMs: 1,
-        },
-      ],
+test("an aside does not start again during teardown after a readiness timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reported: string[] = [];
+  const { result } = await run(
+    t,
+    (log) => [
+      { ...step("board", "process.exit(1)"), aside: "Start everything again." },
       {
-        againAfterMs: [10],
-        stopWithinMs: 100,
-        running: async (all) => {
-          if (failure !== "PID record failure" || !all.some(({ name }) => name === "worker")) return;
-          await workerStarted.promise;
-          throw new Error("could not save worker PID");
-        },
-        report: (line) => {
-          reported.push(line);
-          if (line === "[worker] ready") {
-            workerStarted.resolve();
-            if (failure === "readiness timeout") t.mock.timers.tick(1);
-          }
-          if (line === "[worker] stopping") {
-            t.mock.timers.tick(10);
-            setImmediate(() => t.mock.timers.tick(100));
-          }
-        },
+        ...lasting(
+          "worker",
+          log,
+          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
+        ),
+        ready: /^never$/,
+        withinMs: 1,
       },
-    );
-    assert.equal(
-      result,
-      failure === "readiness timeout" ? "worker was not ready in 0.001 s" : "could not save worker PID",
-    );
-    assert.ok(reported.includes("[worker] stopping"));
-    assert.ok(!reported.includes("Starting board again"));
-  });
+    ],
+    {
+      againAfterMs: [10],
+      stopWithinMs: 100,
+      report: (line) => {
+        reported.push(line);
+        if (line === "[worker] ready") {
+          t.mock.timers.tick(1);
+        }
+        if (line === "[worker] stopping") {
+          t.mock.timers.tick(10);
+          setImmediate(() => t.mock.timers.tick(100));
+        }
+      },
+    },
+  );
+  assert.equal(result, "worker was not ready in 0.001 s");
+  assert.ok(reported.includes("[worker] stopping"));
+  assert.ok(!reported.includes("Starting board again"));
+});
+
+async function bounded<T>(answer: Promise<T>, what: string): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 20_000);
+  return await Promise.race([answer, deadline.promise]);
 }
+
+/**
+ * Serves an API and one project without a name, and then lets `act` start and end others. `said` resolves once a line
+ * was reported. Everything stops when `act` is done.
+ */
+async function serving(
+  t: TestContext,
+  act: (projects: Projects, the: { log: string; said(line: string): Promise<void>; stop(): void }) => Promise<void>,
+  more: Partial<Supervision> = {},
+) {
+  const stop = new AbortController();
+  const lines: string[] = [];
+  const waiting = new Map<string, () => void>();
+  const said = (line: string) =>
+    bounded(new Promise<void>((resolve) => (lines.includes(line) ? resolve() : waiting.set(line, resolve))), line);
+  let log = "";
+  let acted: Promise<void> | undefined;
+  const outcome = await run(
+    t,
+    (file) => {
+      log = file;
+      return [lasting("api", log), lasting("worker", log)];
+    },
+    {
+      ...more,
+      signal: stop.signal,
+      report: (line) => {
+        lines.push(line);
+        waiting.get(line)?.();
+        more.report?.(line);
+      },
+      onReady: (_without, _off, projects) => {
+        acted = act(projects, { log, said, stop: () => stop.abort() }).finally(() => stop.abort());
+        // It is awaited below, once everything has stopped.
+        acted.catch(() => {});
+      },
+    },
+  );
+  await acted;
+  return { ...outcome, reported: lines };
+}
+const pair = (log: string, id: string) => [lasting(`worker-${id}`, log), lasting(`runner-${id}`, log)];
+/** Prints `ready`, which isn't what it is waited for. */
+const never = (name: string, log: string): Program => ({ ...lasting(name, log), ready: /^never$/ });
+/** Needs a moment to end. */
+const slow = (name: string, log: string): Program =>
+  lasting(
+    name,
+    log,
+    `process.removeAllListeners("SIGTERM");
+     process.on("SIGTERM", () => setTimeout(() => { say("stop ${name}"); process.exit(0); }, 200))`,
+  );
+const both = (id: string) => ({
+  is: "ready",
+  lines: [
+    { name: `worker-${id}`, line: "ready" },
+    { name: `runner-${id}`, line: "ready" },
+  ],
+});
+
+// A missing report must fail the action so its cleanup can stop the programs.
+test("a missing report ends the wait and stops supervision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await assert.rejects(
+    serving(t, async (_projects, { said }) => {
+      const missing = said("never reported");
+      t.mock.timers.tick(30_000);
+      await Promise.race([missing, pause(0)]);
+    }),
+    /Timed out/,
+  );
+});
+
+// Recovery needs both programs even while the runner is handling its stop signal.
+test("a new PID record includes the project still stopping", async (t) => {
+  let names: string[] = [];
+  await serving(
+    t,
+    async (projects, { log }) => {
+      await projects.start("b", [lasting("worker-b", log), slow("runner-b", log)]);
+      const ending = projects.end("b");
+      await projects.start("c", [lasting("worker-c", log)]);
+      await ending;
+      assert.deepEqual(names, ["api", "worker", "worker-b", "runner-b", "worker-c"]);
+    },
+    {
+      running: (all) => {
+        names = all.map(({ name }) => name);
+      },
+    },
+  );
+});
+
+test("a worker that ended before its readiness line came cannot make the factory ready", async (t) => {
+  const worker = exitsBeforeItsLine("worker-b", 4);
+  const { result } = await run(t, () => [worker]);
+  assert.equal(result, "worker-b ended with exit code 4");
+});
+
+test("a worker that ended before its readiness line came cannot start its runner or make its project ready", async (t) => {
+  const worker = exitsBeforeItsLine("worker-b", 4);
+  const { result, reported } = await serving(
+    t,
+    async (projects, { log }) => {
+      const answer = await projects.start("b", [worker, lasting("runner-b", log)]);
+      assert.deepEqual(answer, { is: "failed", reason: "worker-b ended with exit code 4" });
+    },
+    {
+      onProjectFailure: () => assert.fail("the project never served"),
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(!reported.includes("Starting runner-b"));
+});
+
+test("ending a starting project from its own running callback is refused", async (t) => {
+  let projects: Projects;
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      assert.deepEqual(await current.start("b", pair(log, "b")), both("b"));
+      assert.equal(await current.end("b"), true);
+    },
+    {
+      running: async (all) => {
+        if (all.at(-1)?.name !== "worker-b") return;
+        await Promise.resolve();
+        await assert.rejects(bounded(projects.end("b"), "end during recording"), /running callback/);
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+test("ending a project from a starting report prevents the spawn", async (t) => {
+  let projects: Projects;
+  let ending: Promise<boolean> | undefined;
+  let spawned = false;
+  await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      assert.equal((await current.start("b", pair(log, "b"))).is, "failed");
+      assert.equal(await ending, true);
+      assert.equal(spawned, false);
+      assert.deepEqual(await current.start("b", []), { is: "ready", lines: [] });
+    },
+    {
+      report: (line) => {
+        if (line === "Starting runner-b") ending = projects.end("b");
+      },
+      running: (all) => {
+        spawned ||= all.some(({ name }) => name === "runner-b");
+      },
+    },
+  );
+});
+
+test("an empty project name is rejected before it can affect other programs", async (t) => {
+  await serving(t, async (projects, { log }) => {
+    await assert.rejects(projects.start("", pair(log, "b")), /project name/i);
+    await assert.rejects(projects.end(""), /project name/i);
+  });
+});
+
+// Even without programs, ending an accepted start must agree with the start's answer.
+test("ending at the readiness decision cannot cancel a start that returns ready", async (t) => {
+  await serving(t, async (projects) => {
+    const started = projects.start("b", []);
+    await Promise.resolve();
+    const ended = await projects.end("b");
+    assert.equal((await started).is, ended ? "failed" : "ready");
+  });
+});
+
+test("ending a ready project during shutdown waits for its programs", async (t) => {
+  await serving(t, async (projects, { log, stop }) => {
+    const onExit = t.mock.fn();
+    await projects.start("b", [{ ...lasting("worker-b", log), onExit }]);
+    stop();
+    assert.equal(await projects.end("b"), false);
+    assert.equal(onExit.mock.callCount(), 1);
+  });
+});
+
+test("the stopping hook can wait for a ready project to end", async (t) => {
+  let projects: Projects;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      await current.start("b", [{ ...lasting("worker-b", log), onExit }]);
+    },
+    {
+      onStopping: async () => {
+        assert.equal(await bounded(projects.end("b"), "end during shutdown"), false);
+        assert.equal(onExit.mock.callCount(), 1);
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+test("a restart waits for the partner being stopped by the project failure callback", async (t) => {
+  let projects: Projects;
+  let worker = 0;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log, said }) => {
+      projects = current;
+      const runner = { ...slow("runner-b", log), onExit };
+      assert.deepEqual(await current.start("b", [lasting("worker-b", log), runner]), both("b"));
+      assert.ok(worker > 0);
+      process.kill(worker, "SIGKILL");
+      await said("Stopping project b");
+      assert.equal((await current.start("b", [lasting("replacement", log)])).is, "ready");
+    },
+    {
+      running: (all) => {
+        worker = all.find(({ name }) => name === "worker-b")?.pid ?? worker;
+      },
+      report: (line) => {
+        if (line === "Starting replacement") assert.equal(onExit.mock.callCount(), 1);
+      },
+      onProjectFailure: (id) => {
+        void projects.end(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+// Why: with one project at the start its programs have no project. One added later must still fail alone, and a repair
+// may not need a restart of the others. Its new worker must not meet the old runner.
+test("a project added while the factory runs fails alone and starts again once its old programs are gone", async (t) => {
+  const failed = Promise.withResolvers<string>();
+  const { result, noted, reported } = await serving(
+    t,
+    async (projects, { log }) => {
+      const dies = join(home(t), "die");
+      const worker = lasting(
+        "worker-b",
+        log,
+        `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(dies)})) process.exit(4); }, 5)`,
+      );
+      assert.deepEqual(await projects.start("b", [worker, slow("runner-b", log)]), both("b"));
+      writeFileSync(dies, "");
+      assert.equal(await bounded(failed.promise, "project failure"), "b");
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: (id) => {
+        failed.resolve(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.includes("worker-b ended with exit code 4. Project b stopped."));
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
+test("a project that can't start is taken back with the reason, and the others go on", LIMIT, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let unwritable = false;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      const start = async (last: Program) => projects.start("b", [lasting("worker-b", log), last]);
+      const optsOut: Program = { ...lasting("runner-b", log, "process.exit(75)"), maySitOut: "continue" };
+      assert.deepEqual(await start(optsOut), { is: "failed", reason: "runner-b ended with exit code 75" });
+      assert.deepEqual(await start({ ...slow("slow runner", log), ready: /^never$/, withinMs: 300 }), {
+        is: "failed",
+        reason: "slow runner was not ready in 0.3 s",
+      });
+      unwritable = true;
+      assert.deepEqual(await start(lasting("runner-b", log)), { is: "failed", reason: "could not save the ID" });
+      unwritable = false;
+      await assert.rejects(start({ ...step("runner-b", ""), aside: "Start it again." }), /can't be an aside/);
+      writeFileSync(log, "all failed\n", { flag: "a" });
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: () => assert.fail("asked about a project that never served"),
+      // Not before the runner could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[slow runner] ready") t.mock.timers.tick(300);
+      },
+      running: (all) => {
+        if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  const before = noted.slice(0, noted.indexOf("all failed"));
+  // Even on a timeout the worker stays until the runner has finished stopping.
+  const slowStart = before.indexOf("start slow runner");
+  assert.deepEqual(before.slice(slowStart + 1, slowStart + 3), ["stop slow runner", "stop worker-b"]);
+  assert.equal(before.filter((line) => line === "start worker-b").length, 3);
+  assert.equal(before.filter((line) => line === "stop worker-b").length, 3);
+  assert.ok(!before.includes("stop worker") && !before.includes("stop api"));
+});
+
+// Why: setup has to end before the project's file is saved, so it runs alone and leaves the project free to start.
+test("one project ends and starts again beside another, also after a start of steps only", async (t) => {
+  let restart: () => void;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      assert.deepEqual(await projects.start("b", [step("setup", "")]), { is: "ready", lines: [] });
+      assert.equal(await projects.end("b"), false);
+      await projects.start("b", pair(log, "b"));
+      await projects.start("c", [lasting("worker-c", log)]);
+      // A restart requested immediately must not let end return before the old programs are gone.
+      let next: ReturnType<Projects["start"]> | undefined;
+      restart = () => {
+        next = projects.start("b", pair(log, "b"));
+      };
+      assert.equal(await projects.end("b"), true);
+      writeFileSync(log, "b is gone\n", { flag: "a" });
+      assert.deepEqual(await next, both("b"));
+    },
+    {
+      report: (line) => {
+        if (line === "Stopping project b") restart();
+      },
+      onProjectFailure: () => assert.fail("a project that was ended has not failed"),
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b", "start worker-c"],
+    ...["stop runner-b", "stop worker-b", "b is gone", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker-c", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: Ctrl-C can come at any moment. A program still starting is on nobody's list of ready programs.
+test("a stop while a project starts ends its programs first, in the opposite order", async (t) => {
+  const { result, noted } = await serving(t, async (projects, { log, said, stop }) => {
+    // It takes its time to end, and those it relies on have to wait for it.
+    const runner: Program = { ...slow("runner-b", log), ready: /^never$/ };
+    const onExit = t.mock.fn();
+    const worker = { ...lasting("worker-b", log), onExit };
+    const started = projects.start("b", [worker, runner, lasting("late-b", log)]);
+    await said("[runner-b] ready");
+    stop();
+    const ended = projects.end("b").then((answer) => [answer, onExit.mock.callCount()]);
+    assert.deepEqual(await started, { is: "stopped" });
+    assert.equal(onExit.mock.callCount(), 1);
+    assert.deepEqual(await ended, [false, 1]);
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "stopped" });
+  });
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: a start under way must not hide that a program everything needs is gone.
+test("a required program that ends while a project starts still ends everything", async (t) => {
+  let api = 0;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log, said }) => {
+      const started = projects.start("b", [never("runner-b", log)]);
+      await said("[runner-b] ready");
+      process.kill(api, "SIGKILL");
+      assert.deepEqual(await started, { is: "stopped" });
+    },
+    {
+      running: (all) => {
+        api = all.find(({ name }) => name === "api")?.pid ?? api;
+      },
+    },
+  );
+  assert.equal(result, "api was stopped by SIGKILL");
+  assert.deepEqual(noted, ["start api", "start worker", "start runner-b", "stop runner-b", "stop worker"]);
+});
+
+// Why: a second start would run a project's worker twice. An owner who ends a project must not wait for its start.
+test("only one project starts at a time, and it can be ended meanwhile", async (t) => {
+  const { result, reported } = await serving(t, async (projects, { log, said }) => {
+    const started = projects.start("b", [lasting("worker-b", log), never("runner-b", log)]);
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "busy" });
+    assert.deepEqual(await projects.start("b", pair(log, "b")), { is: "refused", because: "running" });
+    await said("[runner-b] ready");
+    assert.equal(await projects.end("b"), true);
+    assert.deepEqual(await started, { is: "failed", reason: "The project was ended." });
+    assert.deepEqual(await projects.start("c", pair(log, "c")), both("c"));
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "running" });
+  });
+  assert.equal(result, "stopped");
+  assert.equal(reported.filter((line) => line === "Starting worker-c").length, 1);
+});
 
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
 test("a program that ends is noticed although something it started keeps its output open", {
@@ -434,19 +916,15 @@ test("a program that ends is noticed although something it started keeps its out
 });
 
 // Why: a factory of which one part is gone looks alive and does nothing, so it must stop and say which part it was.
-test("a program that fails or ends by itself stops the others and is named", async (t) => {
+test("a program that fails or ends by itself stops the others and is named", LIMIT, async (t) => {
   const broken = await run(t, (log) => [lasting("api", log), step("migration", "process.exit(3)")]);
   assert.equal(broken.result, "migration ended with exit code 3");
   assert.deepEqual(broken.noted, ["start api", "stop api"]);
 
-  const lost = await run(
-    t,
-    (log) => [
-      lasting("api", log),
-      lasting("worker", log, "setImmediate(() => { console.error('lost'); process.exit(4); })"),
-    ],
-    { onReady: () => {} },
-  );
+  const started = join(home(t), "started");
+  const lost = await run(t, (log) => [lasting("api", log), lasting("worker", log, failsOnce(started))], {
+    onReady: () => writeFileSync(started, ""),
+  });
   assert.equal(lost.result, "worker ended with exit code 4: lost");
   assert.deepEqual(lost.noted, ["start api", "start worker", "stop api"]);
 
@@ -458,16 +936,12 @@ test("a program that fails or ends by itself stops the others and is named", asy
 
 // Why: a page that only shows things may never end a ticket. The owner has to hear that it is gone, once and with the
 // way to get it back, and a stop still has to find all that runs.
-test("a program that the others don't need can fail or end, and the others go on", async (t) => {
+test("a program that the others don't need can fail or end, and the others go on", LIMIT, async (t) => {
   const back = "Start all of it again.";
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
   // It waits until all have started, however slow the computer is.
   const started = join(home(t), "started");
-  const dies = `setInterval(() => {
-    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
-    console.error('lost');
-    process.exit(4);
-  }, 5)`;
+  const dies = failsOnce(started);
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -622,8 +1096,7 @@ test("a program that does not stop is killed, with what it started", async (t) =
   const child = Number(/child (\d+)/.exec(reported.join("\n"))?.[1]);
   assert.ok(child > 0);
   // The killed child is gone once its new parent has collected it.
-  for (let tries = 0; alive(child) && tries < 1000; tries += 1) await new Promise((next) => setImmediate(next));
-  assert.equal(alive(child), false);
+  await waitForExit(child);
 });
 
 const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
@@ -643,6 +1116,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
     NODE_OPTIONS: "canary",
     FACTORY_CLAUDE_PROGRAM: "canary",
     FACTORY_TEST_STAND_INS: "canary",
+    ...BOARD,
   };
   const stack = readStack(config);
   const programs = plan(places("/home/x/.factory"), stack, machine, caller, {
@@ -654,6 +1128,18 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
+  const { ready, command } = programs.find(({ name }) => name === "proxy") ?? {};
+  assert.ok(ready && command);
+  // On Linux the sandbox's user may write in the runs' workspaces. A proxy that was broken into must not.
+  const profile = JSON.parse(
+    readFileSync(new URL("../../../images/sandbox-base/profile.json", import.meta.url), "utf8"),
+  );
+  const user = command[command.indexOf("--user") + 1] ?? "";
+  assert.match(user, /^[1-9]\d*:[1-9]\d*$/);
+  assert.notEqual(user, profile.user);
+  assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
+  assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
+  assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
   // Only the board may be gone while the others go on.
   assert.deepEqual(
     programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),
@@ -691,14 +1177,56 @@ test("the runner gets no secret, every address is loopback and no port is used t
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
 
+// Only the stack chooses the port. An ambient exporter URL must not redirect traces.
+test("runner traces are opt-in and go to the published loopback HTTP port", (t) => {
+  const bin = home(t);
+  writeFileSync(join(bin, "claude"), "");
+  const services = JSON.parse(config).services;
+  services.jaeger.ports = [
+    { target: 4317, published: "14317" },
+    { target: 4318, published: "14318" },
+  ];
+  const stack = readStack(JSON.stringify({ services }));
+  const runner = (enabled: string) => {
+    const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
+    const programs = plan(places("/home/x/.factory"), stack, machine, env, {
+      stackRuns: true,
+      token: "",
+      boardToken: "",
+    });
+    const settings = programs.find(({ name }) => name === "runner")?.env;
+    assert.ok(settings);
+    parseRunnerConfig(settings);
+    return settings;
+  };
+  assert.equal(parseHostSettings(runner("")).traces, undefined);
+  const enabled = runner("true");
+  assert.deepEqual(parseHostSettings(enabled).traces, {
+    build: machine.build,
+    url: "http://127.0.0.1:14318/v1/traces",
+  });
+  for (const url of [
+    "http://example.org:4318/v1/traces",
+    "http://127.0.0.1:4318/other",
+    "http://127.0.0.1:65536/v1/traces",
+  ])
+    assert.equal(parseHostSettings({ ...enabled, FACTORY_OTLP_TRACES_URL: url }).traces, undefined);
+});
+
 // Why: two factories on one machine with the same names would remove each other's containers.
 test("another first port moves every address and gives the machine and the proxy names of their own", () => {
   const made = (env: Record<string, string>) =>
-    plan(places("/home/x/.factory"), readStack(config), machine, env, {
-      stackRuns: false,
-      token: "",
-      boardToken: "board-login",
-    });
+    plan(
+      places("/home/x/.factory"),
+      readStack(config),
+      machine,
+      { ...BOARD, ...env },
+      {
+        stackRuns: false,
+        token: "",
+        boardToken: "board-login",
+      },
+    );
   const values = (env: Record<string, string>) => {
     const programs = made(env);
     const of = (name: string) => programs.find((program) => program.name === name);
@@ -738,7 +1266,7 @@ test("startup revokes only the old board login and reports it once", async (t) =
     const [, web, desk] = list();
     assert.equal(web?.channel, legacy ? "api" : "web");
     const lines: string[] = [];
-    const start = () => startLogins(at, {}, (line) => lines.push(line));
+    const start = () => startLogins(at, BOARD, (line) => lines.push(line));
     await start();
     const [, previous, other, board] = list();
     assert.deepEqual(previous, { ...web, revoked: legacy });
@@ -758,7 +1286,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     places("/home/x/.factory"),
     readStack(config),
     machine,
-    { FACTORY_CODEX_PROGRAM: "/bin/codex" },
+    { FACTORY_CODEX_PROGRAM: "/bin/codex", ...BOARD },
     { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
@@ -914,7 +1442,7 @@ if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
       { mode: 0o755 },
     );
   docker("exit 0");
-  const stopped = (port = 18791) => {
+  const stopped = (port: number) => {
     const { status, stderr } = spawnSync(process.execPath, [join(repository, "deploy/local/update.ts"), "stopped"], {
       cwd: user,
       env: { HOME: user, PATH: `${user}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
@@ -930,10 +1458,12 @@ if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
 // Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
 test("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async (t) => {
   const { user, at, docker, stopped } = installedUpdate(t);
+  const first = await freePorts(6);
+  const taken = first + 2;
   {
     using lock = new DatabaseSync(join(at.home, "start.lock"));
     lock.exec("BEGIN EXCLUSIVE");
-    assert.match(stopped(), /Another start/);
+    assert.match(stopped(first), /Another start/);
     const failed = spawnSync(process.execPath, ["deploy/local/factory.ts", "up", "--after-update"], {
       env: { HOME: user, PATH: user },
       encoding: "utf8",
@@ -942,22 +1472,22 @@ test("stopped refuses a held start lock, surviving process, busy port or leftove
   }
   writeFileSync(join(user, "ps"), "#!/bin/sh\necho earlier\n", { mode: 0o755 });
   writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
-  assert.match(stopped(), /earlier start still runs.*worker/);
+  assert.match(stopped(first), /earlier start still runs.*worker/);
   writeFileSync(join(user, "ps"), "#!/bin/sh\nexit 1\n");
-  assert.match(stopped(), /Cannot identify a process/);
+  assert.match(stopped(first), /Cannot identify a process/);
   writeFileSync(at.running, "[]");
   const server = createServer();
   t.after(() => void server.close());
-  await once(server.listen(18791, "127.0.0.1"), "listening");
-  for (const port of [18791, 18790, 18789]) assert.match(stopped(port), /uses port 18791/);
+  await once(server.listen(taken, "127.0.0.1"), "listening");
+  for (const port of [taken, taken - 1, taken - 2]) assert.match(stopped(port), new RegExp(`uses port ${taken}`));
   docker("echo old");
-  assert.match(stopped(18792), /proxy's container/);
+  assert.match(stopped(taken + 1), /proxy's container/);
   docker("exit 1");
-  assert.match(stopped(18792), /cannot check.*proxy/);
+  assert.match(stopped(taken + 1), /cannot check.*proxy/);
 });
 
 // Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
-test("stopped reports provisioning from the installed inventory with a large stack configuration", (t) => {
+test("stopped reports provisioning and the work of a stopped project from the installed inventory with a large stack configuration", async (t) => {
   const { user, stopped } = installedUpdate(t);
   writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
   mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
@@ -972,9 +1502,16 @@ test("stopped reports provisioning from the installed inventory with a large sta
     approvals: [],
     effects: [],
   };
-  const inventory = { state: "complete", projects: [project] };
-  writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(inventory)}))`);
-  assert.match(stopped(), new RegExp(`${PROJECT} provisioning`));
+  const inventory = (changes: object) => {
+    const report = { state: "complete", projects: [{ ...project, ...changes }] };
+    writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(report)}))`);
+  };
+  const port = await freePorts(4);
+  inventory({});
+  assert.match(stopped(port), new RegExp(`${PROJECT} provisioning`));
+  // Nothing ends the work of a stopped project, so the answer names the way out.
+  inventory({ lifecycle: "suspended", deliveries: [{}] });
+  assert.match(stopped(port), new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`));
 });
 
 // Why: even a build without admission can have a pending delivery after its last visible ticket ended.
@@ -1090,7 +1627,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 30, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 36, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -1111,7 +1648,7 @@ const reviewWithCodex = () =>
     .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
 
 // Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
-test("only the runner gets the normalized project profiles and its startup limit stays at five minutes", async (t) => {
+test("only the runner gets the normalized project profiles and has time to check each of them", async (t) => {
   const user = home(t);
   const at = places(user);
   const text = reviewWithCodex();
@@ -1150,10 +1687,50 @@ test("only the runner gets the normalized project profiles and its startup limit
   assert.equal(host.codexProgram, chosen);
   assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
   assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
-  assert.equal(runner.withinMs, 300_000);
+  // Why: each check may take three minutes, one after the other. A slow one must not keep the others from starting.
+  const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
+  assert.equal(Object.keys(project.extraProfiles).length, 2);
+  assert.equal(limit(programs), 660_000);
+  const alone = { ...local, project: { ...project, extraProfiles: {} } };
+  assert.equal(
+    limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
+    300_000,
+  );
+  // Why: setup pins the runner's exact tools, and the worker decides on the plan. All three must read the same line.
+  assert.equal(host.helpers, false);
+  writeFileSync(join(user, "project.yaml"), text.replace("helpers: false", "helpers: true"));
+  const split = readProject(at);
+  assert.ok(!Array.isArray(split), String(split));
+  const helped = plan(at, readStack(config), { ...local, project: split }, caller, {
+    stackRuns: true,
+    token: "secret",
+    boardToken: "board",
+  }).filter(({ env }) => env.FACTORY_HELPERS);
+  assert.deepEqual(helped.map(({ name }) => name).toSorted(), ["runner", "worker"]);
+  assert.equal(parseHostSettings(helped.find(({ name }) => name === "runner")?.env ?? {}).helpers, true);
   const missing = start({ PATH: bin });
   for (const program of ["project setup", "runner"])
     assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
+  // Why: an owner without this provider never hears of it, also when its program is installed.
+  writeFileSync(join(user, "agy"), "");
+  const leftOver = { ...caller, FACTORY_AGY_PROGRAM: join(user, "agy") };
+  assert.ok(!JSON.stringify(start(leftOver)).includes("FACTORY_AGY_PROGRAM"));
+  writeFileSync(join(user, "project.yaml"), text.replace("codex, model: test", "agy, model: gemini-test"));
+  const withAgy = readProject(at);
+  assert.ok(!Array.isArray(withAgy), String(withAgy));
+  const chosenAgy = plan(at, readStack(config), { ...local, project: withAgy }, caller, {
+    stackRuns: true,
+    token: "secret",
+    boardToken: "board",
+  });
+  assert.deepEqual(
+    chosenAgy.filter(({ env }) => env.FACTORY_AGY_PROGRAM === join(user, "agy")).map(({ name }) => name),
+    ["project setup", "runner"],
+  );
+  assert.equal(
+    parseHostSettings(chosenAgy.find(({ name }) => name === "runner")?.env ?? {}).agyProgram,
+    join(user, "agy"),
+  );
 });
 
 // Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
@@ -1348,10 +1925,11 @@ test("the update check reports missing prerequisites while the installed factory
   writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const server = createServer();
   t.after(() => void server.close());
-  await once(server.listen(18_790, "127.0.0.1"), "listening");
+  const port = await freePorts(4);
+  await once(server.listen(port, "127.0.0.1"), "listening");
   const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
     cwd: repository,
-    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
     encoding: "utf8",
   });
   assert.equal(status, 1);
@@ -1438,14 +2016,15 @@ test("a start names every folder and file that others can read, with the command
   mkdirSync(join(at.logins, ".writer"));
   assert.match(factory("up", user, "/bin:/usr/bin").stderr, /login command .* rmdir '.*\/logins\/\.writer'/);
   const open = [...files, join(at.secrets, "postgres/factory_migrator")];
+  const ofApi = join(at.home, "api-secrets/postgres");
   for (const file of open) chmodSync(file, 0o644);
-  chmodSync(join(at.secrets, "stepup"), 0o755);
-  chmodSync(at.home, 0o755);
+  for (const folder of [join(at.secrets, "stepup"), ofApi, at.home]) chmodSync(folder, 0o755);
   assert.deepEqual(
     problems().toSorted(),
     [
       ...open.map((file) => `chmod 600 '${file}'`),
       `chmod 700 '${join(at.secrets, "stepup")}'`,
+      `chmod 700 '${ofApi}'`,
       `chmod 700 '${at.home}'`,
     ].toSorted(),
   );
@@ -1456,22 +2035,136 @@ test("a start names every folder and file that others can read, with the command
 test("a start goes on when another program uses the board's port, and only then", async (t) => {
   const [board, api] = [createServer(), createServer()];
   t.after(() => [board, api].map((other) => other.close()));
-  await once(board.listen(18_793, "127.0.0.1"), "listening");
+  const first = await freePorts(4);
+  await once(board.listen(first + 3, "127.0.0.1"), "listening");
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
-  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18790" }).stderr;
+  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: String(first) }).stderr;
   const without = problems();
   assert.match(without, /can't start yet/);
   assert.doesNotMatch(without, /Another program uses port/);
-  await once(api.listen(18_790, "127.0.0.1"), "listening");
-  assert.match(problems(), /Another program uses port 18790/);
+  await once(api.listen(first, "127.0.0.1"), "listening");
+  assert.match(problems(), new RegExp(`Another program uses port ${first}`));
+});
+
+function releases(t: TestContext, home: string) {
+  const web = join(home, "clients/web");
+  const current = () => readlinkSync(join(web, "current"));
+  const app = join(home, "app");
+  mkdirSync(join(app, "page"), { recursive: true });
+  writeFileSync(join(app, "page/index.html"), "board");
+  const archive = (version: string, changes = {}) => {
+    const manifest = { client: "web", version, start: 1, contract: "1.0.0", program: "main.js", ...changes };
+    writeFileSync(join(app, "factory-client.json"), JSON.stringify(manifest));
+    writeFileSync(join(app, "main.js"), `console.log("${version}")`);
+    return execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", app, "main.js", "factory-client.json", "page"]);
+  };
+  const publish = (version: string, tar: Buffer, correct = true) => {
+    const bytes = gzipSync(tar);
+    const digest = `sha256:${createHash("sha256")
+      .update(correct ? bytes : "other")
+      .digest("hex")}`;
+    const name = `factory-web-${version}.tgz`;
+    const tag = `v${version}`;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/tags/${tag}`)
+        return Response.json({ tag_name: tag, assets: [{ name, digest }] });
+      assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
+      return new Response(bytes);
+    });
+    return installBoard(home, version);
+  };
+  return { web, app, archive, current, publish };
+}
+
+// A failed update must leave the working version selected and no partial install to pick up later.
+test("a broken download or incompatible release keeps the previous board", async (t) => {
+  const folder = home(t);
+  const { web, archive, current, publish } = releases(t, folder);
+  const old = archive("1.0.0");
+  await publish("1.0.0", old);
+  const next = archive("1.1.0");
+  await assert.rejects(publish("1.1.0", next, false), /checksum/);
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { contract: "2.0.0" })), /contract 2\.0\.0/);
+  await assert.rejects(publish("1.1.0", old), /does not match/);
+  assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+  await publish("1.1.0", next);
+  assert.equal(current(), "1.1.0");
+  await publish("1.0.0", old);
+  assert.equal(current(), "1.0.0");
+  await assert.rejects(publish("1.1.0", archive("1.1.0", { extra: true })), /differs/);
+  assert.equal(current(), "1.0.0");
+});
+
+// A damaged board tells the owner to install it again, so that has to work for the same version.
+test("installing again repairs a damaged board", async (t) => {
+  const folder = home(t);
+  const { web, archive, publish } = releases(t, folder);
+  const release = archive("1.0.0");
+  await publish("1.0.0", release);
+  const installed = join(web, "1.0.0");
+  const damage = [
+    () => rmSync(join(installed, ".checked")),
+    () => writeFileSync(join(installed, "main.js"), "changed"),
+    () => writeFileSync(join(installed, "factory-client.json"), "{"),
+    // Changed after the installation, so its own words about what it needs count for nothing.
+    () =>
+      writeFileSync(
+        join(installed, "factory-client.json"),
+        JSON.stringify({ client: "web", version: "1.0.0", start: 1, contract: "2.0.0", program: "main.js" }),
+      ),
+  ];
+  for (const change of damage) {
+    change();
+    assert.match(JSON.stringify(findBoard(folder, {})), /cannot check the installed board, so run/);
+    await publish("1.0.0", release);
+    assert.deepEqual(findBoard(folder, {}), { program: join(installed, "main.js") });
+    assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
+  }
+});
+
+test("a board for an earlier factory asks for a newer one, and an odd answer from GitHub is said plainly", async (t) => {
+  const folder = home(t);
+  const { archive, publish } = releases(t, folder);
+  await assert.rejects(
+    publish("1.0.0", archive("1.0.0", { contract: "0.9.0" })),
+    /so run pnpm factory:board install\.$/,
+  );
+  await assert.rejects(publish("1.0.0", archive("1.0.0", { contract: "2.0.0" })), /with an earlier version\.$/);
+  for (const answer of [null, {}, { tag_name: "v1.0.0" }]) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(answer));
+    await assert.rejects(installBoard(folder), /names no board release/);
+  }
+});
+
+// Even a release matching GitHub's checksum must not write through links or outside its folder.
+test("the installer refuses links and paths outside the release", async (t) => {
+  const { archive, publish, app, web } = releases(t, home(t));
+  const version = "1.0.0";
+  const tar = archive(version);
+  symlinkSync("../main.js", join(app, "page/link"));
+  await assert.rejects(publish(version, archive(version)), /unsafe/);
+  // Change the last file name, keeping the header checksum valid.
+  const at = tar.indexOf("page/index.html");
+  assert.ok(at > 0 && at % 512 === 0);
+  tar.write("../outside.html", at);
+  tar.fill(32, at + 148, at + 156);
+  const sum = tar.subarray(at, at + 512).reduce((n, byte) => n + byte, 0);
+  tar.write(`${sum.toString(8).padStart(6, "0")}\0 `, at + 148);
+  await assert.rejects(publish(version, tar), /unsafe/);
+  assert.deepEqual(readdirSync(web), []);
 });
 
 // Why: a code opens the board. Entered while another program holds the board's address, it is given away.
 test("a code comes with a warning as long as the board doesn't run", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
-  const code = () => factory("board", user).stdout;
+  const app = join(user, "app");
+  mkdirSync(app);
+  copyFileSync(join(BOARD.FACTORY_BOARD_APP, "factory-client.json"), join(app, "factory-client.json"));
+  writeFileSync(join(app, "main.js"), 'console.log("A stand-in code")');
+  const code = () => factory("board", user, undefined, { FACTORY_BOARD_APP: app }).stdout;
   const warning = /The board doesn't run now\. Enter the code only once pnpm factory:up has named/;
   assert.match(code(), warning);
   const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
@@ -1479,7 +2172,7 @@ test("a code comes with a warning as long as the board doesn't run", (t) => {
     writeFileSync(join(user, ".factory/running.json"), JSON.stringify([{ name, pid: process.pid, since }]));
   runs("board");
   const without = code();
-  assert.match(without, /enter this code: [A-Z0-9]{4}-[A-Z0-9]{4}\n/);
+  assert.match(without, /A stand-in code\n/);
   assert.doesNotMatch(without, warning);
   runs("API");
   assert.match(code(), warning);
@@ -1618,6 +2311,45 @@ test("the project launcher needs only the database and login settings", (t) => {
   );
   assert.equal(env.TEMPORAL_ADDRESS, undefined);
   assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});
+
+// Why: an addition that failed on a full disk leaves a longer list of projects, and the next one still has to be withdrawn.
+test("the readiness can still change, and also grow, when no new file can be written", (t) => {
+  const folder = home(t);
+  const file = join(folder, "readiness.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  writeReadiness(file, JSON.stringify({ served: ["a"], ready: ["a"] }));
+  chmodSync(folder, 0o500);
+  try {
+    for (const next of [
+      { served: ["a", "a longer näme"], ready: [] },
+      { served: [], ready: [] },
+    ]) {
+      writeReadiness(file, JSON.stringify(next));
+      assert.deepEqual(read(), next);
+    }
+    assert.throws(() => writeReadiness(file, JSON.stringify("x".repeat(5000))), { code: "EACCES" });
+    assert.deepEqual(read(), { served: [], ready: [] });
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+});
+
+// Why: an unfinished setup without its file holds up updates, and the log sends the owner to this command.
+test("the owner can give up an unfinished setup from the launcher", (t) => {
+  const { operator, env, args } = projectLauncher(t);
+  writeFileSync(
+    operator,
+    `console.log(JSON.stringify({args: process.argv.slice(2), instance: process.env.FACTORY_INSTANCE_ID}));`,
+  );
+  const result = spawnSync(process.execPath, [...args, "abandon", "a-project"], {
+    cwd: repository,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { args: ["project", "abandon", "a-project"], instance: "local" });
 });
 
 // The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.

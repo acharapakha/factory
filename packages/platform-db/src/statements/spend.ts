@@ -6,7 +6,7 @@ import {
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
-import { type AttemptUsage, attemptRows, decodeAttempt } from "./runs.ts";
+import { type AttemptUsage, attemptRows, decodeAttempt, itemAttempts, itemAttemptUsage } from "./runs.ts";
 
 interface SpendStart {
   itemId: ItemId;
@@ -80,9 +80,7 @@ interface SpendAttempt extends Omit<AttemptUsage, "receivedAt"> {
 }
 
 // A refusal or a proven non-launch creates no gap. Never discard an actual report.
-export const spendAttempts = declare<[], SpendAttempt>(
-  "callback",
-  `select a.*,m.decided_at,
+export const spendRows = `select a.*,m.decided_at,
    a.new_input_tokens is null and a.reserved and f.generation=a.generation and f.attempt_id is not null
    and not f.terminal and f.run_state->>'tag' not in ('completed','cancelled','failed','superseded')
    and i.status not in ('delivered','failed','closed','cancelled')
@@ -92,8 +90,19 @@ export const spendAttempts = declare<[], SpendAttempt>(
  join public.items_projection i using(project_id,item_id)
  left join public.turn_meter m on (m.project_id,m.run_id,m.generation,m.logical_turn_seq)=
    (a.project_id,a.run_id,a.generation,a.logical_turn_seq)
- where a.new_input_tokens is not null or m.decision is null or (m.decision='allow' and m.not_launched is not true)
- order by a.item_id,a.run_id,a.logical_turn_seq,a.generation`,
+ where a.new_input_tokens is not null
+   or (m.decision is null and a.abandon_reason is distinct from 'nothing_presented')
+   or (m.decision='allow' and m.not_launched is not true)`;
+
+export const itemSpendAttempts: typeof itemAttemptUsage = declare(
+  "callback",
+  itemAttempts(spendRows),
+  itemAttemptUsage.decode,
+);
+
+export const spendAttempts = declare<[], SpendAttempt>(
+  "callback",
+  `${spendRows} order by a.item_id,a.run_id,a.logical_turn_seq,a.generation`,
   (row) => {
     const { item_id: itemId, decided_at: decidedAt, pending } = row;
     if (!validateItemId(itemId) || (decidedAt !== null && !(decidedAt instanceof Date)) || typeof pending !== "boolean")

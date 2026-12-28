@@ -1,0 +1,23 @@
+# Client contract changes
+
+## 1.2.0
+
+- A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
+- The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
+
+## 1.1.0
+
+- Owners can use the draft `getRunOutput(id)` to read scanned messages from the live turn. Show them as untrusted plain text with controls escaped.
+- Owners can use the draft `getWorkPath(id)` to read stage times and the agent’s untrusted checkpoints.
+- `setAdmission` chooses whether ready tickets start by themselves, and how many may be open at once. Only the owner can use it.
+- `controlProjectLifecycle` stops a project and starts it again. The list of projects shows a stopped one as `paused`, with the revision that the command needs.
+- `changeProject` asks for other Linear teams, another model, effort or kind of work of a project. Its receipt says only that the request was taken in. The list of projects shows what came of it: `requestId` is the ID of the command, and `changeOf` names the project while the change is under way and on a refused change. Such a row has neither `repository` nor `linearTeam`.
+- A refused request can have the codes `ticket_open`, `project_stopped` and `custom_profiles`, and `problem.ticket` with the key of the open ticket.
+- The HTTP contract documents existing secret-scan refusals for commands and project requests. Correct the input after `quarantined` (403). Retry after `scan_timeout` (504).
+- The words say what a project is doing and why something about it was refused: `projectText`, `projectLook`, `projectRefusal`, `projectClosed`, `projectStopQuestion`, `projectStartQuestion`, `OLDER_FACTORY` and `PROJECTS_FOR_OWNER`. `cases/words.json` has their cases.
+- The reasons `base_clash`, `base_rewritten`, `join_failed` and `join_refused` say that nothing was merged. A pull request can be open by then, so they no longer say that nothing was pushed.
+- `listInstanceProjects` and `requestProject` accept fields, states, codes, steps and closing reasons that this version doesn't know. Show a general sentence for a value you don't know. Version 1.0.0 refuses the whole answer then.
+
+## 1.0.0
+
+First release of the HTTP client, shared words, and compatibility fixtures.

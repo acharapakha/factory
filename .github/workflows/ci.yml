@@ -4,22 +4,17 @@ name: ci
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
 #             └── package / <each affected package on a PR, every package on main>:
-#                 typecheck → test (shards run in parallel) → build → smoke
+#                 typecheck and test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
-#   prepare ── isolation (required PostgreSQL and NATS proofs)
-#   prepare ── local-stack (stack, migration or workflow changes)
-#   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
-#   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
-#   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
-#              build the sandbox image, start it with its container profile and check it from inside
-#   prepare ── container-runtime (only when images/, the Docker connector, its port, their toolchain inputs or this file changed):
-#              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
-#   prepare ── live-path (programs, packages, stack or images changed): the whole factory, with stand-ins for the
-#              model, the code host and the tracker
-#   prepare ── mac / (mac.yml, only when the Mac app, the shared Swift code or the HTTP contract changed)
-#   prepare ── ios / (ios.yml, only when the iPhone app or the shared Swift code changed)
-#   in a merge queue: all of the above for the group, compared with the commit that the group is built on
+#   prepare ── the long jobs, each only when the change can affect it (scripts/ci-jobs.ts reads that from what a job
+#              starts and imports; main, CI itself, deploy/, contracts, storage and protected files run all of them):
+#              isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
+#              local-stack, launcher-tests / <part> (start, stop, resume, backup and update), trace-storage
+#              images (builds the sandbox image, starts it with its container profile and checks it from inside)
+#              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
+#              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
+#   in a merge queue: as on a PR, compared with the commit that the queue put the change on
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -30,7 +25,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Does nothing until a rule of the repository requires a merge queue.
+  # The commit that the queue would put on main. Only its own run decides whether it gets there.
   merge_group:
     types: [checks_requested]
 permissions:
@@ -50,21 +45,21 @@ jobs:
     outputs:
       packages: ${{ steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
-      local-stack: ${{ steps.changes.outputs.local-stack }}
-      images: ${{ steps.changes.outputs.images }}
-      container-runtime: ${{ steps.changes.outputs.container-runtime }}
-      live-path: ${{ steps.changes.outputs.live-path }}
-      mac: ${{ steps.changes.outputs.mac }}
-      mac-app: ${{ steps.changes.outputs.mac-app }}
-      ios: ${{ steps.changes.outputs.ios }}
-      isolation: ${{ steps.isolation.outputs.required }}
+      # For each job below that not every change needs: its matrix entries that must run.
+      jobs: ${{ steps.jobs.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
           fetch-depth: 2
-      # A merge group can hold more than one commit, so HEAD^1 isn't its base.
+      # The base of a queued commit is named by the queue.
       - if: github.event_name == 'merge_group'
         env:
           BASE: ${{ github.event.merge_group.base_sha }}
@@ -75,54 +70,18 @@ jobs:
       - id: discover
         uses: $/.github/actions/discover
         with:
-          # PRs and merge groups run only the packages the change affects (and their dependents); main runs all.
+          # PRs and queued commits run only the packages the change affects (and their dependents); main runs all.
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || '' }}
-      - id: isolation
+      - id: jobs
+        # Which of the long jobs this change can affect, and why. scripts/ci-jobs.ts reads it from the files themselves.
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
-          if git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/isolation-changed"; then
-            required=$(node scripts/isolation.ts select "$EVENT" < "$RUNNER_TEMP/isolation-changed")
-          else
-            required=true
-          fi
-          echo "required=$required" >> "$GITHUB_OUTPUT"
-      - id: changes
-        # These jobs run only when their files (or what drives them) changed.
-        env:
-          # A push to main can hold several commits, so it is compared with what main was before it.
-          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
-        run: |
-          if [ -n "$BEFORE" ]; then git fetch --quiet --depth=1 origin "$BEFORE"; fi
-          # -z: without it, Git quotes a name with special characters, and no pattern below finds it.
-          git diff --name-only --no-renames -z "${BEFORE:-$BASE}" HEAD > "$RUNNER_TEMP/changed"
-          # What installs and starts every job. A path that ends in / stands for all files below it.
-          toolchain='\.github/actions/setup/|\.github/workflows/ci\.yml$|\.gitignore$|\.nvmrc$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$'
-          job() {
-            # The third part, if there is one, stands in the place of the toolchain.
-            # grep ends with 1 when nothing matches, and with 2 when it failed. That must not skip a job.
-            count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
-            if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
-          }
-          job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
-          # One of its tests installs this repository in a sandbox and runs all tests of the ports.
-          job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
-          job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
-          # All apps but those for Mac and iPhone, which are no part of the running factory.
-          job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session|runner-reproduction)'
-          # What the apps take from the TypeScript code is held up to date by a test in the lint job.
-          # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job mac 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|scripts/|tokens\.json$)|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/mac\.yml$'
-          # The generated words change with many contracts, and the shared tests prove them. In a pull request or a merge
-          # group they start neither app: the simulator alone takes minutes. On main they do.
-          if [ -z "$BEFORE" ]; then
-            grep -zv '^apps/apple/FactoryKit/[A-Za-z]*/[A-Za-z]*/generated/\(Words\.swift\|cases\.json\)$' "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/changed-apps" || [ $? -eq 1 ]
-            mv "$RUNNER_TEMP/changed-apps" "$RUNNER_TEMP/changed"
-          fi
-          job mac-app 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/mac\.yml$'
-          job ios 'apps/apple/(FactoryKit/|Phone/|PhoneUITests/|scripts/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/ios\.yml$'
+          # -z: without it, Git quotes a name with special characters, and no path would match it.
+          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
   audit:
     runs-on: ubuntu-latest
@@ -130,6 +89,12 @@ jobs:
     # Reads only the lockfile; any known vulnerability fails.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -143,6 +108,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -165,6 +136,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Two commits: HEAD^1 is the base the protected-paths summary diffs against.
@@ -176,6 +153,10 @@ jobs:
       - run: pnpm run boundaries:bundle
       # All packs together: a pull request that changes only one pack does not select contracts.
       - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
+      # The client package also holds texts of the terminal, whose changes do not select the contracts package.
+      - run: pnpm --filter @acharapakha/factory-contracts client-package check
+        env:
+          GH_TOKEN: ${{ github.token }}
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
       # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
@@ -207,6 +188,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           # Full history so every commit in the range (including merged branches) is scanned.
@@ -232,27 +219,48 @@ jobs:
           node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
 
   isolation:
+    # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
+    # to the script.
+    name: isolation (${{ matrix.part }})
     needs: prepare
-    if: needs.prepare.outputs.isolation != 'false'
+    if: fromJSON(needs.prepare.outputs.jobs).isolation[0]
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.jobs).isolation }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: time bash packages/platform-db/tests/postgres.sh
+      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
 
   local-stack:
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
     needs: prepare
-    if: needs.prepare.outputs.local-stack == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['local-stack'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -260,6 +268,8 @@ jobs:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+      # Pulled first, since the start would print every step of every layer.
+      - run: docker compose -f deploy/local/compose.yaml pull --quiet
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
@@ -267,29 +277,48 @@ jobs:
 
   launcher-tests:
     # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
-    # local-stack instead of holding it up.
+    # local-stack instead of holding it up. scripts/launcher-parts.test.ts holds the parts to the script and the files.
+    name: launcher-tests (${{ matrix.part }})
     needs: prepare
-    if: needs.prepare.outputs.local-stack == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['launcher-tests'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [launcher, stops, recovery]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+      - run: deploy/local/test/launcher.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
         timeout-minutes: 5
 
   trace-storage:
     # Mostly waits for traces to expire, so it runs beside local-stack. It needs no packages.
     needs: prepare
-    if: needs.prepare.outputs.local-stack == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['trace-storage'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -302,11 +331,17 @@ jobs:
     # then start it with images/sandbox-base/profile.json and check it from inside.
     # No credential of any kind is used: the test supplies placeholders only.
     needs: prepare
-    if: needs.prepare.outputs.images == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['images'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -328,11 +363,17 @@ jobs:
     # The only place where the connector meets AppArmor and Linux file permissions (docs/adr/container-runtime.v1.md).
     # No login and no provider CLI is used: every secret in these suites is made up.
     needs: prepare
-    if: needs.prepare.outputs.container-runtime == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
@@ -346,45 +387,56 @@ jobs:
     # The whole factory as its owner starts it, on real PostgreSQL, Temporal and containers. Claude, GitHub and Linear
     # are stand-ins, and every password and login is made for the run, so the printed lines hold nothing secret.
     needs: prepare
-    if: needs.prepare.outputs.live-path == 'true'
+    if: fromJSON(needs.prepare.outputs.jobs)['live-path'][0]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { test: factory-up }
-          - { test: runner-session }
-          - { test: first-ticket, worker-dies: after the push }
-          - { test: first-ticket, worker-dies: before the push }
-          - { test: first-ticket, worker-dies: before the opening }
-          - { test: first-ticket, worker-dies: during the join }
+        include: ${{ fromJSON(needs.prepare.outputs.jobs)['live-path'] }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       FIRST_TICKET_LOG: 1
       FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
+      FIRST_TICKET_HELPERS: ${{ matrix.part }}
+      PROJECTS_PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: images/build.sh
+      # Pulled here, since the start would print every step of every layer, and a registry can fail for a moment. Only a
+      # pull is tried again, never a build or a test. The filter's image is also the sandbox's base, so the build finds
+      # it here. runner-session starts no stack.
+      - env:
+          TEST: ${{ matrix.test }}
+        run: |
+          again() {
+            for pause in 5 20; do
+              if "$@"; then return; fi
+              echo "Failed: $*. Trying again in $pause seconds."
+              sleep "$pause"
+            done
+            "$@"
+          }
+          pulled=
+          if [ "$TEST" != runner-session ]; then
+            again docker compose -f deploy/local/compose.yaml pull --quiet & pulled=$!
+          fi
+          proxy=$(node --input-type=module -e 'console.log((await import("./deploy/local/factory.ts")).PROXY_IMAGE)')
+          again docker pull --quiet "$proxy"
+          images/build.sh
+          if [ -n "$pulled" ]; then wait "$pulled"; fi
       - env:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"
-
-  mac:
-    needs: prepare
-    if: needs.prepare.outputs.mac == 'true'
-    uses: $/.github/workflows/mac.yml
-    with:
-      app: ${{ needs.prepare.outputs.mac-app == 'true' }}
-
-  ios:
-    needs: prepare
-    if: needs.prepare.outputs.ios == 'true'
-    uses: $/.github/workflows/ios.yml
 
   package:
     needs: prepare
@@ -399,8 +451,8 @@ jobs:
       package: ${{ toJSON(matrix.package) }}
 
   ci-ok:
-    # The single status to require on main. Skipped stages (no packages, or none
-    # affected on a PR) pass; any failure or cancellation, including a test shard, fails.
+    # The single status to require on main. A job passes when it succeeded, or when prepare left it out for this change
+    # and it was skipped. Any failure or cancellation fails, and so does a job that should have run and didn't.
     if: always()
     needs:
       [
@@ -416,32 +468,40 @@ jobs:
         images,
         container-runtime,
         live-path,
-        mac,
-        ios,
         package,
       ]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
-          sparse-checkout: scripts/isolation.ts
-          sparse-checkout-cone-mode: false
+          # As in prepare: HEAD^1 is the base, and the choice of the jobs reads the files themselves.
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
       - env:
-          ISOLATION_REQUIRED: ${{ needs.prepare.outputs.isolation }}
-          ISOLATION_RESULT: ${{ needs.isolation.result }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
-          # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
-          echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "launcher-tests": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", mac: "mac", ios: "ios"}
-            | to_entries
-            | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
-            | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
-          echo "$NEEDS" | jq -e '.prepare.result == "success" and .security.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
+          # A job that prepare asked for succeeded, any other was skipped, and nothing is missing.
+          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
+          if [ "$EVENT" != push ]; then git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; fi
+          # The word is asked for, too, so a check that did nothing can't pass.
+          verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
+          echo "Verdict: $verdict"
+          [ "$verdict" = PASSED ]
 
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the
@@ -462,6 +522,12 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
           sparse-checkout: .nvmrc

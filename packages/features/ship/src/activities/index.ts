@@ -1,16 +1,16 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import { accept } from "./accept.ts";
-import { alive } from "./alive.ts";
 import { assess } from "./assess.ts";
 import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import type { ShipStore } from "./types.ts";
 
-/** Tells the app which changed files need their texts in the gate's facts. */
-export { contentMatters } from "@acharapakha/factory-domain/policy";
+/** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
+export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
-export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
+export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export type { CiReturns } from "./return-ci.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";

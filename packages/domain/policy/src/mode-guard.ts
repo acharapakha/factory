@@ -10,6 +10,7 @@ export const MODE_GUARD_REASON =
 
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
+  "packages/contracts/src/policy/paths.ts",
   "packages/domain/policy/machines/approval.machine.json",
   "packages/domain/policy/src/machines/approval.generated.ts",
   "packages/domain/policy/src/approval.ts",
@@ -20,6 +21,8 @@ const GUARDED = [
   "packages/domain/policy/src/workflows.ts",
   "packages/domain/decisions/src/assess-gate.ts",
   "packages/features/ship/src/activities/mark.ts",
+  "packages/features/session/src/activities/named-commands.ts",
+  "packages/features/session/src/activities/host/named-checks.ts",
   "packages/platform-db/src/repositories/reads.ts",
   "packages/platform-db/src/statements/remarks.ts",
   "packages/features/broker/src/activities/ticket-named.ts",
@@ -28,13 +31,15 @@ const GUARDED = [
   "packages/features/projects/src/switches.ts",
   "packages/connectors/github/src/changed-files.ts",
   "packages/platform-db/src/statements/project-active.ts",
+  "apps/api/src/bindings/chat-login.ts",
   "apps/api/src/bindings/program-reach.ts",
   "apps/api/src/bindings/readiness.ts",
   "apps/api/src/bindings/switches.ts",
   "apps/worker/src/bindings/critical.ts",
   "apps/cli/src/critical.ts",
+  "apps/cli/src/ticket-commands.ts",
   "scripts/critical-changes.ts",
-  "scripts/isolation.ts",
+  "scripts/ci-jobs.ts",
 ];
 /**
  * Larger files that also do other things, and the names in them by which they decide or pass a decision on. A change
@@ -49,62 +54,122 @@ const WATCHED = new Map([
       "isOwner",
       "isProjectActive",
       "methodOf",
+      "openToRead",
       "ownerScope",
       "programMay",
       "programMayWithdraw",
+      "readsFor",
       "roleOf",
       "roleOfCaller",
     ],
   ],
-  ["packages/features/human-desk/src/activities/approval.ts", ["ownerInput"]],
+  [
+    "packages/features/human-desk/src/activities/approval.ts",
+    ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval"],
+  ],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
-    ["approveWithoutOwner", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
+    [
+      "approveByReview",
+      "approveWithoutOwner",
+      "chatOf",
+      "mayApprove",
+      "nothingCritical",
+      "ownerInput",
+      "projectActive",
+    ],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
-  ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "grantee", "isOwner", "sponsor"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
+  ["packages/platform-db/src/repositories/assemblies.ts", ["checks", "insertChangeSummary"]],
+  ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
+  ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
+  ["packages/features/intake/src/api/index.ts", ["description", "objective"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput"]],
+  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
   ],
+  ["packages/features/session/src/activities/host/finish.ts", ["checks", "runNamedChecks"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
-  ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
+  [
+    "packages/features/projects/src/api/index.ts",
+    ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
+  ],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
-  ["apps/api/src/bindings/items.ts", ["approvalCode", "approving", "owner", "passthrough", "programReach", "ready"]],
+  ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
+  ["apps/api/src/bindings/http.ts", ["mayCall"]],
+  [
+    "apps/api/src/bindings/items.ts",
+    ["approvalCode", "approving", "chatReach", "owner", "passthrough", "programReach", "ready", "served"],
+  ],
   ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
   [
     "apps/worker/src/bindings/shipping.ts",
     [
       "approverEligible",
       "approverStillCounts",
+      "checks",
       "critical",
       "criticalFacts",
       "criticalPaths",
+      "objective",
       "ownerInput",
       "passthrough",
       "programAllowed",
+      "reviewApproval",
     ],
   ],
-  ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough"]],
-  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
+  ["apps/worker/src/bindings/activities.ts", ["reviewApproval"]],
+  ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough", "reviewApproval"]],
+  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove", "reviewApproval"]],
   [
     "deploy/local/launch.ts",
-    ["FACTORY_BOOT_ID", "FACTORY_READINESS_FILE", "approvalCode", "compatible", "passthrough", "publish", "ready"],
+    [
+      "FACTORY_BOOT_ID",
+      "FACTORY_READINESS_FILE",
+      "approvalCode",
+      "compatible",
+      "passthrough",
+      "publish",
+      "ready",
+      "served",
+      "severalPassthrough",
+    ],
+  ],
+  // Decides which project joins the running ones.
+  [
+    "deploy/local/addition-effects.ts",
+    [
+      "admit",
+      "checkFile",
+      "claims",
+      "compatible",
+      "confirmed",
+      "idle",
+      "sameBuild",
+      "served",
+      "severalPassthrough",
+      "unchanged",
+      "unused",
+    ],
   ],
   [
     "deploy/local/projects.ts",
-    ["approvalCode", "checkFile", "criticalPaths", "launch", "parseProjectFileWithLaunch", "passthrough"],
+    [
+      ...["approvalCode", "checkFile", "criticalPaths", "launch", "parseProjectFileWithLaunch"],
+      ...["passthrough", "reviewApproval"],
+    ],
   ],
   [
     "deploy/local/factory.ts",
     [
       ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "FACTORY_PROJECTS"],
-      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf"],
+      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
     ],
   ],
 ]);
@@ -115,11 +180,13 @@ export const decidesWithin = (path: string): boolean => WATCHED.has(path);
 const NOTES = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 /** Not a comment, and no sentence for a reader: what a message says decides nothing. */
 const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(part) ? '""' : part);
+/** A statement's SQL and decoder both decide what counts, even when neither repeats its name. */
+const WHOLE = new Set(["insertSummary", "lastReview", "selectedRun", "summary"]);
 /** The pieces of code that have the name, without layout, in a fixed order. */
 function piecesWith(name: string, text = ""): string {
   const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");
   const named = new RegExp(`\\b${name}\\b`);
-  const pieces = code.split(/[;,{}]/).map((piece) => piece.trim());
+  const pieces = code.split(WHOLE.has(name) ? /\bexport / : /[;,{}]/).map((piece) => piece.trim());
   return JSON.stringify(pieces.filter((piece) => named.test(piece)).sort());
 }
 const decisionsTouched = ({ path, before, after }: ChangedFile) =>

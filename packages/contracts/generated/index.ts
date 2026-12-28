@@ -164,6 +164,7 @@ export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
 export type { IntakeRef } from "./types/intake/IntakeRef.ts";
 export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts";
+export type { SetAdmission } from "./types/intake/SetAdmission.ts";
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
@@ -212,6 +213,8 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { DelegationNext } from "./types/pipeline/DelegationNext.ts";
+export type { DelegationProgress } from "./types/pipeline/DelegationProgress.ts";
 export type { DirectionReceived } from "./types/pipeline/DirectionReceived.ts";
 export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
@@ -226,17 +229,28 @@ export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
 export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { StageTurnRequest } from "./types/pipeline/StageTurnRequest.ts";
+export type { StageTurnResult } from "./types/pipeline/StageTurnResult.ts";
 export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { Capabilities } from "./types/projects/Capabilities.ts";
+export type { ChangeProjectCommand } from "./types/projects/ChangeProjectCommand.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { InstanceProjectState } from "./types/projects/InstanceProjectState.ts";
+export type { InstanceProjects } from "./types/projects/InstanceProjects.ts";
 export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
 export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
+export type { ProjectRepository } from "./types/projects/ProjectRepository.ts";
+export type { ProjectRequestProblemCode } from "./types/projects/ProjectRequestProblemCode.ts";
+export type { ProjectTeamMatch } from "./types/projects/ProjectTeamMatch.ts";
+export type { ProjectTeamName } from "./types/projects/ProjectTeamName.ts";
+export type { RequestProjectInput } from "./types/projects/RequestProjectInput.ts";
+export type { RequestProjectResult } from "./types/projects/RequestProjectResult.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -349,6 +363,7 @@ export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { SubmitApprovalDecision } from "./types/security/SubmitApprovalDecision.ts";
+export type { ActivityRow } from "./types/session/ActivityRow.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AssemblyRefusal } from "./types/session/AssemblyRefusal.ts";
 export type { AssemblyRequest } from "./types/session/AssemblyRequest.ts";
@@ -369,9 +384,11 @@ export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
+export type { RunOutput } from "./types/session/RunOutput.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
 export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
@@ -389,10 +406,13 @@ export type { TurnContent } from "./types/session/TurnContent.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
+export type { TurnMeterRequest } from "./types/session/TurnMeterRequest.ts";
+export type { TurnMeterResult } from "./types/session/TurnMeterResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
 export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
 export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
+export type { DelegationSettings } from "./types/settings/DelegationSettings.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -433,6 +453,7 @@ export type { AutomaticReturnRequest } from "./types/ship/AutomaticReturnRequest
 export type { BaseJoin } from "./types/ship/BaseJoin.ts";
 export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
+export type { CheckEnd } from "./types/ship/CheckEnd.ts";
 export type { CriticalMark } from "./types/ship/CriticalMark.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -444,6 +465,9 @@ export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { CheckpointInput } from "./types/tools/CheckpointInput.ts";
+export type { CheckpointResult } from "./types/tools/CheckpointResult.ts";
+export type { DelegateInput } from "./types/tools/DelegateInput.ts";
 export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
 export type { EvidenceView } from "./types/tools/EvidenceView.ts";
@@ -478,6 +502,7 @@ export type { ResourceRef } from "./types/tools/ResourceRef.ts";
 export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
 export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
 export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
+export type { StagedDelegation } from "./types/tools/StagedDelegation.ts";
 export type { StagedMessage } from "./types/tools/StagedMessage.ts";
 export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
@@ -523,11 +548,13 @@ export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
 export type { WorkListInput } from "./types/work/WorkListInput.ts";
+export type { WorkPath } from "./types/work/WorkPath.ts";
 export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
+export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
   validateAttachChangedEvent,
   validateAttachClosePayload,
@@ -711,6 +738,7 @@ export {
   validateIntakeRecord,
   validateIntakeRef,
   validateLinkedIntakeRequest,
+  validateSetAdmission,
   validateSourceEvent,
   validateSourceObject,
   validateSubmitIntake,
@@ -767,6 +795,8 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateDelegationNext,
+  validateDelegationProgress,
   validateDirectionReceived,
   validateItemState,
   validateLinkedOutcomeSignal,
@@ -781,19 +811,30 @@ export {
   validateStageAssessment,
   validateStageEvidence,
   validateStageRequest,
+  validateStageTurnRequest,
+  validateStageTurnResult,
   validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
 export {
   validateCapabilities,
+  validateChangeProjectCommand,
   validateCreateProjectRequest,
+  validateInstanceProjectState,
+  validateInstanceProjects,
   validateNonProjectOperationId,
   validateProjectCapabilities,
   validateProjectCreated,
   validateProjectLifecycleCommand,
   validateProjectName,
   validateProjectOperationId,
+  validateProjectRepository,
+  validateProjectRequestProblemCode,
+  validateProjectTeamMatch,
+  validateProjectTeamName,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "./validators/projects.js";
 export {
   validatePublication,
@@ -922,6 +963,7 @@ export {
   validateSubmitApprovalDecision,
 } from "./validators/security.js";
 export {
+  validateActivityRow,
   validateAssemblyReceipt,
   validateAssemblyRefusal,
   validateAssemblyRequest,
@@ -942,9 +984,11 @@ export {
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
+  validateRunOutput,
   validateRunStart,
   validateRunTransitionReceipt,
   validateRunTransitionRequest,
@@ -962,12 +1006,15 @@ export {
   validateTurnExecution,
   validateTurnExecutionResult,
   validateTurnLoss,
+  validateTurnMeterRequest,
+  validateTurnMeterResult,
   validateTurnReservationRequest,
   validateUntrustedReproduction,
   validateWorkerStatus,
   validateWorkerStatusRequest,
 } from "./validators/session.js";
 export {
+  validateDelegationSettings,
   validateEnrollmentCheck,
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -1016,6 +1063,7 @@ export {
   validateBaseJoin,
   validateBaseJoinRequest,
   validateChangeSummary,
+  validateCheckEnd,
   validateCriticalMark,
   validateGateAssessment,
   validateGateAssessmentInput,
@@ -1029,6 +1077,9 @@ export {
   validateAssessmentOutcome,
   validateCheckInInput,
   validateCheckInReport,
+  validateCheckpointInput,
+  validateCheckpointResult,
+  validateDelegateInput,
   validateDeliveryPage,
   validateEvidenceReadInput,
   validateEvidenceView,
@@ -1063,6 +1114,7 @@ export {
   validateResourceRegisterInput,
   validateResourceRetireInput,
   validateResourceStatus,
+  validateStagedDelegation,
   validateStagedMessage,
   validateStagedQuestion,
   validateStagedReportReceipt,
@@ -1112,9 +1164,11 @@ export {
   validateWorkDefinition,
   validateWorkList,
   validateWorkListInput,
+  validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "./validators/work.js";

@@ -11,21 +11,27 @@ import {
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
+  bindBatch,
+  commitTurn,
+  listStageTurns,
   type RelayTargets,
   readStageOutputs,
   readTogether,
   readWork,
   recordAdmission,
+  recordDelegationDecision,
   recordReproduction,
   recordRunTransition,
+  recordWorkInterval,
   relayOnce,
+  stageDelegation,
   submitDirection,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
-import { clean, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
-import { aFence, testRunRules } from "@acharapakha/factory-testkit";
-import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
-import { Lab, stage, task } from "./harness.ts";
+import { clean, openOwner, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { aFence, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
+import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
+import { Lab, shippedType, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
@@ -57,11 +63,54 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     store,
     request,
     record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
+    take: activities["pipeline.takeTurn.v1"],
+    advance: activities["pipeline.advanceDelegation.v1"],
     assess: activities["pipeline.assessStage.v1"],
   };
 }
 const root = { variant: "root", correlationId: "corr-1" } as const;
 const final = (type: string) => ({ type, nonRetryable: true });
+
+// Why: a task can run its sink and then fail. A different end on retry makes the dispatch uncertain for good.
+test("a repeated workflow task records one dispatch and a conflict stays incomplete", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, asOwner } = project;
+  const { itemId, assembly, fence, logicalTurn } = await startRun(project, "timed");
+  const namespace = `proj-${projectId}`;
+  const source = {
+    namespace,
+    workflowType: "session.RunWorkflow.v1",
+    workflowId: `run/${fence.runId}`,
+    parent: { namespace, workflowId: `wi/${itemId}` },
+  };
+  const dispatch = {
+    projectId,
+    itemId,
+    traversalId: assembly.traversalId,
+    fence,
+    kind: "run_turn",
+    logicalTurnSeq: logicalTurn.logicalTurnSeq,
+    startMs: 10,
+    endMs: 20,
+  } as const;
+  const writes = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  let next = 0;
+  const { fn } = workflowTiming(context, namespace, (ctx, interval) => {
+    const write = recordWorkInterval(ctx, interval);
+    writes[next++]?.resolve(write);
+    return write;
+  }).timing.run;
+  const rows = () =>
+    asOwner("select incomplete from public.work_intervals where project_id=$1 and kind='run_turn'", [projectId]);
+  fn(source, dispatch);
+  fn(source, dispatch);
+  await Promise.all(writes.slice(0, 2).map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: false }]);
+  fn(source, { ...dispatch, endMs: 21 });
+  fn(source, dispatch);
+  await Promise.all(writes.map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: true }]);
+});
 
 // Why: the workflow repeats a record whose answer was lost. A second row would give it a wrong revision.
 test("a transition is stored once and its number is the answer", async (t) => {
@@ -86,6 +135,29 @@ test("a transition is stored once and its number is the answer", async (t) => {
   await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+// A lost answer must recover the same claim. A stale poll must never take the following delivery.
+test("stage entry queues a turn and only its claimant can repeat the grant", async (t) => {
+  const { context, projectId, record, request, take } = await setup(t);
+  const { itemId } = request({});
+  const enteredStage = { stageId: "write", traversalId: "pass-1", turnKind: "agent" } as const;
+  const claim = { projectId, itemId, traversalId: enteredStage.traversalId, claimId: "one" };
+  await record({ causation: root, enteredStage });
+  assert.equal(await take(claim), "granted");
+  assert.equal(await take({ ...claim, claimId: "two" }), "waiting");
+  assert.equal(await take(claim), "granted");
+  await record({
+    causation: root,
+    fromState: "running",
+    expectedRevision: 1,
+    effectSeq: 2,
+    enteredStage: { stageId: "publish", traversalId: "pass-2", turnKind: "delivery" },
+  });
+  await assert.rejects(take(claim), final("stale_revision"));
+  assert.deepEqual(await listStageTurns(context, "agent"), []);
+  assert.equal(await take({ ...claim, traversalId: "pass-2" }), "granted");
+  assert.equal((await listStageTurns(context, "delivery"))[0]?.held, true);
 });
 
 const command = (commandId: string, operationName: string, target: string) => ({
@@ -166,7 +238,14 @@ test("only a stored command for this run or its own item interrupts it", async (
   while (await relayOnce(context, targets));
   assert.deepEqual([await why(cancel), await why(cancel, early)], [undefined, undefined]);
 
-  for (const causeRef of ["stage_time_over", "unfinishable", "workflow_failed", itemId, `task-${name}-1`])
+  for (const causeRef of [
+    "stage_time_over",
+    "helper_time_over",
+    "unfinishable",
+    "workflow_failed",
+    itemId,
+    `task-${name}-1`,
+  ])
     assert.equal(await why({ causeRef }), "run_cancelled", causeRef);
   const absent = "0".repeat(64);
   for (const causeRef of [`item-${absent}`, `task-${absent}-1`, `${itemId}x`, "successor"])
@@ -410,6 +489,256 @@ test("a stage passes only when the last run of each assignment ended with a stor
   assert.equal((await ask()).variant, "passed");
 });
 
+async function split(t: TestContext) {
+  const { entry } = shippedType("ticket-with-review");
+  const project = await setup(t, {
+    workTypes: [entry, shippedType("ticket-first").entry],
+    joinLabels: testChannelRules.joinLabels,
+  });
+  const { context, projectId, asOwner, assess } = project;
+  const baseRevision = "a".repeat(40);
+  const scope = { item: "split", traversal: "split", writing: baseRevision };
+  const planner = await startRun(project, "planner", scope);
+  const { itemId } = planner;
+  const stage = { stageId: "implement", traversalId: "traversal-split" };
+  const visit = (workType: string) =>
+    asOwner("update public.items_projection set work_type=$2,route=$3 where project_id=$1", [
+      projectId,
+      workType,
+      JSON.stringify([stage]),
+    ]);
+  const ask = (requestId: string) => assess({ ...stage, itemId, projectId, requestId });
+  const complete = async (
+    { logicalTurn, fence, runId, content }: typeof planner,
+    headRevision?: string,
+    delegate = false,
+  ) => {
+    const input = { logicalTurn, fence };
+    const batchId = `batch-${runId}`;
+    const journalId = `journal-${digest(runId).slice(7)}`;
+    await bindBatch(
+      context,
+      input,
+      {
+        logicalTurn,
+        batchId,
+        variant: "objective_only",
+        objectiveRef: "objective",
+        possiblySeen: false,
+        refused: [],
+      },
+      testChannelRules,
+      digest("objective"),
+    );
+    const plan = {
+      requestHandle: "split",
+      parts: [
+        { objective: "Write a parser", paths: ["parser"] },
+        { objective: "Use the parser", paths: ["cli"], dependsOn: [0] },
+        { objective: "Write tests", paths: ["tests"] },
+        { objective: "Read the docs", paths: ["docs"] },
+      ],
+    };
+    const stagedRequests = delegate
+      ? [(await stageDelegation(context, input, { plan, admissionRef: "yes" }, testChannelRules)).requestIdentity]
+      : [];
+    await commitTurn(
+      context,
+      aTurnCommit({
+        ...input,
+        checkpointId: `checkpoint-${runId}`,
+        batchId,
+        journalRef: journalId,
+        stagedRequestIds: stagedRequests,
+      }),
+      {
+        labels: clean,
+        resultRef: journalId,
+        ...(content.delegation && { report: { digest: digestBytes(Buffer.from(runId)), size: runId.length } }),
+        completion: {
+          ...input,
+          variant: "completed",
+          journalRef: journalId,
+          journalDigest: digest(runId),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests,
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+          ...(headRevision && { wipCommit: headRevision }),
+        },
+        ...(headRevision && {
+          summary: {
+            repository: "repo",
+            baseRevision,
+            headRevision,
+            truncated: false,
+            files: [],
+            diffRef: "diff",
+            diffDigest: digest(headRevision),
+            commitCount: 1,
+            labels: clean,
+          },
+        }),
+      },
+      testChannelRules,
+    );
+    await asOwner(
+      `update public.run_fences set run_state=jsonb_build_object('runId',run_id,'tag','completed'),terminal=true where run_id=$1`,
+      [runId],
+    );
+    return journalId;
+  };
+  return { project, entry, scope, planner, itemId, stage, visit, ask, complete };
+}
+
+// Revocation can win the race with a completed writer's result, leaving its plan posted without a decision.
+for (const delegates of [false, true])
+  test(`a replacement writer finishes ${delegates ? "with" : "without"} its own delegation`, async (t) => {
+    const { project, entry, scope, planner, itemId, stage, visit, ask, complete } = await split(t);
+    const { asOwner, context, projectId } = project;
+    await complete(planner, undefined, true);
+    // Today's release store refuses replacement. Model the new pin on the same traversal.
+    await asOwner(
+      "update public.assembly_results set request=jsonb_set(request,'{selectionRevision}','0') where run_id=$1",
+      [planner.runId],
+    );
+    await asOwner("insert into public.runtime_releases values ($1,'r','m','{}','proof',now())", [projectId]);
+    await asOwner("insert into public.item_manifests values ($1,$2,'manifest','a',sha256('a'),'r','{}')", [
+      projectId,
+      itemId,
+    ]);
+    await asOwner("insert into public.stage_runtime_pins values ($1,$2,$3,'pin',$4,now())", [
+      projectId,
+      itemId,
+      stage.traversalId,
+      JSON.stringify({ selectionRevision: 1, runtimeManifestRef: "runtime" }),
+    ]);
+    const successor = (name: string) => startRun(project, name, { ...scope, assignment: "planner" });
+    const writer = await successor("replacement");
+    await complete(writer, "b".repeat(40), delegates);
+    await visit(entry.definition.typeId);
+    if (delegates) {
+      assert.equal((await ask("pending")).variant, "finding");
+      const request = await readTogether(context, (read) => read.delegation(writer.runId));
+      assert.ok(request);
+      await recordDelegationDecision(context, request, { reason: "disabled" });
+      const alone = await successor("solo");
+      await complete(alone, "c".repeat(40));
+      await visit(entry.definition.typeId);
+      assert.deepEqual(
+        await project.advance({
+          projectId,
+          itemId,
+          traversalId: stage.traversalId,
+          assignmentId: writer.assignmentId,
+          writerRunId: alone.runId,
+          round: 1,
+          helpers: 0,
+          remainingMs: 1200,
+          alone: true,
+        }),
+        { variant: "done" },
+      );
+    }
+    assert.equal((await ask("replacement")).variant, "passed");
+  });
+
+// A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
+test("only the chosen result passes a split implementation and only with a review stage", async (t) => {
+  const { project, entry, scope, planner, itemId, stage, visit, ask, complete } = await split(t);
+  const { context, projectId, asOwner } = project;
+  await complete(planner, "b".repeat(40), true);
+  await visit(entry.definition.typeId);
+  const request = await readTogether(context, (read) => read.delegation(planner.runId));
+  assert.ok(request);
+  await recordDelegationDecision(context, request, {
+    reason: "accepted",
+    provider: "local",
+    reviewer: null,
+    timeLimitMs: 1200,
+  });
+  assert.equal((await ask("planning")).variant, "finding");
+  const helper = (partIndex: number, path: string) =>
+    startRun(project, path, {
+      ...scope,
+      assignment: `helper-${planner.runId}-${partIndex}`,
+      helper: { variant: "helper", parentRunId: planner.runId, partIndex, allowedPaths: [path] },
+    });
+  const progress = {
+    projectId,
+    itemId,
+    traversalId: stage.traversalId,
+    assignmentId: planner.assignmentId,
+    round: 1,
+    helpers: 4,
+    remainingMs: 1200,
+  };
+  const failure = () =>
+    project.advance({
+      ...progress,
+      writerRunId: planner.runId,
+      part: { index: 0, runId: aFence().runId, outcome: "failed" },
+    });
+  await asOwner("update public.session_assemblies set assembly=assembly-'profileId' where run_id=$1", [planner.runId]);
+  await assert.rejects(failure(), /Missing writer assembly profile/);
+  await asOwner("update public.session_assemblies set assembly=$2 where run_id=$1", [
+    planner.runId,
+    JSON.stringify(planner.assembly),
+  ]);
+  const next = await failure();
+  assert.partialDeepStrictEqual(next, { variant: "helper", index: 2, count: 4, profileId: planner.assembly.profileId });
+  assert.deepEqual(await failure(), next);
+  const committed = await helper(2, "tests");
+  const head = { headRevision: "d".repeat(40), journalId: await complete(committed, "d".repeat(40)) };
+  await visit(entry.definition.typeId);
+  assert.partialDeepStrictEqual(
+    await project.advance({
+      ...progress,
+      writerRunId: planner.runId,
+      part: { index: 2, runId: committed.runId, outcome: "done" },
+    }),
+    { variant: "helper", index: 3, count: 4 },
+  );
+  const report = await helper(3, "docs");
+  await complete(report);
+  await visit(entry.definition.typeId);
+  const part = { index: 3, runId: report.runId, outcome: "done" } as const;
+  const advance = () => project.advance({ ...progress, writerRunId: planner.runId, part });
+  assert.equal((await advance()).variant, "closing");
+  assert.equal((await advance()).variant, "closing");
+  const saved = await readTogether(context, (read) => read.delegation(planner.runId));
+  assert.deepEqual(saved?.ends, [
+    { outcome: "failed" },
+    { outcome: "skipped" },
+    { outcome: "done", head, reportRef: digestBytes(Buffer.from(committed.runId)) },
+    { outcome: "done", reportRef: digestBytes(Buffer.from(report.runId)) },
+  ]);
+  const unchanged = await startRun(project, "unchanged", { ...scope, assignment: "planner" });
+  await complete(unchanged);
+  await visit(entry.definition.typeId);
+  assert.deepEqual(await project.advance({ ...progress, writerRunId: unchanged.runId }), { variant: "done" });
+  assert.partialDeepStrictEqual(await ask("unchanged"), { variant: "finding", reasonRef: "no_change_summary" });
+  const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
+  const headRevision = "c".repeat(40);
+  const journalId = await complete(closing, headRevision);
+  await visit(entry.definition.typeId);
+  await assert.rejects(
+    project.advance({ ...progress, round: 2, writerRunId: closing.runId }),
+    final("invalid_request"),
+  );
+  assert.deepEqual(await project.advance({ ...progress, writerRunId: closing.runId }), { variant: "done" });
+  assert.deepEqual(await readTogether(context, (read) => read.stageFinal(itemId, stage.traversalId)), {
+    runId: closing.runId,
+    headRevision,
+    journalId,
+  });
+  assert.equal((await ask("closing")).variant, "passed");
+  await visit(shippedType("ticket-first").entry.definition.typeId);
+  assert.equal((await ask("no-review")).variant, "finding");
+});
+
 // Why: a review commits nothing, so asking it for a change would send every one of them back.
 test("a stage that writes nothing passes once its run is completed", async (t) => {
   const project = await setup(t, { writes: (_workType, stageId) => stageId !== "build" });
@@ -508,7 +837,8 @@ async function writtenResults(t: TestContext, workType: "research" | "bug") {
       ...(untrustedReproduction && { untrustedReproduction }),
       requestId: crypto.randomUUID(),
     });
-  return { files, seal, judge, owner, context, itemId, record, sourceRevision, asOwner, projectId };
+  const { context: verified } = await openOwner(project);
+  return { files, seal, judge, owner: verified, context, itemId, record, sourceRevision, asOwner, projectId };
 }
 
 // Why: an owner checkpoint and both readable artifacts on the same route must survive separate activity calls.

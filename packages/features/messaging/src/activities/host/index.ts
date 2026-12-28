@@ -13,6 +13,7 @@ export interface LaunchBinding {
   readonly receipt: AssemblyReceipt;
   readonly content: LaunchContent;
   readonly profileId: string;
+  readonly factoryTools: readonly string[];
   /** The program that the approved release names. */
   readonly cliDigest: Digest;
   /** Its bytes can stay the same when it only starts another program. */
@@ -65,6 +66,7 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
         receipt,
         content,
         profileId,
+        factoryTools: resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family),
         cliDigest,
         cliVersion: version("cli", cliDigest),
         adapterVersion: version("adapter", adapterDigest),

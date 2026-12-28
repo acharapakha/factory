@@ -18,11 +18,16 @@ type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceI
 
 /** The factory tools a run can call. Every other tool the packs name is denied to the project. */
 export const SERVED_TOOLS: readonly string[] = [
+  "checkpoint",
   "evidence_read",
   "get_work_context",
   "pipeline_read",
   "record_evidence",
 ];
+
+/** Only a project whose file switches helpers on gets their tool. Every other release keeps its ID. */
+export const servedTools = (helpers: boolean): readonly string[] =>
+  helpers ? ["delegate", ...SERVED_TOOLS] : SERVED_TOOLS;
 
 export interface Packs {
   readonly common: CommonPackDefaults;
@@ -86,7 +91,7 @@ export class ProgramFailure extends Error {
 
 /** The same facts give the same release ID. */
 export function runtimeManifest(
-  project: { profileId: string; storedProfiles: ModelProfileMap },
+  project: { profileId: string; storedProfiles: ModelProfileMap; helpers: boolean },
   facts: RuntimeFacts,
   catalogue: readonly ToolCatalogueEntry[],
   needed?: RuntimeManifest,
@@ -101,7 +106,7 @@ export function runtimeManifest(
       provenanceRef: "project-setup",
       contractRefs,
     }) satisfies ComponentRef;
-  const tools = SERVED_TOOLS.map((name) => {
+  const tools = servedTools(project.helpers).map((name) => {
     const entry = catalogue.find((tool) => tool.name === name);
     if (!entry) throw new Error("A served tool is missing from the catalogue");
     const bytes = digest({ ...entry } satisfies Record<string, unknown> as JsonValue);
@@ -171,7 +176,7 @@ export function runtimeManifest(
 
 /** One part of the release that open tickets started with and this machine no longer has. */
 export interface ReleaseChange {
-  readonly part: "claude" | "codex" | "sandbox_image" | "session" | "factory";
+  readonly part: "claude" | "codex" | "agy" | "sandbox_image" | "session" | "factory";
   /** What the open tickets need: a version, an image's digest or a build. */
   readonly needed: string;
   /** Null when the required component is missing or unreadable. */
@@ -191,7 +196,8 @@ export function releaseChanges(
   const active = needed.profiles.filter(({ profileId }) => selected.has(profileId));
   const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
-    const part: ReleaseChange["part"] = kind === "cli" && family === "codex" ? "codex" : parts[kind];
+    const part: ReleaseChange["part"] =
+      kind === "cli" && (family === "codex" || family === "agy") ? family : parts[kind];
     const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
     const now = installed.components.find((c) => c.kind === kind && c.family === family);
     if (!missing && now && now.version === version && now.digest === bytes) return [];
@@ -215,19 +221,26 @@ export function releaseChanges(
   return changes.filter(({ provider }) => !provider || !changes.some(({ part }) => part === provider));
 }
 
+/** The providers that a role of a project can use, also after a limit of another. */
+export const usedProviders = (
+  bindings: Readonly<Record<string, { readonly chain: readonly string[] }>> | undefined,
+  profiles: Readonly<Record<string, { readonly provider: string } | undefined>> | undefined,
+): ReadonlySet<string> =>
+  new Set(Object.values(bindings ?? {}).flatMap(({ chain }) => chain.flatMap((id) => profiles?.[id]?.provider ?? [])));
+
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets
- * what setup has checked.
+ * what setup has checked. `used` names the providers that a role selects beside Claude; without it, every one is on.
  */
 export const machineDefaults = (
-  { image, dataRoot, codex = true }: { readonly image: string; readonly dataRoot: string; readonly codex?: boolean },
+  { image, dataRoot, used }: { readonly image: string; readonly dataRoot: string; readonly used?: ReadonlySet<string> },
   pack: ResolutionInputs["pack"],
 ): ResolutionInputs => ({
   host: {
     providers: {
       claude: { adapter: "claude", image },
-      codex: codex ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
-      agy: { adapter: "disabled", image: "disabled" },
+      codex: !used || used.has("codex") ? { adapter: "codex", image } : { adapter: "disabled", image: "disabled" },
+      agy: !used || used.has("agy") ? { adapter: "agy", image } : { adapter: "disabled", image: "disabled" },
     },
     capabilities: [],
     artifactsRoot: join(dataRoot, "artifacts"),
@@ -243,6 +256,32 @@ export function githubRepository({ codeHostInstanceId, externalRepoId }: Reposit
   const [, hostname, account] = /^github:gh:([^:]+):([^:]+)$/.exec(codeHostInstanceId) ?? [];
   const [, owner, name] = /^([^:]+):([^:]+)$/.exec(externalRepoId) ?? [];
   return hostname && account && owner && name ? { hostname, account, repo: { owner, name } } : undefined;
+}
+
+/**
+ * What only one project may work on: its repositories, and its teams within one Linear organization. Spelled as they
+ * were found, not as somebody typed them. A part is undefined if the configuration names something else.
+ */
+export function claimsOf({
+  configuration,
+  allowedTeamIds,
+}: {
+  readonly configuration: ProjectConfiguration;
+  readonly allowedTeamIds: readonly string[];
+}) {
+  const repositories = configuration.repos.flatMap((entry) => {
+    const remote = githubRepository(entry);
+    return remote ? [`${remote.hostname}/${remote.repo.owner}/${remote.repo.name}`.toLowerCase()] : [];
+  });
+  // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
+  const tracker = configuration.connectors.find(({ port }) => port === "work-source");
+  const organization =
+    tracker && /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(tracker.connectorInstanceId)?.[1];
+  const teams = organization ? allowedTeamIds.map((team) => JSON.stringify([organization, team])) : undefined;
+  return {
+    repositories: repositories.length === configuration.repos.length ? repositories : undefined,
+    teams: tracker ? teams : [],
+  };
 }
 
 /** The host's bare copy of one repository. Two projects never share one, even with the same repository ID. */

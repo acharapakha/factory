@@ -398,6 +398,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.advanceDelegation.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.approvalResolved.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
@@ -531,6 +538,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "signal",
     callers: ["session.RunWorkflow"],
     identity: "commandKey",
+  },
+  {
+    id: "pipeline.takeTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
   },
   {
     id: "pipeline.validatorRequested.v1",
@@ -832,6 +846,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.meterTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
+    identity: "logicalTurnAndFence",
+  },
+  {
     id: "session.pollQuota.v1",
     kind: "activity",
     execution: "host",
@@ -1021,10 +1043,19 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
   },
+  "pipeline.advanceDelegation.v1": {
+    field: "writerRunId",
+    ref: "urn:factory:common:RunId:1",
+    reason: "A writer publishes once. Its run identifies the request, with the part index for each subsequent end",
+  },
   "pipeline.spawnRequested.v1": {
     field: "requestIdentity",
     ref: "urn:factory:common:RequestIdentity:1",
     reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
+  },
+  "pipeline.takeTurn.v1": {
+    field: "claimId",
+    reason: "The workflow reuses its claimId to recover a grant whose answer was lost",
   },
 };
 

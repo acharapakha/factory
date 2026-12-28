@@ -59,9 +59,15 @@ export const lookup = {
   fence: attempt(2),
 };
 
-export function fixtureHost(t: TestContext, existingRoot?: string) {
+export function fixtureHost(t: TestContext, existingRoot?: string, target = execution) {
+  const {
+    fence,
+    logicalTurn: { projectId, assignmentId },
+  } = target;
+  const scope = { projectId, assignmentId, runId: fence.runId };
   const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
-  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A write that a test held back can still land in the folder while it is removed.
+  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
   const image = "sandbox-base:local";
@@ -276,16 +282,15 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
         return ok(undefined);
       },
     },
-    view: {
-      start: async () => ok({ id: "view" }),
-      append: () => ok(undefined),
-      stop: async () => {
-        steps.push("view");
-      },
-    },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ ...pins, receipt, profileId: firstProfile(), content: launch }),
+    readLaunch: async () => ({
+      ...pins,
+      receipt,
+      profileId: firstProfile(),
+      content: launch,
+      factoryTools: ["record_evidence"],
+    }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -362,7 +367,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       check,
       ready,
       run: calls["session.runTurn.v1"],
-      end: () => calls["session.teardown.v1"](teardown),
+      end: () => calls["session.teardown.v1"]({ ...scope, fence, sessionId: "session" }),
       read: () => calls["session.readJournal.v1"](lookup),
     };
   }
@@ -386,7 +391,10 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
   };
 }
 
-export async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+export const callTool = (f: ReturnType<typeof fixtureHost>, command: string) =>
+  askTools(f, "tools/call", { name: "run", arguments: { command } });
+
+export async function askTools(f: ReturnType<typeof fixtureHost>, method: string, params?: object) {
   const url = f.specs[0]?.workspaceToolsUrl;
   assert.ok(url);
   const response = await fetch(url, {
@@ -395,8 +403,8 @@ export async function callTool(f: ReturnType<typeof fixtureHost>, command: strin
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
-      method: "tools/call",
-      params: { name: "run", arguments: { command } },
+      method,
+      params,
     }),
   });
   return response.text();

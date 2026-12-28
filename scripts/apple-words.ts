@@ -1,16 +1,33 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
-import { changeText } from "../apps/cli/src/change-text.ts";
 import { ticketPreviewRefusal } from "../apps/cli/src/preview-refusal.ts";
-import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
-import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
 import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { span } from "../apps/cli/src/usage-text.ts";
-import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
-import { FAILURES } from "../apps/web/src/page/queue-view.ts";
-import { looks } from "../apps/web/src/page/view.ts";
-import words from "./client-words/en.json" with { type: "json" };
+import instanceApi from "../packages/contracts/documents/openapi.instance.v1.json" with { type: "json" };
+import words from "../packages/contracts/src/words/en.json" with { type: "json" };
+import {
+  CRITICAL,
+  changeText,
+  FAILURES,
+  FAMILIES,
+  FILES,
+  fileCountPoint,
+  HARMLESS,
+  looks,
+  missingWorkflowCommand,
+  OLDER_FACTORY,
+  PROJECTS_FOR_OWNER,
+  projectClosed,
+  projectLook,
+  projectRefusal,
+  projectStartQuestion,
+  projectStopQuestion,
+  projectText,
+  REASONS,
+  reasonText,
+  span,
+  warningsIn,
+} from "../packages/contracts/src/words/index.ts";
 
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
@@ -263,6 +280,105 @@ const REFUSALS = [
   ["ambiguous_uncertain", ticketPreviewRefusal("ambiguous_uncertain")] as const,
 ];
 
+type Project = Parameters<typeof projectText>[0];
+const { InstanceProjectState_v1: states, ProjectRequestProblemCode_v1: codes } = instanceApi.components.schemas;
+const closings = instanceApi.components.schemas.InstanceProjects_v1.properties.closedBecause["x-extensible-enum"];
+const ACTIONS = ["add", "stop", "start"] as const;
+const CODES = [
+  "unroutable",
+  "stale_revision",
+  "invalid_request",
+  "POLICY_STORE_UNAVAILABLE",
+  "IDEMPOTENCY_CONFLICT",
+  "access_denied",
+  "quarantined",
+  "scan_timeout",
+  "unknown",
+];
+
+/** What a sentence about a project can depend on beside its state or its problem. */
+const FLAGS = ["change", "subject", "ticket", "similar", "restart", "going"] as const;
+type Flag = (typeof FLAGS)[number];
+interface ProjectFacts {
+  readonly row: Project;
+  readonly closedBecause?: string;
+}
+function projectFacts(word: string, isProblem: boolean, flags: readonly Flag[]): ProjectFacts {
+  const has = (flag: Flag) => flags.includes(flag);
+  const problem = {
+    step: "{step}",
+    code: word,
+    ...(has("subject") && { subject: "{subject}" }),
+    ...(has("ticket") && { ticket: "{ticket}" }),
+    ...(has("similar") && { matches: [{ key: "KEY", name: "name" }] }),
+  };
+  const row = {
+    name: "{name}",
+    state: !isProblem ? word : has("going") ? "setting_up" : "refused",
+    ...(has("change") ? { changeOf: "{project}" } : { repository: "{repository}", linearTeam: "{team}" }),
+    ...(isProblem && { problem }),
+  };
+  return { row: row as Project, ...(has("restart") && { closedBecause: "restart_needed" }) };
+}
+
+/** Each sentence with a name in the place of each value, by its state or code and by those facts that it depends on. */
+function projectSentences(word: string, isProblem: boolean) {
+  const text = (flags: readonly Flag[]) => {
+    const { row, closedBecause } = projectFacts(word, isProblem, flags);
+    return projectText(row, closedBecause).replaceAll('KEY ("name")', "{teams}").replaceAll('"{team}"', "{team}");
+  };
+  const sets = (of: readonly Flag[]) =>
+    Array.from({ length: 2 ** of.length }, (_, set) => of.filter((_, i) => set & (1 << i)));
+  const matters = FLAGS.filter((flag) =>
+    sets(FLAGS.filter((other) => other !== flag)).some((others) => text(others) !== text([...others, flag])),
+  );
+  return {
+    matters,
+    sentences: sets(matters).map((flags) => ({ name: [word, ...flags].join("."), text: text(flags) })),
+  };
+}
+
+function projectCases() {
+  const known = [
+    ...[...states["x-extensible-enum"], "added"].map((word) => [word, false] as const),
+    ...[...codes["x-extensible-enum"], "added"].map((word) => [word, true] as const),
+  ];
+  const teams = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ key: `DOC${i}`, name: `Docs "${i}" / Ä\\` }));
+  const facts = known.flatMap(([word, isProblem]) =>
+    [[], ["change"], ["subject", "ticket", "similar"], ["restart"], ["change", "subject", "restart"], ["going"]].map(
+      (flags) => {
+        const { row, closedBecause } = projectFacts(word, isProblem, flags as Flag[]);
+        const filled: Project = JSON.parse(
+          JSON.stringify(row)
+            .replaceAll("{name}", "docs")
+            .replaceAll("{repository}", "https://github.com/acme/docs")
+            .replaceAll("{team}", 'Docs \\"one\\" / Ä')
+            .replaceAll("{subject}", "site")
+            .replaceAll("{ticket}", "DOC-12")
+            .replaceAll("{step}", "repository_copy"),
+        );
+        const { problem } = filled;
+        const matches = problem?.matches && teams(word === "team_ambiguous" ? 12 : 2);
+        return {
+          row: { ...filled, ...(problem && { problem: { ...problem, ...(matches && { matches }) } }) } as Project,
+          closedBecause,
+        };
+      },
+    ),
+  );
+  return {
+    rows: facts.map(({ row, closedBecause }) => ({ row, closedBecause, text: projectText(row, closedBecause) })),
+    refusals: ACTIONS.flatMap((action) =>
+      CODES.flatMap((code) =>
+        [undefined, "DOC-12"].map((ticket) => ({ action, code, ticket, text: projectRefusal(action, code, ticket) })),
+      ),
+    ),
+    closed: [...closings, "added"].map((because) => ({ because, text: projectClosed(because) })),
+    looks: [...states["x-extensible-enum"], "added"].map((state) => ({ state, text: projectLook(state) })),
+  };
+}
+
 /** All that Swift has to answer like the TypeScript code. */
 export function wordCases(): string {
   const bytes = [...CHANGES.map((text) => new TextEncoder().encode(text)), ...NOT_UTF8];
@@ -280,6 +396,7 @@ export function wordCases(): string {
     cards: CARDS.flatMap((lines) =>
       [true, false].map((critical) => ({ lines, critical, warns: warningsIn(lines, critical) })),
     ),
+    projects: projectCases(),
     spans: [0, 1, 59, 60, 61, 2879, 2880, 10_000].map((minutes) => ({ minutes, text: span(minutes) })),
   };
   return `${JSON.stringify(cases, null, 1)}\n`;
@@ -317,6 +434,23 @@ export function wordsSwift(): string {
     ([state, { word, mark }]) => `    ${literal(state)}: (word: ${literal(word)}, mark: ${literal(mark)}),`,
   );
   const harmless = HARMLESS.map(([head, below]) => `    (${pattern(head)}, ${below ? pattern(below) : "nil"}),`);
+  const spoken = [
+    ...[...states["x-extensible-enum"], "unknown_state"].map((word) => projectSentences(word, false)),
+    ...[...codes["x-extensible-enum"], "unknown_problem"].map((word) => projectSentences(word, true)),
+  ];
+  const table = (entries: readonly (readonly [string, string])[]) =>
+    entries.map(([key, text]) => `    ${literal(key)}: ${literal(text)},`).join("\n");
+  const projects = table(spoken.flatMap(({ sentences }) => sentences.map(({ name, text }) => [name, text] as const)));
+  const depends = spoken
+    .filter(({ matters }) => matters.length > 0)
+    .map(({ matters, sentences }) => `    ${literal(sentences[0]?.name ?? "")}: [${matters.map(literal).join(", ")}],`);
+  const refusals = ACTIONS.flatMap((action) =>
+    CODES.flatMap((code) => {
+      const [text, named] = [projectRefusal(action, code), projectRefusal(action, code, "{ticket}")];
+      const name = `${action}.${code}`;
+      return [[name, text] as const, ...(named === text ? [] : [[`${name}.ticket`, named] as const])];
+    }),
+  );
   return `// Written by scripts/apple-generate.ts from the words of the terminal and of the board. Don't edit it.
 
 enum Words {
@@ -347,8 +481,32 @@ ${attention.join("\n")}
   static let harmlessLines: [(line: String, below: String?)] = [
 ${harmless.join("\n")}
   ]
+  /// By the state or the code of the problem, then by those facts of \`projectFacts\` that hold.
+  static let projects: [String: String] = [
+${projects}
+  ]
+  static let projectFacts: [String: [String]] = [
+${depends.join("\n")}
+  ]
+  static let projectLooks: [String: String] = [
+${table([...states["x-extensible-enum"], "unknown"].map((state) => [state, projectLook(state)]))}
+  ]
+  static let projectsClosed: [String: String] = [
+${table([...closings, "unknown"].map((because) => [because, projectClosed(because)]))}
+  ]
+  static let projectRefusals: [String: String] = [
+${table(refusals)}
+  ]
+  static let projectStopQuestion = ${literal(projectStopQuestion("{name}"))}
+  static let projectStartQuestion = ${literal(projectStartQuestion("{name}"))}
+  static let projectsForOwner = ${literal(PROJECTS_FOR_OWNER)}
+  static let olderFactory = ${literal(OLDER_FACTORY)}
   static let criticalLine = ${pattern(CRITICAL)}
   static let filesLine = ${pattern(FILES)}
 }
 `;
+}
+
+if (import.meta.main) {
+  console.log(JSON.stringify({ swift: wordsSwift(), cases: wordCases() }));
 }

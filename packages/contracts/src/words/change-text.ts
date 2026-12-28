@@ -1,0 +1,70 @@
+// The stored change as lines for a terminal. No sign of it can move the cursor, turn the text around or hide a line.
+
+export interface ChangeText {
+  readonly lines: readonly string[];
+  /** Lines with signs or bytes that are written out. */
+  readonly writtenOut: number;
+  /** Files whose content is not shown. */
+  readonly binaryFiles: number;
+}
+
+const SHORT = new Map([
+  ["\t", "\\t"],
+  ["\r", "\\r"],
+]);
+
+/** Control and direction characters, and every other sign that Unicode lets a terminal leave out. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+
+const code = (sign: string) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`;
+
+/** Somebody else's words in quotes and on one line, so they can't pass for a line of this program. */
+export const quoted = (text: string) => JSON.stringify(text).replace(UNSEEN, code);
+
+/**
+ * One line without its end. Bytes that are no UTF-8 are written out too, because a replacement sign would hide them.
+ * A line with something written out starts with `!`, and its own backslashes are doubled. So the text `\t` never looks
+ * like a tab, and all other lines stay as they are.
+ */
+function written(line: Uint8Array): { readonly text: string; readonly changed: boolean } {
+  const double = (text: string) => text.replaceAll("\\", "\\\\");
+  const plain = (text: string) => text.replace(UNSEEN, (sign) => SHORT.get(sign) ?? code(sign));
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(line);
+    return text.search(UNSEEN) < 0 ? { text, changed: false } : { text: `!${plain(double(text))}`, changed: true };
+  } catch {
+    // No Buffer, since a browser may use this too, and no "latin1" decoder, since it changes 0x80 to 0x9f.
+    const text = Array.from(line, (byte) =>
+      byte < 0x80 ? double(String.fromCharCode(byte)) : `\\x{${byte.toString(16)}}`,
+    ).join("");
+    return { text: `!${plain(text)}`, changed: true };
+  }
+}
+
+/**
+ * Git starts each line of a file's content with a space, a plus, a minus or a backslash. So a line that starts with
+ * other text comes from Git itself, and no content can pass for one. The `!` above is no such start either.
+ */
+export function changeText(bytes: Uint8Array): ChangeText {
+  const lines: string[] = [];
+  let writtenOut = 0;
+  let binaryFiles = 0;
+  let encoded = false;
+  for (let start = 0; start < bytes.length; ) {
+    const end = bytes.indexOf(10, start);
+    const raw = bytes.subarray(start, end < 0 ? bytes.length : end);
+    start += raw.length + 1;
+    const { text: line, changed } = written(raw);
+    if (line.startsWith("diff --git ")) encoded = false;
+    if (encoded) continue;
+    if (line === "GIT binary patch") {
+      encoded = true;
+      binaryFiles += 1;
+      lines.push("BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN.");
+      continue;
+    }
+    if (changed) writtenOut += 1;
+    lines.push(line);
+  }
+  return { lines, writtenOut, binaryFiles };
+}

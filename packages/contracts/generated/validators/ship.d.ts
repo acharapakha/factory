@@ -4,6 +4,7 @@ import type { AutomaticReturnRequest } from "../types/ship/AutomaticReturnReques
 import type { BaseJoin } from "../types/ship/BaseJoin.ts";
 import type { BaseJoinRequest } from "../types/ship/BaseJoinRequest.ts";
 import type { ChangeSummary } from "../types/ship/ChangeSummary.ts";
+import type { CheckEnd } from "../types/ship/CheckEnd.ts";
 import type { CriticalMark } from "../types/ship/CriticalMark.ts";
 import type { GateAssessment } from "../types/ship/GateAssessment.ts";
 import type { GateAssessmentInput } from "../types/ship/GateAssessmentInput.ts";
@@ -24,6 +25,7 @@ export declare const validateAutomaticReturnRequest: Validator<AutomaticReturnRe
 export declare const validateBaseJoin: Validator<BaseJoin>;
 export declare const validateBaseJoinRequest: Validator<BaseJoinRequest>;
 export declare const validateChangeSummary: Validator<ChangeSummary>;
+export declare const validateCheckEnd: Validator<CheckEnd>;
 export declare const validateCriticalMark: Validator<CriticalMark>;
 export declare const validateGateAssessment: Validator<GateAssessment>;
 export declare const validateGateAssessmentInput: Validator<GateAssessmentInput>;

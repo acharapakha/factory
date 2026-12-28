@@ -1,15 +1,26 @@
+import {
+  commandLine,
+  isMerged,
+  minute,
+  missingWorkflowCommand,
+  type Progress,
+  type Reason,
+  span,
+  statusSentence,
+  usageLines,
+  type Work,
+} from "@acharapakha/factory-contracts/words";
 import type { Client } from "./commands.ts";
-import { commandLine, missingWorkflowCommand } from "./program.ts";
 import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
-import { isMerged, minute, type Progress, type Reason, statusSentence, type Work } from "./status-sentence.ts";
-import { span, usageLines } from "./usage-text.ts";
+import { type Timing, timingLines } from "./timing-text.ts";
 
 export type { Progress, Reason, Work };
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {
   readonly approvalId: string;
+  readonly scopeDigest?: string;
   readonly createdAt: string;
   /** Unset for an approval that is about no commit. */
   readonly commit: string | undefined;
@@ -19,16 +30,20 @@ export interface OpenApproval {
 interface Facts {
   readonly step?: string | undefined;
   readonly openQuestion?: boolean | null | undefined;
+  readonly summaryOnly?: boolean;
   readonly work: Work;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
   /** Empty for a server from before this read, and in a list. */
   readonly review: Partial<Review>;
+  readonly reviewReason?: string | undefined;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
   readonly usage: Usage | null;
+  /** Unset in a list, and null when it can't be read. */
+  readonly timing?: Timing | null;
   /** Whether the server also gives the exact change of an approval. */
   readonly readable: boolean;
   readonly project: string | undefined;
@@ -102,10 +117,25 @@ export function endWord({ status }: Work): string | undefined {
   }
 }
 
+/** A list doesn't read conversations or steps. Never promise that nobody needs to act without checking. */
+export function summary(facts: Parameters<typeof statusSentence>[0], clock: number) {
+  const { status } = facts.work;
+  const missing =
+    status === "received"
+      ? "Steps for the owner"
+      : facts.openQuestion === undefined && (status === "running" || status === "paused")
+        ? "Writer questions"
+        : undefined;
+  if (!missing) return statusSentence(facts, clock);
+  const sentence = statusSentence({ ...facts, openQuestion: null }, clock);
+  return { ...sentence, next: `${sentence.next} ${missing} were not checked.` };
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
-  const { now, next, action } = statusSentence(
+  const describe = facts.summaryOnly ? summary : statusSentence;
+  const { now, next, action } = describe(
     {
       work,
       progress,
@@ -149,9 +179,12 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(facts.openQuestion === null ? ["Writer's question: Unknown. The conversation can't be read."] : []),
     ...(end ? [] : approvalLines(facts, clock)),
-    ...reviewLines(review),
+    ...(review.review?.variant === "none" && work.workTypeId === "ticket_with_review" && work.stage?.stageId === "ship"
+      ? ["The reviewer could not start. No review is available for this change."]
+      : reviewLines(review, facts.reviewReason)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
+    ...(facts.timing ? timingLines(facts.timing) : []),
     ...pullRequestLines(progress, end),
     ...(cancel && !offer ? [`Request cancellation: ${cancel}`] : []),
     `Item: ${work.itemId}`,

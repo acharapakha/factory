@@ -10,6 +10,7 @@ enum:
   - AnswerAsk
   - AskDesk
   - CancelWork
+  - ChangeProject
   - CloseAttach
   - ComposeConfiguration
   - ControlEnrollment
@@ -37,17 +38,21 @@ enum:
   - GetProjectSpend
   - GetResearchResult
   - GetResult
+  - GetRunActivity
+  - GetRunOutput
   - GetSettingsChallenge
   - GetSpend
   - GetTicket
   - GetTicketQueue
   - GetWorkContext
+  - GetWorkPath
   - GetWorkProgress
   - GetWorkReason
   - GetWorkReview
   - GetWorkStatus
   - GetWriterConversation
   - GetWriterTalk
+  - GetWorkTiming
   - HumanReport
   - IssueApprovalChallenge
   - IssueSettingsChallenge
@@ -63,6 +68,7 @@ enum:
   - ResumeWork
   - RetireResource
   - SendBackApproval
+  - SetAdmission
   - StopWork
   - SubmitApprovalDecision
   - SubmitAttachInstruction

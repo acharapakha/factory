@@ -33,7 +33,7 @@ const TIMEOUT_MS = 30_000;
 const settings = ["core.hooksPath=/dev/null", "core.commitGraph=false", "core.multiPackIndex=false"];
 const flags = [...settings, "core.quotePath=false"].flatMap((setting) => ["-c", setting]);
 /** Without attributes, filters or renames, so each line is shown as it is stored. A merge is compared with its first parent. */
-const PLAIN = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-merges=first-parent"];
+const PLAIN = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 
 // Git's output is read byte by byte as Latin-1, where no byte is lost, and each text is decoded at the end.
 const utf8 = (latin1: string) => Buffer.from(latin1, "latin1").toString("utf8");
@@ -177,8 +177,10 @@ export async function openObjects(execute: Command, objects: string, sha: string
 }
 
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
-export async function publishedTexts(range: PublishedRange): Promise<CodeHostResult<PublishedTexts>> {
-  const { mirrorPath, baseSha, headSha } = range;
+export async function publishedTexts(
+  range: PublishedRange & { joins?: readonly string[] },
+): Promise<CodeHostResult<PublishedTexts>> {
+  const { mirrorPath, baseSha, headSha, joins } = range;
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha) || baseSha.length !== headSha.length)
     return invalid("range");
   if (!isAbsolute(mirrorPath) || mirrorPath.includes("\0")) return invalid("mirrorPath");
@@ -188,19 +190,49 @@ export async function publishedTexts(range: PublishedRange): Promise<CodeHostRes
   try {
     return await runner.run(async (execute) => {
       const { run, whole } = await openObjects(execute, objects, headSha);
-      const range = ["--reverse", "--topo-order", `${baseSha}..${headSha}`, "--"];
-      const ids = (await whole(["rev-list", ...range])).toString("latin1").split("\n").slice(0, -1);
-      if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
+      const listed = await whole([
+        "rev-list",
+        "--parents",
+        "--reverse",
+        "--topo-order",
+        `${baseSha}..${headSha}`,
+        "--",
+      ]);
+      const commits = listed.toString("latin1").split("\n").slice(0, -1);
+      const lines = commits.map((line) => line.split(" "));
+      if (!lines.flat().every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
+      const ids = lines.flatMap(([id]) => id ?? []);
       // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
       const stored = await whole(["cat-file", "--batch"], ids.map((id) => `${id}\n`).join(""));
-      const names = await whole(["log", "-z", "--format=", "--name-only", ...PLAIN, ...range]);
-      const lines = addedLines();
-      const patch = ["log", "--format=", "--patch", "--text", "--unified=0", "--no-prefix", ...PLAIN, ...range];
-      await run(patch, lines.read);
+      // Comparing a join with its first parent, the pushed change, would show main's work. So it is compared with the
+      // target branch, its second parent, and every other commit with its first one. That also finds what a later
+      // commit removed.
+      const joined = lines.flatMap(([id, , target]) => (id && target && joins?.includes(id) ? [[target, id]] : []));
+      const own = ids.filter((id) => !joined.some(([, join]) => join === id));
+      const compare = (options: string[]) => [
+        ...(own.length
+          ? [
+              [
+                "log",
+                "--no-walk=unsorted",
+                "--format=",
+                ...options,
+                ...PLAIN,
+                "--diff-merges=first-parent",
+                ...own,
+                "--",
+              ],
+            ]
+          : []),
+        ...joined.map((pair) => ["diff", ...options, ...PLAIN, ...pair, "--"]),
+      ];
+      const names = await Promise.all(compare(["-z", "--name-only"]).map((args) => whole(args)));
+      const added = addedLines();
+      for (const patch of compare(["--patch", "--text", "--unified=0", "--no-prefix"])) await run(patch, added.read);
       return ok({
         commits: commitsOf(stored, ids),
-        names: [...new Set(names.toString("latin1").split("\0").filter(Boolean).map(utf8))],
-        added: lines.end(),
+        names: [...new Set(Buffer.concat(names).toString("latin1").split("\0").filter(Boolean).map(utf8))],
+        added: added.end(),
       });
     });
   } catch {

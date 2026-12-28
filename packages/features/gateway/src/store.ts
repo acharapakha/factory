@@ -1,12 +1,16 @@
-import type { ActorRef } from "@acharapakha/factory-contracts";
+import type { ActorRef, StagedDelegation } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import {
   countUnreadMail,
   type openRepositories,
   readRunAdmission,
   readRunEvidence,
+  readRunState,
+  recordCheckpoint,
   recordRunEvidence,
   StorageRefusal,
+  stageDelegation,
 } from "@acharapakha/factory-platform-db";
 import type { Admission, GatewayOptions } from "./api/tools.ts";
 import { checkEvidence, deriveRecord, Refused, selectContext, selectEntries } from "./evidence.ts";
@@ -40,7 +44,12 @@ export function gatewayStore({
       return ok(await work());
     } catch (error) {
       if (error instanceof Refused) return err(error.code);
-      if (error instanceof StorageRefusal && (error.code === "attempt_superseded" || error.code === "invalid_request"))
+      if (
+        error instanceof StorageRefusal &&
+        (error.code === "attempt_superseded" ||
+          error.code === "invalid_request" ||
+          error.code === "IDEMPOTENCY_CONFLICT")
+      )
         return err(error.code);
       return err("POLICY_STORE_UNAVAILABLE" as const);
     }
@@ -55,7 +64,18 @@ export function gatewayStore({
         const scope = await db.resolveScope(principal, projectId);
         if (!scope.ok) return err("access_denied");
         const admission = await readRunAdmission(scope.value, { projectId, fence, assemblyDigest, tokenHash });
-        return admission ? ok(admission) : err("invalid_token");
+        if (!admission) return err("invalid_token");
+        if (
+          admission.assembly.resolvedComponents.some(({ kind, family }) => kind === "tool" && family === "delegate")
+        ) {
+          const turn = (await readRunState(scope.value, fence.runId))?.turn;
+          if (turn && turn.logicalTurn.assignmentId === admission.assembly.assignmentId)
+            return ok({ ...admission, logicalTurn: turn.logicalTurn });
+        }
+        return ok({
+          ...admission,
+          checkpointTurn: async () => (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn,
+        });
       } catch (error) {
         if (error instanceof StorageRefusal)
           return err(error.code === "attempt_superseded" ? "invalid_token" : "access_denied");
@@ -63,6 +83,29 @@ export function gatewayStore({
       }
     },
     handlers: {
+      checkpoint: (run, step) =>
+        answer(async () => {
+          if (!run.logicalTurn) throw new Refused("invalid_request");
+          return recordCheckpoint(await scopeOf(run), run.logicalTurn, run.fence, step, checkEvidence);
+        }),
+      delegate: (run, plan) =>
+        answer<StagedDelegation>(async () => {
+          const { logicalTurn, fence } = run;
+          if (!logicalTurn) throw new Refused("invalid_request");
+          const scope = await scopeOf(run);
+          await readRunEvidence(scope, fence, ({ labels }) => ({ labels, value: undefined }), checkEvidence);
+          const { requestIdentity } = await stageDelegation(
+            scope,
+            { logicalTurn, fence },
+            { plan, admissionRef: fence.attemptId },
+            { stagedMessageTransition },
+          );
+          return {
+            disposition: "staged",
+            requestIdentity,
+            next: "Commit any current changes and end your turn. A fresh writer run follows the decision and any helpers.",
+          };
+        }),
       get_work_context: (run, input) =>
         answer(async () =>
           readRunEvidence(

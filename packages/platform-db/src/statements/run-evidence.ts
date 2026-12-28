@@ -2,6 +2,7 @@ import * as C from "@acharapakha/factory-contracts";
 import type { RecordEvidenceInput } from "@acharapakha/factory-contracts/digest";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { questions } from "./talk.ts";
 
 interface Stored {
   id: string;
@@ -23,32 +24,34 @@ export type StoredArtifact = Stored & {
 
 type Row = Readonly<Record<string, unknown>>;
 const record = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
-function stored(r: Row): Stored {
+const readableLabels = (v: unknown): v is C.Labels => C.validateLabels(v) && !C.checkRules(v).length;
+function stored(r: Row): Stored | undefined {
   const { id, digest, labels, provenanceRef, observedAt } = r;
   if (
     !C.validateId(id) ||
     !C.validateDigest(digest) ||
-    !C.validateLabels(labels) ||
+    !readableLabels(labels) ||
     !C.validateId(provenanceRef) ||
     !C.validateInstant(observedAt)
   )
-    throw new Error("Invalid stored evidence");
+    return undefined;
   return { id, digest, labels, provenanceRef, observedAt };
 }
-function entry(r: unknown): StoredEntry {
-  if (!record(r)) throw new Error("Invalid stored entry");
+function entry(r: Row): StoredEntry | undefined {
   const { position, committedAt, producer, schema, body } = r;
-  if (!Number.isSafeInteger(position) || !C.validateInstant(committedAt) || !C.validateActorRef(producer))
-    throw new Error("Invalid stored entry");
-  const base = { ...stored(r), position: Number(position), committedAt, producer };
+  const metadata = stored(r);
+  if (!metadata || !Number.isSafeInteger(position) || !C.validateInstant(committedAt) || !C.validateActorRef(producer))
+    return undefined;
+  const base = { ...metadata, position: Number(position), committedAt, producer };
   if (schema === "urn:factory:tools:RecordEvidenceInput:1" && C.validateRecordEvidenceInput(body))
     return { ...base, agent: true, body };
   if (schema === "urn:factory:evidence:EvidenceBody:1" && C.validateEvidenceBody(body))
     return { ...base, agent: false, body };
-  throw new Error("Invalid stored entry");
+  return undefined;
 }
-function artifact(r: unknown): StoredArtifact {
-  if (!record(r)) throw new Error("Invalid stored artifact");
+function artifact(r: Row): StoredArtifact | undefined {
+  const metadata = stored(r);
+  if (!metadata) return undefined;
   const { mediaKind, size, sourceObjectId } = r;
   if (
     !C.validateId(mediaKind) ||
@@ -56,14 +59,20 @@ function artifact(r: unknown): StoredArtifact {
     (sourceObjectId !== null && !C.validateId(sourceObjectId))
   )
     throw new Error("Invalid stored artifact");
-  return { ...stored(r), mediaKind, size: Number(size), sourceObjectId };
+  return { ...metadata, mediaKind, size: Number(size), sourceObjectId };
 }
 
-interface ItemContent {
+export const maxItemEvidence = 5000;
+export const contentKey = (kind: string, id: string) => `${kind}/${id}`;
+
+export interface ItemContent {
+  inputs: [string, C.InputRef[]][];
+  omitted: Set<string>;
+  sensitiveOmissions: string[];
   entries: StoredEntry[];
   artifacts: StoredArtifact[];
 }
-/** `content` is null when the item has more than the limit. */
+/** A missing snapshot means the item exceeds the limit or an artifact cannot be checked. */
 export const itemEvidence = declare<[string, number], { content: ItemContent | null }>(
   "callback",
   "select public.item_evidence($1,$2) as evidence",
@@ -71,7 +80,33 @@ export const itemEvidence = declare<[string, number], { content: ItemContent | n
     if (evidence === null) return { content: null };
     if (!record(evidence) || !Array.isArray(evidence.entries) || !Array.isArray(evidence.artifacts))
       throw new Error("Invalid stored evidence");
-    return { content: { entries: evidence.entries.map(entry), artifacts: evidence.artifacts.map(artifact) } };
+    const inputs: ItemContent["inputs"] = [];
+    const omitted = new Set<string>();
+    const sensitiveOmissions: string[] = [];
+    function withInputs(kind: string, row: unknown) {
+      if (!record(row) || !C.validateId(row.id)) throw new Error("Invalid stored evidence");
+      const key = contentKey(kind, row.id);
+      if (!Array.isArray(row.inputs) || !row.inputs.every(C.validateInputRef)) omitted.add(key);
+      else inputs.push([key, row.inputs]);
+      return { key, row };
+    }
+    const entries: StoredEntry[] = [];
+    for (const raw of evidence.entries) {
+      const { key, row } = withInputs("ledger", raw);
+      const decoded = entry(row);
+      if (decoded) entries.push(decoded);
+      else {
+        omitted.add(key);
+        if (!readableLabels(row.labels) || row.labels.sensitive) sensitiveOmissions.push(key);
+      }
+    }
+    const artifacts: StoredArtifact[] = [];
+    for (const raw of evidence.artifacts) {
+      const decoded = artifact(withInputs("artifact", raw).row);
+      if (!decoded) return { content: null };
+      artifacts.push(decoded);
+    }
+    return { content: { inputs, omitted, sensitiveOmissions, entries, artifacts } };
   },
 );
 export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.AssignmentId }>(
@@ -96,8 +131,115 @@ export const openTurn = declare<[string, number, string], number>(
  and sealed_digest is null`,
   (r) => counter(r.logical_turn_seq),
 );
-export const unread = declare<[string], number>(
+export const unread = declare<[string, string], number>(
   "callback",
-  "select count(*) as n from public.deliveries where assignment_id=$1 and logical_turn_seq is null",
+  `select count(*) as n from public.deliveries where assignment_id=$1 and logical_turn_seq is null
+   and delivery->>'resolvedRunId'=$2 and delivery->>'state'='pending'`,
   (r) => counter(r.n),
+);
+
+// Conversation citations and facts never belong to the general evidence tools.
+export const conversationIds = declare<[string], { kind: string; id: string }>(
+  "callback",
+  `with messages as (select project_id,message_id from public.visible_messages where body->>'pipelineId'=$1)
+   select 'citation' as kind,citation_id as id from public.owner_remarks where item_id=$1
+   union all select 'ask',ask_id from public.asks join public.runs using(project_id,run_id,assignment_id) where item_id=$1
+   union all select 'message',message_id from messages
+   union all select 'delivery',delivery_id from public.deliveries join messages using(project_id,message_id)`,
+  (r) => ({ kind: String(r.kind), id: String(r.id) }),
+);
+
+/** A replacement writer may receive an answer to a question that its predecessor asked. */
+export const answered = declare<
+  [string, string],
+  {
+    id: string;
+    answerId: string | null;
+    respondentId: string;
+    sequence: number;
+    text: string;
+    options: string[];
+    labels: C.Labels;
+  }
+>("callback", `${questions.text} and a.assignment_id=$2 and a.answer_id is not null`, (row) => {
+  const question = questions.decode(row);
+  if (!C.validateMessage(row.body)) throw new Error("Invalid question");
+  return { ...question, labels: row.body.body.labels };
+});
+
+export const hasOwnerMail = declare<[string, number], boolean>(
+  "callback",
+  "select from public.owner_remarks where assignment_id=$1 and logical_turn_seq=$2 limit 1",
+  () => true,
+);
+
+export const itemLabels = declare<[string], C.Labels>(
+  "callback",
+  "select value from jsonb_array_elements(public.item_labels($1))",
+  (r) => {
+    if (!C.validateLabels(r.value)) throw new Error("Invalid item labels");
+    return r.value;
+  },
+);
+
+export interface RunMetadata {
+  readonly role: "lead" | "validator" | "researcher" | null;
+  readonly turns: number;
+  readonly commit: string | null;
+  readonly reviewedHead: string | null;
+}
+
+function revision(value: unknown) {
+  if (value === null || (typeof value === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) return value;
+  throw new Error("Invalid stored revision");
+}
+
+// Only the last committed turn counts. For a completed run use the head saved with the change summary.
+// Choose the session ID before reading the view so the lookup uses its project and session key.
+export const runMetadata = declare<
+  [string, boolean],
+  { itemId: C.ItemId; resultRef: string | null; metadata: RunMetadata }
+>(
+  "callback",
+  `select r.item_id, s.role, s.reviewed_head, coalesce(t.turns,0) as turns,
+     case when $2 then r.head_revision else t.checkpoint->'completion'->>'wipCommit' end as last_commit,
+     case when t.checkpoint->'outcome'->>'turnOutcome'='result' then t.checkpoint->'outcome'->>'resultRef' end as result_ref
+   from public.runs r
+   left join lateral (
+     select case when v.launch_content ? 'review' then 'validator'
+                 when v.launch_content ? 'research' then 'researcher'
+                 when v.launch_content->>'writer'='true' then 'lead' end as role,
+       case when v.launch_content ? 'review' then v.launch_content->'workspace'->>'baseRevision' end as reviewed_head
+     from public.visible_launch_content v
+     where v.project_id=r.project_id and v.session_id=(
+       select a.session_id from public.session_assemblies a
+       where a.project_id=r.project_id and a.run_id=r.run_id order by a.generation desc limit 1
+     ) limit 1
+   ) s on true
+   left join lateral (
+     select count(*) over () as turns, checkpoint
+     from public.turns where project_id=r.project_id and assignment_id=r.assignment_id
+       and run_id=r.run_id and checkpoint is not null
+     order by logical_turn_seq desc limit 1
+   ) t on true
+   where r.run_id=$1`,
+  (row) => {
+    const { item_id: itemId, result_ref: resultRef, role } = row;
+    if (
+      !C.validateItemId(itemId) ||
+      (resultRef !== null && !C.validateId(resultRef)) ||
+      (role !== null && role !== "lead" && role !== "validator" && role !== "researcher")
+    )
+      throw new Error("Invalid stored run");
+    return {
+      itemId,
+      resultRef,
+      metadata: {
+        role,
+        turns: counter(row.turns),
+        commit: revision(row.last_commit),
+        reviewedHead: revision(row.reviewed_head),
+      },
+    };
+  },
 );

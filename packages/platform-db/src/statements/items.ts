@@ -15,6 +15,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { shipments } from "./work.ts";
 
 export interface Traversal {
   stageId: string;
@@ -181,6 +182,104 @@ export const usedTraversal = declare<[string, string], boolean>(
 );
 
 export type TurnKind = "agent" | "delivery";
+export const activeTurns = declare<
+  [],
+  {
+    itemId: string;
+    traversalId: string;
+    status: ItemState;
+    revision: number;
+    endReason: string | null;
+    acceptedReason: string | null;
+    needsHost: boolean;
+  }
+>(
+  "callback",
+  `select item_id,traversal_id,status,revision,end_reason,kind='agent' and claim_id is not null as needs_host,
+     (select o.preconditions->>'reason' from public.outbox o
+       where o.project_id=t.project_id and o.kind=1 and o.target_ref=t.item_id and o.state=2 and o.delivery_outcome='applied'
+         and o.contract='urn:factory:pipeline:OwnerCommand:1' and o.payload->>'variant'='cancel'
+         and o.payload->>'runId' is null and o.payload->>'expectedRevision'=i.revision::text
+       order by o.delivered_at desc limit 1) as accepted_reason
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where active order by sequence`,
+  ({ item_id: itemId, traversal_id: traversalId, status, revision, end_reason, accepted_reason, needs_host }) => {
+    if (!validateId(itemId) || !validateId(traversalId) || !validateItemState(status))
+      throw new Error("Invalid stage turn");
+    return {
+      itemId,
+      traversalId,
+      status,
+      revision: counter(revision),
+      endReason: typeof end_reason === "string" ? end_reason : null,
+      needsHost: needs_host === true,
+      acceptedReason: typeof accepted_reason === "string" ? accepted_reason : null,
+    };
+  },
+);
+
+// Use the same evidence for release as for an update. A voided approval cannot recall a sent request.
+export const pendingShipment = declare<[string], string>(
+  "callback",
+  `select operation_id from (${shipments}) e where item_id=$1`,
+  ({ operation_id: id }) => {
+    if (!validateId(id)) throw new Error("Invalid operation");
+    return id;
+  },
+);
+
+// Only these traversals will ask again before sending under a new approval. Read the gate without
+// locking it: the desk takes approval locks before the label lock that orders competing claims.
+const afterApproval = "t.kind='delivery' and starts_with(t.traversal_id,'trv_after_approval_')";
+const shipGate = `select a.approval_id,a.state,a.opened_at,a.changed_at
+  from public.approvals a join public.ship_records r
+    on r.project_id=a.project_id and r.kind='assessment' and r.subject_id=a.approval_id
+  where a.project_id=t.project_id and a.item_id=t.item_id and a.run_id is null and a.scope->>'kind'='gate'
+    and r.body->>'bindingDigest'=a.binding_digest
+    and r.body#>>'{assessment,approvalId}'=a.approval_id
+    and r.body#>>'{assessment,scopeDigest}'=a.scope->>'scopeDigest'
+    and r.body#>>'{assessment,gateKind}'='ship'
+    and r.body#>'{assessment,scope}'=jsonb_build_object(
+      'projectId',t.project_id::text,'itemId',t.item_id,'traversalId',t.traversal_id)`;
+// A new gate can open in the same millisecond the last one was consumed.
+const standingClaim = `exists(with gates as (${shipGate})
+  select from gates a where a.approval_id=t.claim_id
+    and (a.state='approved' or (a.state='consumed' and not exists(
+      select from gates n where n.approval_id<>a.approval_id
+        and (n.state in ('pending','approved') or n.opened_at>a.changed_at)))))`;
+
+// Check the shipment and the loss of approval on the same snapshot. The broker can change both.
+export const clearLapsedDelivery = declare<[], void>(
+  "callback",
+  `update public.stage_turns t set claim_id=null,claimed_at=null
+   from public.items_projection i
+   where (i.project_id,i.item_id)=(t.project_id,t.item_id) and i.status='running'
+     and i.route -> -1 ->> 'traversalId'=t.traversal_id
+     and t.active and t.claim_id is not null and ${afterApproval}
+     and not ${standingClaim}
+     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`,
+  () => {},
+);
+export const blockedTurn = declare<[TurnKind], boolean>(
+  "callback",
+  `select from public.stage_turns join public.items_projection using(project_id,item_id)
+   where active and kind=$1 and claim_id is not null
+     and (kind='delivery' or status in ('failed','cancelled','closed','delivered'))
+   union all select from (${shipments}) s where $1='delivery' limit 1`,
+  () => true,
+);
+
+// An agent can leave its host occupied after recording its end. Only the worker can prove cleanup.
+// A delivery has no host. Check it again when the last approval closes, under that approval's lock.
+export const releaseFinished = declare<[string], void>(
+  "callback",
+  `update public.stage_turns t set active=false,released_at=clock_timestamp()
+   where t.item_id=$1 and active and (kind='delivery' or claim_id is null)
+     and exists(select from public.items_projection i where i.item_id=t.item_id and i.status in ('delivered','failed','closed','cancelled'))
+     and not exists(select from public.approvals a where a.item_id=t.item_id and a.state in ('pending','approved'))
+     and not exists(select from (${shipments}) s where s.item_id=t.item_id)`,
+  () => {},
+);
 export const releaseStageTurn = declare<[string, string], TurnKind>(
   "callback",
   `update public.stage_turns set active=false,released_at=clock_timestamp()
@@ -197,30 +296,38 @@ export const queueStageTurn = declare<[string, string, string, TurnKind, boolean
    from public.stage_turns where project_id=$1`,
   () => {},
 );
-export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState }>(
+export const stageTurn = declare<[string, string], { claimId: string | null; status: ItemState; kind: TurnKind }>(
   "callback",
-  `select t.claim_id,i.status from public.stage_turns t join public.items_projection i using(project_id,item_id)
+  `select case when not (${afterApproval}) or ${standingClaim} then t.claim_id end as claim_id,t.kind,i.status
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
    where t.item_id=$1 and t.traversal_id=$2 and t.active and i.route -> -1 ->> 'traversalId'=t.traversal_id`,
-  ({ claim_id: claimId, status }) => {
-    if ((claimId !== null && !validateId(claimId)) || !validateItemState(status))
+  ({ claim_id: claimId, status, kind }) => {
+    if (
+      (kind !== "delivery" && kind !== "agent") ||
+      (claimId !== null && !validateId(claimId)) ||
+      !validateItemState(status)
+    )
       throw new Error("Invalid stage claim");
-    return { claimId, status };
+    return { claimId, status, kind };
   },
 );
 export const claimStageTurn = declare<[string, string, string], boolean>(
   "callback",
-  `update public.stage_turns set claim_id=$3,claimed_at=clock_timestamp()
-   where item_id=$1 and traversal_id=$2 and active and claim_id is null returning true`,
+  `update public.stage_turns t set claim_id=$3,claimed_at=clock_timestamp()
+   where item_id=$1 and traversal_id=$2 and active and claim_id is null
+     and (not (${afterApproval}) or exists(${shipGate} and a.approval_id=$3 and a.state='approved'))
+   returning true`,
   () => true,
 );
 export const stageTurns = declare<
-  [TurnKind],
+  [kind: TurnKind, contendersOnly: boolean],
   { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }
 >(
   "callback",
   `select item_id,traversal_id,sequence,returned,claim_id is not null as held
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
-   where t.kind=$1 and t.active and (t.claim_id is not null or i.status <> 'stopping')
+   where t.kind=$1 and t.active and (t.claim_id is not null or i.status = 'running')
+     and (not $2 or not (${afterApproval}) or exists(${shipGate} and a.state='approved'))
    order by returned desc,sequence`,
   ({ item_id: itemId, traversal_id: traversalId, sequence, returned, held }) => {
     if (!validateId(itemId) || !validateId(traversalId) || typeof returned !== "boolean" || typeof held !== "boolean")

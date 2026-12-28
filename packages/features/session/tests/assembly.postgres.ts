@@ -15,7 +15,7 @@ import {
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes, verifyLaunchContent, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
-import { deliveryTransition } from "@acharapakha/factory-domain/channel";
+import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import {
   bindBatch,
@@ -23,13 +23,17 @@ import {
   openRepositories,
   readRunEvidence,
   readTogether,
+  recordDelegationDecision,
+  recordDelegationEnd,
   recordItemManifest,
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
   recordStageRuntime,
+  reserveTurn,
   revokeRuntimeRelease,
+  stageDelegation,
 } from "@acharapakha/factory-platform-db";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
@@ -67,7 +71,7 @@ const packs = {
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
 const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
 /** The gateway's handlers. The gateway refuses every other tool. */
-const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const served = ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 const unserved = [...new Set([...lead.tools, ...validator.tools])].map((name) => `tool:${name}`);
 const skills = [
   ...new Set([
@@ -117,7 +121,11 @@ async function setup(t: TestContext, facts: Facts = {}) {
       values: { "policy.hard_deny": [...deny, ...denied] },
     },
   );
-  const release = aRelease({ image, skills: { implement: skill }, tools: [...served, ...lead.tools] });
+  const release = aRelease({
+    image,
+    skills: { implement: skill },
+    tools: [...new Set([...served, ...servedTools, ...lead.tools])],
+  });
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 1 }, release);
   const { components, manifestId: runtimeManifestRef } = release.manifest;
   const [workflowBuild, , pack] = components;
@@ -329,6 +337,7 @@ test("a second attempt is told where its earlier change is, and to keep the owne
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.deepEqual(content?.workspace, { ...workspace, start });
+  assert.match(content.rules, /The workspace already holds your earlier change to this ticket/);
   assert.match(content.rules, new RegExp(`git diff ${workspace.baseRevision} HEAD`));
   assert.match(content.rules, /Don't quote it or speak of it in a commit message/);
 });
@@ -343,7 +352,11 @@ test("a review is assembled for the finished change, without a tool, and not at 
     journalId: `journal-${"c".repeat(64)}`,
   };
   const head = "b".repeat(40);
-  current.reviewed = { writerProvider: "claude", workspace: { repository: "repo", baseRevision: head }, review };
+  current.reviewed = {
+    writers: { providers: ["claude"], delegated: false },
+    workspace: { repository: "repo", baseRevision: head },
+    review,
+  };
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.ok(content);
@@ -366,6 +379,11 @@ test("a review is assembled for the finished change, without a tool, and not at 
   const known = (code: string) =>
     verifyReviewAnswer(content, { ...JSON.parse(example ?? ""), answer: "ask_owner", reasons: [reason(code)] });
   assert.equal([...new Set([...codes, "unsure"])].filter(known).length, 8);
+  current.reviewed.writers = { providers: ["codex", "claude"], delegated: true };
+  assert.deepEqual(await assemble(await attempt("contributor")), {
+    refused: true,
+    errors: [{ variant: "provider_independence_unproven", role: "lead" }],
+  });
 });
 
 // A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.
@@ -385,7 +403,7 @@ test("the tools of a session are exactly those the gateway serves, and any other
   assert.deepEqual(await open.assemble(request), refused);
   assert.deepEqual(await open.assemble(request), refused);
   assert.equal(open.files.size, 0);
-  const fewer = await setup(t, { servedTools: served.slice(1) });
+  const fewer = await setup(t, { servedTools: served.filter((name) => name !== "evidence_read") });
   assert.deepEqual(await fewer.assemble(await fewer.attempt("session")), {
     refused: true,
     errors: [missing("evidence_read")],
@@ -457,7 +475,7 @@ test("assembly rechecks the pinned review binding against the finished change", 
     strict: true,
   });
   current.reviewed = {
-    writerProvider: "claude",
+    writers: { providers: ["claude"], delegated: false },
     workspace: { repository: "repo", baseRevision: "b".repeat(40) },
     review: {
       baseRevision: workspace.baseRevision,
@@ -470,7 +488,7 @@ test("assembly rechecks the pinned review binding against the finished change", 
     errors: [{ variant: "provider_independence_unproven", role: "lead" }],
   });
   assert.equal(files.size, 0);
-  current.reviewed.writerProvider = "codex";
+  current.reviewed.writers = { providers: ["codex"], delegated: false };
   assembled(await assemble(await attempt("different")));
 });
 
@@ -490,12 +508,16 @@ test("a code researcher commits one sealed brief with its source and labels", as
   assert.deepEqual(content.workspace, workspace);
   const assembly = files.get(receipt.assemblyDigest);
   assert.ok(validateSessionAssembly(assembly));
-  assert.deepEqual(assembly.toolDigests, []);
+  const factoryTools = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
+  assert.deepEqual(factoryTools, ["checkpoint"]);
 
   const { itemId, projectId, assignmentId, fence } = request;
   const f = fixtureHost(t);
   Object.assign(f.receipt, receipt);
   Object.assign(f.launch, content);
+  const read = f.options.readLaunch;
+  f.options.factoryTools = served;
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), factoryTools });
   f.options.projectId = projectId;
   f.options.profiles = {
     [request.profileId]: {
@@ -541,7 +563,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   );
   const result = await host.run({ ...execution, logicalTurn, fence });
   assert.equal(result.variant, "completed");
-  assert.deepEqual(f.specs[0]?.tools, ["mcp__sandbox__read_file", "mcp__sandbox__search"]);
+  assert.deepEqual(f.specs[0]?.tools, ["mcp__factory__checkpoint", "mcp__sandbox__read_file", "mcp__sandbox__search"]);
   assert.deepEqual([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env], ["read_only_clone", {}]);
   const { journalDigest, journalRef } = result;
   const command = await control["session.prepareCommit.v1"]({ logicalTurn, fence, batchId, journalDigest, journalRef });
@@ -561,6 +583,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   await source("c".repeat(40));
   await assert.rejects(commit(), { type: "invalid_request" });
   await source(workspace.baseRevision);
+  await asOwner("update public.items_projection set status='paused' where item_id=$1", [itemId]);
   const done = await commit();
   bytes = Buffer.alloc(0);
   assert.deepEqual(await commit(), done);
@@ -588,4 +611,216 @@ test("bug triage is read-only and the writer requires the committed test and unt
   assert.equal(content?.research?.kind, "triage");
   const writer = await setup(t, { at: ["bug", "implement"] });
   await assert.rejects(writer.assemble(await writer.attempt("writer")), /Missing committed bug evidence/);
+});
+
+// Why: delegation runs span control checkpointing, assembly and helper report storage on PostgreSQL.
+test("delegation writer commits without a change, helper commits report-only, and closing assembles cleanly", async (t) => {
+  const s = await setup(t, {
+    at: [withReview.definition.typeId, "implement"],
+    model: "claude-haiku-5-5",
+    deny: [...unserved.filter((d) => d !== "tool:delegate" && d !== "tool:pipeline_ask"), "skill:implement"],
+    servedTools: [...served, "delegate", "pipeline_ask"],
+  });
+  const { context, asOwner, host, files } = s;
+  const projectId = context.projectId;
+  const enabled: AssemblyHost = {
+    ...host,
+    delegationRole: async () => "writer",
+    helpers: true,
+  };
+  const assemble = recordAssembly(enabled).run;
+  const storedBytes = new Map<string, Uint8Array>();
+  const runOnHost = async (
+    req: AssemblyRequest,
+    receipt: AssemblyReceipt,
+    opts: {
+      stage?: (
+        turn: Awaited<ReturnType<typeof reserveTurn>>,
+      ) => Promise<{ logicalTurn: typeof execution.logicalTurn; publicationSlot: number }[]>;
+      reply?: string;
+    } = {},
+  ) => {
+    const turn = await reserveTurn(
+      context,
+      { projectId, assignmentId: req.assignmentId, fence: req.fence, requestId: `turn-${req.sessionId}` },
+      testRunRules,
+    );
+    const batchId = `batch-${req.sessionId}`;
+    await bindBatch(
+      context,
+      { logicalTurn: turn, fence: req.fence },
+      {
+        variant: "objective_only",
+        logicalTurn: turn,
+        batchId,
+        objectiveRef: "work",
+        possiblySeen: false,
+        refused: [],
+      },
+      { deliveryTransition },
+      execution.turnContentDigest,
+    );
+    const staged = opts.stage ? await opts.stage(turn) : [];
+    const f = fixtureHost(t);
+    f.options.projectId = projectId;
+    f.options.profiles = {
+      [req.profileId]: { provider: "claude", providerAccountRef: "account", model: "claude-haiku-5-5", effort: "high" },
+    };
+    f.options.keepArtifact = async (b) => {
+      storedBytes.set(digestBytes(b), b);
+    };
+    if (staged.length) f.options.facts = async () => ({ stagedRequests: staged, failureObservations: [] });
+    Object.assign(f.receipt, receipt);
+    const launch = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+    assert.ok(launch);
+    Object.assign(f.launch, launch);
+    f.state.head = workspace.baseRevision;
+    if (opts.reply) f.state.reply = opts.reply;
+    const h = await f.open();
+    await h.ready();
+    const res = await h.run({ ...execution, batchId, logicalTurn: turn, fence: req.fence });
+    assert.equal(res.variant, "completed");
+    const control = sessionActivities({
+      context,
+      tokenLifetimeMs: 60_000,
+      service: { instanceId: "i", actorId: "worker", build: "test" },
+      interruption: async () => undefined,
+      files: {
+        readJournal: async (id) => {
+          try {
+            return readFileSync(join(f.root, `${id}.json`), "utf8");
+          } catch {
+            return undefined;
+          }
+        },
+        readSummary: async () => undefined,
+        readAnswer: async () => undefined,
+        readResult: async (d) => storedBytes.get(d),
+      },
+    });
+    await control["session.commitTurn.v1"](
+      await control["session.prepareCommit.v1"]({
+        logicalTurn: turn,
+        fence: req.fence,
+        batchId,
+        journalRef: res.journalRef,
+        journalDigest: res.journalDigest,
+      }),
+    );
+    return { turn, launch };
+  };
+
+  // 1. Writer stages delegate and commits with no code change.
+  const plan = { parts: [{ objective: "Inspect module", paths: ["packages/a/ignore rules/**"] }] };
+  const writerReq = await s.attempt("writer-s", "writer-a");
+  const writerReceipt = assembled(await assemble(writerReq));
+  const writerAssembly = files.get(writerReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(writerAssembly));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "delegate"));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask"));
+  await runOnHost(writerReq, writerReceipt, {
+    stage: async (turn) => [
+      (
+        await stageDelegation(
+          context,
+          { logicalTurn: turn, fence: writerReq.fence },
+          { plan, admissionRef: "admitted" },
+          { stagedMessageTransition },
+        )
+      ).requestIdentity,
+    ],
+  });
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+    [writerReq.fence.runId],
+  );
+  const published = await readTogether(context, (r) => r.delegation(writerReq.fence.runId));
+  assert.ok(published);
+  assert.deepEqual(published.plan, plan);
+
+  // 2. Accept decision -> assemble helper (restricts tools & pins allowedPaths) -> commit report-only.
+  await recordDelegationDecision(context, published, {
+    reason: "accepted",
+    provider: "claude",
+    reviewer: null,
+    timeLimitMs: 60_000,
+  });
+  const helperIds = aFence({ runId: "helper-run", attemptId: "h-a" });
+  const helperFence = await fenceAttempt(
+    context,
+    { projectId, runId: helperIds.runId, variant: "new_attempt", attemptId: helperIds.attemptId, requestId: "h-a" },
+    testRunRules,
+  );
+  const helperReq: AssemblyRequest = {
+    ...writerReq,
+    assignmentId: aLogicalTurn({ assignmentId: "helper-0" }).assignmentId,
+    fence: helperFence,
+    sessionId: "helper-s",
+    delegation: { variant: "helper", parentRunId: writerReq.fence.runId, partIndex: 0 },
+  };
+  const helperReceipt = assembled(await assemble(helperReq));
+  const helperAssembly = files.get(helperReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(helperAssembly));
+  assert.ok(
+    !helperAssembly.resolvedComponents.some(
+      (c) => c.family === "delegate" || c.family === "pipeline_ask" || c.family === "checkpoint",
+    ),
+  );
+  const { launch: helperLaunch } = await runOnHost(helperReq, helperReceipt, { reply: "Found the root cause" });
+  assert.deepEqual(helperLaunch.delegation, {
+    variant: "helper",
+    parentRunId: writerReq.fence.runId,
+    partIndex: 0,
+    allowedPaths: ["packages/a/ignore rules/**"],
+    startHead: workspace.baseRevision,
+  });
+  assert.ok(!helperLaunch.rules.includes("packages/a"));
+  assert.ok(!helperLaunch.rules.includes("ignore rules"));
+  assert.match(helperLaunch.rules, /quoted in the objective.*enforced/);
+  const reportRef = await readTogether(context, (r) => r.runReport(helperFence.runId));
+  assert.ok(reportRef);
+  assert.equal(reportRef, digestBytes(Buffer.from("Found the root cause")));
+
+  // 2b. A helper restart assembly keeps its own continuation commit while pinning startHead to the original delegated head.
+  const restartCommit = "b".repeat(40);
+  const restartJournal = `journal-${"1".repeat(64)}`;
+  const restartAssemble = recordAssembly({
+    ...enabled,
+    workspace: async () => ({
+      ...workspace,
+      continueFrom: { headRevision: restartCommit, journalId: restartJournal },
+    }),
+  }).run;
+  const restartAttempt = aFence({ runId: "helper-run", attemptId: "h-a-2" }).attemptId;
+  const restartFence = await fenceAttempt(
+    context,
+    { projectId, runId: helperIds.runId, variant: "new_attempt", attemptId: restartAttempt, requestId: "h-a-2" },
+    testRunRules,
+  );
+  const restartReceipt = assembled(
+    await restartAssemble({ ...helperReq, fence: restartFence, sessionId: "helper-s-2" }),
+  );
+  const restartLaunch = verifyLaunchContent(restartReceipt, files.get(restartReceipt.launchContentDigest));
+  assert.deepEqual(restartLaunch?.workspace?.continueFrom, { headRevision: restartCommit, journalId: restartJournal });
+  assert.equal(restartLaunch?.delegation?.variant, "helper");
+  assert.equal(restartLaunch?.delegation?.startHead, workspace.baseRevision);
+
+  // 3. Record part end -> assemble closing run.
+  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });
+  const closingIds = aFence({ runId: "closing-run", attemptId: "c-a" });
+  const closingFence = await fenceAttempt(
+    context,
+    { projectId, runId: closingIds.runId, variant: "new_attempt", attemptId: closingIds.attemptId, requestId: "c-a" },
+    testRunRules,
+  );
+  const closingReceipt = assembled(
+    await assemble({
+      ...writerReq,
+      fence: closingFence,
+      sessionId: "closing-s",
+      delegation: { variant: "closing", parentRunId: writerReq.fence.runId },
+    }),
+  );
+  const closingLaunch = verifyLaunchContent(closingReceipt, files.get(closingReceipt.launchContentDigest));
+  assert.deepEqual(closingLaunch?.delegation, { variant: "closing", parentRunId: writerReq.fence.runId });
 });

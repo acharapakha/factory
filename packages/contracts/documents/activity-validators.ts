@@ -152,6 +152,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:messaging:MailboxScanRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:messaging:MailboxScanDisposition:1"], v),
   },
+  "pipeline.advanceDelegation.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:DelegationProgress:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:DelegationNext:1"], v),
+  },
   "pipeline.assessStage.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageAssessment:1"], v),
@@ -163,6 +167,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "pipeline.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),
+  },
+  "pipeline.takeTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StageTurnRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:StageTurnResult:1"], v),
   },
   "projects.create.v1": {
     validateInput: (v) => contractErrors(["urn:factory:projects:CreateProjectRequest:1"], v),
@@ -295,6 +303,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "session.fenceAttempt.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:AttemptRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:common:Fence:1"], v),
+  },
+  "session.meterTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:TurnMeterRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:session:TurnMeterResult:1"], v),
   },
   "session.pollQuota.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:QuotaPollRequest:1"], v),

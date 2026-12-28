@@ -1,22 +1,27 @@
 // Linear work-source connector that works through a short-lived headless agent with the owner's integration.
 
+import { validateId } from "@acharapakha/factory-contracts";
 import type {
   QueueReader,
   WorkSource,
   WorkSourceCapabilities,
   WorkSourceEffectClass,
   WorkSourceEffectDeclaration,
+  WorkSourceError,
+  WorkSourceResult,
 } from "@acharapakha/factory-ports/work-source";
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
   category,
   decodeMembers,
+  decodeTeamSearch,
   decodeTeamStates,
   decodeTeams,
   decodeUser,
   ID,
   MEMBER_FIELDS,
   TEAM_FIELDS,
+  TEAM_SEARCH_FIELDS,
   TEAM_STATE_FIELDS,
   USER_FIELDS,
 } from "./answers.ts";
@@ -27,7 +32,15 @@ import { type AgentProcess, runAgentProcess } from "./process.ts";
 import { listQueue } from "./queue.ts";
 import { approved, render } from "./render.ts";
 import { id, type Scope, ticketReader } from "./tickets.ts";
-import { ticketWriter } from "./write.ts";
+import { type IssueStatus, ticketWriter } from "./write.ts";
+
+export interface StatusSync {
+  syncIssueStatus(
+    issueId: string,
+    claim: (current: IssueStatus) => Promise<string | undefined>,
+    writeFailed?: (error: WorkSourceError) => void,
+  ): Promise<WorkSourceResult<IssueStatus | undefined>>;
+}
 
 export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";
@@ -79,10 +92,100 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
   declare("work_source_create_relation", "find_blocking_relation", []),
 ];
 
+const teamName = (name: string) =>
+  name.trim() === name && /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,100}$/u.test(name);
+const TEAM_PAGE_SIZE = 50;
+const MAX_TEAM_PAGES = 5;
+
+/** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
+export async function findLinearTeam(
+  query: string,
+  { agent: settings, run = runAgentProcess }: Pick<LinearAgentOptions, "agent" | "run">,
+) {
+  const failed = { ok: false, code: "linear_login" } as const;
+  query = query.normalize("NFC");
+  if (!teamName(query) || !ID.test(settings.plugin) || !ID.test(settings.server)) return failed;
+  const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
+  try {
+    const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
+    if (
+      !ID.test(organization.id) ||
+      !ID.test(organization.slug) ||
+      !validateId(`linear:agent:${organization.id}:${organization.slug}`)
+    )
+      return failed;
+    const candidates = new Map<string, { id: string; key: string; name: string }>();
+    const keys = new Set<string>();
+    const add = ({ id, key, name, url }: { id: string; key: string; name: string; url: string }) => {
+      const address = URL.parse(url);
+      const [, slug, section, urlKey] = address?.pathname.split("/") ?? [];
+      if (
+        address?.origin !== "https://linear.app" ||
+        slug !== organization.slug ||
+        section !== "team" ||
+        urlKey?.toLowerCase() !== key.toLowerCase() ||
+        !ID.test(key) ||
+        !validateId(id) ||
+        !teamName(name) ||
+        candidates.has(id) ||
+        keys.has(key)
+      )
+        return false;
+      keys.add(key);
+      candidates.set(id, { id, key, name });
+      return true;
+    };
+    let offset = 0;
+    let totalCount: number | undefined;
+    let hasMore = true;
+    for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
+      const { page, teams } = decodeTeamSearch(
+        await agent.read("ListTeams", {
+          query,
+          ...(offset > 0 && { limit: TEAM_PAGE_SIZE, skip: offset }),
+          select: TEAM_SEARCH_FIELDS,
+        }),
+      );
+      if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return failed;
+      offset += page.count;
+      hasMore = page.hasMore;
+      totalCount ??= page.totalCount;
+      if (
+        totalCount !== undefined &&
+        ((page.totalCount !== undefined && page.totalCount !== totalCount) ||
+          (hasMore ? offset >= totalCount : offset !== totalCount))
+      )
+        return failed;
+      if (!teams.every(add)) return failed;
+    }
+    const wanted = query.toLowerCase();
+    // Whoever asked learns only of teams that hold their own words.
+    const teams = [...candidates.values()].filter(({ key, name }) =>
+      [key, name.normalize("NFC")].some((text) => text.toLowerCase().includes(wanted)),
+    );
+    const isMatch = ({ key, name }: (typeof teams)[number]) =>
+      key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
+    const matches = teams.filter(isMatch);
+    const [team] = matches;
+    if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
+    // An unfinished search cannot rule out a second match, so it chooses none and offers what it saw.
+    const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
+    return {
+      ok: false,
+      code: team || hasMore ? "team_ambiguous" : "team_not_found",
+      matches: offered.map(({ key, name }) => ({ key, name })),
+    } as const;
+  } catch {
+    return failed;
+  } finally {
+    await agent.dispose();
+  }
+}
+
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(
   given: LinearAgentOptions,
-): WorkSource & QueueReader & { dispose(): Promise<void> } {
+): WorkSource & QueueReader & StatusSync & { stopReads(): void; dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);
@@ -104,11 +207,15 @@ export function linearAgentWorkSource(
     return result.ok ? result.value : "unknown";
   }
 
-  const retrieveTeams = (teams: readonly string[], select: Arguments) =>
-    agent.read("RetrieveEntities", {
-      entities: teams.map((team) => ({ type: "Team", id: team })),
-      selectByType: { Team: select },
-    });
+  const retrieveTeams = (teams: readonly string[], select: Arguments, mode?: "status") =>
+    agent.read(
+      "RetrieveEntities",
+      {
+        entities: teams.map((team) => ({ type: "Team", id: team })),
+        selectByType: { Team: select },
+      },
+      mode,
+    );
 
   const noWebhooks = async () => {
     const reason = "this connector only polls";
@@ -215,7 +322,7 @@ export function linearAgentWorkSource(
     listWorkflowStates: (teamId) =>
       attempt(async () => {
         if (!allowedTeamIds.includes(teamId)) throw notFound("team", teamId);
-        const [team, ...rest] = decodeTeamStates(await retrieveTeams([teamId], TEAM_STATE_FIELDS));
+        const [team, ...rest] = decodeTeamStates(await retrieveTeams([teamId], TEAM_STATE_FIELDS, "status"));
         if (team === undefined) throw notFound("team", teamId);
         if (rest.length > 0 || team.id !== teamId) throw malformed("the answer is for another team");
         reader.checkWorkspace(team.url);
@@ -236,11 +343,13 @@ export function linearAgentWorkSource(
       attempt(async () => writer.createIssue(approved(rendered, "create_issue"), clientIssueId)),
     updateIssue: ({ rendered }) => attempt(async () => writer.updateIssue(approved(rendered, "update_issue"))),
     updateIssueStatus: ({ issueId, stateId }) => attempt(() => writer.updateIssueStatus(issueId, stateId)),
+    syncIssueStatus: (...args) => attempt(() => writer.syncIssueStatus(...args)),
     createComment: ({ rendered }) => attempt(async () => writer.createComment(approved(rendered, "comment"))),
     createBlockingRelation: ({ issueId, relatedIssueId, clientRelationId }) =>
       attempt(() => writer.createRelation(issueId, relatedIssueId, clientRelationId)),
     probe: (query) => attempt(async () => probe(reader, allowedTeamIds, now, structuredClone(query))),
 
+    stopReads: agent.stopReads,
     dispose: () => agent.dispose(),
   };
 }

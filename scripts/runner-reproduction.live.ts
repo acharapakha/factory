@@ -11,9 +11,11 @@ import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { openTestRunner } from "../apps/runner/src/bindings/test-runner.ts";
 import { machine } from "../apps/runner/tests/machine.ts";
 import { digestBytes } from "../packages/contracts/src/digest.ts";
+import "../packages/testkit/src/leftovers.ts";
 import { testRunnerConformance } from "../packages/ports/src/test-runner/conformance.ts";
 
 const dockerSocket =
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
 const image = execFileSync(

@@ -4,7 +4,8 @@ import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import { PROGRAM_LIMIT_MS, waitForApi } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const cwd = new URL("../", import.meta.url);
 
@@ -70,6 +71,33 @@ test("starts and shuts down cleanly", { timeout: PROGRAM_LIMIT_MS }, async (t) =
   await stop(child, closed);
   assert.match((await warning).join(""), /^FACTORY_PROJECTS .*accepts no starts\.\n$/);
   await assert.rejects(fetch(`${baseUrl}/versions`));
+});
+
+function announcing(t: TestContext, code: string, limit = 2_000) {
+  const child = spawn(process.execPath, ["--eval", code], { stdio: ["ignore", "pipe", "inherit"] });
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await closed;
+  });
+  return waitForApi(child.stdout, closed, limit);
+}
+
+test("API readiness waits for a complete line", async (t) => {
+  const url = await announcing(
+    t,
+    `process.stdout.write("Listening on http://127.0.0.1:12");
+    setTimeout(() => console.log("345"), 100);`,
+  );
+  assert.equal(url, "http://127.0.0.1:12345");
+});
+
+test("API readiness reports a child killed before it could listen", async (t) => {
+  await assert.rejects(announcing(t, 'process.kill(process.pid, "SIGKILL")'), /closed before readiness \(SIGKILL\)/);
+});
+
+test("API readiness times out if the child stays silent", { timeout: 2_000 }, async (t) => {
+  await assert.rejects(announcing(t, "setInterval(() => {}, 1_000);", 100), /readiness timed out/);
 });
 
 // Why: the public address already answers when a later part fails. Left open, it would look like a working service.
@@ -165,6 +193,49 @@ test("publishes only bound families and refuses protected requests", { timeout: 
     assert.equal(response.status, 401, `${method} ${path}`);
     if (method !== "HEAD") assert.match(await response.text(), /"code":"unauthenticated"/);
   }
+});
+
+test("validates and scans a plain project request before the handler acts", {
+  timeout: PROGRAM_LIMIT_MS,
+}, async (t) => {
+  const { baseUrl } = await listening(
+    t,
+    withBindings(`
+      import { principal } from "./tests/fixtures/client-sessions.ts";
+      const server = await startHttp({
+        host: "127.0.0.1",
+        port: 0,
+        clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal("owner") }) }),
+        checks: { protectedValues: ["protected-value"], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+      }, [["RequestProject", async (_caller, input, _params, _stepUp, check) => {
+        await check?.();
+        return input;
+      }]]);
+      console.log("Listening on http://127.0.0.1:" + server.address().port);
+    `),
+  );
+  const body = { requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc", repository: "acme/docs", linearTeam: "Docs" };
+  const send = (body: string | undefined) =>
+    fetch(`${baseUrl}/v1/instance/project-requests`, {
+      method: "POST",
+      headers: { authorization: "Bearer example-token", "content-type": "application/json" },
+      body: body ?? null,
+    });
+  const accepted = await send(JSON.stringify(body));
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), body);
+  for (const invalid of [
+    undefined,
+    "{",
+    JSON.stringify({ ...body, requestId: "bad" }),
+    JSON.stringify({ ...body, extra: "x" }),
+  ]) {
+    const response = await send(invalid);
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /"code":"invalid_request"/);
+  }
+  const refused = await send(JSON.stringify({ ...body, linearTeam: "protected-value" }));
+  assert.match(await refused.text(), /"code":"quarantined"/);
 });
 
 test("rejects announced and streaming bodies without waiting for them", { timeout: PROGRAM_LIMIT_MS }, async (t) => {

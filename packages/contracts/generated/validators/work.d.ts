@@ -24,11 +24,13 @@ import type { TaskStatus } from "../types/work/TaskStatus.ts";
 import type { WorkDefinition } from "../types/work/WorkDefinition.ts";
 import type { WorkList } from "../types/work/WorkList.ts";
 import type { WorkListInput } from "../types/work/WorkListInput.ts";
+import type { WorkPath } from "../types/work/WorkPath.ts";
 import type { WorkProgress } from "../types/work/WorkProgress.ts";
 import type { WorkReason } from "../types/work/WorkReason.ts";
 import type { WorkResult } from "../types/work/WorkResult.ts";
 import type { WorkReview } from "../types/work/WorkReview.ts";
 import type { WorkStatus } from "../types/work/WorkStatus.ts";
+import type { WorkTiming } from "../types/work/WorkTiming.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -61,8 +63,10 @@ export declare const validateTaskStatus: Validator<TaskStatus>;
 export declare const validateWorkDefinition: Validator<WorkDefinition>;
 export declare const validateWorkList: Validator<WorkList>;
 export declare const validateWorkListInput: Validator<WorkListInput>;
+export declare const validateWorkPath: Validator<WorkPath>;
 export declare const validateWorkProgress: Validator<WorkProgress>;
 export declare const validateWorkReason: Validator<WorkReason>;
 export declare const validateWorkResult: Validator<WorkResult>;
 export declare const validateWorkReview: Validator<WorkReview>;
 export declare const validateWorkStatus: Validator<WorkStatus>;
+export declare const validateWorkTiming: Validator<WorkTiming>;

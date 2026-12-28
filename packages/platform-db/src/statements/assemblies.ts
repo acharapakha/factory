@@ -11,6 +11,20 @@ export const activeItem = declare<[string, string], string | null>(
     return r.manifest_id;
   },
 );
+// Pausing leaves the traversal in place for work that was already started.
+export const currentTraversal = declare<[string, string], boolean>(
+  "callback",
+  `select from public.items_projection where item_id=$1 and status in ('running','paused')
+  and route->-1->>'traversalId'=$2 for share`,
+  () => true,
+);
+// A finished turn can reach its checkpoint after the item starts stopping.
+export const summaryItem = declare<[string, string], boolean>(
+  "callback",
+  `select from public.items_projection where item_id=$1 and status in ('running','stopping','paused')
+  and route->-1->>'traversalId'=$2 for share`,
+  () => true,
+);
 export const saveRun = declare<[string, string, string, string, string, string], void>(
   "callback",
   "insert into public.runs values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
@@ -55,6 +69,26 @@ export const launchOf = declare<Execution, C.LaunchContent>(
   ({ launch_content: content }) => {
     if (!C.validateLaunchContent(content)) throw new Error("Invalid stored assembly");
     return content;
+  },
+);
+/** The earlier-pass start commit pinned on a run's launch, if any. */
+export const runStart = declare<[string], { headRevision: string; journalId: string } | null>(
+  "callback",
+  `select v.launch_content->'workspace'->'start' as start from public.session_assemblies a
+ join public.visible_launch_content v using(project_id,session_id)
+ where a.run_id=$1 order by a.generation desc limit 1`,
+  ({ start }) => {
+    if (start === null) return null;
+    if (
+      !start ||
+      typeof start !== "object" ||
+      !("headRevision" in start) ||
+      !("journalId" in start) ||
+      !C.validateId(start.headRevision) ||
+      !C.validateId(start.journalId)
+    )
+      throw new Error("Invalid launch start");
+    return { headRevision: start.headRevision, journalId: start.journalId };
   },
 );
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
@@ -103,28 +137,80 @@ export interface StoredReview {
   readonly headRevision: string;
   /** Null while the run works, and for good when it ended without a valid answer. */
   readonly answer: C.ReviewAnswer | null;
+  /** Only a recorded refusal can explain why a review stopped. */
+  readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
 }
 /** The review of the item that began last. */
-export const lastReview = declare<[string], StoredReview>(
+export const lastReview = declare<[string], StoredReview | null>(
   "callback",
   `select r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
- (select t.checkpoint->'review' from public.turns t where t.run_id=r.run_id and t.checkpoint->'review' is not null
+ v.launch_content->'review'->>'diffDigest' as diff_digest,
+ exists(select from public.runtime_releases l join public.runtime_revocations using(project_id,release_id)
+  where l.project_id=r.project_id and l.manifest_id=a.assembly->>'runtimeManifestRef') as revoked,
+ exists(select from public.turns t left join public.turn_meter m using(project_id,run_id,generation,logical_turn_seq)
+  where t.project_id=r.project_id and t.run_id=r.run_id and m.not_launched is not true
+    and (m.decision is null or m.decision='allow')) as launched,
+ (select m.decision from public.turn_meter m where m.project_id=r.project_id and m.run_id=r.run_id
+  and m.attempt_id=f.prior_attempt_id order by m.logical_turn_seq desc limit 1) as decision,
+ (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
  where r.item_id=$1 and v.launch_content->'review' is not null
- order by public.run_began_at(r.run_id) desc,r.run_id limit 1`,
-  ({ run_id: runId, traversal_id: traversalId, phase, head_revision: headRevision, answer }) => {
+ order by public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc limit 1`,
+  ({
+    run_id: runId,
+    traversal_id: traversalId,
+    phase,
+    head_revision: headRevision,
+    diff_digest: diffDigest,
+    decision,
+    answer,
+    revoked,
+    launched,
+  }) => {
+    // Closing a run bumps its generation but keeps the last attempt ID. Only a new attempt clears a refusal.
+    if (revoked || (!launched && decision !== "spend_limit" && decision !== "spend_unknown")) return null;
     if (
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       typeof phase !== "string" ||
       !C.validateId(headRevision) ||
-      (answer !== null && !C.validateReviewAnswer(answer))
+      !C.validateDigest(diffDigest)
     )
       throw new Error("Invalid stored review");
-    return { runId, traversalId, phase, headRevision, answer };
+    const valid =
+      C.validateReviewAnswer(answer) &&
+      answer.headRevision === headRevision &&
+      answer.diffDigest === diffDigest &&
+      (answer.answer === "approve") === (answer.reasons.length === 0);
+    return {
+      runId,
+      traversalId,
+      phase,
+      headRevision,
+      answer: valid ? answer : null,
+      ...((decision === "spend_limit" || decision === "spend_unknown") && { refusal: { decision, diffDigest } }),
+    };
+  },
+);
+
+/** Runtime selection links a run to its stage even if it never got a session. */
+export const selectedRun = declare<[string, string], C.RunId>(
+  "callback",
+  `select run_id from (
+   select run_id from public.runs where item_id=$1 and traversal_id=$2
+   union
+   select f.run_id from public.stage_runtime_pins p
+   join public.activity_results a on a.result->>'stageRuntimeRef'=p.stage_runtime_ref
+     and a.operation='releases.resolveRuntime.v1'
+   join public.run_fences f on a.workflow_id='run/'||f.run_id and f.project_id=p.project_id
+   where p.item_id=$1 and p.traversal_id=$2
+   ) candidates order by public.run_began_at(run_id) desc nulls last,run_id desc limit 1`,
+  ({ run_id: runId }) => {
+    if (!C.validateRunId(runId)) throw new Error("Invalid selected run");
+    return runId;
   },
 );
 export const saveResult = declare<[string, ...Execution, string | null, Buffer | null, string, string], void>(
@@ -197,6 +283,11 @@ export const insertSummary = declare<[string, string, string, Buffer, string], b
   "insert into public.change_summaries values ($1,$2,$3,$4,$5) on conflict do nothing returning true",
   () => true,
 );
+export const raiseSummaryLabels = declare<[string, string, string, Buffer, string], boolean>(
+  "callback",
+  "select public.raise_summary_labels($1,$2,$3,$4,$5) as raised",
+  ({ raised }) => raised === true,
+);
 /** The head a run leaves behind. A later summary of the same run replaces it. */
 export const saveHead = declare<[string, string], void>(
   "callback",
@@ -214,6 +305,29 @@ export const summary = declare<[string, string], C.ChangeSummary>(
   (r) => {
     if (!C.validateChangeSummary(r.body)) throw new Error("Invalid saved summary");
     return r.body;
+  },
+);
+
+// A return replaces the route. The writer's launch keeps the actual starting commit, even after another return.
+// UNION visits a head only once. A named start without its summary must fail the read.
+export const earlierLabels = declare<[item: string, head: string], C.Labels>(
+  "callback",
+  `with recursive changes(project_id,item_id,head) as (
+   select project_id,item_id,head_revision::text from public.visible_change_summaries
+   where item_id=$1 and head_revision=$2
+   union
+   select c.project_id,c.item_id,v.launch_content->'workspace'->'start'->>'headRevision'
+   from changes c join public.runs r using(project_id,item_id)
+   join public.assembly_results a using(project_id,run_id)
+   join public.visible_launch_content v using(project_id,session_id)
+   where r.head_revision=c.head and v.launch_content->'workspace'->'start' is not null
+ )
+ select s.body->'labels' as labels from changes c
+ left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(c.project_id,c.item_id,c.head)
+ where c.head<>$2`,
+  ({ labels }) => {
+    if (!C.validateLabels(labels) || C.checkRules(labels).length) throw new Error("Invalid earlier change labels");
+    return labels;
   },
 );
 

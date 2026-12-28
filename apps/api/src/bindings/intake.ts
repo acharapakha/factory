@@ -2,6 +2,7 @@ import {
   type CommandReceipt,
   type ProblemCode,
   type ProjectId,
+  type QuotaQuery,
   type RuntimeManifest,
   type TicketText,
   validateDigest,
@@ -10,14 +11,21 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import type { Digest } from "@acharapakha/factory-contracts/digest";
-import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import {
+  buildWorkItemStart,
+  chooseWorkType,
+  type ReadyTicket,
+  readTicket,
+} from "@acharapakha/factory-features/intake/api";
+import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
-  readOpenIntake,
+  readCapacityPools,
   readRuntimeRelease,
+  readTogether,
   readTrackerVersion,
   replayCommand,
   submitIntake,
@@ -25,9 +33,10 @@ import {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
+import { trackerDeadlines } from "./tracker-quota.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -44,7 +53,7 @@ interface Options {
   readonly ready: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
-  readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
+  readonly passed?: (projectId: ProjectId) => ReadonlySet<Digest> | undefined;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
@@ -63,24 +72,129 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 /** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
+  choices: IntakeSource["project"]["choices"],
+  workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
 ): ReturnType<typeof buildWorkItemStart> {
   if (!start.ok) return start;
-  for (const { provider, profileId } of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+  function refusalFor(profileId: string, provider: string | undefined) {
     const pinned = manifest.profiles.find((p) => p.profileId === profileId && p.provider === provider);
-    if (!pinned) return { ok: false, error: `profile_missing:${profileId}` };
+    if (!pinned) return `profile_missing:${profileId}`;
     const { adapter, cli } = pinned;
     const check = profileCheck(profileId, {
-      provider,
+      provider: pinned.provider,
       adapterVersion: adapter.version,
       configDigest: adapter.digest,
       cliVersion: cli.version,
       cliDigest: cli.digest,
     });
-    if (!passed?.has(check)) return { ok: false, error: `profile_not_checked:${profileId}` };
+    if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
   }
-  return start;
+  const roles = [];
+  for (const { stageId, primaryRole } of workType.stageBindings) {
+    const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
+    if (choices && primaryRole !== "researcher") {
+      if (tasks.length) roles.push(primaryRole);
+      continue;
+    }
+    // Research and a project without choices have no binding. Their tasks name the project's own profile.
+    for (const task of tasks) {
+      const error = "profileId" in task && refusalFor(task.profileId, task.provider);
+      if (error) return { ok: false, error };
+    }
+  }
+  const error = choices && checkActiveBindings(choices, roles, refusalFor);
+  return error ? { ok: false, error } : start;
+}
+
+async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSource["shippedPacks"]) {
+  const release = await readRuntimeRelease(context);
+  if (
+    !release ||
+    release.revoked ||
+    !shippedPacks.every(({ packId, digest }) => {
+      const [pack, ...others] = release.manifest.components.filter(
+        ({ kind, family }) => kind === "work_type_pack" && family === packId,
+      );
+      return pack?.digest === digest && others.length === 0;
+    })
+  )
+    return undefined;
+  return release;
+}
+
+function prepare(
+  context: ProjectContext,
+  project: IntakeSource["project"],
+  chosen: WorkTypePackEntry,
+  ticket: Extract<Awaited<ReturnType<typeof readTicket>>, { ok: true }>["value"],
+  release: { releaseId: string; manifest: RuntimeManifest },
+  passed: Options["passed"],
+) {
+  const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket;
+  const workType = chosen.definition.typeId;
+  return {
+    source: {
+      connectorInstanceId,
+      sourceObjectId: id,
+      ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
+      workType,
+      releaseId: release.releaseId,
+    },
+    build(tryNumber: number) {
+      const start = buildWorkItemStart({ ...project, workType }, chosen, ticket, tryNumber);
+      return project.choices || passed
+        ? checkStart(start, project.choices, chosen, release.manifest, passed?.(context.projectId))
+        : start;
+    },
+  };
+}
+
+/** The session can choose later in the chain. Admission can lock only one account. */
+async function leadAccount(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
+  const chain = choices ? choices.bindings.lead?.chain : [profileId];
+  let account: QuotaQuery | undefined;
+  for (const id of chain ?? []) {
+    const [pool, other] = await readCapacityPools(context, id);
+    const expected = choices ? choices.profiles[id]?.provider : provider;
+    if (!pool || other || pool.provider !== expected) return undefined;
+    if (account && (account.provider !== pool.provider || account.providerAccountRef !== pool.providerAccountRef))
+      return undefined;
+    account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
+  }
+  return account;
+}
+
+/** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
+export async function admitAuto(
+  context: ProjectContext,
+  { project, reader, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  selected: ReadyTicket,
+  ready: ProjectReady,
+  passed: NonNullable<Options["passed"]>,
+) {
+  const refused = (reason: string) => ({ variant: "refused", reason }) as const;
+  if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
+    return refused("project_not_ready");
+  if (!(await isProjectActive(context))) return refused("project_suspended");
+  const chosen = chooseWorkType(project.workType, workTypes);
+  if (!chosen.ok) return refused(chosen.error);
+  const release = await matchingRelease(context, shippedPacks);
+  if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
+  const account = await leadAccount(context, project);
+  if (!account) return refused("provider_unavailable");
+  const ticket = await readTicket(reader, project, selected.identifier, project.workType, selected);
+  if (!ticket.ok) return refused(ticket.error);
+  const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
+  return submitIntake(context, {
+    source: { ...prepared.source, setupDigest },
+    build: prepared.build,
+    ready: () => ready(context.projectId),
+    blockerIds: selected.blockerIds,
+    account,
+    deadlines: trackerDeadlines,
+  });
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
@@ -96,7 +210,7 @@ export function intakeBindings({
     [
       "GetTicket",
       async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
@@ -113,8 +227,8 @@ export function intakeBindings({
     ],
     [
       "SubmitIntake",
-      async (caller, input, { projectId }, _stepUp, check) => {
-        const context = await openForOwner(db, caller, projectId);
+      async (caller, input, { projectId }, _stepUp, check, _cleanResult, checkLogin) => {
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);
@@ -146,35 +260,29 @@ export function intakeBindings({
         const chosen = chooseWorkType(project.workType, setup.workTypes, workType);
         if (!chosen.ok) {
           if (chosen.error === "review_weakened") {
-            const open = await readOpenIntake(context);
-            if (
-              open?.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
-              open.workType !== workType
-            ) {
-              if (open.ticket.identifier === ticketRef) return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+            const open = (await readTogether(context, (read) => read.openIntakes())).filter(
+              (item) =>
+                item.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
+                item.workType !== workType,
+            );
+            const same = open.find((item) => item.ticket.identifier === ticketRef);
+            if (same) return decline(`${WORK_TYPE_MISMATCH}:${same.itemId}`);
+            if (open.length) {
               // A renamed ticket keeps its source ID.
               const ticket = await readTicket(reader, project, ticketRef);
               if (!ticket.ok && NO_ANSWER.includes(ticket.error))
                 throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
-              if (ticket.ok && ticket.value.id === open.record.sourceObject.sourceObjectId)
-                return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+              if (ticket.ok) {
+                const renamed = open.find((item) => item.record.sourceObject.sourceObjectId === ticket.value.id);
+                if (renamed) return decline(`${WORK_TYPE_MISMATCH}:${renamed.itemId}`);
+              }
             }
           }
           return decline(chosen.error);
         }
         if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
-        const release = await readRuntimeRelease(context);
-        if (
-          !release ||
-          release.revoked ||
-          !shippedPacks.every(({ packId, digest }) => {
-            const [pack, ...others] = release.manifest.components.filter(
-              ({ kind, family }) => kind === "work_type_pack" && family === packId,
-            );
-            return pack?.digest === digest && others.length === 0;
-          })
-        )
-          return decline(WORK_TYPE_RELEASE_MISMATCH);
+        const release = await matchingRelease(context, shippedPacks);
+        if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
         const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
         if (!ticket.ok) {
@@ -183,30 +291,19 @@ export function intakeBindings({
         }
         if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
           return decline("ticket_changed", "stale_revision");
-        const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
-        const selectedType = chosen.value.definition.typeId;
+        const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
+        // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
+        await checkLogin?.();
         return store(
           submitIntake(
             context,
             request,
             {
-              connectorInstanceId,
-              sourceObjectId: id,
+              ...prepared.source,
               trackerVersion,
-              ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
-              workType: selectedType,
-              releaseId: release.releaseId,
               ...(setupDigest === undefined ? {} : { setupDigest }),
             },
-            (tryNumber) => {
-              const start = buildWorkItemStart(
-                { ...project, workType: selectedType },
-                chosen.value,
-                ticket.value,
-                tryNumber,
-              );
-              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
-            },
+            prepared.build,
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
             () => ready(context.projectId),
           ),

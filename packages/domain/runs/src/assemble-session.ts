@@ -23,6 +23,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 
+/** Delegated work needs an independent review even if every part used the same provider. */
+export interface ReviewWriters {
+  readonly providers: readonly string[];
+  readonly delegated: boolean;
+}
+
 export interface AssemblyInput {
   readonly session: Pick<
     SessionAssembly,
@@ -42,6 +48,8 @@ export interface AssemblyInput {
   readonly common: Pick<CommonPackDefaults, "commonSkills" | "commonTools">;
   readonly role: RoleDefinition;
   readonly roleMode: RoleDefinition["modes"][number];
+  /** The stage allowed by the work domain and the assignment's role. A refused writer continues alone. */
+  readonly delegation?: { readonly stageId: string; readonly role: "writer" | "helper" | "alone" };
   readonly purpose: "standard" | "released_question" | "check_in_validator";
   readonly workType: Pick<WorkTypePackEntry, "workTypeSkills" | "workTypeTools"> & {
     readonly definition: Pick<WorkTypePackEntry["definition"], "permittedEffectClasses">;
@@ -55,6 +63,7 @@ export interface AssemblyInput {
   readonly revokedDigests: readonly string[];
   /** Restrictions pinned at stage entry and those in force for the session both apply. */
   readonly binding?: SettingsValues["project.bindings.{role}"][string];
+  readonly writers?: ReviewWriters;
   readonly roleProviders?: Readonly<Record<string, string>>;
   readonly resumeFrom?: SessionAssembly;
 }
@@ -205,6 +214,16 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   const distinct = new Set<string>(role.distinctProviderFrom);
   for (const binding of [input.binding, settings["project.bindings.{role}"]?.[role.roleId]])
     if (binding?.distinct_provider_from) distinct.add(binding.distinct_provider_from);
+  if (input.writers) {
+    const { providers, delegated } = input.writers;
+    if (
+      !isList(providers, validateId) ||
+      !providers.length ||
+      ((delegated || distinct.has("lead")) && providers.includes(profile.provider))
+    )
+      return err([{ rejected: "provider_independence_unproven", role: "lead" }]);
+    distinct.delete("lead");
+  }
   for (const otherRole of distinct) {
     const otherProvider = Object.hasOwn(roleProviders, otherRole) ? roleProviders[otherRole] : undefined;
     if (!validateId(otherProvider) || otherProvider === profile.provider) {
@@ -236,6 +255,32 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
 
   const errors: AssemblyError[] = [];
   const denied = new Set(input.hardDeny);
+  // Neither a pack nor a project tool list can grant these rights. Removing the entry also blocks
+  // resuming a session that already held the tool.
+  function withhold(name: string) {
+    denied.add(`tool:${name}`);
+    entries.delete(name);
+  }
+  if (
+    input.delegation?.role === "writer" &&
+    stageBinding.stageId === input.delegation.stageId &&
+    role.roleId === "lead" &&
+    role.writeAccess === "task_branch"
+  )
+    toolLists.push(["delegate"]);
+  else withhold("delegate");
+  if (input.delegation?.role === "helper") withhold("pipeline_ask");
+  // Older releases and resumed sessions keep their own tool set.
+  const writer = role.roleId === "lead" && role.writeAccess === "task_branch" && input.delegation?.role !== "helper";
+  const researcher = role.roleId === "researcher" && roleMode === "code";
+  if (
+    (writer || researcher) &&
+    entries.has("checkpoint") &&
+    manifest.tools.some((ref) => ref.family === "checkpoint") &&
+    (!resumeFrom || resumeFrom.resolvedComponents.some((ref) => ref.kind === "tool" && ref.family === "checkpoint"))
+  )
+    toolLists.push(["checkpoint"]);
+  else withhold("checkpoint");
   const skills: ComponentRef[] = [];
   for (const name of namesFrom(denied, "skill", skillLists)) {
     const matches = manifest.skills.filter((ref) => ref.family === name);

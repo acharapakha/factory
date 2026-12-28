@@ -22,7 +22,7 @@ import type {
 import { readCandidates } from "./queue.ts";
 
 export { readQueue, withQueueWork } from "./queue.ts";
-export { observeTrackerUpdate, type TrackerObservation, trackerUpdates } from "./status.ts";
+export { observeTrackerUpdate, settleDisabledUpdates, type TrackerObservation, trackerUpdates } from "./status.ts";
 
 interface Scope {
   projectId: ProjectId;
@@ -53,23 +53,49 @@ function labels(uSources: string[]): Labels {
   return { untrusted: true, sensitive: false, uSources, sSources: [] };
 }
 
+/** The identity and incoming edges verified by selectReadyTicket, before fetching the text. */
+export interface ReadyTicket
+  extends Pick<Ticket, "projectId" | "connectorInstanceId" | "id" | "identifier" | "teamId"> {
+  readonly sourceRevision: string;
+  readonly blockerIds: readonly string[];
+}
+
 export async function readTicket(
   reader: Pick<WorkSource, "getIssue">,
   scope: Scope,
   identifier: string,
   workType?: string,
+  selected?: ReadyTicket,
 ) {
   if (!validateId(identifier)) return err("invalid_identifier");
   const { projectId, connectorInstanceId, allowedTeamIds } = scope;
   if (!validateProjectId(projectId)) return err("invalid_project");
   if (!validateId(connectorInstanceId)) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  if (
+    selected &&
+    (selected.projectId !== projectId ||
+      selected.connectorInstanceId !== connectorInstanceId ||
+      selected.identifier !== identifier)
+  )
+    return err("ticket_changed");
   const result = await reader.getIssue({ kind: "identifier", identifier });
   if (!result.ok) return err(result.error.kind);
   const issue = result.value;
   if (issue.identifier !== identifier) return err("identifier_mismatch");
   const { id, teamId, state } = issue;
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
+  if (selected) {
+    if (
+      selected.id !== id ||
+      selected.teamId !== teamId ||
+      selected.sourceRevision !== issue.sourceRevision ||
+      state.category !== "unstarted" ||
+      issue.archived
+    )
+      return err("ticket_changed");
+    if (!sameBlockers(issue, new Set(selected.blockerIds))) return err("blocker_unknown");
+  }
   if (!validateId(state.id)) return err("invalid_source");
   if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
     return err("closed_ticket");
@@ -244,23 +270,21 @@ export function buildWorkItemStart(
     const tasks = [];
     if (!gates.includes("ship_gate")) {
       const { choices } = project;
-      let id = profileId;
+      // Read-only research has no role choice yet. It always uses the project's own profile.
+      const researching = primaryRole === "researcher";
+      const chain = researching ? undefined : choices?.bindings[primaryRole]?.chain;
       let selected: string = provider;
-      if (choices && primaryRole !== "researcher") {
-        const chain = choices.bindings[primaryRole]?.chain;
-        if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
-        id = chain[0];
-        const profile = choices.profiles[id];
-        if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
-          return err(`unknown_profile:${id}`);
-        selected = profile.provider;
+      if (choices && !researching) {
+        if (!chain?.length) return err(`one_profile:${primaryRole}`);
+        for (const id of chain) {
+          const profile = choices.profiles[id];
+          if (!profile || !["claude", "codex", "agy"].includes(profile.provider)) return err(`unknown_profile:${id}`);
+          if (chain.length === 1) selected = profile.provider;
+        }
       }
-      tasks.push({
-        taskId,
-        provider: selected,
-        profileId: id,
-        roleMode: primaryRole === "researcher" ? ("code" as const) : ("default" as const),
-      });
+      const choice =
+        chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
+      tasks.push({ taskId, ...choice, roleMode: researching ? ("code" as const) : ("default" as const) });
     }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);
@@ -290,7 +314,7 @@ export interface ReadyTicketQuery {
 }
 
 /** Require the same incoming dependency IDs in the final answer as in the queue. */
-function sameBlockers(issue: IssueFacts, expected: ReadonlySet<string>): boolean {
+function sameBlockers(issue: Pick<IssueFacts, "id" | "relations">, expected: ReadonlySet<string>): boolean {
   const found = new Set<string>();
   for (const { direction, type, issueId, relatedIssueId } of issue.relations) {
     if (type === "unknown" || !validateId(issueId) || !validateId(relatedIssueId)) return false;
@@ -312,8 +336,10 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
   const { ordered, complete } = read.value;
   if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);
 
+  let unconfirmed = false;
   for (const candidate of ordered) {
     if (assessCandidate(candidate, local).state !== "eligible") continue;
+    unconfirmed = true;
     const { key, sourceId } = candidate;
     if (!sourceId) return err("malformed_payload");
     const refs = new Map([[sourceId, key]]);
@@ -353,10 +379,11 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
       identifier: key,
       teamId: issue.teamId,
       sourceRevision: issue.sourceRevision,
+      blockerIds: [...refs.keys()],
     };
     const start = buildWorkItemStart(project, workType, ticket);
     if (!start.ok) return start;
     return ok({ variant: "ready", key, ticket, start: start.value } as const);
   }
-  return ok({ variant: "none", reason: "no_eligible_candidate" } as const);
+  return ok({ variant: "none", reason: unconfirmed ? "candidate_unconfirmed" : "no_eligible_candidate" } as const);
 }
