@@ -263,6 +263,8 @@ export function reviewFile(text: string) {
     own?.provider === "claude" &&
     isDeepStrictEqual({ profiles: input.profiles, bindings: roles }, separate(input.workType));
   return {
+    /** The factory gave this project a Claude profile of its own. */
+    ownProfile: own !== undefined,
     chosen:
       !alone &&
       (doc.has("profiles") ||

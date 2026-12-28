@@ -122,8 +122,14 @@ export function checkReviewRecords(
         chmodSync(path, 0o600);
         renameSync(path, `${path}.${randomUUID()}.unreadable`);
         say(`The factory set aside the unreadable Codex review record for ${label}. The roles in the file are yours.`);
-        if (!reviewFile(readFileSync(file, "utf8")).chosen)
-          say("To keep Codex review off, write profiles: {} in the project file.");
+        const { chosen, ownProfile } = reviewFile(readFileSync(file, "utf8"));
+        // Empty profiles would take away the Claude profile that the lead role needs.
+        if (!chosen)
+          say(
+            ownProfile
+              ? "A full start can add Codex again. It then says how to turn that off and keep the project's own profile."
+              : "To keep Codex review off, write profiles: {} in the project file.",
+          );
         continue;
       }
       if (prior?.state !== "applying") continue;
