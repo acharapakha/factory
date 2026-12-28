@@ -218,6 +218,18 @@ export const activeTurns = declare<
   },
 );
 
+/** Open items on a delivery that gave its turn back at the merge. No active turn leads to them any more. */
+export const mergedAtWork = declare<[], string>(
+  "callback",
+  `select item_id from public.items_projection i join public.stage_turns t using(project_id,item_id)
+   where t.kind='delivery' and not t.active and t.traversal_id=i.route->-1->>'traversalId'
+     and i.status not in ('delivered','closed','failed','cancelled') order by t.sequence`,
+  ({ item_id: id }) => {
+    if (!validateId(id)) throw new Error("Invalid stage turn");
+    return id;
+  },
+);
+
 // Use the same evidence for release as for an update. A voided approval cannot recall a sent request.
 export const pendingShipment = declare<[string], string>(
   "callback",

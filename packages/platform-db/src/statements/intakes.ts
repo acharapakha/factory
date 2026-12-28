@@ -182,15 +182,30 @@ export const occupiedAgents = declare<[readonly string[]], number>(
   ({ occupied }) => counter(occupied),
 );
 
+// The accepted record names an approval, not an item. Follow its assessment to the item's current route,
+// including when the item ended before it could record the stage evidence.
+const acceptance = `public.ship_records a join public.ship_records r on r.kind='accepted'
+      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
+      and r.record_id=r.body->>'revisionDigest'
+      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
+      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=p.project_id::text
+      and a.body#>>'{assessment,scope,itemId}'=p.item_id
+      and exists(select from jsonb_array_elements(p.route) e
+        where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}')`;
+
 // A closed dependency with no local history needs only the tracker's proof. For a local
-// predecessor, require confirmation for the latest try, never a previous one.
+// predecessor, require confirmation for the latest try, never a previous one. After a merge that ended without
+// a green target branch the factory never completes the ticket, so there the tracker's proof counts again.
 export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
   "callback",
-  `select from (select distinct on (source_object_id) intake_id from public.intakes
+  `select from (select distinct on (source_object_id) intake_id,project_id,item_id from public.intakes
      where connector_id=$1 and source_object_id=any($2) and try_number is not null
      order by source_object_id,try_number desc) latest
    where not exists(select from public.tracker_updates u
-     where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed') limit 1`,
+     where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed')
+   and not exists(select from public.items_projection p
+     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled')
+       and exists(select from ${acceptance})) limit 1`,
   () => true,
 );
 
@@ -257,8 +272,6 @@ interface TrackerFacts {
 }
 const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
 
-// The accepted record names an approval, not an item. Follow its assessment to the current route,
-// including when the item ended before it could record the stage evidence.
 export const trackerFacts = declare<[string | null], TrackerFacts>(
   "callback",
   `select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
@@ -272,14 +285,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       and o.state in ('complete','needs_owner','in_progress','compensating')
       and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}) unsettled_merge
   from public.intakes i left join public.items_projection p using(project_id,item_id)
-  left join lateral (select r.body revision,a.body->'assessment' assessment from public.ship_records a join public.ship_records r on r.kind='accepted'
-      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
-      and r.record_id=r.body->>'revisionDigest'
-      where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
-      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=i.project_id::text
-      and a.body#>>'{assessment,scope,itemId}'=i.item_id
-      and exists(select from jsonb_array_elements(p.route) e
-        where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}') limit 1) proof on true
+  left join lateral (select r.body revision,a.body->'assessment' assessment from ${acceptance} limit 1) proof on true
   left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
   left join lateral (select desired,target_state_id from public.tracker_updates
     where item_id=i.item_id and state='confirmed' order by confirmation desc limit 1) c on true

@@ -859,6 +859,13 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.deepEqual(await f.assess(), f.verdict);
   await f.approve();
 
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [f.request.projectId, "shipped"],
+  );
+  const holdsTurn = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === "shipped");
+
   assert.equal((await f.dispatch("push")).receiptState, "observed");
   await f.probe("push", "observed");
   await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
@@ -882,7 +889,10 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   await f.probe("merge", "observed");
   assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   assert.equal((await readApproval(f.service, approvalId))?.state.tag, "consumed");
+  assert.equal(await holdsTurn(), true);
   const revision = await accept();
+  // The next delivery doesn't wait for this one's checks on the target branch.
+  assert.equal(await holdsTurn(), false);
   assert.equal(revision.target.revision, merged);
   assert.equal(revision.integrityDecisionRef, approvalId);
   assert.deepEqual(revision.approver, owner.actor);

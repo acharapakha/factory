@@ -6996,6 +6996,21 @@ test("a recorded merge frees delivery while the running item waits without an ag
   const places = () => readTogether(ctx, (read) => read.automaticPlaces());
   // Only the start that has yet to enter its first stage needs an agent.
   assert.equal(await places(), 1);
+  // Nobody else notices when the workflow of a merged item is gone.
+  const lost = async (state: "open" | "closed" | "missing") => {
+    const reports: string[] = [];
+    await session.recoverStageTurns(ctx, {
+      inspect: async (w) => (w.kind === "work_item" && w.itemId === a.itemId ? { state, runs: [] } : { state: "open" }),
+      signal: new AbortController().signal,
+      clean: async () => assert.fail("no turn to clean"),
+      probe: async () => assert.fail("no shipment"),
+      report: (line) => reports.push(line),
+    });
+    return reports;
+  };
+  assert.deepEqual(await lost("open"), []);
+  assert.deepEqual(await lost("closed"), [`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+  assert.deepEqual(await lost("missing"), [`Cannot confirm workflow closure for ${a.itemId}`]);
   await a.enter(2, "next", "agent");
   assert.equal(await places(), 0);
 });
