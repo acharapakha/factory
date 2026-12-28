@@ -11,7 +11,7 @@ import {
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
-import { shipKey } from "./plan.ts";
+import { PLAN_KINDS, shipKey } from "./plan.ts";
 
 /** What the join made. `reason` and `files` say why there is none. */
 export type JoinOutcome =
@@ -126,9 +126,17 @@ export async function beforeJoin(
   if (!last?.pushed) return { number };
   const summary = await read.changeSummary(input.itemId, last.headRevision);
   if (!summary || summary.baseRevision !== last.baseRevision) return null;
-  const operation = await read.effect({ operationKey: shipKey(input, summary) });
-  if (input.pushed) return operation?.operationId === input.pushed.operationId ? { number } : null;
-  return operation?.state === "planned" ? { number, carried: last.pushed } : null;
+  // A publication and a merge alone are operations of their own on the same head.
+  const operations = [];
+  for (const kind of PLAN_KINDS) {
+    const operation = await read.effect({ operationKey: shipKey(input, summary, kind) });
+    if (operation) operations.push(operation);
+  }
+  const { pushed } = input;
+  if (pushed) return operations.some(({ operationId }) => operationId === pushed.operationId) ? { number } : null;
+  return operations.length > 0 && operations.every(({ state }) => state === "planned")
+    ? { number, carried: last.pushed }
+    : null;
 }
 
 /** The copies that a stored join of the item names. Every other one was left by an attempt that didn't get that far. */

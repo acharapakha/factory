@@ -1,12 +1,16 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { assessGate } from "@acharapakha/factory-domain/decisions";
+import { mayPublish } from "@acharapakha/factory-domain/policy";
 import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
+import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { accept } from "./accept.ts";
 import { assess } from "./assess.ts";
-import type { GateHost } from "./bind.ts";
-import { planShip } from "./plan.ts";
+import { bindInputs, type GateHost } from "./bind.ts";
+import { markOf } from "./mark.ts";
+import { planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import { type ReviewReturns, returnReview } from "./return-review.ts";
-import type { ShipStore } from "./types.ts";
+import type { ShipSource, ShipStore } from "./types.ts";
 
 /** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
 export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory-domain/policy";
@@ -14,7 +18,7 @@ export type { GateHost } from "./bind.ts";
 export { conflictFinding, MAX_CONFLICT_FINDING_BYTES } from "./conflict.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
-export { matchPlan, planMerge, planPublication, stepProblem } from "./plan.ts";
+export { matchPlan, planMerge, planPublication, planShip, stepProblem } from "./plan.ts";
 export { type QueueApproval, type QueueObservation, queueProof } from "./queue-proof.ts";
 export type { CiReturns } from "./return-ci.ts";
 export type { ReviewReturns } from "./return-review.ts";
@@ -22,12 +26,49 @@ export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
+const published = (source: ShipSource) => source.openPr !== null && source.expectedOldRevision === source.headRevision;
+
 export function shipActivities(store: ShipStore, host: GateHost, ci?: CiReturns, reviews?: ReviewReturns) {
   return registerActivities([
+    implementActivity("gate.planPublication.v1", async (input) => {
+      if (input.acceptedRevisionRef !== undefined)
+        throw new ActivityContractError("invalid_request", "gate.planPublication.v1", ["acceptedRevisionRef"]);
+      return store.publication(input, async (source, facts) => {
+        const no = { variant: "not_now" } as const;
+        if (!source || published(source)) return no;
+        if ((["branch", "title", "body"] as const).some((field) => source.textVisibility?.[field] !== "public"))
+          return no;
+        const plan = planPublication(input, source);
+        const { scope, operationKey, steps } = plan.proposal;
+        const data = await facts(plan.proposal).catch((error: unknown) => {
+          // A withheld text or an invalid stored fact cannot support publication. Let a failed read retry.
+          if (error instanceof ActivityContractError && error.code === "invalid_request") return null;
+          if (error instanceof StorageRefusal && (error.code === "invalid_request" || error.code === "stale_revision"))
+            return null;
+          throw error;
+        });
+        if (!data) return no;
+        const bound = await bindInputs({ gateKind: "ship", scope, operationKey }, data, host);
+        if (typeof bound === "string") return no;
+        const finding = assessGate(bound.facts);
+        if (finding.verdict === "failed" || finding.ci === "missing") return no;
+        const { labels } = bound.bundle;
+        const mark = markOf(bound.critical, finding.findings, labels, bound.facts.ownerInput);
+        return mayPublish(
+          mark.hits,
+          labels,
+          steps.map((step) => step.actionContract),
+        ).allowed
+          ? { variant: "planned", plan }
+          : no;
+      });
+    }),
     implementActivity("gate.planShip.v1", async (input) => {
       if (input.acceptedRevisionRef !== undefined)
         throw new ActivityContractError("invalid_request", "gate.planShip.v1", ["acceptedRevisionRef"]);
-      return store.plan(input, (source) => planShip(input, source));
+      return store.plan(input, (source) =>
+        source && published(source) ? planMerge(input, source) : planShip(input, source),
+      );
     }),
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
