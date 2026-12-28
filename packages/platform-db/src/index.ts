@@ -78,12 +78,14 @@ export {
   WORK_TYPE_RELEASE_MISMATCH,
 } from "./repositories/intakes.ts";
 export {
+  endDeliveryWait,
   listStageTurns,
   readItem,
   readStageOutputs,
   readWork,
   recordItemTransition,
   recordReproduction,
+  startDeliveryWait,
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";

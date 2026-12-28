@@ -13,6 +13,7 @@ tables:
       edge_counter_projection,
       stage_outputs,
       stage_turns,
+      delivery_waits,
       delegation_steps,
       stage_finals,
       work_intervals,

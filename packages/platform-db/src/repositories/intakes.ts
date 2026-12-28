@@ -37,7 +37,7 @@ export type { AdmissionPolicy, Intake, IntakeTicket } from "../statements/intake
 const ended = ["failed", "closed", "cancelled"];
 /** The start found the ticket's item still at work. */
 export const DUPLICATE_START = "duplicate_start";
-/** Another ticket of the project is at work. The item's ID follows after a colon. */
+/** No place is free. The oldest holder's ID follows after a colon unless every place is reserved. */
 export const OPEN_ITEM = "open_item";
 /** The project got another file after the caller read its setup. */
 export const PROJECT_CHANGED = "project_changed";
@@ -99,7 +99,22 @@ export async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
 export const MAX_AGENTS = 2;
 export const agentLimit = (maxOpen: number) => Math.min(maxOpen, MAX_AGENTS);
 
-async function agentPlaces(tx: Tx, active: Awaited<ReturnType<typeof activeTries>>, maxOpen: number) {
+type Active = Awaited<ReturnType<typeof activeTries>>;
+
+// New starts come after every request. A delivery returning to work only yields to earlier ones.
+export async function takenPlaces(tx: Tx, active: Active, returning?: string) {
+  const waits = new Map((await tx.query(sql.deliveryWaits)).map(({ itemId, requestedAt }) => [itemId, requestedAt]));
+  const before = returning === undefined ? null : waits.get(returning);
+  if (before === undefined) throw new Error("Missing delivery wait");
+  const working = active.filter(({ itemId }) => !waits.has(itemId));
+  const reserved = active.filter(({ itemId }) => {
+    const requested = waits.get(itemId);
+    return itemId !== returning && requested && (before === null || requested < before);
+  });
+  return { working, count: working.length + reserved.length };
+}
+
+async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   const pending = active.filter((row) => row.status !== "delivered" && !over(row)).map(({ itemId }) => itemId);
   const [occupied] = await tx.query(sql.occupiedAgents, pending);
   if (occupied === undefined) throw new Error("Missing agent count");
@@ -110,11 +125,11 @@ async function agentPlaces(tx: Tx, active: Awaited<ReturnType<typeof activeTries
 export async function automaticPlaces(tx: Tx) {
   const { mode, draining, maxOpen } = await policy(tx);
   if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
-  const active = await activeTries(tx.query);
-  return active.length >= maxOpen ? 0 : Math.min(maxOpen - active.length, await agentPlaces(tx, active, maxOpen));
+  const { working, count } = await takenPlaces(tx, await activeTries(tx.query));
+  return count >= maxOpen ? 0 : Math.min(maxOpen - count, await agentPlaces(tx, working, maxOpen));
 }
 
-/** Every occupied place, including a start still with the relay. Other work can still prevent shutdown. */
+/** Every open item, including a start still with the relay or a delivery that waits without a place. Other work can still prevent shutdown. */
 export function readAdmission(ctx: ProjectContext) {
   return repository(ctx).snapshot(async (tx) => ({
     ...(await policy(tx)),
@@ -199,7 +214,7 @@ export function submitIntake(ctx: ProjectContext, automatic: AutomaticStart): Pr
  * The first start stores the ticket, its intake and the start for the relay,
  * in one transaction. A second start of its ticket with the same work type is stored as a duplicate, and its receipt
  * names the item; one with another work type is refused with the name of the open item.
- * At capacity, a start of another ticket is refused with the name of the oldest open item.
+ * At capacity, a start of another ticket is refused naming the oldest occupied place, if any.
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
  */
@@ -278,6 +293,7 @@ function startIntake(
     if (auto && last)
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const active = await activeTries(tx.query);
+    const { working, count } = await takenPlaces(tx, active);
     if (auto) {
       if (
         active.some(
@@ -288,12 +304,12 @@ function startIntake(
         return refused("blocker_open");
       if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
         return refused("blocker_unknown");
-      if (!(await agentPlaces(tx, active, maxOpen))) return refused("agent_busy");
+      if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
     }
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {
-      if (active[0] && active.length >= maxOpen) return refused(`${OPEN_ITEM}:${active[0].itemId}`);
+      if (count >= maxOpen) return refused(working[0] ? `${OPEN_ITEM}:${working[0].itemId}` : OPEN_ITEM);
       if (last) {
         const [conflict] = await tx.query(
           sql.trackerStartConflict,
