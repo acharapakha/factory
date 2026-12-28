@@ -55,6 +55,7 @@ import {
   installNewestBoard,
 } from "./board.ts";
 import { readBuild, sameBuild } from "./build.ts";
+import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
@@ -158,9 +159,7 @@ export interface Project {
   readonly file: string;
   readonly projectId: string;
   readonly profileId: string;
-  readonly model: string;
-  readonly effort: string;
-  readonly extraProfiles: WorkerProfiles;
+  readonly profiles: WorkerProfiles;
   readonly allowedHosts?: readonly string[];
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
@@ -248,8 +247,7 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needs = ({ extraProfiles }: Project, id: string) =>
-    Object.values(extraProfiles).some(({ provider }) => provider === id);
+  const needs = ({ profiles }: Project, id: string) => Object.values(profiles).some(({ provider }) => provider === id);
   // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
   const paths = (id: "codex" | "agy", needed: boolean) => {
     const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
@@ -536,8 +534,8 @@ function programs(
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
       withinMs: startLimitMs(
-        1 + Object.keys(project.extraProfiles).length,
-        Object.values(project.extraProfiles).filter(({ provider }) => provider === "agy").length,
+        Object.keys(project.profiles).length,
+        Object.values(project.profiles).filter(({ provider }) => provider === "agy").length,
       ),
     }),
   };
@@ -545,15 +543,9 @@ function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles(
-  { profileId, model, effort, extraProfiles, helpers, allowedHosts }: Project,
-  env: NodeJS.ProcessEnv,
-): Env {
+function runnerProfiles({ profiles, helpers, allowedHosts }: Project, env: NodeJS.ProcessEnv): Env {
   return {
-    FACTORY_PROFILE_ID: profileId,
-    FACTORY_CLAUDE_MODEL: model,
-    FACTORY_CLAUDE_EFFORT: effort,
-    ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+    FACTORY_PROFILES: JSON.stringify(profiles),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
   };
@@ -657,18 +649,12 @@ export function readProject(at: Places): Project | string[] {
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
-  const {
-    profileId,
-    primary,
-    profiles: { [profileId]: _, ...extraProfiles },
-  } = parsed.value;
+  const { profileId, profiles } = parsed.value;
   return {
     file,
     projectId: input.projectId,
     profileId,
-    model: primary.model,
-    effort: primary.effort,
-    extraProfiles,
+    profiles,
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
@@ -1006,13 +992,8 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   return {
     notices,
     projects: projects.map(({ project, ...launch }): LocalProject => {
-      const {
-        projectId,
-        profileId,
-        model,
-        profiles: { [profileId]: _, ...extraProfiles },
-      } = project;
-      return { ...launch, project, projectId, profileId, ...model, extraProfiles };
+      const { projectId, profileId, profiles } = project;
+      return { ...launch, project, projectId, profileId, profiles };
     }),
   };
 }
@@ -1224,7 +1205,9 @@ export async function startLogins(
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");
   }
-  return { token, ...(await boardLogin(home, env, login)) };
+  const board = await boardLogin(home, env, login);
+  await writeClientFile(home, `http://${LOOPBACK}:${addresses(env).api}`, login, writePrivate);
+  return { token, ...board };
 }
 
 /** What the running stack's database says of each project. Undefined if it can't be asked. */

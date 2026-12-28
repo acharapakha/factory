@@ -165,7 +165,7 @@ export async function openSessionHost(
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
 ) {
-  const { dataRoot, live, proxy, image, claude } = settings;
+  const { dataRoot, live, proxy, image, claudeProgram } = settings;
   const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
@@ -239,8 +239,7 @@ export async function openSessionHost(
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
     createRuntime(options) {
-      if (options.provider === "claude" && claude.program)
-        return claudeRuntime({ ...options, program: claude.program });
+      if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
       if (options.provider === "agy" && settings.agyProgram)
@@ -310,8 +309,9 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
-    ask: async (question, timeoutMs, signal) =>
-      claude.program ? askClaude(claude.program, question, timeoutMs, signal) : undefined,
+    ...(claudeProgram && {
+      ask: (question, timeoutMs, signal) => askClaude(claudeProgram, question, timeoutMs, signal),
+    }),
     reproduction: {
       async read(digest) {
         // Retry only the read. The test itself must run at most once.

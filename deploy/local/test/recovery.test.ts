@@ -19,6 +19,9 @@ import { IMAGE, id, PORT, PROJECT, recoveryHome, repository } from "./home.ts";
 const openRegister = (identity = { installation: randomUUID(), generation: 0 }) =>
   JSON.stringify({ ...identity, incident: "open", cases: [detection([PROJECT, randomUUID(), "empty"], randomUUID())] });
 
+/** The names of the logins that a start made, in order. */
+const loginsMade = (calls: string) => Array.from(calls.matchAll(/^login create (.*)$/gm), ([, device]) => device);
+
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
 // relay deliver owner commands even if the runner has no agent.
 test("resume checks the saved installation and starts only the existing services in order", async (t) => {
@@ -62,7 +65,7 @@ test("resume checks the saved installation and starts only the existing services
   const { calls, text } = await start("resume");
   assert.notEqual(key(), first);
   assert.doesNotMatch(calls, /stack-up|bootstrap|schema|namespace|migrate|project setup/);
-  assert.equal(calls.match(/login create/g)?.length, 1, "only the board needs a login");
+  assert.deepEqual(loginsMade(calls), ["factory-board", "factory-terminal"]);
   assert.match(calls, /run --pull=never /);
   const phases = calls.split("\n").filter((line) => line.startsWith("compose up"));
   assert.equal(phases.length, 4);
@@ -1653,8 +1656,7 @@ test("only a project with setup, worker and registered host is admitted", async 
   assert.equal(runner.PGHOST, undefined);
   const other = parseHostSettings(runner);
   assert.deepEqual(other.proxy?.hosts, ["docs.example.org"]);
-  assert.equal(other.profileId, "other");
-  assert.equal(other.claude.model, "other-model");
+  assert.equal(other.profiles.other?.model, "other-model");
   for (const n of [1, 4]) {
     const worker = read(`worker-${id(n)}`);
     assert.equal(worker.FACTORY_HOST_ID, runner.FACTORY_HOST_ID);
@@ -1800,7 +1802,7 @@ test("a missing board leaves the API and workers running without a board login o
   assert.match(text, /Starting API.*Starting worker.*Starting runner/s);
   assert.match(text, /No board is installed.*pnpm factory:board install/);
   assert.doesNotMatch(text, /Starting board|Board: http/);
-  assert.equal(calls.match(/login create/g)?.length, 1);
+  assert.deepEqual(loginsMade(calls), ["factory-up", "factory-terminal"]);
   assert.match(run("board").stderr, /No board is installed/);
 });
 
@@ -1825,7 +1827,7 @@ test("an incompatible board is skipped", async (t) => {
   const { text, calls } = await start("up");
   assert.match(text, /Board 2\.0\.0 .*contract 1\.99\.0.*contract 1\.\d+\.\d+.*pnpm factory:board install/);
   assert.doesNotMatch(text, /Starting board|Board: http/);
-  assert.equal(calls.match(/login create/g)?.length, 1);
+  assert.deepEqual(loginsMade(calls), ["factory-up", "factory-terminal"]);
   putJson("built/factory-client.json", { ...manifest, contract: "1.0.0", start: 2 });
   assert.match(run("board").stderr, /start 2.*start 1/);
   put("built/factory-client.json", "{");

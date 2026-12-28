@@ -8,14 +8,15 @@ export type WorkerProfiles = SettingsValues[typeof profilesKey];
 
 /** Setup and the local start must agree on every profile, including the default reviewer of an old project. */
 export function readProfiles(input: Record<string, unknown>, review = input.workType === "ticket_with_review") {
-  const { profileId, model, effort } = input;
+  const { provider = "claude", profileId, model, effort } = input;
   const fail = (code: string, ...path: string[]) => err({ code, path });
-  if (input.provider !== undefined && input.provider !== "claude") return fail("unsupported_provider", "provider");
   if (!validateId(profileId) || !validateSettingsPatchForUser({ [profilesKey]: { [profileId]: null } }))
     return fail("invalid_profile", "profileId");
   if (!validateId(model)) return fail("invalid_model", "model");
   if (!validateId(effort) || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort)) return fail("invalid_effort", "effort");
-  const primary = { provider: "claude", model, effort, modelClass: "coding" } as const;
+  const own: unknown = { [profilesKey]: { [profileId]: { provider, model, effort, modelClass: "coding" } } };
+  const primary = validateSettingsPatchForUser(own) ? own[profilesKey]?.[profileId] : undefined;
+  if (!primary) return fail("unsupported_provider", "provider");
   const profiles: WorkerProfiles = { [profileId]: primary };
   const extra = input.profiles ?? {};
   if (!mapping(extra)) return fail("invalid_profile", "profiles");

@@ -28,7 +28,7 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-If you add a Codex profile yourself, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+`provider`, `model` and `effort` name what the agents run with: `claude`, `codex` or `agy`. If you use Codex, there or in a profile of your own, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
@@ -290,7 +290,9 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
+Each start writes the factory's address and a new login for your terminal into `~/.factory/client.json`, which only you can read. The command line reads that file if `FACTORY_API_URL`, `FACTORY_TOKEN` and `FACTORY_TOKEN_FILE` are all unset, so in a second terminal you can run it without any of them. Every program that runs as your user can do the same. The login lasts 30 days, and the next start writes a new one. To end it at once, run `login revoke factory-terminal` with the login root and API program below.
+
+To set the variables yourself, for example for the commands further below that need `FACTORY_TOKEN`, make a login once. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090

@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
-import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
+import { ACCOUNT, KEY, MAIN, machine, PROJECT, runnerAnswers } from "./machine.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
@@ -61,7 +61,7 @@ for (const missing of ["claude", "codex", "agy"])
       ...env,
       ...(missing === "claude" && { FACTORY_CLAUDE_PROGRAM: "", PATH: "/usr/bin:/bin" }),
       [agy ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM"]: program,
-      FACTORY_PROFILES: JSON.stringify({ second: { ...other, effort: "low", modelClass: "review" } }),
+      FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...other, effort: "low", modelClass: "review" } }),
     });
     assert.match(output, /Runner stopped: .*(connect|transport)/i);
     assert.ok(output.includes(`(${missing}) is unavailable`), output);
@@ -104,9 +104,9 @@ async function startBeside(
     return true;
   });
   if (separate) {
-    const host = { profileId: "main", model: "test", effort: "low", extraProfiles: {}, allowedHosts: [] };
+    const host = { profiles: MAIN, allowedHosts: [] };
     env.FACTORY_PROJECT_HOSTS = JSON.stringify(Object.fromEntries(projects.map((id) => [id, host])));
-    for (const key of ["FACTORY_PROFILE_ID", "FACTORY_CLAUDE_MODEL", "FACTORY_CLAUDE_EFFORT"]) delete env[key];
+    delete env.FACTORY_PROFILES;
   }
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -227,7 +227,7 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     "null",
     "[]",
     '{"second":null}',
-    JSON.stringify({ profile }),
+    "{}",
     JSON.stringify({ second: { ...profile, provider: "other" } }),
     JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
@@ -238,7 +238,11 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     ["codex", "FACTORY_CODEX_PROGRAM"],
     ["agy", "FACTORY_AGY_PROGRAM"],
   ] as const) {
-    const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: { ...profile, provider } }) };
+    // Without a Claude profile the runner needs no Claude.
+    const { FACTORY_CLAUDE_PROGRAM: _, FACTORY_TEST_STAND_INS: __, ...without } = env;
+    const alone = { ...without, PATH: "", FACTORY_PROFILES: JSON.stringify({ first: { ...profile, provider } }) };
+    assert.match(start(alone), new RegExp(`Set ${name}`));
+    const both = { ...env, FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...profile, provider } }) };
     assert.match(start(both), new RegExp(`Set ${name}`));
     assert.match(start({ ...both, [name]: "relative" }), /must be an absolute path/);
   }
@@ -283,9 +287,12 @@ test("killing the runner ends a stuck version question", async (t) => {
 
 test("the runner validates separate project hosts", (t) => {
   const { env } = machine(t);
-  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
-  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
-  const hosts = { [PROJECT]: { ...host, model: "bad-model" }, [second]: host };
+  const { FACTORY_PROFILES: _, ...common } = env;
+  const host = { profiles: MAIN, allowedHosts: [] };
+  const hosts = {
+    [PROJECT]: { ...host, profiles: { profile: { ...MAIN.profile, model: "bad-model" } } },
+    [second]: host,
+  };
   const run = (input: object, more = {}) =>
     start({
       ...more,
@@ -331,8 +338,8 @@ test("each session host gets the installed places and a bad count stops the runn
     assert.match(start({ ...env, FACTORY_AGENT_PLACES: places }), /FACTORY_AGENT_PLACES must be a whole number/);
   const shared = await connected({ ...env, FACTORY_AGENT_PLACES: "4" }, "places");
   assert.match(shared.stdout, new RegExp(`Places ${PROJECT} 4\nRunner ready`));
-  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
-  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
+  const { FACTORY_PROFILES: _, ...common } = env;
+  const host = { profiles: MAIN, allowedHosts: [] };
   const separate = await connected(
     {
       ...common,

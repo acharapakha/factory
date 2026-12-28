@@ -277,7 +277,7 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
   const pack = { common: packs.common, presets };
   const { project, helpers, tracker: linear, pins } = readProject(text, machineDefaults(machine, pack), packs, env);
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
-  const used = usedProviders(project.bindings, project.profiles);
+  const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
   const addresses = await accountEmails(accountFile);
 
