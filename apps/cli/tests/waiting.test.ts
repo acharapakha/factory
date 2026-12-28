@@ -93,7 +93,7 @@ test("something that waits already ends the wait at the first look", async (t) =
   const { status, stdout, stderr } = await run("--wait", "60", "--json");
   assert.equal(status, 0, stderr);
   assert.equal(inboxReads(), 1);
-  assert.deepEqual(Object.keys(JSON.parse(stdout)), ["approvals", "questions", "steps", "unknown", "more"]);
+  assert.deepEqual(Object.keys(JSON.parse(stdout)), ["approvals", "questions", "steps", "stopped", "unknown", "more"]);
 });
 
 test("a wait ends when its time is over", async (t) => {
