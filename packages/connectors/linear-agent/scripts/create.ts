@@ -1,0 +1,229 @@
+// Creates the tickets of a checked list through a work source. It can be run again after a stop at any point: the marker
+// in each description finds what exists, and the journal remembers what the search may not show. Two runs at the same
+// time are not guarded against.
+
+import { createHash } from "node:crypto";
+import { open, readFile, rename } from "node:fs/promises";
+import type {
+  RenderedWorkSourcePayload,
+  WorkSource,
+  WorkSourceError,
+  WorkSourceIssue,
+} from "@acharapakha/factory-ports/work-source";
+import { hasMarker, sameText } from "../src/markdown.ts";
+import { describeTicket, type Ticket } from "./ticket-list.ts";
+
+export interface CreateTicketsInput {
+  readonly source: WorkSource;
+  readonly teamId: string;
+  readonly projectId?: string;
+  /** The ID of the research item. */
+  readonly planId: string;
+  readonly tickets: readonly Ticket[];
+  readonly journalFile: string;
+  /** Keys that the journal knows and no search finds, to be created again. */
+  readonly retry?: readonly string[];
+}
+export interface CreatedTicket {
+  readonly key: string;
+  readonly issueId: string;
+  readonly identifier: string;
+  /** What is not as planned. */
+  readonly differs: readonly ("title" | "description")[];
+}
+export type CreateTicketsResult =
+  | { readonly ok: true; readonly created: readonly CreatedTicket[] }
+  | { readonly ok: false; readonly reason: string; readonly created: readonly CreatedTicket[]; readonly key?: string };
+
+interface Planned {
+  readonly ticket: Ticket;
+  readonly markerKey: string;
+  readonly rendered: RenderedWorkSourcePayload;
+}
+/** For each key, `"intended"` or the ticket's ID. */
+type Journal = Map<string, string>;
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+const because = (error: WorkSourceError): string =>
+  oneLine("reason" in error ? `${error.kind}: ${error.reason}` : error.kind);
+
+function differences(issue: WorkSourceIssue, { rendered }: Planned): CreatedTicket["differs"] {
+  const fields = rendered.renderedFields;
+  if (fields.kind !== "create_issue") throw new Error("createTickets: rendered for another operation");
+  const differs: ("title" | "description")[] = [];
+  if (issue.title.trim() !== fields.title) differs.push("title");
+  if (!sameText(issue.description, fields.description)) differs.push("description");
+  return differs;
+}
+
+/** All tickets of the team that carry a marker of this plan. */
+async function listPlanned(
+  source: WorkSource,
+  teamId: string,
+  markerPrefix: string,
+): Promise<{ readonly issues: readonly WorkSourceIssue[] } | { readonly problem: string }> {
+  // By ID: a list that moves while it is read can show one ticket twice.
+  const issues = new Map<string, WorkSourceIssue>();
+  const cursors = new Set<string>();
+  let after: string | null = null;
+  for (;;) {
+    const page = await source.listIssues({
+      teamIds: [teamId],
+      markerPrefix,
+      includeArchived: true,
+      limit: 50,
+      ...(after === null ? {} : { after }),
+    });
+    if (!page.ok) return { problem: because(page.error) };
+    for (const issue of page.value.issues) issues.set(issue.id, issue);
+    if (!page.value.hasNextPage) return { issues: [...issues.values()] };
+    after = page.value.endCursor;
+    if (after === null || cursors.has(after)) return { problem: "the list of tickets does not go on" };
+    cursors.add(after);
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A missing file is an empty journal. Anything else that is not this plan's journal is a problem. */
+async function readJournal(
+  file: string,
+  planId: string,
+): Promise<{ readonly journal: Journal } | { readonly problem: string }> {
+  const unreadable = { problem: "the journal can't be read; repair or restore it, then run again" };
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT" ? { journal: new Map() } : unreadable;
+  }
+  if (!isObject(value) || typeof value.planId !== "string" || !isObject(value.tickets)) return unreadable;
+  if (value.planId !== planId)
+    return { problem: "the journal is of another plan; give this plan its own journal file" };
+  const journal: Journal = new Map();
+  for (const [key, entry] of Object.entries(value.tickets)) {
+    if (typeof entry !== "string" || entry === "") return unreadable;
+    journal.set(key, entry);
+  }
+  return { journal };
+}
+
+/** Replaces the journal in one step, so that a stop never leaves half a file. */
+async function writeJournal(file: string, planId: string, journal: Journal): Promise<boolean> {
+  const next = `${file}.next`;
+  try {
+    const handle = await open(next, "w", 0o600);
+    try {
+      await handle.writeFile(`${JSON.stringify({ planId, tickets: Object.fromEntries(journal) }, null, 2)}\n`);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(next, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function createTickets(input: CreateTicketsInput): Promise<CreateTicketsResult> {
+  const { source, teamId, projectId, planId, tickets, journalFile, retry = [] } = input;
+  const created = new Map<string, CreatedTicket>();
+  const inListOrder = () => tickets.flatMap(({ key }) => created.get(key) ?? []);
+  const stop = (reason: string, key?: string): CreateTicketsResult => ({
+    ok: false,
+    reason,
+    created: inListOrder(),
+    ...(key === undefined ? {} : { key }),
+  });
+  const unwritten = "the journal can't be written; make its folder writable, then run again";
+
+  const markerPrefix = `p${createHash("sha256").update(planId).digest("hex").slice(0, 16)}.`;
+  const render = (ticket: Ticket, stateId?: string) =>
+    source.render(
+      { effectClass: "work_source_create_issue", targetRef: teamId },
+      {
+        kind: "create_issue",
+        teamId,
+        title: ticket.title,
+        description: describeTicket(ticket),
+        markerKey: `${markerPrefix}${ticket.key}`,
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(stateId === undefined ? {} : { stateId }),
+      },
+      { untrusted: true, sensitive: false },
+    );
+  const refused = (key: string, error: WorkSourceError) =>
+    stop(`change the text of ${key}, it is refused (${because(error)})`, key);
+
+  // All are rendered first, so a text that is refused stops the run before anything is written.
+  const planned: Planned[] = [];
+  for (const ticket of tickets) {
+    const result = render(ticket);
+    if (!result.ok) return refused(ticket.key, result.error);
+    planned.push({ ticket, markerKey: `${markerPrefix}${ticket.key}`, rendered: result.value });
+  }
+
+  const listed = await listPlanned(source, teamId, markerPrefix);
+  if ("problem" in listed) return stop(`run again once Linear's tickets can be read (${listed.problem})`);
+  let twice: string | undefined;
+  for (const plan of planned) {
+    const { key } = plan.ticket;
+    const [issue, second] = listed.issues.filter(({ description }) => hasMarker(description, plan.markerKey));
+    if (second !== undefined) twice ??= key;
+    else if (issue !== undefined) {
+      const { id: issueId, identifier } = issue;
+      created.set(key, { key, issueId, identifier, differs: differences(issue, plan) });
+    }
+  }
+  if (twice !== undefined) {
+    return stop(`two tickets have the key ${twice}; remove the marker line from all but one, then run again`, twice);
+  }
+
+  const read = await readJournal(journalFile, planId);
+  if ("problem" in read) return stop(read.problem);
+  const { journal } = read;
+  const missing = planned.map(({ ticket }) => ticket).filter(({ key }) => !created.has(key));
+  const unseen = missing.find(({ key }) => journal.has(key) && !retry.includes(key));
+  if (unseen !== undefined) {
+    const { key } = unseen;
+    return stop(`look for the ticket of ${key} in Linear; only if there is none, run again with ${key} in retry`, key);
+  }
+
+  let stateId: string | undefined;
+  if (missing.length > 0) {
+    const states = await source.listWorkflowStates(teamId);
+    if (!states.ok) return stop(`run again once the team's states can be read (${because(states.error)})`);
+    stateId = states.value.find(({ category }) => category === "backlog")?.id;
+    if (stateId === undefined) return stop("add a backlog state to the team in Linear, then run again");
+  }
+
+  // Found tickets are remembered too: a later search may not show one of them.
+  let changed = false;
+  for (const { key, issueId } of created.values()) {
+    if (journal.get(key) === issueId) continue;
+    journal.set(key, issueId);
+    changed = true;
+  }
+  if (changed && !(await writeJournal(journalFile, planId, journal))) return stop(unwritten);
+
+  for (const ticket of missing) {
+    const { key } = ticket;
+    const rendered = render(ticket, stateId);
+    if (!rendered.ok) return refused(key, rendered.error);
+    journal.set(key, "intended");
+    if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+    const result = await source.createIssue({ rendered: rendered.value });
+    if (!result.ok) {
+      const advice = `look for the ticket of ${key} in Linear and run again; if there is none, add ${key} to retry`;
+      return stop(`${advice} (${because(result.error)})`, key);
+    }
+    const { issueId, identifier } = result.value;
+    // The connector confirms the title and the text of what it created.
+    created.set(key, { key, issueId, identifier, differs: [] });
+    journal.set(key, issueId);
+    if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+  }
+  return { ok: true, created: inListOrder() };
+}

@@ -1,0 +1,228 @@
+// Creating the tickets of a checked list: once for each key, also after a stop, a lost answer or a person's change.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import type { RenderedCreateIssueFields, WorkSource } from "@acharapakha/factory-ports/work-source";
+import { type CreateTicketsResult, createTickets } from "../scripts/create.ts";
+import { readTicketList } from "../scripts/ticket-list.ts";
+import { linearAgentWorkSource } from "../src/index.ts";
+import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
+
+const KEYS = ["read", "write", "show"];
+const PLAN = "item-research-1";
+const PREFIX = `p${createHash("sha256").update(PLAN).digest("hex").slice(0, 16)}.`;
+const BACKLOG = `${TEAM.slice(-2)}-backlog`;
+
+const list = readTicketList(
+  [
+    "```json",
+    JSON.stringify({
+      version: 1,
+      tickets: KEYS.map((key) => ({
+        key,
+        title: `Ticket ${key}`,
+        today: "Nothing.",
+        after: "Something.",
+        files: [`src/${key}.ts`],
+        checks: [{ text: "It works" }],
+        blockedBy: [],
+      })),
+    }),
+    "```",
+  ].join("\n"),
+);
+assert.ok(list.ok, JSON.stringify(list));
+const { tickets } = list;
+
+const root = mkdtempSync(join(tmpdir(), "create-tickets-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+function open() {
+  const fake = new FakeLinear();
+  const source = linearAgentWorkSource(agentOptions(fake));
+  const journalFile = join(mkdtempSync(join(root, "run-")), "journal.json");
+  const run = (more: { source?: WorkSource; retry?: readonly string[]; projectId?: string } = {}) =>
+    createTickets({ source, teamId: TEAM, planId: PLAN, tickets, journalFile, ...more });
+  const journal = (): unknown => JSON.parse(readFileSync(journalFile, "utf8"));
+  const issueOf = (key: string) => {
+    const issue = [...fake.issues.values()].find(({ description }) =>
+      description.includes(`factory:key=${PREFIX}${key} `),
+    );
+    assert.ok(issue !== undefined, `no ticket for ${key}`);
+    return issue;
+  };
+  return { fake, source, journalFile, run, journal, issueOf };
+}
+function stopped(result: CreateTicketsResult) {
+  assert.ok(!result.ok, JSON.stringify(result));
+  assert.doesNotMatch(result.reason, /\n/);
+  return result;
+}
+
+// Why: a second run must find every ticket, or each run would add the whole list again.
+test("three tickets go to the backlog, and a second run writes nothing and returns the same", async () => {
+  const { fake, run, journal, issueOf } = open();
+  const first = await run();
+  assert.ok(first.ok, JSON.stringify(first));
+  assert.equal(fake.issues.size, 3);
+  assert.equal(fake.mutations, 3);
+  assert.deepEqual(
+    first.created,
+    KEYS.map((key) => ({ key, issueId: issueOf(key).id, identifier: issueOf(key).identifier, differs: [] })),
+  );
+  assert.ok([...fake.issues.values()].every(({ stateId }) => stateId === BACKLOG));
+  const written = { planId: PLAN, tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])) };
+  assert.deepEqual(journal(), written);
+
+  assert.deepEqual(await run(), first);
+  assert.equal(fake.mutations, 3);
+  assert.deepEqual(journal(), written);
+});
+
+// Why: a program can end between Linear's write and the journal's, which then only says "intended".
+test("after a stop right behind the first write, the next run ends with one ticket for each key", async () => {
+  const { fake, source, run, journal } = open();
+  const stopping: WorkSource = {
+    ...source,
+    async createIssue(input) {
+      await source.createIssue(input);
+      throw new Error("stopped");
+    },
+  };
+  await assert.rejects(run({ source: stopping }), /stopped/);
+  assert.deepEqual(journal(), { planId: PLAN, tickets: { read: "intended" } });
+
+  const next = await run();
+  assert.ok(next.ok, JSON.stringify(next));
+  assert.deepEqual(
+    next.created.map(({ key }) => key),
+    KEYS,
+  );
+  assert.equal(fake.issues.size, 3);
+  assert.equal(fake.mutations, 3);
+});
+
+// Why: an unclear write may have reached Linear, so neither this run nor the next may send it again.
+test("a lost answer ends the run with a reason, and the next run creates no second ticket", async () => {
+  const { fake, run } = open();
+  fake.fault = "post_commit_ambiguous";
+  const lost = stopped(await run());
+  assert.equal(lost.key, "read");
+  assert.match(lost.reason, /ambiguous_uncertain/);
+  assert.equal(fake.mutations, 1);
+
+  fake.fault = null;
+  const next = await run();
+  assert.ok(next.ok, JSON.stringify(next));
+  assert.equal(fake.issues.size, 3);
+  assert.equal(fake.mutations, 3);
+});
+
+// Why: a person's changes are theirs, and the factory only says that the ticket is not as planned.
+test("a ticket that a person edited and archived is kept and named in differs", async () => {
+  const { fake, run, issueOf } = open();
+  assert.ok((await run()).ok);
+  const issue = issueOf("write");
+  issue.title = "A person's title";
+  issue.description = `A person's text\n\n${issue.description}`;
+  issue.stateId = `${TEAM.slice(-2)}-started`;
+  issue.archived = true;
+  const before = { ...issue };
+
+  const next = await run();
+  assert.ok(next.ok, JSON.stringify(next));
+  assert.deepEqual(
+    next.created.map(({ differs }) => differs),
+    [[], ["title", "description"], []],
+  );
+  assert.deepEqual(issue, before);
+  assert.equal(fake.mutations, 3);
+});
+
+// Why: Linear's search can lag behind a write, so a ticket that it does not show may still exist.
+test("a journal entry without a found ticket stops the run without a write until its key is in retry", async () => {
+  const { fake, run, issueOf } = open();
+  assert.ok((await run()).ok);
+  fake.issues.delete(issueOf("write").id);
+  fake.issues.delete(issueOf("show").id);
+
+  const halted = stopped(await run());
+  assert.equal(halted.key, "write");
+  assert.match(halted.reason, /write in retry/);
+  assert.deepEqual(
+    halted.created.map(({ key }) => key),
+    ["read"],
+  );
+  assert.equal(stopped(await run({ retry: ["write"] })).key, "show");
+  assert.equal(fake.mutations, 3);
+
+  assert.ok((await run({ retry: ["write", "show"] })).ok);
+  assert.equal(fake.issues.size, 3);
+  assert.equal(fake.mutations, 5);
+});
+
+// Why: without a journal that can be trusted, a run could repeat a write that the search does not show yet.
+test("a broken journal or one of another plan stops the run without a write", async () => {
+  const broken = ["{", "[]", "{}", `{"planId":"${PLAN}","tickets":{"read":1}}`, '{"planId":"other","tickets":{}}'];
+  for (const content of broken) {
+    const { fake, run, journalFile } = open();
+    writeFileSync(journalFile, content);
+    assert.match(stopped(await run()).reason, /journal/);
+    assert.equal(fake.mutations, 0);
+    assert.equal(readFileSync(journalFile, "utf8"), content);
+  }
+});
+
+// Why: without a named state Linear would choose one, and a new ticket could look ready to be worked on.
+test("a team without a backlog state stops the run without a write", async () => {
+  const { fake, run } = open();
+  fake.states.set(
+    TEAM,
+    (fake.states.get(TEAM) ?? []).filter(({ stateType }) => stateType !== "backlog"),
+  );
+  assert.match(stopped(await run()).reason, /backlog/);
+  assert.equal(fake.mutations, 0);
+});
+
+// Why: with two tickets for one key, the factory cannot know which of them a person means to keep.
+test("two tickets with one key stop the run", async () => {
+  const { fake, run, issueOf } = open();
+  assert.ok((await run()).ok);
+  const { title, description } = issueOf("show");
+  fake.addIssue({ teamId: TEAM, title, description });
+  assert.equal(stopped(await run()).key, "show");
+  assert.equal(fake.mutations, 3);
+});
+
+// Why: a ticket on a later page of the list would else be created again.
+test("every page of the list is read", async () => {
+  const { fake, source, run } = open();
+  const first = await run();
+  const paged: WorkSource = { ...source, listIssues: (query) => source.listIssues({ ...query, limit: 1 }) };
+  assert.deepEqual(await run({ source: paged }), first);
+  assert.equal(fake.mutations, 3);
+});
+
+// Why: after a refused write the next tickets may be refused too, or be built before what they wait for.
+test("a refused write ends the run, and the project is part of what is written", async () => {
+  const { source, run } = open();
+  const sent: RenderedCreateIssueFields[] = [];
+  const refusing: WorkSource = {
+    ...source,
+    async createIssue({ rendered }) {
+      if (rendered.renderedFields.kind === "create_issue") sent.push(rendered.renderedFields);
+      return { ok: false, error: { kind: "forbidden", reason: "no" } };
+    },
+  };
+  const result = stopped(await run({ source: refusing, projectId: "project-1" }));
+  assert.equal(result.key, "read");
+  assert.match(result.reason, /forbidden: no/);
+  assert.deepEqual(
+    sent.map(({ projectId, stateId }) => [projectId, stateId]),
+    [["project-1", BACKLOG]],
+  );
+});
