@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { GITLEAKS } from "../../../packages/platform/scan/src/pin.ts";
-import { readBuild, writeBuild } from "../build.ts";
+import { readBuild, sameBuild, writeBuild } from "../build.ts";
 
 const repository = join(import.meta.dirname, "../../..");
 const commit = "a".repeat(40);
@@ -50,6 +50,9 @@ test("a clean checkout and its release agree, and only the release ignores the p
   assert.deepEqual(await read(), checkout);
   renameSync(join(HOME, "history"), join(HOME, ".git"));
   assert.deepEqual(await read(), checkout);
+  mkdirSync(file(".git"));
+  assert.equal(await read(), undefined);
+  rmSync(file(".git"), { recursive: true });
   writeFileSync(file("build.json"), "{");
   await assert.rejects(read, /build\.json/);
 });
@@ -112,6 +115,8 @@ test("only the local settings, pinned scanner files and Finder metadata are exem
   writeBuild(root, commit);
   const cache = `packages/platform/scan/.cache/gitleaks-${GITLEAKS.version}`;
   put("deploy/local/.env");
+  put("deploy/local/overlay.yaml");
+  put(`${cache}/.fetch-abc/archive`);
   put("deploy/.DS_Store");
   put(".DS_Store");
   put(`${cache}/gitleaks`);
@@ -124,6 +129,21 @@ test("only the local settings, pinned scanner files and Finder metadata are exem
   await assert.rejects(read, /gitleaks-.*added/);
 });
 
+// Why: a running factory asks again before each change of a project. An edit must read as another build, not as a
+// failure of the step that asked.
+test("an edited release is another build", async (t) => {
+  const { root, file, put, env } = folder(t);
+  put("code");
+  writeBuild(root, commit);
+  const said = t.mock.method(console, "error", () => {});
+  assert.equal(await sameBuild(env, clean, root), true);
+  assert.equal(await sameBuild(env, { ...clean, commit: "b".repeat(40) }, root), false);
+  assert.equal(said.mock.callCount(), 0);
+  writeFileSync(file("code"), "edited");
+  assert.equal(await sameBuild(env, clean, root), false);
+  assert.match(String(said.mock.calls[0]?.arguments), /code changed/);
+});
+
 // Why: a different installation or a redirected workspace link can load different code.
 test("the installed lock, package names and workspace links count together", async (t) => {
   const { root, file, put, read } = folder(t);
@@ -133,6 +153,8 @@ test("the installed lock, package names and workspace links count together", asy
   mkdirSync(dirname(link), { recursive: true });
   symlinkSync("first", link);
   writeBuild(root, commit);
+  assert.deepEqual(await read(), clean);
+  put("node_modules/.pnpm-workspace-state-v1.json");
   assert.deepEqual(await read(), clean);
   put(lock, "second");
   await assert.rejects(read, /node_modules.*changed/);

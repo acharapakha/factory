@@ -49,7 +49,7 @@ import {
   installBoard,
   installNewestBoard,
 } from "./board.ts";
-import { readBuild } from "./build.ts";
+import { readBuild, sameBuild } from "./build.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
@@ -1358,8 +1358,8 @@ export async function up(
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
-    const [current, resolved] = await Promise.all([readBuild(env), settings()]);
-    return current?.commit === commit && current.build === machine.build && resolved === config;
+    const [same, resolved] = await Promise.all([sameBuild(env, { commit, build: machine.build }), settings()]);
+    return same && resolved === config;
   };
   const bind = (projects: readonly LocalProject[]) =>
     installation(at, config, env, { machine, projects, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);

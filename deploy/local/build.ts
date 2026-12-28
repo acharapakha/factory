@@ -1,6 +1,6 @@
 import { createHash, hash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { GITLEAKS } from "../../packages/platform/scan/src/pin.ts";
 import { ask, PLAIN, pick } from "./command.ts";
 
@@ -15,9 +15,11 @@ function contents(file: string) {
   return ["other", ""] as const;
 }
 
+// What a start or its owner puts into the folder. Compose's own answer is compared, so its settings count there.
 const cache = `packages/platform/scan/.cache/gitleaks-${GITLEAKS.version}`;
 const local = new Set([
   "deploy/local/.env", // Compose settings
+  "deploy/local/overlay.yaml", // Their optional second file
   `${cache}/gitleaks`, // The scanner and its verified download
   ...Object.values(GITLEAKS.targets).map(({ archive }) => `${cache}/${archive}`),
   ".DS_Store", // Finder writes this name in any directory.
@@ -25,17 +27,25 @@ const local = new Set([
 
 function entries(root: string, folder: string) {
   return readdirSync(join(root, folder), { withFileTypes: true })
-    .filter((entry) => !entry.isFile() || (!local.has(entry.name) && !local.has(join(folder, entry.name))))
+    .filter((entry) =>
+      entry.isFile()
+        ? !local.has(entry.name) && !local.has(join(folder, entry.name))
+        : // An interrupted download leaves its folder behind. Nothing reads it again.
+          !(folder === cache && entry.isDirectory() && entry.name.startsWith(".fetch-")),
+    )
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-// pnpm records the installed versions in .pnpm/lock.yaml. Count the store entries and workspace
-// links too. This won't detect a changed file inside an installed package.
+// pnpm records the installed versions in .pnpm/lock.yaml. Count the store entries and workspace links too. This finds
+// another installation, not an edit within one: changed files, links between packages in the store and packages that
+// were added below .pnpm/node_modules stay unseen.
 function modulesDigest(root: string, folders: string[]) {
   const digest = createHash("sha256");
   function visit(folder: string) {
     digest.update(`folder\0${folder}\0`);
     for (const info of entries(root, folder)) {
+      // pnpm notes here when it last looked, also at a plain `pnpm run`.
+      if (info.name === ".pnpm-workspace-state-v1.json") continue;
       const path = join(folder, info.name);
       const file = join(root, path);
       const scope = basename(folder) === "node_modules" && info.name.startsWith("@");
@@ -143,13 +153,16 @@ function release(root: string, file: string) {
 /** Git can find a parent checkout, so select the release before asking Git anything. */
 export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY) {
   const manifestPath = join(repository, "build.json");
-  if (!stat(join(repository, ".git")) && stat(manifestPath)) return release(repository, manifestPath);
+  const own = stat(join(repository, ".git"));
+  if (!own && stat(manifestPath)) return release(repository, manifestPath);
 
-  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
+  // A broken .git of its own must not lead to the repository above it.
+  const settings = { ...pick(env, PLAIN), ...(own && { GIT_CEILING_DIRECTORIES: dirname(repository) }) };
+  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], settings);
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
   // A name can begin with a space.
   const list = ["-C", repository, "ls-files", "--others", "--exclude-standard", "-z"];
-  const added = await ask("git", list, pick(env, PLAIN), true);
+  const added = await ask("git", list, settings, true);
   if (head === undefined || changes === undefined || added === undefined) return undefined;
   const hash = createHash("sha256").update(changes);
   for (const name of added.split("\0").filter(Boolean)) {
@@ -159,4 +172,19 @@ export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY)
   }
   const build = `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
   return { commit: head, build };
+}
+
+/** Whether this build still stands here. An edited release is another build, not a failed look: say what differs. */
+export async function sameBuild(
+  env: NodeJS.ProcessEnv,
+  expected: { readonly commit: string; readonly build: string },
+  repository = REPOSITORY,
+) {
+  try {
+    const now = await readBuild(env, repository);
+    return now?.commit === expected.commit && now.build === expected.build;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return false;
+  }
 }
