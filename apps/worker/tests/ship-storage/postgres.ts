@@ -979,10 +979,12 @@ async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
 }
 
 test("the approved merge survives releasing questions but a different tool invalidates it", async (t) => {
+  // Each commit is accepted once in this database, and an earlier test accepted the usual one.
+  const commit = "c".repeat(40);
   for (const item of ["questions-only", "changed-tools"]) {
     const machineId = `machine-${item}`;
     const tools = ["pipeline_ask"];
-    const f = await factory(t, item, undefined, undefined, (layers) =>
+    const f = await factory(t, item, commit, undefined, (layers) =>
       resolveTestSettings({
         ...layers,
         project: { revision: 1, values: { "session.tools": tools, "policy.hard_deny": ["tool:pipeline_ask"] } },
@@ -1015,9 +1017,9 @@ test("the approved merge survives releasing questions but a different tool inval
       assert.equal(response.receiptState, "denied");
       assert.equal((await readApproval(f.service, f.approvalId))?.state.tag, "voided");
     } else {
-      assert.equal(response.receiptState, "observed");
-      await f.probe("merge", "observed");
-      assert.equal((await accept()).target.revision, merged);
+      assert.equal(response.receiptState, "uncertain");
+      await settle(f, "merge");
+      assert.equal((await accept()).target.revision, commit);
     }
   }
 });
