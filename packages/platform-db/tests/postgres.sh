@@ -23,8 +23,9 @@ setup=(
 # names run in setup, and all others in projects.
 projects=apps/api/tests/projects.postgres.ts
 half='^(setup|settings|start|find) '
-# Keep both archive tests together. They check the same three ports.
-group='^(a (ch|r|s|w)|permanent )'
+# The projects part runs in two halves at once: names that match here, and all others. The letters only make both take
+# equally long. Both tests of an archive ("a stop...", "permanent...") stay in one half: they check the same three ports.
+first='^(a (ch|r|s|w)|permanent )'
 isolation=(
   packages/platform-db/tests/postgres.ts
   packages/platform/bus/tests/nats.ts
@@ -74,6 +75,7 @@ FACTORY_PASSWORD="$POSTGRES_PASSWORD"
 TEMPORAL_DB_PASSWORD="$(openssl rand -hex 24)"
 project="migration-$(openssl rand -hex 8)"
 compose=(docker compose --env-file /dev/null -p "$project" -f deploy/local/compose.yaml)
+compose+=(-f packages/platform-db/tests/one-network.yaml)
 umask 077
 export FACTORY_SECRETS_ROOT
 scratch="$(mktemp -d)"
@@ -191,9 +193,9 @@ case "$part" in
     ;;
   projects)
     if [[ ${2-} == other ]]; then
-      node --test --test-skip-pattern="$half|$group" "$projects" || status=$?
+      node --test --test-skip-pattern="$half|$first" "$projects" || status=$?
     else
-      node --test --test-skip-pattern="$half" --test-name-pattern="$group" "$projects" || status=$?
+      node --test --test-skip-pattern="$half" --test-name-pattern="$first" "$projects" || status=$?
       wait "$other" || status=$?
     fi
     ;;
