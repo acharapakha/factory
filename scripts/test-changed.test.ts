@@ -56,10 +56,11 @@ test("follows values, helpers and missing files across packages", (t) => {
   write(`${tests}/joined.test.ts`, 'const cli = join(root, "unit", "src", "main.ts"); spawn(node, [cli]);');
   write(`${tests}/runner.test.ts`, 'execFileSync(node, [join(packages, "two/unit/src/main.ts")]);');
   write(
-    `${tests}/examples.test.ts`,
-    'spawn(node, ["other.ts"]); for (const [path] of [["packages/two/unit/src/main.ts"]]) check(path);',
+    `${tests}/table.test.ts`,
+    'const run = (file) => spawn(node, [file]); for (const [path] of [["packages/two/unit/src/main.ts"]]) run(path);',
   );
   write(`${tests}/args.test.ts`, 'const args = ["packages/two/unit/src/main.ts"]; spawn(node, args);');
+  write(`${tests}/resolved.test.ts`, 'spawn(node, [resolve(root, "unit", "src", "main.ts")]);');
   write(`${tests}/query.test.ts`, 'type T = typeof import("../../one/src/x.ts");');
   write(`${tests}/all.test.ts`, `import * as api from "${name}/api";`);
   write(`${tests}/service.postgres.ts`, `await import("${name}/api");`);
@@ -95,6 +96,8 @@ test("follows values, helpers and missing files across packages", (t) => {
       `${main} -> ${tests}/joined.test.ts`,
       `${main} -> ${tests}/runner.test.ts`,
       `${main} -> ${tests}/args.test.ts`,
+      `${main} -> ${tests}/table.test.ts`,
+      `${main} -> ${tests}/resolved.test.ts`,
       `${via}/value.test.ts`,
       `${tests}/gone.md -> ${tests}/helper.ts -> ${tests}/reader.test.ts`,
       `${tests}/new.test.ts`,

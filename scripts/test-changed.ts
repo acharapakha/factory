@@ -81,19 +81,9 @@ function imports(api: API, file: string, load: (path: string, imported?: string,
   }
   // A single star passes a known name through. Several stars can compete for it.
   for (const path of stars) load(path, "", stars.length === 1 ? "*" : "");
-  // A command elsewhere in a file doesn't run paths in example tables or expected output.
-  const starts = /(?<!\.)\b(exec|spawn|fork|Worker)\w*\s*\(/;
-  const commands = body.filter((part) => starts.test(part));
-  let reads = body
-    .map((part) => {
-      if (!commands.length || commands.includes(part) || /\breadFile\w*\s*\(/.test(part)) return part;
-      if (!/^(?:for\b|test\(|(?:export )?const )/.test(part)) return part;
-      if (!/(?:\bof|=|:)\s*\[|\bassert\./.test(part)) return part;
-      const name = /^const (\w+)\s*=\s*\[/.exec(part)?.[1];
-      if (name && commands.some((command) => command.includes(name))) return part;
-      return part.replace(/(?<![\w./-])(?:apps|packages|scripts|deploy)\/[\w./-]+\.ts\b/g, "");
-    })
-    .join("\n");
+  // These two only hold paths as examples and as expected output, and they are slow.
+  const examples = ["scripts/ci-jobs.test.ts", "packages/tooling/boundaries/tests/imports.test.ts"].includes(file);
+  let reads = examples ? "" : body.join("\n");
   function dynamic(node: Node): void {
     // Keep imports inside strings that a test runs in another process.
     if (isImportTypeNode(node)) reads = reads.replace(node.getText(source), "");
@@ -143,7 +133,7 @@ function usersOf(repo: ReturnType<typeof graph>, tests: string[], changed: strin
       }
 
       const body = imports(api, file, load);
-      const joins = body.match(/\bjoin\s*\([^()]*\)/g) ?? [];
+      const joins = body.match(/\b(?:join|resolve)\s*\([^()]*\)/g) ?? [];
       const text = [body, ...joins.map((call) => call.replace(/["'`]\s*,\s*["'`]/g, "/"))].join("\n");
       const bases = new Set([folder, repo.unitOf(file) ?? folder]);
       if (joins.some((call) => /\(\s*packages\s*,/i.test(call))) bases.add("packages");
