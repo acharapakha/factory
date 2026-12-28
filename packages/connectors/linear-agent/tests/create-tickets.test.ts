@@ -7,9 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { RenderedCreateIssueFields, WorkSource } from "@acharapakha/factory-ports/work-source";
-import { type CreateTicketsResult, createTickets } from "../scripts/create.ts";
-import { readTicketList } from "../scripts/ticket-list.ts";
-import { linearAgentWorkSource } from "../src/index.ts";
+import { type CreateTicketsResult, createTickets, linearAgentWorkSource, readTicketList } from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const KEYS = ["read", "write", "show"];

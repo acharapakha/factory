@@ -64,6 +64,8 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
   if (profileId === "puzzles")
     throw ApplicationFailure.nonRetryable("unknown", "unknown_frame", "system_mystery", proof);
+  if (profileId === "progress_silent" || profileId === "progress_loop")
+    throw ApplicationFailure.nonRetryable("stalled", profileId, null, proof);
   if (profileId === "misfits") throw ApplicationFailure.nonRetryable("unfit", "program_mismatch", "hook_ran", proof);
   if (profileId === "stays_down_late") await condition(() => told === "cancel");
   if (profileId.startsWith("stays_down"))

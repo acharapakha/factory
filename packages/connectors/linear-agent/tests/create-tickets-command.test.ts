@@ -10,8 +10,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import { type CommandIo, createTicketsCommand, openLinear } from "../scripts/create-tickets.ts";
-import { readTicketList } from "../scripts/ticket-list.ts";
-import { linearAgentWorkSource } from "../src/index.ts";
+import { linearAgentWorkSource, readTicketList } from "../src/index.ts";
 import { agentOptions, FakeLinear, ORG, TEAM } from "./fake-agent.ts";
 
 const CONNECTOR = `linear:agent:${ORG.id}:${ORG.slug}`;

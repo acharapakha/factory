@@ -19,6 +19,7 @@ import * as sql from "../statements/run-evidence.ts";
 import { contentKey, maxItemEvidence } from "../statements/run-evidence.ts";
 import { shareFence } from "../statements/runs.ts";
 import * as ship from "../statements/ship.ts";
+import { fallback } from "../statements/talk.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import {
@@ -34,6 +35,7 @@ import { type Artifact, raise } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
+import { addressedTo } from "./talk.ts";
 
 // Leave space for run outlines, item transitions and the final item outline.
 const maxForText = 4900;
@@ -50,7 +52,7 @@ export interface RunEvidence {
   readonly artifacts: readonly sql.StoredArtifact[];
   readonly citations: readonly C.Citation[];
   readonly labels: C.Labels;
-  /** Failed checks that sent the change back. Their output may be sensitive, and the writer still has to read it. */
+  /** Origins of sensitive findings recorded by check and review returns. */
   readonly checks: readonly string[];
 }
 /** What a new record rests on. The labels must cover the context and every input. */
@@ -115,7 +117,7 @@ async function evidence(
     citations,
     labels,
     artifacts,
-    checks: await failedChecks(tx, run.itemId, artifacts),
+    checks: await returnedFindings(tx, run.itemId, artifacts),
     entries: content.entries.filter((e) => !hidden.has(contentKey("ledger", e.id))),
   };
   // Only private material is exempt from the check. Even an unreadable public entry can deny access.
@@ -130,16 +132,25 @@ async function evidence(
   };
 }
 
-async function failedChecks(tx: Tx, itemId: string, artifacts: readonly sql.StoredArtifact[]) {
+async function returnedFindings(tx: Tx, itemId: string, artifacts: readonly sql.StoredArtifact[]) {
   const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.labels.sensitive);
   if (!findings.length) return [];
-  const returns = (await tx.query(ship.returns, itemId)).filter(({ kind }) => kind === "automatic_return");
+  const returns = (await tx.query(ship.returns, itemId)).filter(
+    ({ kind }) => kind === "automatic_return" || kind === "review_return",
+  );
   return findings
-    .filter((a) => returns.some(({ body }) => body["artifactId"] === a.id && body["digest"] === a.digest))
+    .filter((a) => returns.some(({ body }) => body.artifactId === a.id && body.digest === a.digest))
     .map((a) => a.provenanceRef);
 }
 
-/** Nothing sensitive reaches a turn, except the output of a check that sent this item's change back. */
+/** Check the reviewer's sources before adding the finding's own provenance. */
+export async function withheldFromWriter(tx: Tx, itemId: C.ItemId, labels: C.Labels) {
+  if (!labels.sensitive) return false;
+  const content = await contentWithin(tx, itemId, maxForText - 1);
+  return !content || withheld({ checks: await returnedFindings(tx, itemId, content.artifacts) }, labels);
+}
+
+/** Each sensitive source must itself be a recorded finding for this item. */
 export function withheld({ checks }: Pick<RunEvidence, "checks">, { sensitive, sSources }: C.Labels) {
   return sensitive && (!sSources.length || !sSources.every((source) => checks.includes(source)));
 }
@@ -524,7 +535,7 @@ async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["r
       !question ||
       !label ||
       question.sequence >= sequence ||
-      question.respondentId !== citation.actor.actorId ||
+      !addressedTo(question.respondentId, citation.actor) ||
       citation.text !== answer.optionId
     )
       invalid("Invalid answer");
@@ -554,14 +565,21 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const history = await tx.query(ship.returns, stored.run.itemId);
     const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.returnNote(body)] : []));
     const returns = history.map(({ kind, number, body }) => {
-      const stored: Partial<Record<keyof ship.AutomaticReturnRecord, unknown>> = body;
-      return { kind, number, automatic: !reviewing && kind === "automatic_return" ? stored : undefined };
+      const stored: Partial<Record<keyof ship.FindingReturnRecord, unknown>> = body;
+      return {
+        kind,
+        number,
+        automatic: !reviewing && kind === "automatic_return" ? stored : undefined,
+        review: !reviewing && kind === "review_return" ? stored : undefined,
+      };
     });
     const remarks = await ownerMail(tx, stored.run);
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
-    if (remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
+    const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
+    if (expired.length || remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
     return {
       evidence: stored,
+      expired,
       remarks,
       deliveries,
       earlierPasses,

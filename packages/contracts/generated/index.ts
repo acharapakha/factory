@@ -463,6 +463,8 @@ export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { PublicationAnswer } from "./types/ship/PublicationAnswer.ts";
 export type { PublicationPlan } from "./types/ship/PublicationPlan.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
+export type { ReviewReturn } from "./types/ship/ReviewReturn.ts";
+export type { ReviewReturnRequest } from "./types/ship/ReviewReturnRequest.ts";
 export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
@@ -530,6 +532,7 @@ export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef
 export type { BugTest } from "./types/work/BugTest.ts";
 export type { BugTriage } from "./types/work/BugTriage.ts";
 export type { CancelWork } from "./types/work/CancelWork.ts";
+export type { DeliveryOrder } from "./types/work/DeliveryOrder.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
 export type { ItemStatus } from "./types/work/ItemStatus.ts";
@@ -1075,6 +1078,8 @@ export {
   validatePublicationAnswer,
   validatePublicationPlan,
   validateRecordAcceptedInput,
+  validateReviewReturn,
+  validateReviewReturnRequest,
   validateShipPlan,
 } from "./validators/ship.js";
 export {
@@ -1148,6 +1153,7 @@ export {
   validateBugTest,
   validateBugTriage,
   validateCancelWork,
+  validateDeliveryOrder,
   validateDissent,
   validateItemLink,
   validateItemStatus,

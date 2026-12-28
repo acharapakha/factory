@@ -3,12 +3,14 @@
 // a link that exists, and a ticket that is to do already is not written.
 
 import type { WorkSource, WorkSourceError } from "@acharapakha/factory-ports/work-source";
-import type { CreatedTicket } from "./create.ts";
+import { type CreatedTicket, elsewhere, misplacedReason } from "./create.ts";
 import type { Ticket } from "./ticket-list.ts";
 
 export interface OrderTicketsInput {
   readonly source: WorkSource;
   readonly teamId: string;
+  /** If given, only a ticket of this project is moved. */
+  readonly projectId?: string;
   readonly tickets: readonly Ticket[];
   readonly created: readonly CreatedTicket[];
   /** Whether the tickets are moved to the to-do state once they are linked. */
@@ -30,7 +32,7 @@ const because = (error: WorkSourceError): string =>
   ("reason" in error ? `${error.kind}: ${error.reason}` : error.kind).replace(/\s+/g, " ").trim();
 
 export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicketsResult> {
-  const { source, teamId, tickets, created, todo } = input;
+  const { source, teamId, projectId, tickets, created, todo } = input;
   let links = 0;
   const moved: string[] = [];
   const kept: string[] = [];
@@ -80,6 +82,9 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
     const issueId = idOf(key);
     const issue = await source.getIssue({ kind: "id", id: issueId });
     if (!issue.ok) return stop(`run again once the ticket of ${key} can be read (${because(issue.error)})`, key);
+    // In any state: a ticket of the plan in another project stops the plan.
+    const wrong = elsewhere(projectId, key, issue.value);
+    if (wrong.length > 0) return stop(misplacedReason(projectId, wrong), key);
     const { archived, state } = issue.value;
     if (archived || (state.category !== "backlog" && state.category !== "unstarted")) {
       kept.push(key);

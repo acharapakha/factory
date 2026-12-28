@@ -1,5 +1,5 @@
 {
-  "description": "A writer delegates ordered parts of one implementation traversal and returns one result",
+  "description": "A writer delegates parts as their dependencies allow and resumes after every part has ended or been skipped",
   "initial": "writing",
   "states": [
     "writing",

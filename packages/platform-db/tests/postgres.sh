@@ -105,6 +105,10 @@ done
 services=(postgres)
 if [[ $part == storage ]]; then services+=(nats jaeger trace-gate); fi
 "${compose[@]}" up -d --quiet-pull --wait --wait-timeout 120 "${services[@]}"
+# This database is thrown away, so it needn't outlive a power cut. Each storage call takes a row lock, and so its commit
+# waits for the disk. On a shared machine that can take seconds, longer than the proofs wait.
+"${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory \
+  -c 'alter system set fsync = off' -c 'select pg_reload_conf()' > /dev/null
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"
@@ -135,14 +139,24 @@ if [[ $part == storage ]]; then
   OTLP_HTTP_PORT="${address##*:}"
   address="$("${compose[@]}" port jaeger 16686)"
   JAEGER_UI_PORT="${address##*:}"
+  # Runs tests with a reporter of its own. The full run of CI adds another one to it, in NODE_OPTIONS.
+  with_reporter() {
+    local own="--test-reporter=$1"
+    shift
+    if [[ ${NODE_OPTIONS-} == *"--test-reporter=spec "*/test-results.ts* ]]; then
+      NODE_OPTIONS="${NODE_OPTIONS/--test-reporter=spec/$own}" node --test "$@"
+    else
+      node --test "$own" "$@"
+    fi
+  }
   # These proofs need an empty database and leave it migrated for the others.
-  node --test --test-reporter=./scripts/isolation-reporter.ts "${isolation[@]}"
+  with_reporter ./scripts/isolation-reporter.ts "${isolation[@]}"
   # Temporal takes the starts from the relay and runs the worker proofs.
   wait "$starting"
   TEMPORAL_ADDRESS="$("${compose[@]}" port temporal 7233)" node --test "${temporal[@]}" || status=$?
   # The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
   "${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
-  node --test --test-reporter=tap "${ship[@]}" || status=$?
+  with_reporter tap "${ship[@]}" || status=$?
   exit "$status"
 fi
 

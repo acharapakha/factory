@@ -10,7 +10,12 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
-import { canAbandonTurn, hostClean } from "@acharapakha/factory-features/session/activities/host";
+import {
+  CompositionRemovalError,
+  canAbandonTurn,
+  hostClean,
+  removeEndedCompositions,
+} from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -94,6 +99,19 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   };
 }
 
+export async function sweepCompositions(
+  root: string,
+  active: () => Promise<readonly string[]>,
+  report: (line: string) => void,
+) {
+  try {
+    await removeEndedCompositions(root, active);
+  } catch (error) {
+    const reason = error instanceof CompositionRemovalError ? error.message : "Combined copies could not be checked";
+    report(`${reason}. Will retry.`);
+  }
+}
+
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
@@ -158,7 +176,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.
-        if (kind === "unavailable" || kind === "rate_limited") throw new Error(`The repository gave no copy: ${kind}`);
+        if (kind === "unavailable" || kind === "rate_limited") {
+          const failure = new Error(`The repository gave no copy: ${kind}`);
+          // The activity's failure is stored, and a stack names folders of this machine.
+          failure.stack = failure.message;
+          throw failure;
+        }
         return err(kind);
       },
     });
@@ -193,10 +216,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         connectorInstanceId: repository.connectorInstanceId,
         repositories: [{ ...place.repo, defaultBranch: baseRef }],
       };
+      const active = async () => (await readAdmission(context)).activeItemIds;
       const removeEndedCopies = endedCopies({
         dataRoot,
         projectId,
-        active: async () => (await readAdmission(context)).activeItemIds,
+        active,
         report,
       });
       const sweep = async () => {
@@ -214,6 +238,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             },
           }).catch(() => report("Stage turn inspection unavailable. Will retry."));
           await removeEndedCopies().catch(() => report("Joined copies could not be checked. Will retry."));
+          await sweepCompositions(root, active, report);
           await delay(60_000, undefined, { signal }).catch(() => {});
         }
       };

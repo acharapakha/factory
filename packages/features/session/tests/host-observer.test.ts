@@ -48,6 +48,7 @@ test("a writer reports only mapped activity and one timing sample per execution"
     now += 10;
     yield f.start;
     yield { type: "assistant.text", text: raw };
+    yield { type: "working" };
     yield { type: "tool.requested", tool, callId: raw };
     now += 30;
     yield { type: "tool.completed", tool, callId: raw, status: "ok" };

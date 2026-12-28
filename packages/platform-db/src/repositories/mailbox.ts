@@ -99,6 +99,7 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
           invalid("a bound delivery is missing"),
       ),
       staged: slots.map((row) => row.request),
+      question: slots.find((row) => row.tool === "pipeline_ask")?.request.requestIdentity,
       delegation: slots.find((row) => row.tool === "delegate")?.request.requestIdentity,
     };
   });

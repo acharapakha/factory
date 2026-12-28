@@ -11,6 +11,7 @@ import {
   recordRunEvidence,
   StorageRefusal,
   stageDelegation,
+  stageQuestion,
 } from "@acharapakha/factory-platform-db";
 import type { Admission, GatewayOptions } from "./api/tools.ts";
 import { checkEvidence, deriveRecord, Refused, selectContext, selectEntries } from "./evidence.ts";
@@ -66,7 +67,9 @@ export function gatewayStore({
         const admission = await readRunAdmission(scope.value, { projectId, fence, assemblyDigest, tokenHash });
         if (!admission) return err("invalid_token");
         if (
-          admission.assembly.resolvedComponents.some(({ kind, family }) => kind === "tool" && family === "delegate")
+          admission.assembly.resolvedComponents.some(
+            ({ kind, family }) => kind === "tool" && (family === "delegate" || family === "pipeline_ask"),
+          )
         ) {
           const turn = (await readRunState(scope.value, fence.runId))?.turn;
           if (turn && turn.logicalTurn.assignmentId === admission.assembly.assignmentId)
@@ -87,6 +90,14 @@ export function gatewayStore({
         answer(async () => {
           if (!run.logicalTurn) throw new Refused("invalid_request");
           return recordCheckpoint(await scopeOf(run), run.logicalTurn, run.fence, step, checkEvidence);
+        }),
+      pipeline_ask: (run, question) =>
+        answer(async () => {
+          const { logicalTurn, fence } = run;
+          if (!logicalTurn) throw new Refused("invalid_request");
+          const scope = await scopeOf(run);
+          await readRunEvidence(scope, fence, ({ labels }) => ({ labels, value: undefined }), checkEvidence);
+          return stageQuestion(scope, { logicalTurn, fence }, question, { stagedMessageTransition });
         }),
       delegate: (run, plan) =>
         answer<StagedDelegation>(async () => {

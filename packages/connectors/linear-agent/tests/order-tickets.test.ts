@@ -6,10 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
-import { createTickets } from "../scripts/create.ts";
-import { type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "../scripts/order.ts";
-import { readTicketList } from "../scripts/ticket-list.ts";
-import { linearAgentWorkSource } from "../src/index.ts";
+import {
+  createTickets,
+  linearAgentWorkSource,
+  type OrderTicketsInput,
+  type OrderTicketsResult,
+  orderTickets,
+  readTicketList,
+} from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const BLOCKED_BY = { read: [], write: ["read"], show: ["read", "write"] };

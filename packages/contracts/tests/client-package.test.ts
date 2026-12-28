@@ -204,3 +204,43 @@ test("the newest release is the one to compare with", async (t) => {
   assert.ok(existsSync(join(folder, "package/package.json")));
   assert.match(asked.at(-1) ?? "", /client-v1\.10\.0\/factory-client-1\.10\.0\.tgz$/);
 });
+
+// One lost connection must not stop a change that has nothing to do with the client.
+test("a lost connection is tried again, a refusal is not", async (t) => {
+  let asked = 0;
+  const answers = (...answer: (() => Response)[]) => {
+    asked = 0;
+    t.mock.method(globalThis, "fetch", async () => (answer[asked++] ?? answer.at(-1))?.());
+  };
+  const lost = (): Response => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("secret"), { code: "ECONNRESET" }) });
+  };
+  answers(
+    lost,
+    () => new Response("", { status: 502 }),
+    () => Response.json([]),
+  );
+  assert.equal(await lastReleased("unused", 0), undefined);
+  assert.equal(asked, 3);
+  answers(lost);
+  await assert.rejects(lastReleased("unused", 0), /ECONNRESET from https:\/\/api\.github\.com\//);
+  assert.equal(asked, 4);
+  answers(() => new Response("", { status: 403 }));
+  await assert.rejects(lastReleased("unused", 0), /HTTP 403/);
+  assert.equal(asked, 1);
+  // A broken token makes fetch quote it.
+  answers(() => {
+    throw new TypeError("secret is an invalid header value");
+  });
+  await assert.rejects(lastReleased("unused", 0), { message: /: TypeError from https/ });
+  // A server that never answers is given up when the time for all requests is over.
+  asked = 0;
+  t.mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) => {
+    asked++;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const alive = setTimeout(() => {}, 5000);
+  await assert.rejects(lastReleased("unused", 0, 50), /TimeoutError from https/);
+  clearTimeout(alive);
+  assert.equal(asked, 1);
+});

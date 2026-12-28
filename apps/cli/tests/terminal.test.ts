@@ -416,3 +416,22 @@ test("resume does not retry if the paused item moved on after the read", async (
     { operationName: "ResumeWork", expectedRevision: "7", payload: { target: { variant: "item" } } },
   ]);
 });
+
+// A numbered answer is meaningful only beside the quoted labels and the exact question revision.
+test("answer previews the choices and submits the selected option against the question", async (t) => {
+  const { run, observed } = await setup(t, "asks");
+  assert.match((await run("talk", "item-2")).stdout, / answer item-2 ask-1/);
+  const send = (n: string) => run("answer", "item-2", "ask-1", n);
+  assert.equal((await send("3")).status, 1);
+  assert.equal((await observed()).writes.length, 0);
+  const result = await send("2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Which\\u\{202e\}\?.*1 {2}"Old".*2 {2}"New"/s);
+  assert.deepEqual((await observed()).writes, [
+    {
+      operationName: "AnswerAsk",
+      payload: { askId: "ask-1", replyTo: "ask-1", choice: { variant: "option", optionId: "o2" } },
+      expectedRevision: "1",
+    },
+  ]);
+});
