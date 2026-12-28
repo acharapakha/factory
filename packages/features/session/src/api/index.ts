@@ -28,6 +28,7 @@ export { type HostQuestions, profileCheck, type StoredPolicy } from "../question
 export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readRunOutput } from "./output.ts";
 export { projectSpend } from "./spend.ts";
+export { divideTiming, type TimedItem, workTiming } from "./timing.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;

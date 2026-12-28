@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { StageTurnRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
-import { approvalPending, approve, codeHost } from "./code-host.ts";
+import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, DIGEST, type Item, Lab, PROJECT, resolved, SHIP, shippedType, stage, task } from "./harness.ts";
+import {
+  ANOTHER_RUNTIME,
+  AT,
+  DIGEST,
+  type Item,
+  Lab,
+  PROJECT,
+  resolved,
+  SHIP,
+  shippedType,
+  stage,
+  task,
+} from "./harness.ts";
 
 let lab: Lab;
 before(async () => {
@@ -39,7 +52,12 @@ test("a review gets its minute from the grant, even when the wait took longer", 
     await item.until("review in progress", (s) => s.stage?.traversal.stageId === "review" && s.heldTurnSlots === 1);
     await lab.env.sleep(40_000);
     await item.until("owner asked", approvalPending);
+    assert.equal(turns(item).length, 4);
+    await approve(item, "appr-1");
+    assert.equal((await item.result()).item.tag, "closed");
     const [build, first, second, granted, ship] = turns(item);
+    assert.equal(ship?.claimId, "appr-1");
+    assert.ok(ship.traversalId.startsWith("trv_after_approval_"));
     assert.deepEqual([second, granted], [first, first]);
     assert.deepEqual(
       entries(item).map((e) => e.turnKind),
@@ -49,8 +67,6 @@ test("a review gets its minute from the grant, even when the wait took longer", 
       entries(item).map((e) => e.traversalId),
       [build?.traversalId, first?.traversalId, ship?.traversalId],
     );
-    await approve(item, "appr-1");
-    assert.equal((await item.result()).item.tag, "closed");
   });
 });
 
@@ -152,9 +168,8 @@ test("a failed check gives the next delivery its turn while the correction waits
       "pipeline.takeTurn.v1": async () => (entries(one).length === 3 ? "granted" : "waiting"),
     };
     await lab.item({ stagePlans: { ship: SHIP } }, second, async (two) => {
-      await two.called("pipeline.takeTurn.v1");
-      await two.sleep("2 seconds");
-      assert.deepEqual(two.inputs("gate.planShip.v1"), []);
+      await two.until("second approval", approvalPending);
+      assert.deepEqual(turns(two), []);
       await approve(one, "appr-1");
       await one.called("pipeline.takeTurn.v1", 3);
       assert.ok(returned);
@@ -162,14 +177,163 @@ test("a failed check gives the next delivery its turn while the correction waits
         entries(one).map((e) => e.turnKind),
         ["agent", "delivery", "agent"],
       );
-      await two.sleep("1 minute");
-      await two.until("second approval", approvalPending);
+      await approve(two, "appr-1");
+      assert.equal((await two.result()).item.tag, "closed");
       assert.equal((await one.runStarts()).length, 1);
       await one.command({ variant: "cancel" });
       assert.equal((await one.result()).item.tag, "cancelled");
+    });
+  });
+});
+
+// Recorded with the early claim workflow. Only the worker identity was replaced.
+test("a delivery that waited for its turn before planning replays through a join and CI", async () => {
+  const history = readFileSync(new URL("./early-delivery.history", import.meta.url), "utf8");
+  await lab.replay(JSON.parse(history));
+});
+
+const delivery = { stagePlans: { ship: SHIP } };
+
+test("a stage that ships and runs a task still needs its turn before the task", async () => {
+  const ship = { ...SHIP, tasks: [task("writer", "held")] };
+  await lab.item({ stagePlans: { ship } }, {}, async (item) => {
+    await item.until("writer", (s) => s.heldTurnSlots === 1);
+    assert.equal(turns(item).length, 1);
+    assert.equal(turns(item)[0]?.traversalId.startsWith("trv_after_approval_"), false);
+    await item.finishRun("writer");
+    await approve(item, "appr-1");
+    assert.equal((await item.result()).item.tag, "closed");
+    assert.equal(turns(item).length, 1);
+  });
+});
+
+test("a later delivery can finish while the first card stays unanswered", async () => {
+  // The only delivery turn, as storage keeps it: whoever asks first holds it.
+  let holder = "";
+  const only = (item: string): Fakes => ({
+    "pipeline.takeTurn.v1": async () => {
+      holder ||= item;
+      return holder === item ? "granted" : "waiting";
+    },
+  });
+  await lab.item(delivery, only("one"), async (one) => {
+    await one.until("first approval", approvalPending);
+    await lab.item(delivery, only("two"), async (two) => {
       await approve(two, "appr-1");
       assert.equal((await two.result()).item.tag, "closed");
+      assert.deepEqual(turns(one), []);
+      assert.deepEqual(
+        turns(two).map(({ claimId }) => claimId),
+        ["appr-1"],
+      );
+      assert.equal((await one.state()).approval?.state, "pending");
     });
+    await one.command({ variant: "cancel" });
+    assert.equal((await one.result()).item.tag, "cancelled");
+  });
+});
+
+test("a change waiting behind another delivery competes again after joining the new base", async () => {
+  const winner = codeHost(["pending", "green"]);
+  await lab.item(delivery, winner.fakes, async (one) => {
+    const { host, fakes } = restless(1, "broker");
+    host.head = 2;
+    let eligible = "";
+    const queue: Fakes = {
+      ...fakes,
+      "pipeline.takeTurn.v1": async ({ claimId }) => (claimId === eligible ? "granted" : "waiting"),
+    };
+    await lab.item(delivery, queue, async (two) => {
+      await two.until("second approval", approvalPending);
+      await approve(one, "appr-1");
+      await one.until("waiting for CI", (s) => s.shipPhase === "awaiting_ci");
+      await approve(two, "appr-2");
+      await two.called("pipeline.takeTurn.v1");
+      await two.sleep("2 minutes");
+      assert.equal((await one.result()).item.tag, "closed");
+      assert.deepEqual(two.inputs("effect.dispatch.v1"), []);
+      const claims = turns(two);
+      assert.ok(claims.length >= 4);
+      for (const claim of claims) assert.deepEqual(claim, { ...claims[0], claimId: "appr-2" });
+      eligible = "appr-2";
+      await lab.env.sleep(31_000);
+      await two.until("joined", (s) => approvalPending(s) && s.approval?.approvalId === "appr-2-next");
+      assert.equal(turns(two).length, claims.length + 1);
+      assert.deepEqual(host.sent, []);
+      await approve(two, "appr-2-next");
+      await two.called("pipeline.takeTurn.v1", claims.length + 2);
+      assert.deepEqual(turns(two).at(-1), { ...claims[0], claimId: "appr-2-next" });
+      assert.equal(two.inputs("effect.dispatch.v1").length, 1);
+      eligible = "appr-2-next";
+      assert.equal((await two.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, ["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
+    });
+  });
+});
+
+for (const cause of ["a withdrawal without a signal", "a revoked runtime"]) {
+  test(`${cause} ends the turn wait and the next approval claims for itself`, async () => {
+    const queue: Fakes = {
+      ...ANOTHER_RUNTIME,
+      "pipeline.takeTurn.v1": async ({ claimId }) => (claimId === "appr-1-next" ? "granted" : "waiting"),
+    };
+    await lab.item(delivery, queue, async (item) => {
+      await approve(item, "appr-1");
+      await item.called("pipeline.takeTurn.v1");
+      if (cause === "a revoked runtime") await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      else {
+        item.storeAnswer("voided", { voidCause: "revoked" });
+        await item.sleep("1 minute");
+      }
+      await item.until("new card", (s) => s.approval?.approvalId === "appr-1-next");
+      assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(turns(item).at(-1)?.claimId, "appr-1-next");
+    });
+  });
+}
+
+test("a withdrawal while the grant is on its way prevents dispatch", async () => {
+  const grant = Promise.withResolvers<"granted">();
+  await lab.item(delivery, { "pipeline.takeTurn.v1": () => grant.promise }, async (item) => {
+    try {
+      await approve(item, "appr-1");
+      await item.called("pipeline.takeTurn.v1");
+      item.storeAnswer("voided", { voidCause: "revoked" });
+    } finally {
+      grant.resolve("granted");
+    }
+    await item.until("new card", (s) => s.approval?.approvalId === "appr-1-next");
+    assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
+    await item.command({ variant: "cancel" });
+    assert.equal((await item.result()).item.tag, "cancelled");
+  });
+});
+
+test("stopping an approved waiter holds its claim attempts until resume and cancel ends them", async () => {
+  // A program can answer before the request returns. The desk sends the same signal for either approver.
+  const opened = Promise.withResolvers<void>();
+  const queue: Fakes = {
+    "pipeline.takeTurn.v1": async () => "waiting",
+    "approval.request.v1": async () => {
+      await opened.promise;
+      return { approvalId: "appr-1", scopeDigest: DIGEST, state: "pending" };
+    },
+  };
+  await lab.item(delivery, queue, async (item) => {
+    await item.called("approval.request.v1");
+    await item.resolveApproval("approved");
+    opened.resolve();
+    await item.called("pipeline.takeTurn.v1");
+    await item.command({ variant: "stop" });
+    await item.sleep("2 minutes");
+    assert.equal(turns(item).length, 1);
+    await item.command({ variant: "resume" });
+    await item.called("pipeline.takeTurn.v1", 2);
+    await item.command({ variant: "cancel" });
+    assert.equal((await item.result()).item.tag, "cancelled");
+    assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
   });
 });
 
