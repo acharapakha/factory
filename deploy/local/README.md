@@ -311,7 +311,9 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
+Each start writes the factory's address and a new login for your terminal into `~/.factory/client.json`, which only you can read. The command line reads that file if `FACTORY_API_URL`, `FACTORY_TOKEN` and `FACTORY_TOKEN_FILE` are all unset, so in a second terminal you can run it without any of them. Every program that runs as your user can do the same. The login lasts 30 days, and the next start writes a new one. To end it at once, run `login revoke factory-terminal` with the login root and API program below.
+
+To set the variables yourself, for example for the commands further below that need `FACTORY_TOKEN`, make a login once. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090
