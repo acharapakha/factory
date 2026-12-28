@@ -7,9 +7,9 @@ import { sessionEnvironment } from "./settings.ts";
 
 const ANSWER_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10_000;
-/** Words joined by single dots, an `@`, and a host name of at least two parts. */
+/** Words joined by single dots, an `@`, and a host name of at least two parts, with the lengths that mail and DNS allow. */
 const ADDRESS =
-  /^(?=.{1,254}$)[\w!#$%&'*+/=?^`{|}~-]+(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/;
+  /^(?=.{1,254}$)(?=[^@]{1,64}@)[\w!#$%&'*+/=?^`{|}~-]+(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A kind is a short name. Other text could hold account details. */
 const KIND = /^[A-Za-z0-9._-]{1,64}$/;
 

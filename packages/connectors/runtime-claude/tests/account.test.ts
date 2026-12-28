@@ -41,6 +41,12 @@ test("a kind that is missing or isn't a short name is left out", async () => {
   assert.deepEqual(await readClaudeAccount(path), { state: "signed_in", address: ADDRESS });
 });
 
+test("an address of the greatest lengths is accepted", async () => {
+  const address = `${"a".repeat(64)}@${"b".repeat(63)}.com`;
+  const path = program(JSON.stringify({ loggedIn: true, email: address }));
+  assert.deepEqual(await readClaudeAccount(path), { state: "signed_in", address });
+});
+
 test("a signed-out program is signed out, also when it ends with an error code", async () => {
   assert.deepEqual(await readClaudeAccount(program('{"loggedIn":false,"authMethod":"none"}', "exit 1")), {
     state: "signed_out",
@@ -54,6 +60,8 @@ for (const [name, text] of [
   ["an open bracket before the address", JSON.stringify({ ...SIGNED_IN, email: `<${ADDRESS}` })],
   ["an address with an empty part", JSON.stringify({ ...SIGNED_IN, email: "first..last@example.com" })],
   ["an address without a host name", JSON.stringify({ ...SIGNED_IN, email: "someone@-." })],
+  ["a name before the @ that is too long", JSON.stringify({ ...SIGNED_IN, email: `${"a".repeat(65)}@example.com` })],
+  ["a part of the host name that is too long", JSON.stringify({ ...SIGNED_IN, email: `a@${"b".repeat(64)}.com` })],
   ["no sign-in state", JSON.stringify({ ...SIGNED_IN, loggedIn: "true" })],
   ["text that isn't JSON", `Signed in as ${ADDRESS}`],
   ["JSON of another form", JSON.stringify([SIGNED_IN])],
