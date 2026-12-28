@@ -18,6 +18,11 @@ runs:
         node-version-file: .nvmrc
         check-latest: true
         package-manager-cache: false
+    # The pinned gitleaks. A job that needs it runs fetch-gitleaks.ts, which checks the checksums and downloads only what is missing.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: packages/platform/scan/.cache
+        key: gitleaks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/platform/scan/src/pin.ts') }}
     - id: key
       shell: bash
       env:
