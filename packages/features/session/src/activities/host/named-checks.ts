@@ -21,7 +21,8 @@ const isTest = (path: string) => /(^|\/)tests?\/|\.(test|spec)\.[^/]+$/.test(pat
 
 // Keep the container's proxy and certificates. Personal settings and caches belong to one invocation only.
 // The installed pnpm must work offline even when the pinned version isn't in the new home.
-const freshHome = `HOME=$(mktemp -d /tmp/check.XXXXXXXXXX) || exit 1
+// It lies in the agent's home: /tmp runs no programs, and some packages load native code from a cache in the home.
+const freshHome = `HOME=$(mktemp -d "$HOME/check.XXXXXXXXXX") || exit 1
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
 if [[ -n $XDG_CONFIG_HOME ]]; then export XDG_CONFIG_HOME="$HOME/.config"; fi
