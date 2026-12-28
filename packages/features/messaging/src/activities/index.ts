@@ -26,8 +26,8 @@ import {
   type DelegationObjective,
   objectiveContent,
   objectiveDerivation,
-  ownersWords,
   returnReason,
+  returnWords,
 } from "../objective.ts";
 
 export interface MessagingOptions {
@@ -89,8 +89,8 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (objectiveRef !== undefined) refuse("invalid_request", "The requested objective is not stored");
     const ticket = found.evidence.artifacts.findLast((a) => a.mediaKind === "ticket_objective");
     if (!ticket) return refuse("invalid_request", "No ticket text is stored for this item");
-    const words = ownersWords(found.evidence, found.sentBack);
-    if (!words) return refuse("invalid_request", "What the owner wrote is not stored for this item");
+    const words = returnWords(found.evidence, found.sentBack);
+    if (!words) return refuse("invalid_request", "A return note is missing or has a different sender");
     const returned = returnReason(found, words);
     if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const { finding } = returned;
@@ -239,15 +239,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content");
-    const content = objectiveContent(
-      work,
-      reason,
-      words.map(({ text }) => text),
-      returned,
-      remarks,
-      messages,
-      delegationObjective,
-    );
+    const content = objectiveContent(work, reason, words, returned, remarks, messages, delegationObjective);
     return recordTurnObjective(
       context,
       request,

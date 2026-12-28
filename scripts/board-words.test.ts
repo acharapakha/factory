@@ -132,6 +132,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["Not searched for: other words of the ticket. Compare the texts above and the files yourself.", "", "box"],
   [
+    "The program … sent an earlier version back with the untrusted note …",
+    'The program checker sent an earlier version back with the untrusted note "Retry failed."',
+    "box",
+  ],
+  [
     "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
     "",
     "box",

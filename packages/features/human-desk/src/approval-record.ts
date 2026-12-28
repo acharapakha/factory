@@ -30,7 +30,7 @@ export interface ApprovalChange {
 
 /** An approval by a program must never read like one of the owner. */
 const withoutOwner = ({ state, actor }: ApprovalChange) =>
-  state === "approved" && actor.via !== undefined
+  (state === "approved" || state === "sent_back") && actor.via !== undefined
     ? `, without the owner, by the program ${actor.via} with its own login, because no rule calls the change critical`
     : "";
 

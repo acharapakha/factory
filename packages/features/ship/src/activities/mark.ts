@@ -88,11 +88,16 @@ export const markEvidence = (
 export async function takenBack(
   read: Pick<Reads, "approval" | "shipRecords">,
   approvalId: string | undefined,
+  programReturns: readonly string[] = [],
 ): Promise<boolean | "unknown"> {
   if (approvalId === undefined) return false;
   const approval = await read.approval(approvalId);
   const state = approval?.state;
-  if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
+  if (
+    (state?.tag === "denied" && !programReturns.includes(approvalId)) ||
+    (state?.tag === "voided" && state.cause === "revoked")
+  )
+    return true;
   const [assessed] = await read.shipRecords("assessment", approvalId);
   const mark = typeof assessed === "object" && assessed !== null && "mark" in assessed ? assessed.mark : undefined;
   const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === KIND) ?? [];
