@@ -18,10 +18,12 @@ import {
 // Only an objection speaks for the reviewer. A missing review must explain why.
 test("O9 distinguishes an objection from a missing review", () => {
   for (const [review, code, subjects] of [
-    ["ask_owner", "unfavourable", []],
+    ["ask_owner", "unfavourable", ["unsure", "private_text"]],
     ["not_started", "abstention", ["not_started"]],
   ] as const) {
-    const result = decisions.assessGate(cleanFacts({ review }));
+    // What the objection is about decides who may answer it, so its codes stay with the finding.
+    const reviewReasons = review === "ask_owner" ? ["unsure", "private_text", "unsure"] : [];
+    const result = decisions.assessGate(cleanFacts({ review, reviewReasons }));
     assert.equal(result.verdict, "owner_required");
     assert.partialDeepStrictEqual(
       result.findings.find((f) => f.rule === "O9"),

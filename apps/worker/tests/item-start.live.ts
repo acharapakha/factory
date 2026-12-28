@@ -129,6 +129,8 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
     implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),
     implementActivity("pipeline.takeTurn.v1", pipeline["pipeline.takeTurn.v1"]),
+    implementActivity("pipeline.startWait.v1", pipeline["pipeline.startWait.v1"]),
+    implementActivity("pipeline.endWait.v1", pipeline["pipeline.endWait.v1"]),
     implementActivity("releases.resolveItemManifest.v1", async (input) => {
       world.intakes.set(input.admissionId, "admitted");
       return resolveItemManifest(world)(input);

@@ -17,6 +17,8 @@ export interface ApprovalChange {
   readonly approvalId: string;
   readonly itemId: string;
   readonly state: "requested" | "approved" | "denied" | "withdrawn" | "sent_back";
+  /** The rules that a program said it had checked. */
+  readonly checked?: readonly string[] | undefined;
   /** How the owner confirmed an approval. */
   readonly method?: keyof typeof CONFIRMED | undefined;
   readonly scopeDigest: string;
@@ -31,14 +33,14 @@ export interface ApprovalChange {
 }
 
 /** An approval by a program or the review must never read like one of the owner. */
-const withoutOwner = ({ state, actor, reviewRunId }: ApprovalChange) => {
+const withoutOwner = ({ state, actor, reviewRunId, checked }: ApprovalChange) => {
   if ((state !== "approved" && state !== "sent_back") || actor.via === undefined) return "";
   const review = actor.kind === "service" && actor.via === "agent-review";
   const who =
     review && state === "approved" && reviewRunId !== undefined
       ? `because the review run ${reviewRunId} approved this exact version and`
-      : `by the program ${actor.via} with its own login, because`;
-  return `, without the owner, ${who} no rule calls the change critical`;
+      : `by the program ${actor.via} with its own login, ${checked ? `checked ${checked.join(", ")}` : "because"}`;
+  return `, without the owner, ${who}${checked ? "" : " no rule calls the change critical"}`;
 };
 
 /** The fact of the request. Everything the owner reads about an approval names it as its origin. */

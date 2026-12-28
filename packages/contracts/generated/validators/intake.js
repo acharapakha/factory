@@ -28,7 +28,7 @@ const schema31 = {
     draining: { type: "boolean" },
     activeItemIds: {
       description:
-        "Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service can shut down.",
+        "Every open item, including starts awaiting delivery and tickets waiting without a place. An empty list alone cannot establish that the service can shut down.",
       type: "array",
       items: { $ref: "urn:factory:common:ItemId:1" },
     },
@@ -4992,7 +4992,7 @@ const schema90 = {
   $id: "urn:factory:intake:SetAdmission:1",
   title: "SetAdmission",
   description:
-    "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
+    "Choose whether ready tickets start by themselves, and how many may take a place at once. A ticket that waits for people outside takes none. A lower limit leaves existing work alone. A drain stays as it was.",
   type: "object",
   additionalProperties: false,
   required: ["mode", "maxOpen"],

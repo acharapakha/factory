@@ -27,9 +27,10 @@ interface Subject {
   approvalId: string;
   expectedDigest: C.Digest;
 }
+type Review = { rules: readonly string[]; checked: readonly string[] };
 type Event =
   | { type: "approve"; expectedDigest: C.Digest; approver: { eligible: boolean; stepUpVerified: boolean } }
-  | { type: "approve_without_owner"; expectedDigest: C.Digest; nothingCritical: boolean }
+  | { type: "approve_without_owner"; expectedDigest: C.Digest; nothingCritical: boolean; review?: Review }
   | { type: "deny" | "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]> };
 type Transition<S> = Result<{ state: S }, { rejected: RefusalCode }>;
 interface Policy {
@@ -246,7 +247,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
        */
       async approveWithoutOwner(
         input: C.ApprovalResponse,
-        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean | Review>,
       ) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision } = response;
@@ -266,8 +267,13 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         await lockLabels();
         if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
           refuse("stale_revision", "the item is over or stopping");
-        const nothingCritical = (await tx.query(projectActive))[0] === true && (await mayApprove(read, now));
-        const result = policy.approval(state, { type: "approve_without_owner", expectedDigest, nothingCritical });
+        const review = (await tx.query(projectActive))[0] === true && (await mayApprove(read, now));
+        const result = policy.approval(state, {
+          type: "approve_without_owner",
+          expectedDigest,
+          nothingCritical: review === true,
+          ...(typeof review === "object" && { review }),
+        });
         if (!result.ok) refuse(result.error.rejected);
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;

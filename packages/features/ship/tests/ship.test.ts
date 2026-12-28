@@ -882,7 +882,7 @@ test("undefined evidence never reaches the canonical encoder", async () => {
 });
 
 // Why: receipt says nothing about compliance. Only the owner can judge the result, even after answering without steering.
-test("remarks stay open for O6 and an answer alone also reserves approval for the owner", async () => {
+test("remarks stay open for O6 and an answer alone also needs review", async () => {
   const { snapshot, assess, store } = await fixture();
   for (const item of snapshot.evidence)
     item.ref.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
@@ -945,6 +945,8 @@ test("migration and SQL paths are one-way by default", async () => {
 // Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
 test("only a completed answer for this review pass, head and diff counts", async () => {
   const { snapshot, assess, store } = await fixture();
+  for (const item of snapshot.evidence)
+    item.ref.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
   const runId = "review-1";
   assert.ok(validateRunId(runId));
   const diffDigest = digest("diff");
@@ -995,6 +997,20 @@ test("only a completed answer for this review pass, head and diff counts", async
   assert.ok(timely.verdict.reasons.includes("unfavourable"));
   assert.ok(!timely.verdict.reasons.includes("abstention"));
   assert.equal(timely.named?.digest, digest({ ...objection }));
+  const marked = ({ record }: typeof timely) => record.mark?.hits.map(({ rule, subjects }) => [rule, ...subjects]);
+  assert.deepEqual(marked(timely), [["review_objection", "unsure"]]);
+  // Nobody can take published text back. So this objection is the owner's, also after a join with the target branch.
+  const leak: ReviewAnswer = { ...objection, reasons: [{ code: "private_text", text: "A name.", paths: [] }] };
+  for (const headRevision of [head, merged]) {
+    const found = await check({
+      traversalId,
+      run: { ...run, headRevision, answer: { ...leak, headRevision } },
+    });
+    assert.deepEqual(marked(found), [
+      ["private_text", "The reviewer found private text in the change."],
+      ["review_objection", "private_text"],
+    ]);
+  }
   const without = { ...run, phase: "failed", answer: null };
   const latest = await check({ traversalId, run: { ...without, refusal } });
   assert.equal(latest.record.facts?.review, "spend_unknown");
@@ -1005,6 +1021,25 @@ test("only a completed answer for this review pass, head and diff counts", async
   });
   assert.equal(stale.record.facts?.review, "unanswered");
   assert.notEqual(stale.verdict.approvalScope.scopeDigest, latest.verdict.approvalScope.scopeDigest);
+});
+
+// Why: a program's approval holds only for files it was told about, and the mark shows no more than fifty.
+test("the assessment keeps every file that the project's paths name", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.critical);
+  const files = Array.from({ length: 51 }, (_, index) => ({
+    path: `infra/${index}`,
+    change: "added" as const,
+    after: "",
+  }));
+  snapshot.critical = { ...snapshot.critical, files: [...snapshot.critical.files, ...files], paths: ["infra/**"] };
+  const verdict = await assess();
+  const kept = store.records.get(verdict.assessmentRef);
+  assert.deepEqual(
+    kept?.facts?.projectPaths,
+    files.map(({ path }) => path),
+  );
+  assert.equal(kept?.mark?.hits.find(({ rule }) => rule === "project_path")?.subjectCount, 51);
 });
 
 // Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
@@ -1037,6 +1072,8 @@ test("the mark is stored with the assessment and is part of what the approval co
     [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
     [{ critical: { ...critical, takenBack: true } }, "taken_back"],
     [{ critical: { ...critical, sentBack: true } }, "sent_back"],
+    // A question still waiting for its owner must be covered by the same digest as the change.
+    [{ critical: { ...critical, unanswered: ["ask"] } }, "open_question"],
     [{ critical: { ...critical, commands: [{ command: "pnpm test" }] } }, "ticket_command"],
     // The change itself is not private, but the evidence is.
     [{ evidence }, "private_text"],
@@ -1047,7 +1084,7 @@ test("the mark is stored with the assessment and is part of what the approval co
   }
 });
 
-// A correction can restore the first failed tree. Even then the owner must see why only they can decide.
+// A correction can restore the first failed tree. Even then the approver must see the comparison.
 test("the first failure and the paths since it lead the approval mark, even for an empty comparison", async () => {
   const { snapshot, assess, store } = await fixture();
   assert.ok(snapshot.critical);
@@ -1116,6 +1153,13 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   const no = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
   assert.equal(await after(none), false);
   assert.equal(await after(no), true);
+  // What nobody could tell stays so. The next mark must not claim that the owner said no.
+  const unsure = { hits: [{ ...no.hits[0], rule: "earlier_answer_unknown" }] };
+  assert.equal(await after(unsure), "unknown");
+  // Older marks gave it the rule of a known no. Only their words tell.
+  const words = "Nobody can tell whether you already said no to this change.";
+  assert.equal(await after({ hits: [{ ...no.hits[0], reason: words }] }), "unknown");
+  assert.equal(await after(unsure, unsure, { tag: "denied" }), true);
   assert.equal(await after(none, none, { tag: "denied" }), true);
   // Only a program return for this exact denial can leave the next change ordinary. It never clears history.
   const program = (mark: unknown, covered = mark, state: object = { tag: "denied" }) =>

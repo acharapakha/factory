@@ -8843,10 +8843,14 @@ test("conversation links the selected option and supplies the gate only the owne
   const { project, writer, read, post, owner } = await question(t);
   const { context, asOwner } = project;
   const { itemId, runId } = writer;
+  // The gate must stop for an open choice, then treat the answer as evidence for review.
+  const open = () => session.readTogether(context, (r) => r.openQuestions(itemId));
+  assert.deepEqual(await open(), ["ask"]);
   // Seed the same citation and turn binding a selection will use.
   const id = (await post(1, "o2")).resultingRef?.id;
   assert.ok(id);
   await asOwner("update public.asks set open=false,answer_id=$1,option_id='o2'", [id]);
+  assert.deepEqual(await open(), []);
   const digest = digestBytes(Buffer.from("o2"));
   const answer = { kind: "answer", id, runId, sequence: 2, state: "pending", askId: "ask", optionId: "o2", digest };
   const thread = await read();
