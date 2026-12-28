@@ -57,6 +57,12 @@ test("the approved base itself needs an empty history", () => {
   assert.deepEqual(result, { variant: "proved", mergedRevision: merged, firstParent: base });
 });
 
+// Why: a repository can have jobs that may fail, and the queue merges all the same.
+test("a failed job that nobody requires stops nothing", () => {
+  const entries = [build, suite, { name: "optional", passed: false }];
+  assert.equal(queueProof(approved, { ...observed, checks: { ...checks, entries } }).variant, "proved");
+});
+
 function refuses(
   name: string,
   reason: string,
@@ -139,6 +145,10 @@ refuses("failed check", "checks_unproved", "entries", {
 // Why: an unread result is not a pass.
 refuses("unknown result", "checks_unproved", "entries", {
   checks: { ...checks, entries: [build, { ...suite, passed: "unknown" }] },
+});
+// Why: a job without a name could be a failed one that is required.
+refuses("unnamed check", "checks_unproved", "entries", {
+  checks: { ...checks, entries: [build, suite, { name: null, passed: false }] },
 });
 // Why: a passing duplicate must not mask a failure with the same name.
 refuses("conflicting results", "checks_unproved", "entries", {

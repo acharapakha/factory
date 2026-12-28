@@ -33,6 +33,7 @@ export interface QueueObservation {
   readonly checks: {
     readonly event: "merge_group" | "pull_request" | null;
     readonly headSha: string | null;
+    /** The newest attempts of the queue's own run only. Later runs of the base branch have the same commit. */
     readonly entries: readonly { readonly name: string | null; readonly passed: boolean | "unknown" }[] | null;
   } | null;
   /** Tree of the clean automatic join of the actual first parent and the approved head. */
