@@ -16,6 +16,7 @@ test("a selection for another project, connector or ticket never reaches the tra
     teamId: "team",
     sourceRevision: "rev",
     blockerIds: [],
+    workType: project.workType,
   };
   const reader = { getIssue: async () => assert.fail("unexpected tracker read") };
   for (const patch of [{ projectId }, { connectorInstanceId: "other" }, { identifier: "EX-3" }])

@@ -297,6 +297,12 @@ async function play(): Promise<number> {
   const result = { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 2, output_tokens: 3 } };
   const complete = [...start, said("h\u00e9llo \u{1f642}"), call, answer, result];
   switch (scenario) {
+    case "reasoning": {
+      const list = recorded("called");
+      list.splice(2, 0, { type: "item.completed", item: { type: "reasoning", text: "private" } });
+      await frames(list);
+      return 0;
+    }
     case "completed":
       await frames(complete);
       return 0;

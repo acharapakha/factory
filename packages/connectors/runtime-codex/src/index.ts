@@ -91,6 +91,13 @@ export async function findCodexReviewer(
 
 const faults = faultsOf(RuntimeFault);
 
+/**
+ * With these settings the program prints nothing while the model thinks. In 1,245 runs, nearly all at medium or high
+ * effort, the longest stretch without a visible event or an open tool was 544 seconds. The limit lies far above it,
+ * because a ticket ends when repeated stops use up its fresh starts.
+ */
+const QUIET_MS = 30 * 60_000;
+
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
   readonly assignment: AssignmentId;
@@ -225,6 +232,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 
   return {
     provider: "codex",
+    quietMs: QUIET_MS,
     capabilities: () => ({ runsOn: "host", resume: false }),
     pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
     health: async () => {

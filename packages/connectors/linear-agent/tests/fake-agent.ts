@@ -41,6 +41,7 @@ interface Issue {
   stateId: string;
   labelIds: string[];
   milestoneId: string | null;
+  projectId: string | null;
   priority: number;
   archived: boolean;
   createdAt: number;
@@ -157,6 +158,7 @@ export class FakeLinear {
       stateId: `${input.teamId.slice(-2)}-backlog`,
       labelIds: [],
       milestoneId: null,
+      projectId: null,
       priority: 0,
       archived: false,
       createdAt: at,
@@ -204,7 +206,7 @@ export class FakeLinear {
       url: `https://linear.app/${ORG.slug}/issue/${issue.identifier}/slug`,
       trashed: false,
       team: { id: issue.teamId },
-      project: null,
+      project: issue.projectId === null ? null : { id: issue.projectId },
       projectMilestone: issue.milestoneId === null ? null : { id: issue.milestoneId },
       creator: issue.creator,
       stateHistory: [
@@ -320,6 +322,7 @@ export class FakeLinear {
     if (args.state !== undefined) issue.stateId = text(obj(args.state).id);
     if (args.priority !== undefined) issue.priority = Number(args.priority);
     if (args.milestone !== undefined) issue.milestoneId = args.milestone === null ? null : text(obj(args.milestone).id);
+    if (args.project !== undefined) issue.projectId = text(obj(args.project).id);
     for (const change of arr(args.labels)) {
       const ids = arr(obj(change).ids).map(text);
       issue.labelIds = issue.labelIds.filter((id) => !ids.includes(id));

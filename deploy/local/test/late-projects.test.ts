@@ -29,16 +29,19 @@ const running = (started: readonly string[]) => {
 
 suite("projects that are asked for later", { concurrency: 4 }, () => {
   test("the last project stays readable across a stop and reboot, then starts with fresh checks", async (t) => {
-    const { launch, readiness, lines, rows, read, put, control } = await factory(t);
+    const { launch, readiness, lines, rows, read, put, putJson, control } = await factory(t);
     const up = await launch();
     const before = lines("started");
     assert.equal(before.length, 2);
+    assert.deepEqual(lines(`places-${PROJECT}`), ["6"]);
     put("lost-answer", "");
     await control(PROJECT, "suspend", up.text);
     assert.equal(rows()[0]?.lifecycle, "suspended");
     assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
     for (const program of before) assert.throws(() => running([program]), /ESRCH/);
     await up.stop();
+    // An earlier version installed two. The start skips the setup, so the resume has to bring what it planned.
+    putJson("rows", [{ ...rows()[0], places: 2 }]);
     const next = await launch();
     assert.deepEqual(lines("started"), before);
     assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
@@ -49,6 +52,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     assert.equal(rows()[0]?.lifecycle, "active");
     assert.deepEqual(readiness().ready, [PROJECT], next.text());
     assert.equal(lines("started").length, 4);
+    assert.deepEqual(lines(`places-${PROJECT}`), ["6"]);
     running(lines("started").slice(2));
     await next.stop();
   });
@@ -691,9 +695,14 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
 
   // Why: this is what the owner asks for. No file to edit, nothing to start again, and no other project notices.
   test("takes effect without a restart, and the other project's programs stay up", async (t) => {
-    const { at, up, change, readiness, lines, text, gone, since } = await two(t);
+    const { at, up, change, readiness, lines, rows, putJson, text, gone, since } = await two(t);
+    putJson(
+      "rows",
+      rows().map((row) => ({ ...row, places: 3 })),
+    );
     const asked = await change();
     await asked.to("ready", up.text);
+    assert.deepEqual(lines(`places-${id(2)}`), ["3"]);
     assert.match(text(), /p-11111111:\n +provider: claude\n.*\n +effort: low/);
     assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
     assert.deepEqual(since(4), pair);

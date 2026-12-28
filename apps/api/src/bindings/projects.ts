@@ -257,6 +257,9 @@ export interface Outside {
 }
 
 async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
+  const places = env.FACTORY_AGENT_PLACES;
+  if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
+    throw new SetupProblem("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
   const text = await readProjectFile(file);
   const { actor: owner } = await ownerLogin(env);
   const folder = await dataRoot(env);
@@ -329,7 +332,18 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
       }),
       now: () => new Date().toISOString(),
     };
-    const input = { attempt, project, helpers, owner, instanceId, machineId, defaults, packs, catalogue };
+    const input = {
+      attempt,
+      project,
+      helpers,
+      owner,
+      instanceId,
+      machineId,
+      defaults,
+      packs,
+      catalogue,
+      ...(places && { places: Number(places) }),
+    };
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>

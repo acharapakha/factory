@@ -209,6 +209,7 @@ type LiveEvent =
   | {
       readonly type:
         | "session.started"
+        | "working"
         | "tool.requested"
         | "tool.completed"
         | "usage"
