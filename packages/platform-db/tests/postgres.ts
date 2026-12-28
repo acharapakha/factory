@@ -7112,7 +7112,7 @@ test("a recorded merge frees delivery while the running item waits without an ag
   const { a, b, ctx, owner, start } = await deliveryPair(t, "merged-turn", undefined, "item-first-1");
   await owner.query(`set app.project_id='${ctx.projectId}'`);
   await owner.query(
-    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'auto',4,1,false)",
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'auto',2,1,false)",
     [ctx.projectId],
   );
   assert.equal((await start("first", "first")).disposition, "applied");
@@ -7121,6 +7121,8 @@ test("a recorded merge frees delivery while the running item waits without an ag
   await (await b.ask("second"))();
   assert.equal(await a.claim("first"), "granted");
   assert.equal(await b.claim("second"), "waiting");
+  const places = () => readTogether(ctx, (read) => read.automaticPlaces());
+  assert.equal(await places(), 0);
   await owner.query("update public.approvals set state='consumed' where approval_id='first'");
   await keepShipRecord(ctx, "accepted", "merge", async () => ({
     body: {},
@@ -7128,7 +7130,6 @@ test("a recorded merge frees delivery while the running item waits without an ag
   }));
   assert.equal(await b.claim("second"), "granted");
   assert.equal((await readItem(ctx, a.itemId))?.status, "running");
-  const places = () => readTogether(ctx, (read) => read.automaticPlaces());
   // Only the start that has yet to enter its first stage needs an agent.
   assert.equal(await places(), 1);
   // Nobody else notices when the workflow of a merged item is gone.
@@ -7146,6 +7147,10 @@ test("a recorded merge frees delivery while the running item waits without an ag
   assert.deepEqual(await lost("open"), []);
   assert.deepEqual(await lost("closed"), [`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
   assert.deepEqual(await lost("missing"), [`Cannot confirm workflow closure for ${a.itemId}`]);
+  // The merged item gave up its place, so another ticket starts. It is still open for everything else.
+  assert.equal((await start("third", "third")).disposition, "applied");
+  assert.match(JSON.stringify(await start("fourth", "fourth")), /open_item:item-pending-1/);
+  assert.ok((await session.readAdmission(ctx)).activeItemIds.includes(a.itemId));
   await a.enter(2, "next", "agent");
   assert.equal(await places(), 0);
 });

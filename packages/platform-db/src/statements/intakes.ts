@@ -16,6 +16,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
+import { mergedItems } from "./items.ts";
 import { retained, unsent } from "./work.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
@@ -167,11 +168,13 @@ export const openTries = declare<[], LatestTry>(
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
+// A merged item only waits for the target branch or its repair. It never needs its place again, so it has no mark.
 export const deliveryWaits = declare<[], { itemId: string; requestedAt: Date | null }>(
   "callback",
   `select item_id,requested_at from public.delivery_waits w
    join public.stage_turns using(project_id,item_id,traversal_id)
-   where active and waiting_at is not null`,
+   where active and waiting_at is not null
+   union all select item_id,null from ${mergedItems}`,
   ({ item_id: itemId, requested_at: requestedAt }) => {
     if (
       !validateId(itemId) ||
