@@ -101,7 +101,7 @@ A fact that can't be read says nothing about the target. The step is then `propo
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
 for those runs changes. The broker compares the full lists even if the card only had room for part of them.
-A missing target branch voids the approval with `base_moved`. A different target commit does the same at push or merge.
+A missing target branch voids the approval with `base_moved`. A different target commit does the same at a push or a direct merge.
 Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new
 target commit. An update may also show the target commit read in the same look. After a move the planned and
 fresh workflow digests must both be present and equal, even when the jobs are unknown or the list is empty.
@@ -111,6 +111,11 @@ A script elsewhere on the target branch that a job calls can still change. A tem
 Refreshing an older plan keeps its missing digest. That plan still works on the original base.
 The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
 with `base_moved` lets `closeForJoin` record the base the live pull request shows.
+When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
+to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
+The broker removes a waiting entry when it denies or holds the merge. The sweep of ended items removes it when the item
+ended first, for example after a cancel or the end of the wait. After a withdrawal the ship stage asks once more, so that
+the broker denies it.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
 approval when the owner turned programs off, named another critical path or said something since. Before anything was
