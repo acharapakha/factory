@@ -62,7 +62,7 @@ export function reads(tx: Tx, projectId: string) {
     /** Choose once when admitting a new round. Recovery uses the width stored with its decision. */
     async helperWidth(writerRunId: string, parts: number): Promise<1 | 2> {
       if (!Number.isSafeInteger(parts) || parts < 1) invalid("Invalid part count");
-      if (parts === 1 || agentLimit((await policy(tx)).maxOpen) === 1) return 1;
+      if (parts === 1 || (await agentLimit(tx, (await policy(tx)).maxOpen)).limit === 1) return 1;
       const [writer] = await tx.query(helperSettings, known(writerRunId));
       if (!writer?.uncapped) return 1;
       const project = await latest(tx, projectId, { layer: "project", subjectId: projectId });

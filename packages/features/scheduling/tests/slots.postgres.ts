@@ -59,7 +59,7 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const accountOf = (id: string) => (providerOf(id) === "codex" ? "second" : "account");
   const pool = (profileId: string, totalSlots = 1) =>
     recordCapacityPool(context, {
-      poolId: `pool-${profileId}`,
+      poolId: profileId === "main" ? "main" : `pool-${profileId}`,
       hostId: "mac",
       profileId,
       provider: providerOf(profileId),
@@ -357,6 +357,41 @@ test("the default allows only one agent even across different accounts", async (
   const admit = call["scheduling.admit.v1"];
   assert.equal((await admit(first)).variant, "granted");
   assert.deepEqual(await admit(second), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+});
+
+test("four places cover all profiles, including a run waiting between turns", async (t) => {
+  const { call, attempt, pool, limit, worked } = await setup(t, ["main", "other"]);
+  await limit(5);
+  await pool("main", 4);
+  await pool("other", 4);
+  await pool("unused", 8);
+  const admit = call["scheduling.admit.v1"];
+  const release = call["scheduling.release.v1"];
+  const request = async (id: string, profileId = "main") => ({ ...(await attempt(id)), requestId: id, profileId });
+  const first = await request("one");
+  const second = await request("two");
+  const third = await request("three");
+  const fourth = await request("four", "other");
+  const fifth = await request("five", "other");
+  for (const run of [first, second, third, fourth]) assert.equal((await admit(run)).variant, "granted");
+  assert.equal((await admit(fifth)).variant, "unavailable");
+  const wait = ({ projectId, runId, requestId, fence }: typeof first) =>
+    release({ projectId, runId, requestId, fence, reason: "wait" });
+  await wait(first);
+  assert.equal((await admit(fifth)).variant, "unavailable");
+  const next = { ...first, requestId: "next" };
+  assert.equal((await admit(next)).variant, "granted");
+
+  await limit(3);
+  await wait(second);
+  assert.equal((await admit({ ...second, requestId: "again" })).variant, "unavailable");
+  await wait(third);
+  await worked("one");
+  // Even a continuation cannot take a fifth place. Once a session ends it may use the fourth.
+  assert.equal((await admit(fifth)).variant, "unavailable");
+  const { projectId, runId, requestId, fence } = next;
+  await release({ projectId, runId, requestId, fence, reason: "ended" });
+  assert.equal((await admit(fifth)).variant, "granted");
 });
 
 test("two agents can share a profile and keep their places between turns", async (t) => {
@@ -664,6 +699,7 @@ test("a strict binding excludes the writer for exact and role requests and refus
 test("an elapsed refusal permits one trial across profiles sharing the account, a missing reading none", async (t) => {
   const { call, context, attempt, pool, limit } = await setup(t, ["main", "spare"]);
   await limit(2);
+  await pool("main", 2);
   await pool("spare");
   const requests = [
     { ...(await attempt("one")), requestId: "first", profileId: "main" },
@@ -705,6 +741,7 @@ for (const cause of ["early reset", "reading during outage", "refusal without re
   test(`the account admits a single trial before reopening both pools (${cause})`, async (t) => {
     const { call, context, attempt, pool, limit } = await setup(t, ["main", "spare"]);
     await limit(2);
+    await pool("main", 2);
     await pool("spare");
     const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
     const next = { ...(await attempt("two")), requestId: "second", profileId: "spare" };
