@@ -134,6 +134,8 @@ for (const [name, script] of [
   history.push({ kind: "sent_back", number: 1, recordId: "owner" });
   await corrects(works[1]);
   updates(await joined(), pushed);
+  // The target didn't move since. Another join would make the same change anew each time somebody asks.
+  assert.deepEqual(await joined(), { variant: "unmoved" });
 `,
   ],
   [

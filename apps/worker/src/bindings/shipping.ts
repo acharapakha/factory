@@ -479,6 +479,7 @@ export function shipping({
         baseRevision,
         headRevision,
         latestBase: last?.baseRevision ?? baseRevision,
+        joined: !!last,
         labels: finished.summary.labels,
         joins: joins.map((join) => join.headRevision),
         ...(onto && {
