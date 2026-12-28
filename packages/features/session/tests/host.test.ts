@@ -677,6 +677,7 @@ test("a writer that committed before asking still waits, without the commit", as
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
+  assert.ok(result.variant === "completed");
   assert.equal(result.turnOutcome, "waiting_for");
   assert.equal(result.wipCommit, undefined);
   await a.end();

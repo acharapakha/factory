@@ -78,7 +78,7 @@ export function fitsRemark({ entries }: Awaited<ReturnType<typeof thread>>, text
 
 // Both competing resolutions take this row before reading the database clock. Observing again after
 // losing the activity result returns the recorded resolution even if the run has since moved on.
-export function resolveOwnerWait(ctx: ProjectContext, input: ResolveWaitRequest): Promise<WaitDisposition> {
+export async function resolveOwnerWait(ctx: ProjectContext, input: ResolveWaitRequest): Promise<WaitDisposition> {
   const { projectId, itemId, assignmentId, questionMessageId: askId, operation } = structuredClone(input);
   if (!validateResolveWaitRequest(input) || projectId !== ctx.projectId || operation.variant === "spawn_resolved")
     invalid("Invalid wait");

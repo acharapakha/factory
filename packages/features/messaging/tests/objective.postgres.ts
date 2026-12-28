@@ -750,7 +750,7 @@ test("an old attempt, a missing ticket and other content are refused for good", 
 });
 
 // Why: a workflow that got a made-up answer here would wait for, or lose, a message without a trace.
-test("operations on messages say that they are not supported", async (t) => {
+test("unsupported operations on messages and waits for a spawned run are refused", async (t) => {
   const { activities, projectId } = await setup(t);
   const { runId } = aFence();
   await assert.rejects(
