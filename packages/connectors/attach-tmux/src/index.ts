@@ -249,6 +249,7 @@ function startServer(dir: string, path: string, failed: () => void) {
     while (!storage) {
       const socket = fs.lstatSync(path, { throwIfNoEntry: false });
       const found = socket && { dir, path, folder, socket };
+      if (found && !safe(found)) throw new Error("bad socket");
       if (found && (await listens(path, signal))) storage = found;
       else {
         if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new Error("tmux failed");
