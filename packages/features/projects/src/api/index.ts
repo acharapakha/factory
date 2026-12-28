@@ -71,6 +71,7 @@ const fields = [
   "allowedHosts",
   "passthrough",
   "helpers",
+  "linearProjectId",
 ];
 const bindingsKey = "project.bindings.{role}";
 
@@ -130,7 +131,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (!mapping(input)) return fail("expected_project");
   const { projectId, provider, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
-  const { settings = {}, approvalCode = true, allowedHosts } = input;
+  const { settings = {}, approvalCode = true, allowedHosts, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -147,6 +148,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
     return fail("invalid_allowed_hosts", "allowedHosts");
+  if (linearProjectId !== undefined && !validateId(linearProjectId))
+    return fail("invalid_linear_project", "linearProjectId");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");
   if (!validateProjectConfiguration(configuration))
@@ -275,6 +278,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       helpers,
       criticalPaths,
       allowedHosts,
+      ...(linearProjectId !== undefined && { linearProjectId }),
       ...(tracker &&
         teamIds.length && { trackerStatus: { connectorInstanceId: tracker.connectorInstanceId, teamIds } }),
     },

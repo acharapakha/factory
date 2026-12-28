@@ -5,6 +5,7 @@ import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { brokerActivities, closeForJoin, readFailedMerge } from "../src/activities/index.ts";
+import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
 // A slow lock or push must not look like a lost worker, even when the host gives no progress reports.
@@ -477,16 +478,69 @@ const red = ["proposed", "ci_failed:test"];
 // The denial says why, because a moment later the check may run again.
 const redForGood = ["denied", "ci_failed:test"];
 
+// A later failure can change how long a rerun is useful, but cannot restart the wait.
+test("the latest failures set the deadline for both status and dispatch, counted from the first red", async () => {
+  const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
+  const other = passedCheck("test");
+  for (const checks of [
+    { entries: [failed, { ...other, conclusion: "cancelled" }] },
+    { entries: [failed], failedSuites: [{ id: 1, conclusion: "timed_out" }] },
+    { entries: [failed, { ...other, conclusion: "skipped" }] }, // The project requires test to succeed.
+    { entries: [] },
+  ] as const) {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.remote.facts.checks_on_head = checksOf({
+      overall: "failed",
+      entries: [],
+      failedSuites: [{ id: 1, conclusion: "failure" }],
+    });
+    assert.deepEqual(await ask(0, "failed"), ["proposed", "ci_failed"]);
+    assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:05:00.000Z");
+    f.remote.facts.checks_on_head = checksOf({ overall: "failed", ...checks });
+    assert.deepEqual(await ask(5, "failed"), ["proposed", "ci_failed"]);
+    assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:30:00.000Z");
+    assert.deepEqual(await ask(30, "failed"), ["denied", "ci_failed"]);
+  }
+});
+
+// Why: many changes skip jobs that they don't need, and such a job must not lengthen the wait.
+test("an optional check that was skipped keeps the short wait, and one that still runs keeps the long one", async () => {
+  const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
+  const other = passedCheck("other");
+  for (const [entry, until] of [
+    [{ ...other, conclusion: "skipped" }, "2026-01-01T00:05:00.000Z"],
+    [{ ...other, conclusion: "neutral" }, "2026-01-01T00:05:00.000Z"],
+    [{ ...other, status: "in_progress", conclusion: null }, "2026-01-01T00:30:00.000Z"],
+  ] as const) {
+    const f = await atMerge();
+    f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [failed, entry] });
+    await mergeAsker(f)(0, "failed");
+    assert.equal(readChange(f.store.op).wait?.until, until);
+  }
+});
+
+// Why: once a cancelled job has run again and failed plainly, nothing is left to wait for.
+test("a plain failure after a cancelled one ends the wait at once when five minutes are over", async () => {
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  const test = passedCheck("test");
+  f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "cancelled" }] });
+  assert.equal((await ask(6, "failed"))[0], "proposed");
+  f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "failure" }] });
+  assert.equal((await ask(11, "failed"))[0], "denied");
+});
+
 // Why: a check can fail by chance. Without a wait, the approved change would be thrown away before anybody could run the
 // check again. A merge still needs every check to be green.
 test("a merge whose check failed waits under its approval and goes out once a new run is green", async () => {
   const f = await atMerge();
   const ask = mergeAsker(f);
   assert.deepEqual(await ask(0, "failed"), red);
-  assert.deepEqual(await ask(29, "failed"), red);
+  assert.deepEqual(await ask(4, "failed"), red);
   assert.deepEqual([f.store.grant?.state.tag, f.store.grant?.rows.length, f.sends.length], ["approved", 2, 2]);
   // The new run begins in time and may take longer than the wait.
-  assert.deepEqual(await ask(29.5, "pending"), ["proposed", undefined]);
+  assert.deepEqual(await ask(4.5, "pending"), ["proposed", undefined]);
   assert.deepEqual(await ask(45, "pending"), ["proposed", undefined]);
   f.remote.ci = "green";
   await f.send("merge");
@@ -501,8 +555,8 @@ test("a new run that is first seen after the wait counts only if the failure was
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
-    if (readAgain) assert.deepEqual(await ask(30, "failed"), redForGood);
-    assert.deepEqual(await ask(31, "pending"), answer);
+    if (readAgain) assert.deepEqual(await ask(5, "failed"), redForGood);
+    assert.deepEqual(await ask(6, "pending"), answer);
   }
 });
 
@@ -572,15 +626,15 @@ test("a check that failed while others wait has to pass itself, and its time beg
 
 // Why: each new run that fails would otherwise start the time again, and the item would hold its project for hours.
 test("the time counts from the first failure, also after a restart and over other runs", async () => {
-  for (const last of [30, 45]) {
+  for (const last of [5, 45]) {
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
-    assert.deepEqual(await ask(10, "pending"), ["proposed", undefined]);
+    assert.deepEqual(await ask(1, "pending"), ["proposed", undefined]);
     // Nothing but the stored record is left.
     f.store.operation = JSON.parse(JSON.stringify(f.store.op));
-    assert.deepEqual(await ask(20, "failed"), red);
-    assert.deepEqual(await ask(29, "pending"), ["proposed", undefined]);
+    assert.deepEqual(await ask(3, "failed"), red);
+    assert.deepEqual(await ask(4, "pending"), ["proposed", undefined]);
     assert.deepEqual(await ask(last, "failed"), redForGood);
     // The checks say nothing against what the owner approved.
     assert.equal(f.store.grant?.state.tag, "approved");
@@ -650,7 +704,7 @@ test("only the final denial proves which checks failed on the approved pull requ
   const waiting = f.request("merge");
   f.remote.ci = "failed";
   await f.dispatch(waiting);
-  f.time.value += minutes(30);
+  f.time.value += minutes(5);
   const request = f.request("merge");
   const { checks } = checksOf({
     overall: "failed",
@@ -834,9 +888,10 @@ test("a check that fails just before the merge starts the same wait", async () =
   };
   const ask = mergeAsker(f);
   assert.deepEqual(await ask(0, "green"), red);
+  assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:05:00.000Z");
   f.host.mergePr = mergePr;
-  assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), redForGood);
+  assert.deepEqual(await ask(4, "failed"), red);
+  assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
 // Why: somebody can run the check again in the moment between the connector's look and the broker's. Without what the
@@ -859,8 +914,8 @@ test("a failure that only the connector saw counts from then on", async () => {
   f.remote.facts.checks_on_head = checksOf({ entries: [passedCheck("other")] });
   assert.deepEqual(await ask(1, "green"), ["proposed", "ci_check_missing:test"]);
   delete f.remote.facts.checks_on_head;
-  assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), redForGood);
+  assert.deepEqual(await ask(4, "failed"), red);
+  assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
 // Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't

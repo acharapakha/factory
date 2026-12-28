@@ -5,7 +5,7 @@ import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/f
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
+import { parseProjectFile, parseProjectFileWithLaunch, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -89,6 +89,7 @@ test("setup checks the launch switches without storing them", () => {
     "allowedHosts: [registry.npmjs.org]",
     "passthrough: false",
     "helpers: true",
+    "linearProjectId: 8a6a30f3-0000-4000-8000-000000000001",
     "approvalCode: false\npassthrough: true",
   ])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
@@ -167,6 +168,23 @@ test("reject host lists that the runner could not use", () => {
       value,
     );
   }
+});
+
+// Why: the tickets of a report go into the Linear project that this line names, and into none without it.
+test("take an optional Linear project as a launch value", () => {
+  const launch = (text: string) => {
+    const parsed = parseProjectFileWithLaunch(text, defaults);
+    assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
+    return parsed.value.launch;
+  };
+  assert.equal(launch(`${file}\nlinearProjectId: linear-project`).linearProjectId, "linear-project");
+  assert(!("linearProjectId" in launch(file)));
+  for (const value of ["", '""', "1", "true", "[linear-project]", "hidden project", "https://hidden.example/a b"])
+    assert.deepEqual(
+      parseProjectFile(`${file}\nlinearProjectId: ${value}`, defaults),
+      { ok: false, error: { code: "invalid_linear_project", line: 19 } },
+      value,
+    );
 });
 
 // A schema-valid policy relaxation still requires an explicit widening.
