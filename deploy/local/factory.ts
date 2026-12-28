@@ -396,7 +396,7 @@ function programs(
           ...plain,
           FACTORY_API_HOST: LOOPBACK,
           FACTORY_API_PORT: String(own.api),
-          ...(projects[0] && mode(projects[0])),
+          ...(projects[0] && mode(projects.find((p) => p.passthrough) ?? projects[0])),
           FACTORY_DATA_ROOT: data,
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),

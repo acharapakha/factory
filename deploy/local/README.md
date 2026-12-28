@@ -57,7 +57,7 @@ You can always change the lines `approvalCode`, `criticalPaths` and `passthrough
 
 ### More than one project
 
-Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that folder mode 0700 and each YAML file mode 0600. For example, to add a project named `docs`, copy the example to `~/.factory/projects/docs.yaml` and fill it in. Give each project its own UUID, GitHub repository and Linear teams. A shared profile ID must name the same provider, model, effort and model class. Use the same `approvalCode` setting and set `passthrough: false` for all projects that run together.
+Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that folder mode 0700 and each YAML file mode 0600. For example, to add a project named `docs`, copy the example to `~/.factory/projects/docs.yaml` and fill it in. Give each project its own UUID, GitHub repository and Linear teams. A shared profile ID must name the same provider, model, effort and model class. Use the same `approvalCode` setting for all projects that run together. At most one of them may have `passthrough: true`.
 
 Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The board shows the first project set up successfully, starting with `project.yaml` and then taking files in filename order. A ticket can start only once its worker and runner are both ready. If all projects are archived, only the API starts.
 
@@ -114,13 +114,13 @@ With `approvalCode: false`, don't open the API's port to other machines, for exa
 
 ## Critical changes
 
-Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
+Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, other `scripts` or another `packageManager` in a `package.json`, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a new `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
 
 Not quite right? `send-back <approval> "<what should be different>"` closes the request for good. The agent goes on from its change with your words, and then the factory asks you again. A ticket can go back twice. From then on only you can approve what comes of it, as after `withdraw`. `reject` ends it. If you start the ticket again, that is a new start, and its returns count from zero. Your words go to the agent and into the factory's storage. The factory puts them into no commit, branch or pull request, and tells the agent not to quote them. The card shows every commit message before you approve. A ticket that was started before this version can't go back.
 
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical. This is a promise of the program that asks: whoever has your login can leave the option out.
 
-To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start and for changes that are checked after it:
+To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start. A card that is already open keeps its reasons, but a program's approval of a change to such a file no longer counts:
 
 ```yaml
 criticalPaths: ["infra/**", "src/billing/**"]
@@ -130,13 +130,15 @@ For a pull request that the factory didn't make, `node scripts/critical-changes.
 
 ### Let a program approve the rest
 
-With `passthrough: true` in `~/.factory/project.yaml` an agent of yours can approve a merge that no rule calls critical, while you are away. It counts for this project alone, and only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
+With `passthrough: true` in the file of a project an agent of yours can approve a merge that no rule calls critical, while you are away. It counts for this project alone, also when others run beside it, and only one project may have it. It counts only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
 
 ```sh
 FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create my-agent --via my-agent
 ```
 
-With this login a program can read the inbox, the card of an approval, its exact change and why it is critical or not. It can approve what no rule calls critical, and take back what it approved itself. Everything else is refused by the service, not only by the program: a critical or unclear change, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+With this login a program can read the inbox, the card of an approval, its exact change and why it is critical or not. It can approve what no rule calls critical, and take back what it approved itself. A change is critical, too, when a command that its ticket names failed, did not finish or was not run on the agent's finished commit. The factory finds a command only in a line of the ticket's description that begins with `- [ ] ` or `* [ ] ` (or a ticked box), in single backticks, and starting with `pnpm ` or `node --test `. It runs the first 20, each of up to 1,000 characters. One beyond that counts as not run. Everything else is refused by the service, not only by the program: a critical or unclear change, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+
+When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the ticket's commands don't run again on the joined commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
 - To end the mode, write `passthrough: false` and start again. What a program approved and what was not sent yet no longer counts. The work on such a ticket then stops, and you start it again.

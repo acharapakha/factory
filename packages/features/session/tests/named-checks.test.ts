@@ -9,6 +9,7 @@ import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { MockActivityEnvironment } from "@temporalio/testing";
+import { namedCommands } from "../src/activities/index.ts";
 import { execution, fixtureHost } from "./host-fixture.ts";
 
 const PASSES = "node --test tests/new.test.mjs";
@@ -324,6 +325,24 @@ test("the first commit is kept when the second go takes until the turn's time is
     yield { type: "turn.completed", stopReason: "end" };
   };
   assert.equal((await w.finish(5 * 60_000 + 5000)).head, w.f.state.head);
+});
+
+// Why: the stored summary has these limits. Whoever approves must hear of the rest, so it may not vanish.
+test("what is over the limits is not run and still named", async (t) => {
+  const long = `pnpm ${"x".repeat(1000)}`;
+  const all = Array.from({ length: 21 }, (_, i) => `node --test tests/${String.fromCharCode(97 + i)}.test.mjs`);
+  const text = objective([long, ...all].map((command) => `- [ ] \`${command}\``).join("\n"));
+  const w = writer(t, text);
+  // The first one ends the sandbox, so none of the others really starts.
+  w.state.lost = all[0] ?? "";
+  const { checks } = await w.finish();
+  assert.deepEqual(
+    checks?.map(({ command }) => command),
+    all.slice(0, 20),
+  );
+  assert.deepEqual(namedCommands(text), [long, ...all]);
+  assert.deepEqual(namedCommands(objective("No box")), []);
+  assert.equal(namedCommands("Implement the ticket.\n{"), undefined);
 });
 
 test("a ticket that names no command leaves no checks", async (t) => {

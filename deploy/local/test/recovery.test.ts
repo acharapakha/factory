@@ -1781,12 +1781,13 @@ test("archived projects leave only the read API", async (t) => {
 
 test("incompatible approval switches stop the start before setup", (t) => {
   const { projectFile, run, put } = recoveryHome(t);
+  projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
   put("apps/worker/src/main.ts", "process.exit(1)");
   for (const field of ["approvalCode", "passthrough"]) {
     projectFile(2, (text) => text.replace(`${field}: false`, `${field}: true`));
     const { status, stdout, stderr } = run("up");
     assert.equal(status, 1);
-    assert.match(stderr, field === "approvalCode" ? /same approvalCode/ : /passthrough: false/);
+    assert.match(stderr, field === "approvalCode" ? /same approvalCode/ : /passthrough: true in one project at most/);
     assert.doesNotMatch(stdout, /Starting project setup/);
   }
 });

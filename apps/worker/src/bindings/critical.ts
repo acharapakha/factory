@@ -1,7 +1,8 @@
 import { changedFiles } from "@acharapakha/factory-connectors/github";
-import type { ActorRef } from "@acharapakha/factory-contracts";
+import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
-import { contentMatters } from "@acharapakha/factory-features/ship/activities";
+import { namedCommands } from "@acharapakha/factory-features/session/activities";
+import { contentMatters, matchProtected } from "@acharapakha/factory-features/ship/activities";
 
 /**
  * A program's approval counts only while the owner lets programs approve. Any other one is checked when it is given.
@@ -9,6 +10,15 @@ import { contentMatters } from "@acharapakha/factory-features/ship/activities";
  */
 export const approverStillCounts = (approver: ActorRef | null | undefined, passthrough: boolean): boolean =>
   approver != null && (passthrough || approver.via === undefined);
+
+/** Whether the project's own paths name a file of this change. One whose files aren't all known counts as named. */
+export const touchesCritical = (summary: ChangeSummary | undefined, criticalPaths: readonly string[]): boolean =>
+  !summary ||
+  summary.truncated ||
+  matchProtected(
+    summary.files.map(({ path }) => path),
+    criticalPaths,
+  ).length > 0;
 
 /** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
 export function programsMayApprove(
@@ -31,17 +41,30 @@ interface Change {
   readonly headRevision: string;
   /** The ticket of the item and its comments. */
   readonly ownSources: readonly string[];
+  /** The ticket as the agent got it, and how its commands ended on the agent's commit. */
+  readonly objective: string;
+  readonly checks: ChangeSummary["checks"];
+}
+
+/** A command without a stored result was not run. A result counts even if the ticket no longer names its command. */
+function ticketCommands({ objective, checks = [] }: Pick<Change, "objective" | "checks">) {
+  const named = namedCommands(objective);
+  if (!named) return "unreadable" as const;
+  const ran = new Set(checks.map(({ command }) => command));
+  const missing = named.filter((command) => !ran.has(command));
+  return [...checks.map(({ command, end }) => ({ command, end })), ...missing.map((command) => ({ command }))];
 }
 
 /** What the rules for critical changes look at. `paths` are those that the project file calls critical. */
 export async function criticalFacts(
-  { mirrorPath, baseRevision, headRevision, ownSources }: Change,
+  change: Change,
   criticalPaths: readonly string[],
   firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
 ) {
+  const { mirrorPath, baseRevision, headRevision, ownSources } = change;
   const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
   if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-  const facts = { files: files.value, paths: criticalPaths, ownSources };
+  const facts = { files: files.value, paths: criticalPaths, ownSources, commands: ticketCommands(change) };
   if (!firstFailed) return facts;
   const changed = async (baseSha: string, headSha: string) => {
     const compared = await changedFiles({ mirrorPath, baseSha, headSha }, () => false);
