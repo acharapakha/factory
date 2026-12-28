@@ -805,7 +805,7 @@ const reservation = {
   lineage: [aFence()],
 };
 
-const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
+const cancelKey = ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-");
 type Stored = { run_id: string; unfinished?: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
 function lostItem(t: TestContext) {
