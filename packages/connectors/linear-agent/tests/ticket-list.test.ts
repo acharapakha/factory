@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { describeTicket, previewTicketList, readTicketList, type Ticket } from "../scripts/ticket-list.ts";
+import { describeTicket, previewTicketList, readTicketList, type Ticket } from "../src/index.ts";
 
 const ticket = (key: string, change: Partial<Ticket> = {}): Ticket => ({
   key,
