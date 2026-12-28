@@ -496,7 +496,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
             ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
           : Object.hasOwn(entry.grantedPermissions, name),
       get,
-      getPages: (url) => pages(url, maxPages, get, aliases),
+      getPages: (url, onPage) => pages(url, maxPages, get, aliases, onPage),
     });
   }
 

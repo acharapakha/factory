@@ -154,13 +154,16 @@ export function provenance(
     return ok(values);
   }
   return {
-    async getChecks(repo, headSha) {
+    async getChecks(repo, headSha, baseBranch) {
       if (!sha(headSha)) return invalid("headSha");
+      if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
+      const onBranch = { rulesSeen: false };
       return paged(repo, async (s, target) => {
         const result = await fetchChecksOnHead(s, {
           repo: target,
           effectClass: "merge",
           headSha,
+          ...(baseBranch === undefined ? {} : { baseBranch, onBranch }),
         });
         return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
       });
