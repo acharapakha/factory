@@ -252,3 +252,14 @@ test("a merge does not claim that a draft title is published or that the title i
     "Specifically, it would:",
   ]);
 });
+
+test("a private path on the approval card is distinct from a ticket name", () => {
+  const op = card(["git_push", "open_pr"], null, "open_pr");
+  assert.ok(op.show().shown);
+  Object.assign(op.source.published, { privatePaths: [{ place: "file", name: "work.ts" }, { place: "file name" }] });
+  const view = op.show();
+  assert.ok(view.shown);
+  assert.match(view.title, /private path/i);
+  assert.match(view.text, /private path.*file "work.ts".*file name/is);
+  assert.doesNotMatch(view.title + view.text, /names its ticket|publish the ticket/i);
+});

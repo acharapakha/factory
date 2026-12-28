@@ -38,7 +38,9 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof.
+storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
+A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
+`publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof.
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended
 the operation for a failed check. After a refused call the broker keeps the new reading beside the one that
 allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.

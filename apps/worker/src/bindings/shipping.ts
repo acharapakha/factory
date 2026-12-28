@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
 import {
@@ -19,7 +20,12 @@ import {
   pullRequestText,
   readPublication,
 } from "@acharapakha/factory-features/broker/activities";
-import { checkLines, programApprovalHolds, reviewApprovalHolds } from "@acharapakha/factory-features/human-desk/api";
+import {
+  checkLines,
+  programApprovalHolds,
+  publicationApprovalHolds,
+  reviewApprovalHolds,
+} from "@acharapakha/factory-features/human-desk/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -42,6 +48,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly projectId: ProjectId;
   readonly accountEmails: () => Promise<readonly string[]>;
   readonly machineId: string;
+  readonly home?: string;
   readonly dataRoot: string;
   /** The project's one repository, as its setup names it. */
   readonly repository: {
@@ -124,6 +131,7 @@ export const writesIn =
 export function shipping({
   projectId,
   machineId,
+  home = homedir(),
   dataRoot,
   repository,
   workTypes,
@@ -654,7 +662,7 @@ export function shipping({
         ...prior.target,
         title,
         body,
-        published: publishedChange(texts, change.ticket, { title, body, branch }),
+        published: publishedChange(texts, change.ticket, { title, body, branch }, home),
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,
@@ -669,7 +677,17 @@ export function shipping({
       // A client may call itself agent-review. Only the worker's service can answer for the review.
       const byReview = given?.approver?.kind === "service" && given.approver.via === "agent-review";
       let programAllowed = false;
-      if ((byReview ? reviewApproval : passthrough) && given?.approver?.via !== undefined && itemId !== undefined) {
+      if (given?.approver?.via === "publication-rule") {
+        programAllowed =
+          given.approver.kind === "service" &&
+          given.state.tag === "approved" &&
+          itemId === given.waiter.itemId &&
+          (await publicationApprovalHolds(read, given).catch(() => false));
+      } else if (
+        (byReview ? reviewApproval : passthrough) &&
+        given?.approver?.via !== undefined &&
+        itemId !== undefined
+      ) {
         const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
         programAllowed = await holds(read, given, criticalPaths);
       }

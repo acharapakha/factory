@@ -57,6 +57,7 @@ interface Operation {
   readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
+  readonly privatePaths: readonly { readonly place: string; readonly name?: string }[] | undefined;
   readonly steps: readonly unknown[];
 }
 
@@ -134,6 +135,14 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
         typeof place === "string" && typeof name === "string" ? { place, name } : null,
       )
     : null;
+  const privatePaths =
+    isNode(published) && published.privatePaths !== undefined
+      ? allOf(published.privatePaths, ({ place, name }) => {
+          if (typeof place !== "string") return null;
+          if (name === undefined) return { place };
+          return typeof name === "string" ? { place, name } : null;
+        })
+      : undefined;
   const kind = operationKind(proposal, facts, steps, openPr);
   if (
     !kind ||
@@ -142,6 +151,7 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
     // A change always has a commit. Without the list the owner would not see all that gets published.
     !commits?.length ||
     !ticketNamed ||
+    privatePaths === null ||
     typeof repo.owner !== "string" ||
     typeof repo.name !== "string" ||
     typeof branch !== "string" ||
@@ -205,9 +215,11 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
       return null;
     text = { title: rendered.title, body: rendered.body };
   }
-  // The ticket search used the broker's source. A later host observation can prove different words.
+  // Both searches used the broker's source. A later host observation can prove different words.
   const searchedTitle = kind !== "merge" || (text !== null && text.title === record.source.title);
   const searchedBody = kind !== "merge" || (text !== null && text.body === record.source.body);
+  const verified = ({ place }: { place: string }) =>
+    (place !== "title" || searchedTitle) && (place !== "text" || searchedBody);
   return {
     kind,
     repository,
@@ -221,9 +233,8 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
     text,
     searchedText: searchedTitle && searchedBody,
     commits,
-    ticketNamed: ticketNamed.filter(
-      ({ place }) => (place !== "title" || searchedTitle) && (place !== "text" || searchedBody),
-    ),
+    ticketNamed: ticketNamed.filter(verified),
+    privatePaths: privatePaths?.filter(verified),
     steps,
   };
 }
@@ -311,7 +322,13 @@ function describe(
     ...(mark.state === "critical" && !afterRed
       ? ["MAKE A CRITICAL CHANGE. Review each reason below.", ...hitLines(mark, quoted)]
       : []),
-    ...(mark.state === "critical" ? ["It would also:"] : []),
+    ...(op.privatePaths?.length
+      ? [
+          kind === "merge" ? "The published change contains a private path." : "This would publish a private path.",
+          ...op.privatePaths.map(({ place, name }) => (name ? `  ${place} ${quoted(name)}` : `  ${place}`)),
+        ]
+      : []),
+    ...(mark.state === "critical" || op.privatePaths?.length ? ["It would also:"] : []),
     ...(named.length > 0
       ? [
           kind === "merge"
@@ -362,6 +379,7 @@ function describe(
         : [
             "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.",
           ]),
+    ...(op.privatePaths === undefined ? ["This change was not searched for private paths."] : []),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     ...returns.flatMap(({ program }) => {
       if (!program) return [];
@@ -465,7 +483,9 @@ async function buildCard(
   const now = [
     ...rules.filter((rule) => rule !== "open_question"),
     ...(objections.some(({ code }) => code === "private_text") ? ["private_text"] : []),
-    ...(operation.ticketNamed.length || bundle.labels.sensitive ? ["private_text"] : []),
+    ...(operation.ticketNamed.length || operation.privatePaths?.length || bundle.labels.sensitive
+      ? ["private_text"]
+      : []),
     ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
     ...(asking ? ["open_question"] : []),
   ];
@@ -486,7 +506,10 @@ async function buildCard(
   const checks = effect.steps.find((step) => step.action === "merge")?.checks;
   const subject = operation.kind === "merge" ? `Merge pull request #${operation.openPr}` : operation.text?.title;
   if (!subject) return unshown("the pull request title cannot be read.");
-  const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${subject}` : subject;
+  const title =
+    (operation.privatePaths?.length ? "[Private path] " : "") +
+    (operation.ticketNamed.length ? "[Names its ticket] " : "") +
+    subject;
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   for (const limit of MESSAGE_LIMITS) {
     const text = describe(

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 const commit = (digit: string) => digit.repeat(40);
@@ -219,9 +219,7 @@ test("a change that was joined with its target branch ships joined, and its revi
   });
 });
 
-// A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
-// the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
-test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", (t) => {
+function mirrorOf(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "returned-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const journal = `journal-${"1".repeat(64)}`;
@@ -244,6 +242,13 @@ test("a returned writer resumes the sealed change and ships the whole correction
   const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
+  return { root, journal, base, make, treeOf, mirror };
+}
+
+// A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
+// the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
+test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", (t) => {
+  const { root, journal, base, make, treeOf } = mirrorOf(t);
   const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
   const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
   const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
@@ -275,20 +280,27 @@ test("a returned writer resumes the sealed change and ships the whole correction
     JOIN_PUSHED,
     PATHS_ADDED,
     REVIEW_ACCESS,
+    PUBLICATION_ACCESS,
   ]) {
-    execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
-      cwd: new URL("../", import.meta.url),
-      input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
-    });
+    runWriter({ root, journal, base, pushed, revised, final, amended, proof }, check);
   }
 });
+
+function runWriter(input: object, check: string, setup?: string) {
+  const flags = setup ? ["--experimental-test-module-mocks"] : [];
+  const script = [setup, RETURNED_WRITER, check].join("\n");
+  execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", script], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify(input),
+  });
+}
 
 const RETURNED_WRITER = `
   import assert from "node:assert/strict";
   import { readFileSync } from "node:fs";
   import { digest } from "@acharapakha/factory-contracts/digest";
-  import { shipping } from "./src/bindings/shipping.ts";
-  const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
+  const { shipping } = await import("./src/bindings/shipping.ts");
+  const { root, journal, base, pushed, revised, final, amended, proof, heads } = JSON.parse(readFileSync(0, "utf8"));
   const { repo, itemId, assignmentId, projectId } = proof;
   const options = {
     files: { put: async () => ({ ok:true }) },
@@ -504,6 +516,40 @@ const PATHS_ADDED = `
   summary = undefined;
   assert.equal(await eligible(["docs/**"]), false);
   assert.equal(await eligible(["docs/**"], null), true);
+`;
+
+const PUBLICATION_ACCESS = `
+  const mark = { hits: [] };
+  const bindingDigest = digest("binding");
+  read.effect = async () => ({bindingDigest, body: {source: {published: {privatePaths: []}}}});
+  const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const bundle = { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest(mark) }] };
+  read.shipRecords = async () => [{ mark }];
+  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
+  read.openQuestions = async () => [];
+  read.returns = async () => [];
+  read.item = async () => ({ status: "running", route: [writer, scope] });
+  const counts = async (kind, actions, enabled = false, tag = "approved", waiting = itemId) => {
+    const steps = actions.map(action => ({ action, operationKey: "op", artifactRevision: head }));
+    read.approval = async () => ({
+      approver: { kind, via: "publication-rule" }, waiter: { kind: "item", itemId: waiting },
+      state: { tag, scope: { kind: "gate", approvalId: "gate", steps } }, bundle, bindingDigest,
+    });
+    const { access } = shipping({ ...options, reviewApproval: enabled, passthrough: enabled });
+    return (await access({ scope, approval: { approvalId: "gate" } }, {}, read)).approverEligible;
+  };
+  const plan = ["git_push", "open_pr"];
+  assert.equal(await counts("service", plan), true);
+  assert.equal(await counts("service", ["git_push", "update_pr"]), true);
+  for (const enabled of [false, true]) {
+    assert.equal(await counts("service", ["merge"], enabled), false);
+    assert.equal(await counts("service", [...plan, "merge"], enabled), false);
+    assert.equal(await counts("client", plan, enabled), false);
+    assert.equal(await counts("service", plan, enabled, "pending"), false);
+    assert.equal(await counts("service", plan, enabled, "approved", "other"), false);
+  }
+  bundle.items[0].digest = digest("changed");
+  assert.equal(await counts("service", plan, true), false);
 `;
 
 // The two grants remain independent even if a client takes the same name as the review service.
@@ -764,3 +810,122 @@ test("a program's approval covers the owner's words on its card and none after i
   assert.deepEqual(JSON.parse(ships ?? ""), [true, true, true, true, true]);
   assert.deepEqual(JSON.parse(stops ?? ""), [false, false, false, false, false, false, false]);
 });
+
+// Even a publication planned earlier must go through the gate and the desk before the first push.
+test("only the clean commit gets a push from the publication rule", (t) => {
+  const { root, journal, base, make, treeOf, mirror } = mirrorOf(t);
+  const path = ["", "home", "fixture-person", "notes"].join("/");
+  const clean = treeOf("test.ts", "clean");
+  const heads = [
+    make("Change", base, clean),
+    make("Change", base, treeOf("test.ts", path)),
+    make(`Change\n\nSee ${path}`, base, clean),
+  ];
+  const repository = join(root, "repository.git");
+  cpSync(mirror, repository, { recursive: true });
+  execFileSync("git", ["-C", repository, "update-ref", "refs/heads/main", base]);
+  const proof = {
+    repo: { owner: "org", name: "repo", defaultBranch: "main" },
+    projectId: "project",
+    itemId: "item",
+    assignmentId: "writer",
+  };
+  runWriter({ root, journal, base, proof, heads }, PUBLICATION, MEMORY);
+});
+
+const MEMORY = `
+  import { mock } from "node:test";
+  import * as db from "@acharapakha/factory-platform-db";
+  const service = { kind: "service", actorId: "worker", instanceId: "local" };
+  let record, stored;
+  mock.module("@acharapakha/factory-platform-db", { exports: {
+    ...db, readTogether: (_, work) => work(read),
+    keepShipRecord: async (_, kind, id, work) => {
+      const { body } = await work(read);
+      if (kind === "assessment") record = body;
+      return body;
+    },
+    recordApproval: async (_, request) => {
+      assert.equal(request.operation, "approval.publication");
+      stored.state.tag = "approved";
+      stored.approver = { ...service, via: "publication-rule" };
+    },
+  } });
+  const { diskCodeHost } = await import("./tests/stand-ins/code-host.ts");
+  const { brokerActivities, readShipment, publicationFindings } = await import("@acharapakha/factory-features/broker/activities");
+  const { planPublication, shipActivities, shipStore } = await import("@acharapakha/factory-features/ship/activities");
+  const { approvalActivities } = await import("@acharapakha/factory-features/human-desk/activities");
+  async function testPublication() {
+    history.length = 0;
+    const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    const workTypes = [{definition: {typeId: "work", edges: []}, mergePolicy: "ship_gate"}];
+    const worker = shipping({...options, workTypes, service, home: ["", "home", "fixture-person"].join("/")});
+    const intake = await read.intake();
+    intake.ticket.objective.text = "Ticket:\\n" + JSON.stringify({description: {text: "Change"}});
+    read.intake = async () => intake;
+    read.item = async () => ({status: "running", workType: "work", route: [writer, {...scope, stageId: "ship"}]});
+    read.settingsSnapshot = async () => ({snapshotId: "settings", snapshot: {policyVersion: 1,
+      values: {"policy.protected_paths": [], "project.ship_gate.policy": "always_ask"}}});
+    read.settingsLayer = async () => null;
+    read.openQuestions = async () => [];
+    const store = shipStore({projectId}, {...worker, shipment: readShipment,
+      privateText: async (proposal, read) => publicationFindings(await worker.resolve(proposal, read)),
+    });
+    const [approval] = approvalActivities({context: async () => ({projectId})});
+    read.latestApprovalId = async () => undefined;
+    read.approval = async () => stored;
+    const pushes = [];
+    const host = diskCodeHost({folder: root, repo, pendingReads: 0});
+    host.pushBranch = async ({ branch, headSha }) => {
+      pushes.push(headSha);
+      return {ok: true, value: {branch, headSha, previousSha: null}};
+    };
+    return { worker, store, approval, pushes, host, labels };
+  }
+`;
+
+const PUBLICATION = `
+  const {worker, store, approval, pushes, host, labels} = await testPublication();
+  const gate = shipActivities(store, host);
+  const results = [];
+  for (head of heads) {
+    read.effect = async () => null;
+    const request = { ...scope, projectId, stageId: "ship", requestId: head };
+    const summary = {repository: "repo", baseRevision: base, headRevision: head, diffRef: "diff",
+      diffDigest: digest(head), labels, truncated: false, commitCount: 1,
+      files: ["source.ts","test.ts"].map(path => ({path, status: "added", additions: 1, deletions: 0, binary: false}))};
+    read.changeSummary = async () => summary;
+    const plan = await gate["gate.planPublication.v1"](request);
+    const source = await worker.source(request, read);
+    const {proposal} = planPublication(request, source);
+    const {operationKey} = proposal;
+    const input = {scope: proposal.scope, operationKey, gateKind: "ship"};
+    // Also assess an already planned publication, even if a fresh request would be withheld.
+    const tx = {
+      operation: null, claim: async () => {}, waitsUntil: async () => null, lockApproval: async () => stored,
+      resolve: (proposal, recorded) => worker.resolve(proposal, read, recorded),
+      access: (request, decision) => worker.access(request, decision, read),
+    };
+    const broker = brokerActivities({host, repositories: [repo], connectorInstanceId: "host", clock: {now: Date.now},
+      store: {transaction: (_, work) => work(tx)}, audience: () => "unknown"});
+    const {operationId} = await broker["effect.propose.v1"](proposal);
+    const {bindingDigest, steps} = tx.operation;
+    read.effect = async () => ({proposal, state: "planned", bindingDigest, body: tx.operation, steps: steps.map(s => s.facts)});
+    read.shipRecords = async kind => kind === "plan" ? [{request, source, plan: {proposal}}]
+      : kind === "assessment" ? [record] : [];
+    const verdict = await gate["gate.assess.v1"](input);
+    assert.equal(verdict.variant, "owner_required");
+    const {approvalScope, bundle, mark} = record;
+    stored = {rows: [], notifications: [], waiter: {kind:"item", itemId}, state: {tag:"pending", scope: approvalScope}, bindingDigest, bundle};
+    await approval.run({variant: "open", scope: proposal.scope, authorizationRef: verdict.assessmentRef,
+      proposalRef: operationId, approvalScope});
+    const push = await broker["effect.dispatch.v1"]({operationId, operationKey, scope: proposal.scope,
+      stepId: "push", dispatchAttemptId: "attempt", approval: {approvalId: approvalScope.approvalId,
+        stepScopeDigest: approvalScope.steps[0].stepScopeDigest}});
+    assert.equal(push.receiptState, head === heads[0] ? "observed" : "denied");
+    results.push([plan.variant, stored.state.tag, mark.hits.filter(h => h.rule === "private_text").flatMap(h => h.subjects)]);
+  }
+  assert.deepEqual(pushes, [heads[0]]);
+  assert.deepEqual(results, [["planned", "approved", []], ["not_now", "pending", ["Private path in file: source.ts"]],
+    ["not_now", "pending", ["Private path in commit message: " + heads[2]]]]);
+`;

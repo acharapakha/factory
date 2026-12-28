@@ -549,7 +549,7 @@ async function factory(
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
-    ticketNamed: async () => [],
+    privateText: async () => ({ ticketNamed: [], privatePaths: [] }),
     shipment: (body) => readShipment(after.body ?? body),
   });
   const gate = shipActivities(gateStore, host, undefined, undefined, {
@@ -572,7 +572,7 @@ async function factory(
         title: "Title",
         body: "Body",
         ...(itemId.startsWith("item-") && {
-          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [] },
+          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [], privatePaths: [] },
         }),
         requiredChecks: ["test"],
         labels,

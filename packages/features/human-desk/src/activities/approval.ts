@@ -5,6 +5,7 @@ import {
   type ApprovalAnswer,
   type ApprovalAnswerRequest,
   type ApprovalRef,
+  type ApprovalScope,
   implementActivity,
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
@@ -25,7 +26,7 @@ import {
   StorageError,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { reviewMay } from "../api/who-approves.ts";
+import { publicationApprovalHolds, reviewMay } from "../api/who-approves.ts";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
 export interface ApprovalRequestDeps {
@@ -75,69 +76,118 @@ async function earlierOnes(read: Pick<Reads, "shipRecords">, previous: string | 
 }
 
 /** A failed attempt must leave the item waiting for an answer, even when reporting fails too. */
+export async function answerAutomatically(
+  { report }: Pick<ApprovalRequestDeps, "report">,
+  approvalId: string,
+  by: "review" | "publication rule",
+  eligible: () => Promise<boolean>,
+  store: () => Promise<void>,
+) {
+  try {
+    if (!(await eligible())) return "ineligible";
+    await store();
+    return "answered";
+  } catch {
+    try {
+      report?.(`Could not confirm an approval by ${by} for ${approvalId}. Check the pending approvals.`);
+    } catch {
+      // Reporting must not end the ship stage either.
+    }
+    return "failed";
+  }
+}
+
 export async function answerFromReview(
-  { reviewApproval, report }: Pick<ApprovalRequestDeps, "reviewApproval" | "report">,
+  deps: Pick<ApprovalRequestDeps, "reviewApproval" | "report">,
   approvalId: string,
   eligible: () => Promise<boolean>,
   store: () => Promise<void>,
 ) {
-  if (!reviewApproval) return;
-  try {
-    if (await eligible()) await store();
-  } catch {
-    try {
-      report?.(`Could not confirm an approval by review for ${approvalId}. Check the pending approvals.`);
-    } catch {
-      // Reporting must not end the ship stage either.
-    }
-  }
+  if (deps.reviewApproval) await answerAutomatically(deps, approvalId, "review", eligible, store);
 }
 
-async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, { approvalId, scopeDigest }: ApprovalRef) {
+async function storeAnswer(
+  deps: ApprovalRequestDeps,
+  ctx: ProjectContext,
+  { approvalId, scopeDigest }: ApprovalRef,
+  source: { via: "publication-rule" } | { via: "agent-review"; mayApprove: ReturnType<typeof reviewMay> },
+) {
+  const commandId = digest(["approval", approvalId, source.via]);
+  if (!validateCommandId(commandId)) throw new Error("Invalid approval command ID");
+  const response = { approvalId, expectedDigest: scopeDigest, commandId, decision: "approve" } as const;
+  await recordApproval(
+    ctx,
+    {
+      workflowId: `approval/${approvalId}`,
+      effectSeq: source.via === "publication-rule" ? 3 : 2,
+      operation: source.via === "publication-rule" ? "approval.publication" : "approval.review",
+      input: response,
+    },
+    approvalPolicy,
+    async ({ area, labelCursor }) => {
+      const { answer, approver, stored } =
+        source.via === "publication-rule"
+          ? await area.approveByPublicationRule(response, publicationApprovalHolds)
+          : await area.approveByReview(response, source.mayApprove);
+      if ((!answer && source.via === "agent-review") || !stored.bundle)
+        throw new StorageRefusal("invalid_request", "missing evidence");
+      const fact = approvalFact({
+        approvalId,
+        itemId: stored.waiter.itemId,
+        scopeDigest,
+        state: "approved",
+        ...(answer && { reviewRunId: answer.reviewRunId, reviewRules: answer.rules }),
+        actor: approver,
+        labels: stored.bundle.labels,
+        servingBuild: deps.servingBuild,
+        at: new Date(deps.clock.now()).toISOString(),
+        causation: { variant: "request", requestId: commandId, correlationId: commandId },
+        labelCursor: await labelCursor(),
+      });
+      return { result: approvalId, entries: [fact] };
+    },
+  );
+}
+
+async function tryPublication(
+  deps: ApprovalRequestDeps,
+  ctx: ProjectContext,
+  ref: ApprovalRef,
+  { steps }: ApprovalScope,
+) {
+  // A merge must reach its review even when the publication rule cannot be read.
+  if (
+    steps.length !== 2 ||
+    steps[0]?.action !== "git_push" ||
+    (steps[1]?.action !== "open_pr" && steps[1]?.action !== "update_pr")
+  )
+    return tryReview(deps, ctx, ref);
+  const result = await answerAutomatically(
+    deps,
+    ref.approvalId,
+    "publication rule",
+    () =>
+      readTogether(ctx, async (read) => {
+        const stored = await read.approval(ref.approvalId);
+        return stored?.state.tag === "pending" && publicationApprovalHolds(read, stored);
+      }),
+    () => storeAnswer(deps, ctx, ref, { via: "publication-rule" }),
+  );
+  if (result === "ineligible") await tryReview(deps, ctx, ref);
+}
+
+async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, ref: ApprovalRef) {
   if (!deps.reviewApproval) return;
   const mayApprove = reviewMay(deps.reviewApproval.criticalPaths);
   return answerFromReview(
     deps,
-    approvalId,
+    ref.approvalId,
     () =>
       readTogether(ctx, async (read) => {
-        const stored = await read.approval(approvalId);
+        const stored = await read.approval(ref.approvalId);
         return stored?.state.tag === "pending" && (await mayApprove(read, stored)) !== null;
       }),
-    async () => {
-      const commandId = digest(["approval", approvalId, "agent-review"]);
-      if (!validateCommandId(commandId)) throw new Error("Invalid review command ID");
-      const response = { approvalId, expectedDigest: scopeDigest, commandId, decision: "approve" } as const;
-      await recordApproval(
-        ctx,
-        {
-          workflowId: `approval/${approvalId}`,
-          effectSeq: 2,
-          operation: "approval.review",
-          input: response,
-        },
-        approvalPolicy,
-        async ({ area, labelCursor }) => {
-          const { answer, approver, stored } = await area.approveByReview(response, mayApprove);
-          if (!answer || !stored.bundle) throw new StorageRefusal("invalid_request", "missing evidence");
-          const fact = approvalFact({
-            approvalId,
-            itemId: stored.waiter.itemId,
-            scopeDigest,
-            state: "approved",
-            reviewRunId: answer.reviewRunId,
-            reviewRules: answer.rules,
-            actor: approver,
-            labels: stored.bundle.labels,
-            servingBuild: deps.servingBuild,
-            at: new Date(deps.clock.now()).toISOString(),
-            causation: { variant: "request", requestId: commandId, correlationId: commandId },
-            labelCursor: await labelCursor(),
-          });
-          return { result: approvalId, entries: [fact] };
-        },
-      );
-    },
+    () => storeAnswer(deps, ctx, ref, { via: "agent-review", mayApprove }),
   );
 }
 
@@ -166,7 +216,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       isDeepStrictEqual(stored.waiter, { kind: "item", itemId });
     if (!same) return refuse("the approval ID is taken");
     const ref = { approvalId, scopeDigest, state: stored.state.tag };
-    if (ref.state === "pending") await tryReview(deps, ctx, ref);
+    if (ref.state === "pending") await tryPublication(deps, ctx, ref, stored.state.scope);
     return ref;
   }
   if (!review) return refuse("unknown assessment");
@@ -243,7 +293,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   }
   // The item already listens for the signal. Its answer can arrive before this request returns.
   const ref = { approvalId, scopeDigest, state: "pending" } as const;
-  await tryReview(deps, ctx, ref);
+  await tryPublication(deps, ctx, ref, approvalScope);
   return ref;
 }
 

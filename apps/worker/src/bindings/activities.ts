@@ -14,6 +14,7 @@ import {
   brokerActivities,
   brokerStore,
   closeForJoin,
+  publicationFindings,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
@@ -262,10 +263,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         shipStore(context, {
           ...resolver,
           shipment: readShipment,
-          async ticketNamed(proposal, read) {
-            const { published } = await resolver.resolve(proposal, read);
-            return published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? null;
-          },
+          privateText: async (proposal, read) => publicationFindings(await resolver.resolve(proposal, read)),
           closeForJoin: (input) => closeForJoin(broker, input),
         }),
         host,
