@@ -63,6 +63,40 @@ describe("a merge denied for a failed check", () => {
     );
   });
 
+  // Why: storage takes a finding back only while the item waits for CI, and a hold isn't that wait. A check that failed for
+  // good during a hold would end the ticket, although the agent can repair it.
+  test("a check that fails for good during a hold sends the change back", async () => {
+    const { host, fakes } = codeHost(["pending", "green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    let stored = (): object => ({});
+    let asked = 0;
+    const holding: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        if (stepId !== "merge" || host.checks.length !== 1 || asked === 2) return dispatch(request);
+        const receiptState = asked++ === 0 ? "proposed" : "denied";
+        const recoveryRef = receiptState === "proposed" ? "approval_held" : "ci_failed:test";
+        return { operationId, stepId, receiptState, recoveryRef, observationRefs: [] };
+      },
+      "gate.returnCi.v1": async () => {
+        if (!("ciWaitUntil" in stored())) return { variant: "ineligible", reason: "ci_wait_exhausted" };
+        host.head++;
+        return returned;
+      },
+    };
+    await lab.item(ticket, holding, async (item) => {
+      stored = () => Object(item.inputs("pipeline.recordTransition.v1").at(-1));
+      await approve(item, "appr-1");
+      await item.called("effect.dispatch.v1", 3);
+      await item.sleep("3 hours");
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("gate.returnCi.v1").length, 1);
+    });
+  });
+
   // Why: the cap's fallback edge rejects an owner's no. A failed check is never an owner's rejection.
   test("an owner can send the correction back and the next failure spends no third return", async () => {
     const back = restless(0, "gate");

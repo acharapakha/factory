@@ -597,7 +597,7 @@ async function dispatchAll(
       const failed = answer.recoveryRef;
       if (failed !== undefined && isCiFailure(failed)) {
         apply(stepId, { type: "final_check_condition_unmet" });
-        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed);
+        return failedCheck(run, def, scope, authority, dispatchAttemptId, failed, held !== undefined);
       }
       if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
@@ -641,6 +641,7 @@ async function failedCheck(
   { operationId, approvalId }: Authority,
   dispatchAttemptId: Id,
   failed: Id,
+  afterHold: boolean,
 ): Promise<GateExit> {
   const stop = (reason: EndReason) =>
     leave(run, "ci_failed", {
@@ -662,6 +663,8 @@ async function failedCheck(
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
   await run.running();
+  // Storage takes a finding back only while the item waits for CI. A hold ended that wait, so it begins anew.
+  if (afterHold) await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
   if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
   const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
   const answer = await run.outlast(orNull(run.call.returnCi(request)));
