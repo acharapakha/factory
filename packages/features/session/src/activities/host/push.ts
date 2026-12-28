@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { mkdir, rm } from "node:fs/promises";
+import fs, { mkdir } from "node:fs/promises";
 import { isAbsolute, posix, win32 } from "node:path";
 import {
   type ChangeSummary,
@@ -341,20 +341,10 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | undefined>;
   refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
-}
-
-/** The scan didn't come to an end. The bytes are what a turn withholds if no other try does. No log may print them. */
-class ScanInterrupted extends Interrupted {
-  readonly #bytes: Buffer;
-
-  constructor(cause: string, bytes: Buffer) {
-    super("scan", cause);
-    this.#bytes = bytes;
-  }
-
-  unscanned() {
-    return this.#bytes;
-  }
+  /** Gets the content before its scan, and nothing once the scan has an answer. */
+  scanning?(bytes: Buffer | undefined): void;
+  /** Gets the folder that a failed check could not remove. */
+  left?(path: string): void;
 }
 
 /** Why the scanner came to no result, if another try can. */
@@ -376,16 +366,17 @@ function scanInterruption(error: ScanError): string | undefined {
 }
 
 async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+  host.scanning?.(bytes);
   for (const part of parts) {
     let result: Awaited<ReturnType<Scanner["scan"]>>;
     try {
       result = await host.scanner.scan(part);
     } catch {
-      throw new ScanInterrupted("failed", bytes);
+      throw new Interrupted("scan", "failed");
     }
     if (result?.ok !== true) {
       const cause = result?.error && scanInterruption(result.error);
-      if (cause) throw new ScanInterrupted(cause, bytes);
+      if (cause) throw new Interrupted("scan", cause);
       return "scan_failed";
     }
     if (!Array.isArray(result.value)) return "scan_failed";
@@ -517,6 +508,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
   const failure = await scanPush(host, parts, bytes);
+  host.scanning?.(undefined);
   if (failure) return host.refuse(bytes, failure);
   if (input.scope) {
     const scoped = checkScope(input.scope, collected);
@@ -563,7 +555,8 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
     if (error instanceof Interrupted) throw error;
     return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
-    if (cleanup) await rm(cleanup, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    const path = cleanup;
+    if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
   }
 }
 
@@ -577,12 +570,31 @@ export async function checkPush(
   report?: (code: string) => void,
   signal?: AbortSignal,
 ): Promise<Result<CheckedPush, PushError>> {
+  // Kept over all tries: another interruption doesn't make content clean that no scan has seen to its end.
+  let unscanned: Buffer | undefined;
+  let left: string | undefined;
   const inspector: Inspector = {
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),
     exact: (bytes) => scan(host, bytes),
     refuse: (bytes, reason) => withhold(host, bytes, reason),
+    scanning: (bytes) => {
+      unscanned = bytes;
+    },
+    left: (path) => {
+      left = path;
+    },
   };
+  /** Whether the next try finds its folder free. */
+  async function cleared() {
+    if (!left) return true;
+    const removed = await fs.rm(left, { recursive: true, force: true }).then(
+      () => true,
+      () => false,
+    );
+    if (removed) left = undefined;
+    return removed;
+  }
   for (let attempt = 1; ; attempt++) {
     let step: string;
     try {
@@ -592,12 +604,12 @@ export async function checkPush(
       step = result.error.step;
     } catch (error) {
       if (!(error instanceof Interrupted)) throw error;
-      if (attempt < 3 && !signal?.aborted) continue;
-      if (error instanceof ScanInterrupted) return withhold(host, error.unscanned(), "scan_failed");
-      if (error.step === "stage") return err({ kind: "stage_failed" });
+      if (attempt < 3 && !signal?.aborted && (await cleared())) continue;
       step = error.step;
+      if (step === "stage") return err({ kind: "stage_failed" });
     }
-    report?.(`untrusted_fetch:${step}`);
+    if (step !== "scan") report?.(`untrusted_fetch:${step}`);
+    if (unscanned) return withhold(host, unscanned, "scan_failed");
     return err({ kind: "untrusted_fetch" });
   }
 }

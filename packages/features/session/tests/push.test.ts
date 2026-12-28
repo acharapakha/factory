@@ -10,7 +10,7 @@ import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
-import { interruptGit } from "./interrupt-git.ts";
+import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 function git(cwd: string, ...args: string[]) {
   return gitInput(cwd, "", ...args);
@@ -730,7 +730,7 @@ for (const failing of ["scan", "stage"] as const) {
   for (const stops of [1, Infinity]) {
     test(`a turn tries again when ${failing} fails ${stops === 1 ? "once" : "every time"}`, async (t) => {
       const { host, commit, input, quarantined, incidents, staged } = fixture(t);
-      const request = input(commit({ file: "a" }));
+      const request = input(commit({ file: "unseen marker" }));
       let calls = 0;
       const fails = () => ++calls <= stops;
       const flaky: session.PushHost = {
@@ -754,9 +754,51 @@ for (const failing of ["scan", "stage"] as const) {
       assert.equal(existsSync(request.mirrorPath), result.ok);
       assert.equal(staged.length, result.ok ? 1 : 0);
       const withheld = failing === "scan" && !result.ok;
+      if (withheld) assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
       assert.deepEqual([quarantined.length, incidents], withheld ? [1, ["scan_failed"]] : [0, []]);
     });
   }
+}
+
+// Why: a later interruption elsewhere says nothing about content that the first scan did not get through.
+for (const kills of [1, 2]) {
+  test(`content of an unfinished scan is ${kills === 1 ? "released by a later scan" : "withheld when Git stops the later tries"}`, async (t) => {
+    const { host, commit, input, quarantined, incidents } = fixture(t);
+    const request = input(commit({ file: "unseen marker" }));
+    let scans = 0;
+    const scanner: session.PushHost["scanner"] = {
+      scan: async () => {
+        if (++scans > 1) return ok([]);
+        interruptGit(t, "fsck", kills);
+        return err({ kind: "timeout", limitMs: 1 });
+      },
+    };
+    const reports: string[] = [];
+    const result = await session.checkPush({ ...host, scanner }, request, (code) => reports.push(code));
+    if (kills === 1) {
+      assert.ok(result.ok);
+      assert.deepEqual([reports, quarantined, incidents], [[], [], []]);
+      return;
+    }
+    assert.deepEqual(result, err({ kind: "scan_failed" }));
+    assert.deepEqual([reports, incidents], [["untrusted_fetch:fsck"], ["scan_failed"]]);
+    assert.equal(quarantined.length, 1);
+    assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
+  });
+}
+
+// Why: the next try needs the folder of the last one. Without it the turn would end, and name the wrong step.
+for (const failures of [1, 2]) {
+  test(`a folder that stays ${failures === 1 ? "once is removed before the next try" : "ends the tries at the step that stopped"}`, async (t) => {
+    const { host, commit, input } = fixture(t);
+    const calls = interruptGit(t, "fsck");
+    failRemovals(t, failures);
+    const reports: string[] = [];
+    const result = await session.checkPush(host, input(commit({ file: "a" })), (code) => reports.push(code));
+    assert.equal(result.ok, failures === 1);
+    assert.equal(calls(), failures === 1 ? 2 : 1);
+    assert.deepEqual(reports, failures === 1 ? [] : ["untrusted_fetch:fsck"]);
+  });
 }
 
 // Why: the time that is kept for sealing a turn must not go to more tries of a turn that was stopped.

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -197,7 +207,8 @@ test("a copy with an overlong configuration is refused", async (t) => {
   const { commit, host, real, mirror, path } = setup(t);
   commit("one");
   assert.ok((await host.mirrorRepository(mirror)).ok);
-  execFileSync("git", ["--git-dir", path, "config", "other.value", "x".repeat(70_000)], { env });
+  // Every key is one that a plain copy may have, so only the length can refuse it.
+  appendFileSync(join(path, "config"), `[remote "origin"]\n${"\ttagOpt = --no-tags\n".repeat(3_000)}`);
   const refused = await real.mirrorRepository(mirror);
   assert.ok(!refused.ok && refused.error.kind === "precondition_failed");
 });

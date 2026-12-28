@@ -43,13 +43,15 @@ function text(bytes: Buffer) {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
-/** Only fixed steps and causes may reach the worker log. */
+/** Only fixed steps and causes may reach the worker log and the stored failure of an activity. */
 export class Interrupted extends Error {
   readonly step: string;
 
   constructor(step: string, cause: string) {
     super(`${step}: ${cause}`);
     this.step = step;
+    // Temporal stores the stack, and that names the folders of this machine.
+    this.stack = this.message;
   }
 }
 
@@ -71,7 +73,9 @@ export const exhausted = (code: string) => resources.has(code);
 export function filesystemFailure(error: unknown): never {
   if (error instanceof Error && "code" in error && typeof error.code === "string") {
     if (exhausted(error.code)) throw new Interrupted("filesystem", error.code);
-    throw new Error(`The file system failed: ${error.code}`);
+    const failed = new Error(`The file system failed: ${error.code}`);
+    failed.stack = failed.message;
+    throw failed;
   }
   throw error;
 }
@@ -81,7 +85,7 @@ export function filesystemFailure(error: unknown): never {
  * object. Names in the content can imitate it, which leads to another try and never to an acceptance.
  */
 const EXHAUSTED =
-  /(?:No space left on device|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/m;
+  /^(?:fatal|error): .*out of memory|(?:No space left on device|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/im;
 
 export class ScanOverflow extends Error {
   readonly prefix: Buffer;

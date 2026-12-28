@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
-import { interruptGit } from "./interrupt-git.ts";
+import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 type Files = Readonly<Record<string, string | null>>;
 const NINE = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
@@ -64,6 +64,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
     overrides: Partial<JoinRequest> = {},
     findings: string[] = [],
     host: Partial<Pick<PushHost, "scanner" | "stage">> = {},
+    stays = false,
   ) {
     attempt += 1;
     const request: JoinRequest = {
@@ -95,7 +96,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
       },
       request,
     );
-    assert.equal(existsSync(request.workPath), false, "the work folder is gone");
+    assert.equal(existsSync(request.workPath), stays, "the work folder is gone");
     assert.equal(existsSync(request.mirrorPath), made.variant === "joined", "only a joined change leaves a copy");
     return { made, request, seen };
   }
@@ -349,6 +350,20 @@ for (const command of ["init", "pack-objects", "fsck", "merge-base"]) {
     await f.joined();
   });
 }
+
+// Why: Git tells of memory in its own words, and the stored failure of an activity includes the stack.
+test("a machine without memory interrupts the join and names no folder", async (t) => {
+  const f = fixture(t, {}, { ours: "a" }, { theirs: "b" });
+  interruptGit(t, "fsck", 1, "memory");
+  await assert.rejects(f.run(), { message: "fsck: resources", stack: "fsck: resources" });
+});
+
+// Why: a folder that stays is removed later. Its error would replace what was found, and a refusal would be tried again.
+test("a work folder that cannot be removed hides no finding", async (t) => {
+  const f = fixture(t, {}, { ours: "synthetic" }, { theirs: "b" });
+  failRemovals(t, 1, "work-");
+  assert.deepEqual((await f.run({}, ["synthetic"], {}, true)).made, { variant: "refused", kind: "secret_detected" });
+});
 
 // Why: a folder that can't be made is retried, and Node's own message would carry its path into the stored failure.
 test("a folder that cannot be made gives only the code", async (t) => {

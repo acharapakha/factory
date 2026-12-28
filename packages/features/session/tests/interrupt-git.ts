@@ -1,12 +1,29 @@
 import childProcess, { type ExecFileOptionsWithBufferEncoding } from "node:child_process";
+import fs from "node:fs/promises";
 import type { TestContext } from "node:test";
 
-/** Simulate a kill or a full disk, or start a missing executable, in the temporary mirror. Other calls run as usual. */
+const MESSAGES = {
+  full: "fatal: cannot write private/path: No space left on device\n",
+  memory: "fatal: Out of memory, malloc failed (tried to allocate 16384 bytes)\n",
+};
+
+/** The first removals fail as on a faulty disk. Later ones run as usual. */
+export function failRemovals(t: TestContext, times: number, name = "") {
+  const { rm } = fs;
+  let calls = 0;
+  t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+    if (String(args[0]).includes(name) && ++calls <= times)
+      throw Object.assign(new Error(`EIO: rm '${args[0]}'`), { code: "EIO" });
+    return rm(...args);
+  });
+}
+
+/** Simulate a kill or a full machine, or start a missing executable, in the temporary mirror. Other calls run as usual. */
 export function interruptGit(
   t: TestContext,
   command: string,
   times = 1,
-  cause: "killed" | "missing" | "full" = "killed",
+  cause: "killed" | "missing" | "full" | "memory" = "killed",
 ) {
   const { execFile } = childProcess;
   let calls = 0;
@@ -21,8 +38,8 @@ export function interruptGit(
     ) => {
       if (file !== "git" || !args.includes(command) || ++calls > times) return execFile(file, args, options, done);
       if (cause === "missing") return execFile("./missing-git", args, options, done);
-      const how = cause === "full" ? { killed: false, code: 128 } : { killed: true, signal: "SIGKILL" };
-      const stderr = cause === "full" ? "fatal: cannot write private/path: No space left on device\n" : "";
+      const how = cause === "killed" ? { killed: true, signal: "SIGKILL" } : { killed: false, code: 128 };
+      const stderr = cause === "killed" ? "" : MESSAGES[cause];
       const error = Object.assign(new Error("private arguments"), how);
       queueMicrotask(() => done(error, Buffer.alloc(0), Buffer.from(stderr)));
       return {};

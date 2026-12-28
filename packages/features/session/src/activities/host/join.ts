@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises";
+import fs, { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChangeSummary, Labels } from "@acharapakha/factory-contracts";
 import { filesystemFailure, mirror, TooLarge } from "./git.ts";
@@ -135,6 +135,7 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
     throw error;
   } finally {
-    await rm(workPath, { recursive: true, force: true });
+    // What was found counts more than a folder that stays. The caller removes old ones.
+    await fs.rm(workPath, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
