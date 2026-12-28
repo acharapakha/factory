@@ -11,10 +11,19 @@ import { subscribe } from "node:diagnostics_channel";
 const GUARD = `
 trap '' TERM INT HUP
 left=' '
+# Each prints nothing for a program that is gone. An agent's sandbox has no ps.
+if command -v ps; then
+  started() { ps -o lstart= -p "$1"; }
+  group() { ps -o pgid= -p "$1" | tr -d ' '; }
+else
+  # The name, in brackets, can hold spaces and brackets, so count the fields from after it.
+  started() { line=$(cat "/proc/$1/stat") && set -- \${line##*') '} && echo "\${20}"; }
+  group() { line=$(cat "/proc/$1/stat") && set -- \${line##*') '} && echo "$3"; }
+fi
 while read -r what pid; do
   case $what in
     +)
-      since=$(ps -o lstart= -p "$pid")
+      since=$(started "$pid")
       # Without its start time a living program can't be stopped later. End the rest now: the tests notice and fail.
       [ -n "$since" ] || ! kill -s 0 "$pid" || break
       left="$left$pid "
@@ -24,10 +33,10 @@ while read -r what pid; do
   esac
 done
 targets=''
-same() { eval "since=\\$since_$1"; [ -n "$since" ] && [ "$(ps -o lstart= -p "$1")" = "$since" ]; }
+same() { eval "since=\\$since_$1"; [ -n "$since" ] && [ "$(started "$1")" = "$since" ]; }
 for pid in $left; do
   same "$pid" || continue
-  [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$pid" ] && pid="-$pid"
+  [ "$(group "$pid")" = "$pid" ] && pid="-$pid"
   kill -s TERM -- "$pid" && targets="$targets $pid"
 done
 turn=0
@@ -41,7 +50,7 @@ while [ "$turn" -lt 480 ]; do
 done
 for target in $targets; do
   # Another start time means another program. A group can also live on without the program that led it.
-  now=$(ps -o lstart= -p "\${target#-}")
+  now=$(started "\${target#-}")
   eval "since=\\$since_\${target#-}"
   [ -z "$now" ] || [ "$now" = "$since" ] || continue
   kill -s KILL -- "$target"
