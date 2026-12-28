@@ -62,7 +62,7 @@ type CheckedPush = {
   readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
   readonly poc?: PocRecord;
 };
-type PushError = {
+export type PushError = {
   readonly kind:
     | PushReason
     | "quarantine_failed"

@@ -10,7 +10,11 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
-import { canAbandonTurn, hostClean } from "@acharapakha/factory-features/session/activities/host";
+import {
+  canAbandonTurn,
+  hostClean,
+  removeEndedCompositions,
+} from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -193,10 +197,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         connectorInstanceId: repository.connectorInstanceId,
         repositories: [{ ...place.repo, defaultBranch: baseRef }],
       };
+      const active = async () => (await readAdmission(context)).activeItemIds;
       const removeEndedCopies = endedCopies({
         dataRoot,
         projectId,
-        active: async () => (await readAdmission(context)).activeItemIds,
+        active,
         report,
       });
       const sweep = async () => {
@@ -214,6 +219,9 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             },
           }).catch(() => report("Stage turn inspection unavailable. Will retry."));
           await removeEndedCopies().catch(() => report("Joined copies could not be checked. Will retry."));
+          await removeEndedCompositions(root, active).catch(() =>
+            report("Combined copies could not be checked. Will retry."),
+          );
           await delay(60_000, undefined, { signal }).catch(() => {});
         }
       };

@@ -1,6 +1,7 @@
 import { readdir, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import type { RunId } from "@acharapakha/factory-contracts";
+import { type Digest, type RunId, validateDigest } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RUNS } from "../../questions.ts";
 import { runOf } from "./journal.ts";
 
@@ -42,4 +43,26 @@ export async function removeEndedMirrors(
     for (const runId of await ended(runs.slice(from, from + MAX_RUNS)))
       await removeMirrors(root, mirrors.get(runId) ?? []);
   return unknown;
+}
+
+const itemFolder = (itemId: string) => digest(itemId).slice(7);
+
+/** A private namespace outside the turn mirrors. Hash item IDs so case-insensitive hosts keep them apart. */
+export function compositionPath(root: string, itemId: string, key: Digest) {
+  if (!isAbsolute(root) || !validateDigest(key)) throw new Error("Invalid composition path");
+  return join(root, "composed", itemFolder(itemId), key.slice(7));
+}
+
+/** List before asking about active items. This also collects unfinished copies left by a dead worker. */
+export async function removeEndedCompositions(root: string, active: () => Promise<readonly string[]>) {
+  if (!isAbsolute(root)) throw new Error("The mirror folder must be an absolute path");
+  const folder = join(root, "composed");
+  const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  if (!names.length) return;
+  const keep = new Set((await active()).map(itemFolder));
+  for (const name of names)
+    if (/^[0-9a-f]{64}$/.test(name) && !keep.has(name)) await rm(join(folder, name), { recursive: true, force: true });
 }

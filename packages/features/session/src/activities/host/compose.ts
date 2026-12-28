@@ -1,0 +1,242 @@
+import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { type Digest, foldPlainPath, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import { mirror, objectId, ScanOverflow, TooLarge } from "./git.ts";
+import { compositionPath, mirrorPath } from "./mirrors.ts";
+import { privateParent } from "./private.ts";
+import { checkPush, type PushError, type PushHost, type PushInput } from "./push.ts";
+
+type Writer = { readonly headRevision: string; readonly journalId?: string };
+type Sealed = { readonly headRevision: string; readonly journalId: string };
+
+export interface CompositionRequest {
+  readonly root: string;
+  /** Bare intake repository, only for a writer with no journal. */
+  readonly intakePath?: string;
+  readonly itemId: string;
+  readonly writerRunId: string;
+  readonly planDigest: Digest;
+  readonly writer: Writer;
+  /** Each selected change once. Its sealed mirror must include the pinned start. */
+  readonly contributions: readonly (Sealed & { readonly index: number; readonly startHead: string })[];
+  readonly maxBytes?: number;
+}
+
+export interface CompositionHost extends Omit<PushHost, "stage"> {
+  policy(
+    headRevision: string,
+  ): Promise<
+    Pick<
+      PushInput,
+      "repository" | "branch" | "labels" | "protectedPaths" | "maskedPaths" | "contractTests" | "amendedTests" | "poc"
+    >
+  >;
+}
+
+export type Composition =
+  | ({ readonly kind: "writer" } & Writer)
+  | ({ readonly kind: "journal" } & Sealed)
+  | { readonly kind: "composed"; readonly headRevision: string; readonly key: Digest };
+
+export type CompositionError =
+  | PushError
+  | {
+      readonly kind:
+        | "invalid_input"
+        | "missing_mirror"
+        | "missing_object"
+        | "too_large"
+        | "ancestry"
+        | "overlap"
+        | "old_entry"
+        | "tree_mismatch"
+        | "composition_failed";
+    };
+
+const MAX_BYTES = 4 * 1024 ** 3;
+
+async function build(
+  host: CompositionHost,
+  request: CompositionRequest,
+  work: string,
+  destination: string,
+  key: Digest,
+): Promise<Result<Composition, CompositionError>> {
+  const { root, writer, contributions, maxBytes = MAX_BYTES } = request;
+  const base = writer.headRevision;
+  const dir = join(work, ".git");
+  await mkdir(dir, { mode: 0o700 });
+  const git = mirror(dir, base.length);
+  await git.init();
+  let remaining = maxBytes;
+  try {
+    for (const { journalId, headRevision } of [writer, ...contributions]) {
+      const path = journalId ? mirrorPath(root, journalId) : request.intakePath;
+      if (!path || !(await lstat(path)).isDirectory()) return err({ kind: "missing_mirror" });
+      remaining -= await git.take(path, headRevision, remaining);
+    }
+    await git.verify(
+      base,
+      new Set([base, ...contributions.flatMap(({ startHead, headRevision }) => [startHead, headRevision])]),
+    );
+  } catch (error) {
+    if (error instanceof TooLarge || error instanceof ScanOverflow) throw error;
+    return err({ kind: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing_mirror" : "missing_object" });
+  }
+
+  const expected = new Map<string, string>();
+  await git.tree(base, expected);
+  const edits = new Map<string, string | undefined>();
+  const owners = new Map<string, number>();
+  let size = 0;
+  let stale = false;
+  for (const { index, startHead, headRevision } of contributions) {
+    if (!(await git.isAncestor(base, startHead)) || !(await git.isAncestor(startHead, headRevision)))
+      return err({ kind: "ancestry" });
+    for (const { path, before, after } of await git.delta(startHead, headRevision)) {
+      size += Buffer.byteLength(path) + base.length + 8;
+      if (size > EXACT_LIMITS.maxInputBytes) return err({ kind: "too_large" });
+      const folded = foldPlainPath(path);
+      if (!folded) return err({ kind: "invalid_input" });
+      const name = `${folded}/`;
+      if (owners.has(name) && owners.get(name) !== index) return err({ kind: "overlap" });
+      owners.set(name, index);
+      if (expected.get(path) !== before) stale = true;
+      if (after) expected.set(path, after);
+      else expected.delete(path);
+      edits.set(path, after);
+    }
+  }
+  // With the final slash, a file sorts immediately before all its descendants.
+  let parent = "";
+  for (const name of [...owners.keys()].sort()) {
+    if (!parent || !name.startsWith(parent)) parent = name;
+    else if (owners.get(parent) !== owners.get(name)) return err({ kind: "overlap" });
+  }
+  if (stale) return err({ kind: "old_entry" });
+  if (!edits.size) return ok({ kind: "writer", ...writer });
+
+  // The index can silently replace a directory by a file or vice versa. Compare every leaf, including untouched ones.
+  const tree = await git.apply(base, edits);
+  const actual = new Map<string, string>();
+  await git.tree(tree, actual);
+  if (actual.size !== expected.size) return err({ kind: "tree_mismatch" });
+  for (const [path, entry] of expected) if (actual.get(path) !== entry) return err({ kind: "tree_mismatch" });
+
+  let reuse: Sealed | undefined;
+  for (const part of contributions)
+    if ((await git.treeOf(part.headRevision)) === tree) {
+      reuse = part;
+      break;
+    }
+  const headRevision = reuse?.headRevision ?? (await git.commitOn(base, tree, "Combine helper changes\n"));
+  const checked = join(work, "checked");
+  const result = await checkPush(
+    { ...host, stage: async () => {} },
+    {
+      ...(await host.policy(headRevision)),
+      runPath: work,
+      mirrorPath: checked,
+      baseRevision: base,
+      headRevision,
+      sourceBranch: "work",
+      diffRef: `diff-${headRevision}`,
+    },
+  );
+  if (!result.ok) return result;
+  if (reuse) return ok({ kind: "journal", headRevision, journalId: reuse.journalId });
+  if (!(await publish(checked, destination, work, headRevision, tree, maxBytes))) return err({ kind: "tree_mismatch" });
+  return ok({ kind: "composed", headRevision, key });
+}
+
+// The checked copy contains only the result and its ancestry. A race loser verifies the expected commit from
+// the winner's objects alone, in another empty repository, without reading the winner's configuration.
+async function publish(
+  checked: string,
+  destination: string,
+  work: string,
+  head: string,
+  tree: string,
+  maxBytes: number,
+) {
+  // Never replace even an empty directory. Concurrent publishers only install nonempty ones.
+  const found = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!found) {
+    try {
+      await rename(checked, destination);
+      return true;
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  const dir = join(work, "verify");
+  await mkdir(dir, { mode: 0o700 });
+  const git = mirror(dir, head.length);
+  await git.init();
+  try {
+    for (const name of ["HEAD", "config"]) if (!(await lstat(join(destination, name))).isFile()) return false;
+    if (!(await lstat(join(destination, "refs"))).isDirectory()) return false;
+    await git.take(destination, head, maxBytes);
+    await git.verify(head, [head]);
+    return (await git.treeOf(head)) === tree;
+  } catch {
+    return false;
+  }
+}
+
+/** Compose only sealed tree differences. Neither helper history nor a moving branch enters a new commit. */
+export async function composeHelpers(
+  host: CompositionHost,
+  input: CompositionRequest,
+): Promise<Result<Composition, CompositionError>> {
+  let work: string | undefined;
+  try {
+    const request = structuredClone(input);
+    const { root, itemId, writerRunId, planDigest, intakePath, maxBytes = MAX_BYTES } = request;
+    const { headRevision, journalId } = request.writer;
+    const writer = journalId === undefined ? { headRevision } : { headRevision, journalId };
+    const length = writer.headRevision.length;
+    const parts = request.contributions
+      .map(({ index, startHead, headRevision, journalId }) => ({ index, startHead, headRevision, journalId }))
+      .sort((a, b) => a.index - b.index);
+    if (
+      !isAbsolute(root) ||
+      !validateId(itemId) ||
+      !validateId(writerRunId) ||
+      !validateDigest(planDigest) ||
+      !objectId(writer.headRevision, length) ||
+      (writer.journalId === undefined ? !intakePath || !isAbsolute(intakePath) : !validateId(writer.journalId)) ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 ||
+      maxBytes > MAX_BYTES ||
+      parts.some(
+        ({ index, startHead, headRevision, journalId }, i) =>
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= 64 ||
+          parts[i - 1]?.index === index ||
+          !objectId(startHead, length) ||
+          !objectId(headRevision, length) ||
+          !validateId(journalId),
+      )
+    )
+      return err({ kind: "invalid_input" });
+    const key = digest({ itemId, writerRunId, planDigest, writer, contributions: parts });
+    const destination = compositionPath(root, itemId, key);
+    await privateParent(dirname(destination));
+    work = await mkdtemp(`${destination}.work-`);
+    return await build(host, { ...request, writer, contributions: parts }, work, destination, key);
+  } catch (error) {
+    return err({
+      kind: error instanceof TooLarge || error instanceof ScanOverflow ? "too_large" : "composition_failed",
+    });
+  } finally {
+    // A failed cleanup leaves only an unpublished work folder for the item sweep.
+    if (work) await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}

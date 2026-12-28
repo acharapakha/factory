@@ -146,19 +146,23 @@ export function mirror(cwd: string, length: number) {
     }
   }
 
+  async function verify(head: string, commits: Iterable<string>) {
+    await git(["fsck", "--strict", "--full", "--no-dangling", head]);
+    for (const revision of commits) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
+  }
+
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
     await take(join(runPath, ".git"), head);
-    await git(["fsck", "--strict", "--full", "--no-dangling", head]);
-    for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
+    await verify(head, [base, head]);
     await git(["merge-base", "--is-ancestor", base, head]);
     return commitsBetween(base, head);
   }
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
   let emptyTree: string | undefined;
-  async function tree(id: string) {
+  async function tree(id: string, leaves?: Map<string, string>) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
@@ -176,6 +180,7 @@ export function mirror(cwd: string, length: number) {
       names.push(path);
       const mode = entries.toString("ascii", start, start + 12);
       if (mode === "040000 tree ") directories.push(path);
+      else leaves?.set(path, `${mode.slice(0, 6)} ${oid}`);
       if (mode === "120000 blob ") {
         requireValid(objectId(oid, length));
         symlinks.set(path, oid);
@@ -186,6 +191,41 @@ export function mirror(cwd: string, length: number) {
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
+  // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
+  const rawEntry = /^:(100644|100755|120000|000000) (100644|100755|120000|000000) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
+
+  /** Exact leaf replacements. Never interpret a patch, check out a file or run a merge driver. */
+  async function delta(base: string, head: string) {
+    const fields = text(await git([...diff, "--no-abbrev", "--raw", "-z", base, head, "--"])).split("\0");
+    requireValid(fields.pop() === "" && fields.length % 2 === 0);
+    const edits = [];
+    for (let i = 0; i < fields.length; i += 2) {
+      const path = fields[i + 1];
+      const match = rawEntry.exec(fields[i] ?? "");
+      requireValid(path && match);
+      const [, oldMode, mode, oldId, id] = match;
+      requireValid((oldMode === "000000" || objectId(oldId, length)) && (mode === "000000" || objectId(id, length)));
+      edits.push({
+        path,
+        before: oldMode === "000000" ? undefined : `${oldMode} ${oldId}`,
+        after: mode === "000000" ? undefined : `${mode} ${id}`,
+      });
+    }
+    return edits;
+  }
+
+  async function apply(base: string, edits: ReadonlyMap<string, string | undefined>) {
+    await git(["read-tree", base]);
+    const remove = `0 ${"0".repeat(length)}`;
+    const lines = Array.from(edits, ([path, entry]) => `${entry ?? remove}\t${path}\0`);
+    const input = Buffer.from(lines.join(""));
+    if (input.length > EXACT_LIMITS.maxInputBytes) throw new TooLarge();
+    await git(["update-index", "-z", "--index-info"], input);
+    const result = text(await git(["write-tree"])).trim();
+    requireValid(objectId(result, length));
+    return result;
+  }
+
   async function changes(base: string, head: string) {
     // With -z the raw entries precede the numstat entries. Names can include tabs and newlines.
     const fields = text(await git([...diff, "--no-abbrev", "--raw", "--numstat", "-z", base, head, "--"])).split("\0");
@@ -199,12 +239,10 @@ export function mirror(cwd: string, length: number) {
       const path = fields[2 * i + 1];
       const stat = fields[2 * count + i];
       requireValid(header && path && stat && path.toLowerCase() !== ".gitmodules");
-      // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
-      const match =
-        /^:(100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
+      const match = rawEntry.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, oldMode, mode, blob, kind] = match;
+      const [, oldMode, mode, , blob, kind] = match;
       if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
@@ -302,6 +340,9 @@ export function mirror(cwd: string, length: number) {
   return {
     init,
     take,
+    delta,
+    apply,
+    verify,
     descends,
     merge,
     messages,
