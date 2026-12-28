@@ -7,7 +7,7 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: The remaining attempts to read a check log
+    reason: Remaining attempts and time to read check logs
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
@@ -79,6 +79,7 @@ a given item and traversal. It answers false on a miss and throws when storage f
   the cancel. Any other voided approval is refused.
 - `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
   The gate and the worker use `selectedFailure` to match the job to a failed check and classify its attempts.
+  The worker's optional evidence reader helps determine the failure's `cause`, which stays `unknown` if evidence is missing or late.
   The store keeps the first green result for the revision. A cancelled or stale run alone leaves it pending.
 - `gate.verifyRepair.v1` checks the linked item’s delivery, acceptance and green result on the same target. The original gets proof naming both commits only after the host confirms ancestry.
 - `gate.returnCi.v1` checks the broker's denied merge and classifies the failed job against its

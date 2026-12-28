@@ -266,6 +266,22 @@ describe("the ship gate", () => {
     assert.equal(count, 728);
   });
 
+  test("an unknown cause preserves the single failure until a definitive answer or the deadline", () => {
+    const decide = decisions.mainDecision;
+    const red = { variant: "failed", check: "other" } as const;
+    const unknown = { ...red, cause: "unknown" } as const;
+    const limit = decisions.CI_WAIT.maxMs;
+    assert.deepEqual(decide(unknown, 300_000, "unit"), { next: "wait", ms: 300_000, failedOnce: "unit" });
+    assert.deepEqual(decide(unknown, limit, "unit"), { next: "red", reason: "main_red_once:unit" });
+    assert.deepEqual(decide(red, 0, "unit"), { next: "red", reason: "main_red:other" });
+    assert.deepEqual(decide({ ...red, cause: "caused_here" }, 0, "unit"), { next: "repair", check: "other" });
+    assert.deepEqual(decide({ ...red, cause: "broken_before" }, 0, "unit"), {
+      next: "red",
+      reason: "main_red_before:other",
+    });
+    assert.deepEqual(decide({ variant: "passed" }, 0, "unit"), { next: "verified" });
+  });
+
   test("a long recorded name survives replay and each new reason fits an identifier", () => {
     const red = { variant: "failed", check: "x".repeat(119) } as const;
     const decide = decisions.mainDecision;

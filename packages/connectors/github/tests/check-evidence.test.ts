@@ -181,11 +181,56 @@ function failures(...before: string[]) {
     });
     f.json(attempt.path, { total_count: jobs.length, jobs });
   }
-  f.json(f.head.path.replace("/2/", "/1/"), { total_count: 0, jobs: [] });
+  function earlier(...indices: number[]) {
+    const jobs = indices.map((i) => {
+      const id = 120 + i;
+      const name = `test ${i}`;
+      const url = `${root}/check-runs/${id}`;
+      f.json(url, { ...f.head.check, id, url, name });
+      return { ...f.head.job, id, name, run_attempt: 1, url: `${root}/actions/jobs/${id}`, check_run_url: url };
+    });
+    f.json(f.head.path.replace("/2/", "/1/"), { total_count: jobs.length, jobs });
+  }
+  earlier();
   const reports: Parameters<ObserveAttempts>[] = [];
   const readMain = () => f.read(entries, (...args) => reports.push(args), { preferNewFailure: true });
-  return { ...f, entries, reports, readMain };
+  return { ...f, entries, reports, readMain, earlier };
 }
+
+test("a repeated new failure wins in either order, even after an unreadable history", async () => {
+  for (const [index, unreadable] of [
+    [1, false],
+    [0, false],
+    [1, true],
+  ] as const) {
+    const f = failures("success", "success");
+    if (unreadable) {
+      f.earlier(0, 1);
+      f.answers.delete(`${root}/check-runs/120`);
+    } else f.earlier(index);
+    const result = await f.readMain();
+    assert.equal(result.kind, "available");
+    assert.equal(result.failed.checkRunId, 100 + index);
+    assert.equal(result.passed.checkRunId, 110 + index);
+    assert.deepEqual(
+      f.reports.map(([head]) => head.map((j) => j.checkRunId)),
+      [[100 + index, 120 + index]],
+    );
+    assert.deepEqual(
+      f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url),
+      [`${root}/actions/jobs/${100 + index}/steps/4/logs`],
+    );
+    if (index === 0) assert.ok(!f.calls.some((c) => c.url.endsWith("/check-runs/111")));
+  }
+});
+
+test("without a proved repeat the first new failure still needs a readable history", async () => {
+  const f = failures("success", "success");
+  f.earlier(0);
+  f.answers.delete(`${root}/check-runs/120`);
+  assert.deepEqual(await f.readMain(), { kind: "unavailable", reason: "identity_unknown" });
+  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+});
 
 test("a previous failure cannot hide a new failure on the target branch in either order", async () => {
   for (const index of [0, 1]) {

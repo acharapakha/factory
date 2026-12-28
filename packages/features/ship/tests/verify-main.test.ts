@@ -135,6 +135,24 @@ test("verification returns red when the activity has no time left for a log", as
   assert.deepEqual(await activity.run(f.run), unknown);
 });
 
+test("verification returns red when the evidence read outlasts its budget", { timeout: 2000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const f = fixture({ entries: [check] });
+  const started = Promise.withResolvers<void>();
+  f.host.readEvidence = () => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  };
+  const activity = new MockActivityEnvironment(
+    { scheduledTimestampMs: Date.now() - 58_000, scheduleToCloseTimeoutMs: 60_000 },
+    { logger: temporalLog },
+  );
+  const result = activity.run(f.run);
+  await started.promise;
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await result, unknown);
+});
+
 test("another system or an unreadable host leaves no proof", async () => {
   const f = fixture({});
   f.host.system = "elsewhere";
