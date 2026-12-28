@@ -207,7 +207,7 @@ function silence(f: Watching) {
   };
 }
 
-// Why: a program that prints nothing while its model thinks would lose good work, and three stops end the ticket.
+// Why: a program that prints nothing while its model thinks would lose good work, and repeated stops use up its fresh starts.
 test("a runtime that names a longer quiet time is interrupted only after it", { timeout: 5000 }, async (t) => {
   const f = watching(t);
   const { createRuntime } = f.options;
