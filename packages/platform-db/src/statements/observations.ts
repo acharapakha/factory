@@ -1,3 +1,4 @@
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
 /** A closed turn retains its lineage. An attempt that only adopted a sealed journal did not execute it. */
@@ -71,4 +72,82 @@ export const saveWorkInterval = declare<
  where not w.incomplete and (excluded.incomplete or
  (w.kind,w.start_ms,w.end_ms) is distinct from (excluded.kind,excluded.start_ms,excluded.end_ms))`,
   () => {},
+);
+
+/** A stored workflow interval. A part of the identity that its kind doesn't have is null. */
+export interface TimedInterval {
+  readonly kind: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly incomplete: boolean;
+  readonly runId: string | null;
+  readonly generation: number | null;
+  readonly attemptId: string | null;
+  readonly logicalTurnSeq: number | null;
+}
+/** A stored turn sample. */
+export interface TimedTurn {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly toolMs: number;
+  readonly callCount: number;
+  readonly incomplete: boolean;
+  readonly runId: string;
+  readonly generation: number;
+  readonly attemptId: string;
+  readonly logicalTurnSeq: number;
+}
+/** The stored times of one item, each list in order of start. */
+export interface ItemTiming {
+  readonly intervals: readonly TimedInterval[];
+  readonly turns: readonly TimedTurn[];
+}
+
+function span(row: Readonly<Record<string, unknown>>) {
+  const { incomplete } = row;
+  if (typeof incomplete !== "boolean") throw new Error("Invalid stored timing");
+  return { startMs: counter(row.start_ms), endMs: counter(row.end_ms), incomplete };
+}
+
+export const itemIntervals = declare<[string], TimedInterval>(
+  "callback",
+  `select kind,start_ms,end_ms,incomplete,run_id,generation,attempt_id,logical_turn_seq
+ from public.work_intervals where item_id=$1
+ order by start_ms,end_ms,observation_key`,
+  (row) => {
+    const { kind, run_id: runId, attempt_id: attemptId } = row;
+    if (
+      typeof kind !== "string" ||
+      (runId !== null && typeof runId !== "string") ||
+      (attemptId !== null && typeof attemptId !== "string")
+    )
+      throw new Error("Invalid stored timing");
+    return {
+      kind,
+      ...span(row),
+      runId,
+      generation: row.generation === null ? null : counter(row.generation),
+      attemptId,
+      logicalTurnSeq: row.logical_turn_seq === null ? null : counter(row.logical_turn_seq),
+    };
+  },
+);
+
+export const itemTurnTimings = declare<[string], TimedTurn>(
+  "callback",
+  `select t.* from public.turn_timing t join public.runs r using(project_id,run_id)
+ where r.item_id=$1 order by t.start_ms,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq`,
+  (row) => {
+    const { run_id: runId, attempt_id: attemptId } = row;
+    if (typeof runId !== "string" || typeof attemptId !== "string") throw new Error("Invalid stored timing");
+    return {
+      ...span(row),
+      toolMs: counter(row.tool_ms),
+      callCount: counter(row.call_count),
+      runId,
+      generation: counter(row.generation),
+      attemptId,
+      logicalTurnSeq: counter(row.logical_turn_seq),
+    };
+  },
 );
