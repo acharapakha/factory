@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type ClientPrincipal,
+  QUESTION_DENY,
   type Ref,
   type SettingsSnapshot,
   type SettingsSnapshotResult,
@@ -8,7 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Instant, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { lifecycle } from "../directory.ts";
+import { instanceProject, lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { blockers } from "../statements/archive.ts";
 import {
@@ -19,7 +21,7 @@ import {
   type StoredSetup,
   storedSetup,
 } from "../statements/projects.ts";
-import { hasOpenItem } from "../statements/releases.ts";
+import { hasOpenItem, holdQuestions } from "../statements/releases.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import type { ProjectTag } from "./projects.ts";
@@ -29,6 +31,7 @@ import {
   latest,
   lockSettings,
   machinePointer,
+  readSettingsLayer,
   recordSettingsLayerWithin,
   recordSnapshotWithin,
   type SettingsLayerRevision,
@@ -38,8 +41,14 @@ import {
 export type ProjectChangeRequest = CommandRequest &
   (
     | { operationName: "add_protected_path"; payload: { path: string } }
+    | { operationName: "allow_questions"; payload: { expectedRevision: number } }
     | { operationName: "archive"; payload: { variant: "archive" } }
   );
+
+export interface QuestionGuard {
+  instance: ProjectContext;
+  checkFile(): Promise<void>;
+}
 
 export interface ProjectChangeProof {
   readonly tag: "verified";
@@ -58,7 +67,7 @@ export type CheckProjectChange = (current: {
 }) =>
   | {
       subjectDigest: string;
-      subject: { patch: { "policy.protected_paths": string[] } };
+      subject: { patch: { "policy.protected_paths": string[] } | { "policy.hard_deny": string[] } };
       machine?: SettingsLayerRevision;
       resolve(layers: SnapshotLayers): Pick<SettingsSnapshot, "values" | "provenance">;
     }
@@ -83,11 +92,17 @@ export function applyChange(
   request: ProjectChangeRequest,
   proof: ProjectChangeProof,
   check: CheckProjectChange,
+  guard?: QuestionGuard,
 ) {
   const { projectId } = ctx;
   if (
     request.target !== projectId ||
-    (!(request.operationName === "archive" && request.payload?.variant === "archive") &&
+    (!(
+      request.operationName === "allow_questions" &&
+      Number.isSafeInteger(request.payload?.expectedRevision) &&
+      Object.keys(request.payload).length === 1
+    ) &&
+      !(request.operationName === "archive" && request.payload?.variant === "archive") &&
       !(request.operationName === "add_protected_path" && typeof request.payload?.path === "string"))
   )
     invalid("Invalid project change request");
@@ -98,12 +113,22 @@ export function applyChange(
       const pending = await tx.query(blockers);
       if (pending.length)
         throw new ProvisionError("archive_blocked", pending.map(({ kind, id }) => `${kind} ${id}`).join(", "));
-    } else if ((await tx.query(hasOpenItem))[0]) throw new ProvisionError("ticket_open");
+    } else if (request.operationName === "add_protected_path" && (await tx.query(hasOpenItem))[0])
+      throw new ProvisionError("ticket_open");
     const [stored] = await tx.query(storedSetup);
     if (!stored?.snapshot || !stored.ownerLayer) throw new ProvisionError("incomplete");
     const { snapshot, ownerLayer } = stored;
     const { machineId } = snapshot.effectiveScope;
     if (!machineId || snapshot.effectiveScope.projectId !== projectId) throw new ProvisionError("incomplete");
+    if (request.operationName === "allow_questions") {
+      if (guard?.instance.projectId !== instanceProject) stale();
+      // The service reads in its own tenant. This transaction excludes user writes until commit.
+      await lockSettings(tx, instanceProject);
+      const current = await readSettingsLayer(guard.instance, { layer: "user", subjectId: principal.actor.actorId });
+      if (current?.values["policy.hard_deny"]?.includes(QUESTION_DENY)) throw new ProvisionError("user_denied");
+      if (!isDeepStrictEqual(current, ownerLayer)) throw new ProvisionError("user_changed");
+      await guard.checkFile();
+    }
     await lockSettings(tx, projectId, machineId);
     const layer = await latest(tx, projectId, { layer: "project", subjectId: projectId });
     const refs = snapshot.layerRevisionRefs;
@@ -172,10 +197,27 @@ export function applyChange(
     if (!("resolve" in checked)) stale();
     if (checked.machine ? refs.length !== 3 || !pinned(refs[0], checked.machine) : refs.length !== 2) stale();
 
-    const paths = checked.subject.patch?.["policy.protected_paths"];
-    const prior = layer.values["policy.protected_paths"] ?? [];
-    if (!Array.isArray(paths) || !paths.includes(request.payload.path) || !prior.every((path) => paths.includes(path)))
-      invalid("Invalid protected path addition");
+    const values = { ...layer.values };
+    const { patch } = checked.subject;
+    if (request.operationName === "allow_questions") {
+      if (request.payload.expectedRevision !== layer.revision) stale();
+      const prior = values["policy.hard_deny"];
+      if (!prior?.includes(QUESTION_DENY)) stale();
+      const next = prior.filter((entry) => entry !== QUESTION_DENY);
+      if (!isDeepStrictEqual(patch, { "policy.hard_deny": next })) invalid("Invalid question change");
+      values["policy.hard_deny"] = next;
+      await tx.query(holdQuestions, projectId, layer.revision);
+    } else {
+      const paths = "policy.protected_paths" in patch && patch["policy.protected_paths"];
+      const prior = layer.values["policy.protected_paths"] ?? [];
+      if (
+        !Array.isArray(paths) ||
+        !paths.includes(request.payload.path) ||
+        !prior.every((path) => paths.includes(path))
+      )
+        invalid("Invalid protected path addition");
+      values["policy.protected_paths"] = paths;
+    }
     const revision = await recordSettingsLayerWithin(
       tx,
       projectId,
@@ -183,10 +225,11 @@ export function applyChange(
         layer: "project",
         subjectId: projectId,
         expectedRevision: layer.revision,
-        values: { ...layer.values, "policy.protected_paths": paths },
+        values,
         effectiveFrom: at,
       },
       principal.actor,
+      request.operationName,
     );
     const next = await recordSnapshotWithin(
       tx,

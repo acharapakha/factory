@@ -2088,6 +2088,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "quarantinedResourceIds",
   "question",
   "questionMessageId",
+  "questionNotice",
   "questionRef",
   "questions",
   "queueDepth",

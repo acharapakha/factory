@@ -1559,6 +1559,10 @@
                         "maxLength": 1024,
                         "pattern": "^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$"
                       }
+                    },
+                    "questionNotice": {
+                      "type": "string",
+                      "description": "Why a draft left out the source project's denial of agent questions."
                     }
                   }
                 },

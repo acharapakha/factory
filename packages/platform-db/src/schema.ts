@@ -129,6 +129,10 @@ function validateFacts(step: Expansion, known: Map<string, Table>, routines: Map
         requireValid(op === "SELECT" || table.rights?.some((right) => right.insert || right.update));
       }
     }
+    if (kind === "replace_check") {
+      requireValid(fact.length === 4 && subject && schema && name && known.get(subject)?.checks?.includes(schema));
+      continue;
+    }
     if (kind === "index") {
       const index = /^CREATE INDEX [a-z][a-z0-9_]* ON public\.([a-z][a-z0-9_]*) USING btree \(project_id[,)]/.exec(
         schema ?? "",

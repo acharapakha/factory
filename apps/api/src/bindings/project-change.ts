@@ -1,12 +1,26 @@
 import type { CommandId } from "@acharapakha/factory-contracts";
-import { addProtectedPath, archiveProject, type ProjectChange } from "@acharapakha/factory-features/projects/api";
+import {
+  addProtectedPath,
+  allowQuestions,
+  archiveProject,
+  type ProjectChange,
+  QuestionRefusal,
+} from "@acharapakha/factory-features/projects/api";
 import { openRepositories, ProvisionError, StorageRefusal } from "@acharapakha/factory-platform-db";
-import { type Env, installedDefaults, openProjectDatabase, ownerLogin, SetupProblem } from "./project-operator.ts";
+import {
+  type Env,
+  installedDefaults,
+  openProjectDatabase,
+  ownerLogin,
+  projectFileReader,
+  SetupProblem,
+} from "./project-operator.ts";
 import { proveProjectChange } from "./project-proof.ts";
 
 export async function runChange(
   input: { projectId: string; commandId: CommandId } & (
     | { operation: "add_protected_path"; path: string }
+    | { operation: "allow_questions"; expectedRevision: number }
     | { operation: "archive" }
   ),
   env: Env,
@@ -25,6 +39,18 @@ export async function runChange(
       if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
       return proof;
     };
+    if (input.operation === "allow_questions") {
+      const receipt = await allowQuestions(
+        db,
+        directory,
+        owner,
+        input,
+        await installedDefaults(env),
+        prove,
+        projectFileReader(env),
+      );
+      return JSON.stringify({ ...receipt, message: "Open tickets continue without the question tool." }, null, 2);
+    }
     const receipt =
       input.operation === "add_protected_path"
         ? await addProtectedPath(db, directory, owner, input, await installedDefaults(env), prove)
@@ -37,7 +63,10 @@ export async function runChange(
         throw new SetupProblem("A ticket is still open. Wait until it ends before adding a protected path.");
       throw error;
     }
+    if (error instanceof QuestionRefusal) throw new SetupProblem(error.sentence);
     if (error instanceof StorageRefusal) {
+      if (input.operation === "allow_questions" && (error.code === "stale_revision" || error.code === "invalid_input"))
+        throw new SetupProblem("The settings revision is out of date or cannot be verified against setup.");
       if (error.code === "IDEMPOTENCY_CONFLICT")
         throw new SetupProblem("This command ID was used for different input.");
       if (error.code === "invalid_input")

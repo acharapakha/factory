@@ -5,6 +5,7 @@ purpose: Run agent sessions, record their turns once, and check complete output 
 owner: core
 imports: [platform-host-program] # Tests exercise the same turn handle as the connectors.
 tables:
+  reads: [question_holds]
   owns:
     [
       attempts,
@@ -236,6 +237,8 @@ Known limits:
 
 - the launch content, under `launchContentDigest`;
 - the `SessionAssembly`, under `assemblyDigest`. It names the profile.
+
+Assembly checks `question_holds` for the item before selecting tools, including on resume and for closing runs. A listed item cannot use `pipeline_ask`.
 
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none. Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory. Through one it could read what the writer said about its own work. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 

@@ -200,3 +200,24 @@ test("only a live TOTP for the configuration subject counts, even with the right
   assert.equal(verifiedProjectChange(projectId, expected, totp, at(9)), false);
   assert.equal(verifiedProjectChange(projectId, expected, totp, at(STEP_UP_TTL_MS)), false);
 });
+
+test("even with proof an ordinary write cannot remove the question deny", () => {
+  const prior = { "policy.hard_deny": ["tool:pipeline_ask", "other"] };
+  const input = { ...change, operation: "allow_questions", prior: prior["policy.hard_deny"] } as const;
+  assert.equal(projectChangeSubject({ ...input, prior: ["other"] }), undefined);
+  const subject = projectChangeSubject(input);
+  assert.ok(subject?.operation === "allow_questions");
+  const stepUp = verified("totp");
+  const result = checkSettingsWrite(
+    {
+      layer: "project",
+      scopeId: projectId,
+      commandId: subject.commandId,
+      expectedRevision: subject.expectedRevision,
+      patch: subject.patch,
+      stepUpProof: stepUp.challenge.challengeId,
+    },
+    { prior, below: {}, baseline: {}, writeDigest: expected, now: at(10), stepUp },
+  );
+  assert.deepEqual(result, [{ rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["tool:pipeline_ask"] }]);
+});
