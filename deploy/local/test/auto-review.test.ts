@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { changeProjectFile, machineDefaults, reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { reviewAccounts } from "../auto-review.ts";
+import { checkReviewRecords, reviewAccounts } from "../auto-review.ts";
+import type { LocalProject } from "../projects.ts";
 import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
 
@@ -102,6 +113,24 @@ test("even empty profiles are a choice, but an empty role chain is not", () => {
   const roles = { validator: { chain: ["reviewer"], distinct_provider_from: "lead" } };
   const text = reviewFile(empty).edit("ticket_with_review", { profiles, bindings: roles });
   assert.ok(reviewFile(text).chosen);
+});
+
+test("a damaged record names the way to keep the reviewer off only where no roles are chosen", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "review-record-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const folder = join(home, "automatic-review");
+  mkdirSync(folder, { mode: 0o700 });
+  const file = join(home, "project.yaml");
+  const said = (text: string) => {
+    writeFileSync(file, text);
+    writeFileSync(join(folder, `${id(1)}.json`), "damaged", { mode: 0o600 });
+    const lines: string[] = [];
+    const project = { projectId: id(1), label: "demo", file } as LocalProject;
+    checkReviewRecords(home, [project], "after setup", (line) => lines.push(line));
+    return lines.join("\n");
+  };
+  assert.match(said("workType: ticket_without_validation\n"), /set aside.*\nTo keep Codex review off/);
+  assert.doesNotMatch(said("profiles: {}\n"), /To keep Codex review off/);
 });
 
 test("setup, runner and resume agree on the new reviewer and a second start writes nothing", async (t) => {
@@ -252,7 +281,7 @@ test("an account change goes through setup before replacing the protected line",
   f.put("fail-review", "");
   const failed = await f.start();
   assert.match(failed, /new Codex account is not protected yet/);
-  assert.doesNotMatch(failed, /will wait/);
+  assert.doesNotMatch(failed, /stays as it is/);
   assert.ok(read(f.account).includes(address) && !read(f.account).includes(second));
   // Only a start that reached the check gets more than the usual twenty seconds.
   const now = Date.now;
@@ -260,7 +289,7 @@ test("an account change goes through setup before replacing the protected line",
   const updated = await f.start();
   clock.mock.restore();
   assert.match(updated, /updated the protected Codex account/);
-  assert.doesNotMatch(updated, /will wait/);
+  assert.doesNotMatch(updated, /stays as it is/);
   assert.equal(read(f.file), before);
   assert.deepEqual(JSON.parse(f.lines("first-setup").at(-1) ?? "{}"), { review: true, attempt: false, draft: true });
   assert.ok(read(f.account).includes(second) && !read(f.account).includes(address));
@@ -311,6 +340,7 @@ test("a full start sets a damaged record aside and resumes only projects that co
   const text = await f.start();
   assert.doesNotMatch(text, /unreadable contents/);
   assert.match(text, /set aside.*Codex review record/);
+  assert.doesNotMatch(text, /To keep Codex review off/);
   assert.ok(!existsSync(f.record));
   const saved = readdirSync(f.folder).find((name) => read(join(f.folder, name)) === "unreadable contents");
   assert.ok(saved);
