@@ -34,7 +34,7 @@ export async function findModels({
         if (!program) return [];
         const models = await provider.models(program, signal);
         if (models.length > 0) return [{ id, title, program, models }];
-        report(`${title} takes no work: its plan covers no model that the factory knows.`);
+        report(`${title} takes no work: it offers no model that the factory knows.`);
       } catch (error) {
         // Never the text of another error: it could quote the program's answer.
         const code = error instanceof RuntimeFault ? error.reason : "no_answer";

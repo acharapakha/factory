@@ -1,15 +1,16 @@
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
-/** Whether the file can be started and nobody but this user and the system can change it. */
+/** Whether this user can start the file and nobody but this user and the system can change it. */
 function trusted(path: string): boolean {
   const info = statSync(path, { throwIfNoEntry: false });
-  return (
-    !!info?.isFile() &&
-    (info.uid === 0 || info.uid === process.getuid?.()) &&
-    (info.mode & 0o022) === 0 &&
-    (info.mode & 0o111) !== 0
-  );
+  if (!info?.isFile() || (info.uid !== 0 && info.uid !== process.getuid?.()) || (info.mode & 0o022) !== 0) return false;
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The path that the user set for a program, or else the first one in PATH that others can't change. */

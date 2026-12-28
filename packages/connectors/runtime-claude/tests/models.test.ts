@@ -35,13 +35,20 @@ function install(t: TestContext) {
 providerConformance("claude", install);
 
 // Why: usage credits cost money beyond the plan, and nobody agreed to that.
-test("only a model that the plan covers is named, by the version that the program tells", async (t) => {
+test("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async (t) => {
   const { env, model } = install(t);
   const names = async () =>
-    (await claudeProvider.models(claudeProvider.find(env) ?? "", t.signal)).map((entry) => entry.model);
-  assert.deepEqual(await names(), ["claude-opus-5-6", "claude-haiku-5-5"]);
+    (await claudeProvider.models(claudeProvider.find(env) ?? "", t.signal)).map((entry) => [
+      entry.model,
+      entry.beyondPlan,
+    ]);
+  const others = [
+    ["claude-opus-5-6", false],
+    ["claude-haiku-5-5", false],
+  ];
+  assert.deepEqual(await names(), [["claude-fable-5-2", true], ...others]);
   model("fable", "Fable 6");
-  assert.deepEqual(await names(), ["claude-fable-6", "claude-opus-5-6", "claude-haiku-5-5"]);
+  assert.deepEqual(await names(), [["claude-fable-6", false], ...others]);
 });
 
 // Why: a key bills each token beyond the plan.

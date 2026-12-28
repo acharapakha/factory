@@ -3,7 +3,14 @@ import { test } from "node:test";
 import { findModels, PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 
-const model: PoolModel = { model: "m-1", effort: "low", tier: "fast", strengths: [], description: "A model" };
+const model: PoolModel = {
+  model: "m-1",
+  effort: "low",
+  tier: "fast",
+  strengths: [],
+  description: "A model",
+  beyondPlan: false,
+};
 const provider = (id: string, models: ProviderConnector["models"]) => ({
   id,
   title: id,
@@ -34,7 +41,7 @@ test("a provider that can't work is left out with one line, and the others still
   assert.deepEqual(found, [{ id: "own", title: "own", program: "/bin/own", models: [model] }]);
   assert.deepEqual(lines.toSorted(), [
     "broken takes no work: no_answer.",
-    "empty takes no work: its plan covers no model that the factory knows.",
+    "empty takes no work: it offers no model that the factory knows.",
     "signed-out takes no work: it isn't signed in.",
   ]);
 });

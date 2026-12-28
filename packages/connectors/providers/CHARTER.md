@@ -21,7 +21,7 @@ The one list of providers. It is the only unit that may import provider connecto
 ## Interface
 
 - `PROVIDERS`: every provider as a `ProviderConnector`. A new provider needs its own package and one entry here. No other list of names has to change for the pool.
-- `findModels({ env, signal, report, providers? })` asks every installed program once, side by side and without a model turn. It gives each provider that answered, with its program and its models. A program that is signed out, silent or covers no known model is left out, and `report` gets one line about it. One that isn't installed is left out silently. `providers` lets a caller add connectors that aren't in this repository.
+- `findModels({ env, signal, report, providers? })` asks every installed program once, side by side and without a model turn. It gives each provider that answered, with its program and its models. A program that is signed out, silent or offers no known model is left out, and `report` gets one line about it. One that isn't installed is left out silently. A model with `beyondPlan` costs money beyond the user's plan: a caller may show it, but never chooses it. `providers` lets a caller add connectors that aren't in this repository.
 
 ## State
 

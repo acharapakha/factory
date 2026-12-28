@@ -23,7 +23,7 @@ export const readModels: ProviderConnector["models"] = (path, signal) =>
     const models = Object.entries(FAMILIES).flatMap(([family, facts]) => {
       const name = new RegExp(`^gemini-(?:[\\d.]+-)?${family}-${facts.effort}$`);
       const [model, description] = rows.find(([id = ""]) => name.test(id)) ?? [];
-      return model && description ? [{ model, description, ...facts }] : [];
+      return model && description ? [{ model, description, ...facts, beyondPlan: false }] : [];
     });
     // Without a login the program lists nothing.
     if (models.length === 0) throw new HostProblem("auth", "login_missing");

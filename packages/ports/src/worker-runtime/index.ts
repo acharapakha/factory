@@ -224,6 +224,8 @@ export interface PoolModel {
   readonly tier: "deep" | "strong" | "fast";
   readonly strengths: readonly ("coding" | "review" | "research")[];
   readonly description: string;
+  /** The program says that this model costs money beyond the user's plan. It is listed, but never chosen for work. */
+  readonly beyondPlan: boolean;
 }
 
 /**
@@ -236,7 +238,7 @@ export interface ProviderConnector<Open = unknown> {
   readonly title: string;
   /** Where the installed program is, or undefined. It starts nothing. */
   find(env: Readonly<Record<string, string | undefined>>): string | undefined;
-  /** The models that the login's plan covers, without a model turn. A {@link RuntimeFault} says why there is no answer. */
+  /** The models of the login, without a model turn. A {@link RuntimeFault} says why there is no answer. */
   models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
   readonly open: Open;
 }

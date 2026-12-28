@@ -41,6 +41,6 @@ export const readModels: ProviderConnector["models"] = (program, stop) =>
     await checkPlan(path, signal);
     return Object.entries(FAMILIES).flatMap(([family, facts]) => {
       const newest = newestOf(list, family, facts.effort);
-      return newest ? [{ ...newest, ...facts }] : [];
+      return newest ? [{ ...newest, ...facts, beyondPlan: false }] : [];
     });
   });
