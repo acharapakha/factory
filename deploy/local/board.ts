@@ -53,10 +53,12 @@ function check(folder: string, expected?: string) {
         ? `contract ${needed} and this factory has contract ${offered}`
         : undefined;
   const older = manifest.start < 1 || Number.parseInt(needed, 10) < Number.parseInt(offered, 10);
-  if (problem)
-    throw new BoardProblem(
-      `Board ${board} needs ${problem}, so run ${install}${older ? "" : " with an earlier version"}.`,
-    );
+  if (problem) {
+    const reason = `Board ${board} needs ${problem}`;
+    throw new BoardProblem(`${reason}, so run ${install}${older ? "" : " with an earlier version"}.`, {
+      cause: reason,
+    });
+  }
   const program = join(folder, "main.js");
   if (!read(program).length) throw new Error("The board program is empty.");
   return program;
@@ -106,6 +108,14 @@ function location(home: string, create = false) {
   }
   return web;
 }
+
+function selection(web: string) {
+  const current = join(web, "current");
+  return stat(current) ? version(readlinkSync(current)) : undefined;
+}
+
+const newer = (tag: string, than: string | undefined) =>
+  than === undefined || tag.localeCompare(than, "en", { numeric: true }) > 0;
 
 export type Board = { program: string } | { problem: string };
 
@@ -197,11 +207,12 @@ function unpack(archive: Buffer, folder: string) {
   throw invalid;
 }
 
-async function download(requested?: string) {
+/** Without a `limit` for all requests together, each one has a minute of its own. */
+async function findRelease(requested?: string, limit?: AbortSignal) {
   const repo = "acharapakha/factory-web";
   const release = requested === undefined ? "latest" : `tags/v${version(requested)}`;
   const get = async (url: string) => {
-    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const response = await fetch(url, { signal: limit ?? AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error(`The board download failed (HTTP ${response.status}).`);
     return response;
   };
@@ -214,22 +225,28 @@ async function download(requested?: string) {
   const name = `factory-web-${tag}.tgz`;
   const asset = data.assets.find((entry) => entry.name === name);
   if (!asset || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error("GitHub has no checksum for the board.");
-  const file = await get(`https://github.com/${repo}/releases/download/v${tag}/${name}`);
-  if (!file.body) throw new Error("The board download is empty.");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of file.body) {
-    size += chunk.length;
-    if (size > maxBytes) throw new Error("The board download is too large.");
-    chunks.push(chunk);
-  }
-  const archive = Buffer.concat(chunks);
-  if (`sha256:${sha256(archive)}` !== asset.digest) throw new Error("The board download failed its checksum.");
-  return { tag, archive };
+  const download = async () => {
+    const file = await get(`https://github.com/${repo}/releases/download/v${tag}/${name}`);
+    if (!file.body) throw new Error("The board download is empty.");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of file.body) {
+      size += chunk.length;
+      if (size > maxBytes) throw new Error("The board download is too large.");
+      chunks.push(chunk);
+    }
+    const archive = Buffer.concat(chunks);
+    if (`sha256:${sha256(archive)}` !== asset.digest) throw new Error("The board download failed its checksum.");
+    return archive;
+  };
+  return { tag, download };
 }
 
-export async function installBoard(home: string, requested?: string) {
-  const { tag, archive } = await download(requested);
+/**
+ * Checks a downloaded release and makes it the installed one. With `onlyNewer` it leaves an installed version that is
+ * the same or newer, and answers false.
+ */
+function place(home: string, tag: string, archive: Buffer, onlyNewer = false) {
   const web = location(home, true);
   const work = mkdtempSync(join(web, ".install-"));
   try {
@@ -248,11 +265,39 @@ export async function installBoard(home: string, requested?: string) {
       if (stat(target)) renameSync(target, join(work, "damaged"));
       renameSync(folder, target);
     }
+    // Somebody may have installed another version while this one was downloaded.
+    if (onlyNewer && !newer(tag, selection(web))) return false;
     const link = join(work, "current");
     symlinkSync(tag, link);
     renameSync(link, join(web, "current"));
-    return `Board ${tag} is installed for the next start.`;
+    return true;
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+}
+
+export async function installBoard(home: string, requested?: string) {
+  const { tag, download } = await findRelease(requested);
+  place(home, tag, await download());
+  return `Board ${tag} is installed for the next start.`;
+}
+
+/**
+ * For a start: install the newest release only if it is newer than the installed one. It never fails the start, and
+ * answers with the line to say, if there is one.
+ */
+export async function installNewestBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv) {
+  // The start uses that build instead of an installed one.
+  if (FACTORY_BOARD_APP) return undefined;
+  try {
+    const installed = selection(location(home));
+    const { tag, download } = await findRelease(undefined, AbortSignal.timeout(30_000));
+    if (!newer(tag, installed)) return undefined;
+    return place(home, tag, await download(), true) ? `Board ${tag} is installed.` : undefined;
+  } catch (error) {
+    // A release that doesn't fit is no reason to tell the owner to install another one.
+    const why =
+      error instanceof BoardProblem ? `${error.cause}.` : error instanceof Error ? error.message : String(error);
+    return `The newest board was not installed: ${why.replace(/\s+/g, " ")}`;
   }
 }
