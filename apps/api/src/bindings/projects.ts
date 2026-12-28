@@ -10,6 +10,7 @@ import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
+  choosesModels,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -227,7 +228,8 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
   const models = found === undefined ? undefined : parseWorkerProfiles(found);
   if (found !== undefined && !models)
     throw new SetupProblem("FACTORY_MODELS must hold the model profiles of this machine.");
-  const project = models ? withModels(parsed.value.project, models) : parsed.value.project;
+  const project =
+    models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);

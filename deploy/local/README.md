@@ -36,7 +36,7 @@ You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval
 
 ### Which models do the work
 
-At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives one model for writing, one for reviews and one for research. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
+At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives its best fitting model for writing, for reviews and for research. A provider without a model of its own for one of these is only used for it when no other provider has one. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
 
 The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. The lines `provider`, `model` and `effort` of the project file count only until a program has answered once.
 

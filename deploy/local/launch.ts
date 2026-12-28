@@ -5,7 +5,7 @@ import type { ProjectAdditions } from "../../apps/api/src/bindings/project-reque
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type DockerRoom, planCapacity } from "./capacity.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
-import { withMachineModels } from "./models.ts";
+import { type Models, saveModels, withMachineModels } from "./models.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
@@ -115,7 +115,7 @@ export function launch(
     readonly managed: boolean;
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
-    readonly refresh: (open: readonly string[]) => Promise<void>;
+    readonly refresh: (open: readonly string[]) => Promise<Models>;
   },
 ) {
   const bootId = randomUUID();
@@ -154,6 +154,7 @@ export function launch(
   let planned = new Map<string, number>();
   let wanted = new Map<string, number>();
   let reopened = false;
+  let models: Models | undefined;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
   };
@@ -184,8 +185,8 @@ export function launch(
     compatible(participants);
     check(selected);
     for (const project of selected) project.checkFile();
-    await refresh([...states].flatMap(([id, { openWork }]) => (openWork ? [id] : [])));
-    for (const project of withMachineModels(home, known)) added.replace(project);
+    models = await refresh([...states].flatMap(([id, { openWork }]) => (openWork ? [id] : [])));
+    for (const project of withMachineModels(home, known, models)) added.replace(project);
     selected = known.filter((p) => !idle.has(p.projectId));
     return selected.map(
       (p): Program => ({
@@ -211,6 +212,7 @@ export function launch(
             `${label} keeps ${installed} ${installed === 1 ? "agent" : "agents"} until a start without open tickets.`,
           );
       }
+      if (models) saveModels(home, models);
       await binding.save(selected);
     } else {
       try {
