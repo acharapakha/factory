@@ -36,17 +36,6 @@ export function objectId(value: unknown, length: number): value is string {
 }
 
 export class Unsupported extends Error {}
-export class MissingObject extends Error {
-  constructor() {
-    super("A Git object is missing");
-  }
-}
-class NotAncestor extends Error {
-  constructor() {
-    super("The base commit is not an ancestor of the head");
-  }
-}
-
 function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new Unsupported("Untrusted Git data");
 }
@@ -58,6 +47,64 @@ function text(bytes: Buffer) {
     throw new Unsupported("Invalid UTF-8");
   }
 }
+
+/** Only fixed steps and causes may reach the worker log and the stored failure of an activity. */
+export class Interrupted extends Error {
+  readonly step: string;
+
+  constructor(step: string, cause: string) {
+    super(`${step}: ${cause}`);
+    this.step = step;
+    // Temporal stores the stack, and that names the folders of this machine.
+    this.stack = this.message;
+  }
+}
+
+export class GitFailed extends Error {
+  readonly step: string;
+
+  constructor(step: string) {
+    super(`Git failed: ${step}`);
+    this.step = step;
+  }
+}
+
+/** `step` is the one that needed the object. */
+export class MissingObject extends GitFailed {
+  override message = "A Git object is missing";
+}
+
+class NotAncestor extends GitFailed {
+  override message = "The base commit is not an ancestor of the head";
+}
+
+const resources = new Set(["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EAGAIN", "EIO", "EINTR", "EBUSY", "EDQUOT"]);
+
+/** Whether the machine had no room, memory or handles left, which says nothing about the content. */
+export const exhausted = (code: string) => resources.has(code);
+
+/** Node names the path in its message. Only the code goes on. */
+export function filesystemFailure(error: unknown): never {
+  if (error instanceof Error && "code" in error && typeof error.code === "string") {
+    if (exhausted(error.code)) throw new Interrupted("filesystem", error.code);
+    throw bare(`The file system failed: ${error.code}`);
+  }
+  throw error;
+}
+
+/** An error that may leave this machine: its stack would name folders. */
+export function bare(message: string) {
+  const error = new Error(message);
+  error.stack = message;
+  return error;
+}
+
+/**
+ * Git ends with an ordinary exit code when the machine runs out of something. Only its message tells that from a broken
+ * object. Names in the content can imitate it, which leads to another try and never to an acceptance.
+ */
+const EXHAUSTED =
+  /^(?:fatal|error): .*out of memory|(?:No space left on device|Out of diskspace|Dis[ck] quota exceeded|Too many open files(?: in system)?|Cannot allocate memory|Resource temporarily unavailable|Input\/output error)$/im;
 
 export class ScanOverflow extends Error {
   readonly prefix: Buffer;
@@ -95,11 +142,22 @@ async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINIT
   return { objects, size };
 }
 
+async function openAll(folder: string) {
+  for await (const entry of await opendir(folder, { recursive: true })) {
+    if (entry.isFile()) await (await open(join(entry.parentPath, entry.name), "r")).close();
+  }
+}
+
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
 export function mirror(cwd: string, length: number) {
-  function git(args: string[], input?: Buffer, env: NodeJS.ProcessEnv = environment): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
+  function git(
+    args: readonly [string, ...string[]],
+    input?: Buffer,
+    env: NodeJS.ProcessEnv = environment,
+  ): Promise<Buffer> {
+    const [step] = args;
+    return new Promise<Buffer>((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       let writeFailed = false;
       const child = childProcess.execFile(
@@ -114,12 +172,15 @@ export function mirror(cwd: string, length: number) {
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
         (error, stdout, stderr) => {
-          if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
-            reject(new ScanOverflow(stdout));
-          else if (error?.code === 1 && args[0] === "merge-tree" && stdout.length) reject(new Clash(stdout));
-          else if (error?.killed || error?.signal || writeFailed) reject(new Error("Git interrupted"));
-          else if (error?.code === 1 && args[0] === "merge-base") reject(new NotAncestor());
-          else if (error && (args[0] === "pack-objects" || args[0] === "fsck")) {
+          // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
+          if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+            reject(stdout.length === EXACT_LIMITS.maxInputBytes ? new ScanOverflow(stdout) : new GitFailed(step));
+          else if (error?.killed || error?.signal) reject(new Interrupted(step, "killed"));
+          else if (error?.code === 1 && step === "merge-tree" && stdout.length) reject(new Clash(stdout));
+          else if (typeof error?.code === "string") reject(new Interrupted(step, "spawn failed"));
+          else if (error && EXHAUSTED.test(stderr.toString("latin1"))) reject(new Interrupted(step, "resources"));
+          else if (error?.code === 1 && step === "merge-base") reject(new NotAncestor(step));
+          else if (error && (step === "pack-objects" || step === "fsck")) {
             // Diagnostics are in the C locale. Confirm absence in the same store before blaming the input.
             const id =
               /^(?:fatal: (?:bad object|unable to read|bad tree object)|error: Could not read) ([0-9a-f]+)$/m.exec(
@@ -127,11 +188,10 @@ export function mirror(cwd: string, length: number) {
               )?.[1] ??
               /^error: ([0-9a-f]+): invalid sha(?:1|256) pointer /m.exec(stderr.toString())?.[1] ??
               /^missing (?:commit|tree|blob|tag) ([0-9a-f]+)$/m.exec(stdout.toString())?.[1];
-            if (!objectId(id, length)) return reject(new Error("Git failed"));
-            resolve(confirmMissing(id, env));
-          } else if (args[0] === "cat-file" && args[1] === "--batch-check" && stderr.length)
-            reject(new Error("Git failed"));
-          else if (error) reject(new Error("Git failed"));
+            if (!objectId(id, length)) return reject(new GitFailed(step));
+            resolve(confirmMissing(step, id, env));
+          } else if (step === "cat-file" && args[1] === "--batch-check" && stderr.length) reject(new GitFailed(step));
+          else if (error || writeFailed) reject(new GitFailed(step));
           else resolve(stdout);
         },
       );
@@ -141,24 +201,26 @@ export function mirror(cwd: string, length: number) {
           child.kill("SIGKILL");
         })
         .end(input);
+    }).catch((error: unknown) => {
+      // A failure to start can arrive through the callback or be thrown by execFile itself.
+      if (error instanceof Error && "code" in error && typeof error.code === "string")
+        throw new Interrupted(step, "spawn failed");
+      throw error;
     });
   }
 
-  async function confirmMissing(id: string, env: NodeJS.ProcessEnv): Promise<never> {
+  async function confirmMissing(step: string, id: string, env: NodeJS.ProcessEnv): Promise<never> {
     // Both Git commands can silently skip a pack if either the pack or its index cannot be opened.
-    const objects = env.GIT_OBJECT_DIRECTORY ?? join(cwd, "objects");
-    for await (const entry of await opendir(objects, { recursive: true })) {
-      if (entry.isFile()) await (await open(join(entry.parentPath, entry.name), "r")).close();
-    }
+    await openAll(env.GIT_OBJECT_DIRECTORY ?? join(cwd, "objects")).catch(filesystemFailure);
     const answer = await git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env);
-    if (answer.toString() === `${id} missing\n`) throw new MissingObject();
-    throw new Error("Git failed");
+    if (answer.toString() === `${id} missing\n`) throw new MissingObject(step);
+    throw new GitFailed(step);
   }
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
   /** Omit history already imported at base, but always charge the entire source object store. */
   async function take(repository: string, head: string, maxBytes?: number, base?: string) {
-    const { objects, size } = await ownObjects(repository, maxBytes);
+    const { objects, size } = await ownObjects(repository, maxBytes).catch(filesystemFailure);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(base ? `${head}\n^${base}\n` : `${head}\n`),
@@ -192,7 +254,8 @@ export function mirror(cwd: string, length: number) {
     try {
       if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
       return await verifiedAncestor(ancestor, descendant);
-    } catch {
+    } catch (error) {
+      if (error instanceof Interrupted) throw error;
       return false;
     }
   }
@@ -200,11 +263,11 @@ export function mirror(cwd: string, length: number) {
   async function verify(heads: string[], commits = heads) {
     await git(["fsck", "--strict", "--full", "--no-dangling", ...heads]);
     for (const revision of commits)
-      if (text(await git(["cat-file", "-t", revision])) !== "commit\n") throw new MissingObject();
+      if (text(await git(["cat-file", "-t", revision])) !== "commit\n") throw new MissingObject("object");
   }
 
   async function fetch(runPath: string, base: string, head: string) {
-    requireValid((await lstat(runPath)).isDirectory());
+    requireValid((await lstat(runPath).catch(filesystemFailure)).isDirectory());
     await init();
     await take(join(runPath, ".git"), head);
     await verify([head], [base, head]);
@@ -242,7 +305,7 @@ export function mirror(cwd: string, length: number) {
     return { names, directories, symlinks };
   }
 
-  const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
+  const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"] as const;
   // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
   const rawEntry = /^:(100644|100755|120000|000000) (100644|100755|120000|000000) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
 
@@ -354,7 +417,7 @@ export function mirror(cwd: string, length: number) {
   /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
   async function merge(main: string, change: string): Promise<{ tree: string } | { clashes: string[] }> {
     try {
-      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change];
+      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change] as const;
       const [tree, ...rest] = text(await git(args)).split("\0");
       requireValid(objectId(tree, length) && rest.join() === "");
       return { tree };
@@ -367,7 +430,7 @@ export function mirror(cwd: string, length: number) {
 
   /** The messages of a change's commits, first one first. */
   async function messages(base: string, head: string) {
-    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"];
+    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"] as const;
     const all = text(await git([...log, `${base}..${head}`, "--"])).split("\0");
     return all.map((message) => message.trim()).filter(Boolean);
   }
@@ -383,7 +446,7 @@ export function mirror(cwd: string, length: number) {
       [`GIT_AUTHOR_${key}`, value],
       [`GIT_COMMITTER_${key}`, value],
     ]);
-    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"];
+    const args = ["commit-tree", tree, ...(pushed ? ["-p", pushed] : []), "-p", main, "-F", "-"] as const;
     const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
     requireValid(objectId(id, length));
     return id;

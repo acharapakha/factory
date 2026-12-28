@@ -845,7 +845,11 @@ export interface CodeHost {
   probePr(req: ProbePrRequest): Promise<CodeHostProbeOutcome>;
   mergePr(req: MergePrRequest): Promise<CodeHostResult<MergeReceipt>>;
   probeMerge(req: ProbeMergeRequest): Promise<CodeHostProbeOutcome>;
-  getChecks(repo: CodeHostRepo, sha: GitObjectId): Promise<CodeHostResult<ChecksSummary>>;
+  /**
+   * The checks of exactly this commit. With a branch, a check that the branch requires is waited for while it isn't
+   * there: the answer is then `pending`, never `green` or `none`.
+   */
+  getChecks(repo: CodeHostRepo, sha: GitObjectId, branch?: string): Promise<CodeHostResult<ChecksSummary>>;
   getPr(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<PrDetails>>;
   listPrReviews(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrReview[]>>;
   listPrComments(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrComment[]>>;

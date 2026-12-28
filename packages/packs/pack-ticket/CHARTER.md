@@ -23,10 +23,10 @@ Defines read-only research and three ticket work types: the planned one from int
 - `pack.yaml` declares the pack identity, core pack compatibility, and included work types.
 - `work-types/ticket.yaml` declares stages, role bindings, routes, permitted effects, and completion requirements.
 - `work-types/ticket-first.yaml` declares `ticket_without_validation`: implement, then ship. No second agent validates the work, which its type ID says on every item. Its merge policy is `human_only`, it requires no output or checkpoint, and its stages add no tool of their own. It shares nothing with `ticket.yaml`, so either can change or go alone.
-- `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. The reviewer changes nothing and decides nothing. Every end of the review leads to ship, also a failed one, so the finished change always reaches the owner. A returned change goes through review again.
+- `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. Every end of the review leads to ship, even a failed review. Before approval the gate can send a correctable objection to the writer. Each correction goes through review again. If the change cannot go back, the owner decides with the objection on the card.
 - `work-types/research.yaml` requires a brief, an owner direction and a report. Neither stage permits effects.
 
-In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. The writer receives the owner's notes or the scanned check output. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.
+In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. With a review, the gate shares that same allowance for review findings. The writer receives the owner's notes, the scanned check output or the review finding. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.
 
 ## State
 

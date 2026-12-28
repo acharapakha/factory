@@ -176,7 +176,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.
-        if (kind === "unavailable" || kind === "rate_limited") throw new Error(`The repository gave no copy: ${kind}`);
+        if (kind === "unavailable" || kind === "rate_limited") {
+          const failure = new Error(`The repository gave no copy: ${kind}`);
+          // The activity's failure is stored, and a stack names folders of this machine.
+          failure.stack = failure.message;
+          throw failure;
+        }
         return err(kind);
       },
     });
