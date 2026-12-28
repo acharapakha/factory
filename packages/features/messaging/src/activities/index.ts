@@ -148,6 +148,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
     const received: Labels[] = [];
+    const helperReports: RunEvidence["artifacts"][number][] = [];
     let delegationObjective: DelegationObjective | undefined;
     if (found.delegation) {
       const { delegation } = found;
@@ -200,7 +201,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
             );
             if (!source) refuse("invalid_request", `Missing helper report artifact for part ${partIndex}`);
             report = await text(produced.reportDigest);
-            used.push(source);
+            helperReports.push(source);
           }
           parts.push({
             partIndex,
@@ -235,7 +236,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       return { deliveryId: delivery.deliveryId, labels, body: JSON.stringify(value.data) };
     });
     const citations = [...words, ...found.remarks.map((r) => r.citation)];
-    const derive = (labels: Labels) => objectiveDerivation(labels, used, citations, received);
+    const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content");
     const content = objectiveContent(work, reason, words, returned, remarks, messages, delegationObjective);

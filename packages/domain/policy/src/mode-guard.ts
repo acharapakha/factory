@@ -63,11 +63,22 @@ const WATCHED = new Map([
       "roleOfCaller",
     ],
   ],
-  ["packages/features/human-desk/src/activities/approval.ts", ["ownerInput"]],
+  [
+    "packages/features/human-desk/src/activities/approval.ts",
+    ["answerFromReview", "approveByReview", "ownerInput", "reviewApproval"],
+  ],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
-    ["approveWithoutOwner", "chatOf", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
+    [
+      "approveByReview",
+      "approveWithoutOwner",
+      "chatOf",
+      "mayApprove",
+      "nothingCritical",
+      "ownerInput",
+      "projectActive",
+    ],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
   ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
@@ -85,7 +96,10 @@ const WATCHED = new Map([
   ],
   ["packages/features/session/src/activities/host/finish.ts", ["checks", "runNamedChecks"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
-  ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
+  [
+    "packages/features/projects/src/api/index.ts",
+    ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
+  ],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
   ["apps/api/src/bindings/http.ts", ["mayCall"]],
@@ -107,10 +121,12 @@ const WATCHED = new Map([
       "ownerInput",
       "passthrough",
       "programAllowed",
+      "reviewApproval",
     ],
   ],
-  ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough"]],
-  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
+  ["apps/worker/src/bindings/activities.ts", ["reviewApproval"]],
+  ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough", "reviewApproval"]],
+  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove", "reviewApproval"]],
   [
     "deploy/local/launch.ts",
     [
@@ -144,13 +160,16 @@ const WATCHED = new Map([
   ],
   [
     "deploy/local/projects.ts",
-    ["approvalCode", "checkFile", "criticalPaths", "launch", "parseProjectFileWithLaunch", "passthrough"],
+    [
+      ...["approvalCode", "checkFile", "criticalPaths", "launch", "parseProjectFileWithLaunch"],
+      ...["passthrough", "reviewApproval"],
+    ],
   ],
   [
     "deploy/local/factory.ts",
     [
       ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "FACTORY_PROJECTS"],
-      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf"],
+      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf", "reviewApproval"],
     ],
   ],
 ]);
