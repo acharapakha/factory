@@ -14,8 +14,8 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { mirror, objectId, ScanOverflow } from "./git.ts";
-import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
+import { mirror, objectId, ScanOverflow, TooLarge } from "./git.ts";
+import { type ScanHost, type ScanReason, scanContent, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
 
@@ -339,14 +339,29 @@ type Collected = Awaited<ReturnType<typeof collect>>;
 interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
-  exact(bytes: Buffer): Promise<PushReason | undefined>;
-  refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
+  exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
+  refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
 }
 
-async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+async function scanPush(
+  host: Inspector,
+  parts: Buffer[],
+  bytes: Buffer,
+): Promise<PushReason | "too_large" | undefined> {
   try {
     for (const part of parts) {
       const result = await host.scanner.scan(part);
+      if (!result.ok) {
+        const { kind } = result.error;
+        if (
+          kind === "input-too-large" ||
+          kind === "report-too-large" ||
+          kind === "decode-budget-exceeded" ||
+          kind === "decode-depth-exceeded"
+        )
+          return "too_large";
+        return "scan_failed";
+      }
       if (result.ok !== true || !Array.isArray(result.value)) return "scan_failed";
       if (result.value.length) return "secret_detected";
     }
@@ -459,7 +474,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<Result<Checke
     parts.flatMap((part) => [part, newline]),
     size,
   );
-  if (!collected) return host.refuse(bytes, "scan_failed");
+  if (!collected) return host.refuse(bytes, "too_large");
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
@@ -515,23 +530,32 @@ async function check(host: Inspector, request: PushInput): Promise<Result<Checke
     const result = await inspect(host, input);
     if (result.ok) cleanup = undefined;
     return result;
-  } catch {
-    return err({ kind: "untrusted_fetch" });
   } finally {
     if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
-export const checkPush = (host: PushHost, request: PushInput) =>
+/** Keep operational failures distinct until the composer can classify them. */
+export const checkChange = (host: PushHost, request: PushInput) =>
   check(
     {
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
-      exact: (bytes) => scan(host, bytes),
-      refuse: (bytes, reason) => withhold(host, bytes, reason),
+      exact: (bytes) => scanContent(host, bytes),
+      async refuse(bytes, reason) {
+        if (reason !== "too_large") return withhold(host, bytes, reason);
+        const result = await withhold(host, bytes, "scan_failed");
+        if (!result.ok && result.error.kind === "scan_failed") throw new TooLarge();
+        return result;
+      },
     },
     request,
+  );
+
+/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
+export const checkPush = (host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> =>
+  checkChange(host, request).catch((error) =>
+    err({ kind: error instanceof TooLarge ? "scan_failed" : "untrusted_fetch" }),
   );
 
 /**
@@ -540,14 +564,17 @@ export const checkPush = (host: PushHost, request: PushInput) =>
  * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
  * put one together. Nothing is kept of a refused join.
  */
-export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: PushInput) =>
+export const checkJoin = (
+  host: Pick<PushHost, "scanner" | "stage">,
+  request: PushInput,
+): Promise<Result<CheckedPush, PushError>> =>
   check(
     {
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
       joined: true,
       exact: async () => undefined,
-      refuse: async (_, kind) => err({ kind }),
+      refuse: async (_, kind) => err({ kind: kind === "too_large" ? "scan_failed" : kind }),
     },
     request,
-  );
+  ).catch(() => err({ kind: "untrusted_fetch" }));

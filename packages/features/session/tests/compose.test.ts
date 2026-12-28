@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -24,12 +26,13 @@ function fixture(t: TestContext, format = "sha1") {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "source");
   mkdirSync(source);
-  const git = (cwd: string, ...args: string[]) =>
+  const command = (cwd: string, args: string[], input?: Buffer) =>
     execFileSync(
       "git",
       ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
       {
         cwd,
+        input,
         encoding: "utf8",
         env: {
           PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -41,6 +44,7 @@ function fixture(t: TestContext, format = "sha1") {
         },
       },
     ).trim();
+  const git = (cwd: string, ...args: string[]) => command(cwd, args);
   git(source, "init", "-q", "--template=", "--initial-branch=main", `--object-format=${format}`);
   let next = 0;
   function seal(index: number, startHead: string, files: Record<string, string | null>, executable?: string) {
@@ -63,6 +67,19 @@ function fixture(t: TestContext, format = "sha1") {
   const base = seal(0, "", { old: "old", run: "script" });
   const { headRevision: w, journalId } = seal(0, base.headRevision, { writer: "kept" });
   const writer = { headRevision: w, journalId };
+  // Build entries that can't be checked out portably.
+  function extraEntry(mode: string, id: string, name: Buffer) {
+    const listing = git(source, "ls-tree", w);
+    const tree = command(
+      source,
+      ["mktree", "-z", "--missing"],
+      Buffer.concat([Buffer.from(`${listing.replaceAll("\n", "\0")}\0${mode} ${id}\t`), name, Buffer.of(0)]),
+    );
+    const headRevision = git(source, "commit-tree", tree, "-p", w, "-m", "extra");
+    const journalId = `turn-${++next}`;
+    git(root, "clone", "-q", "--bare", source, `${journalId}.git`);
+    return { index: 0, startHead: w, headRevision, journalId };
+  }
   const itemId = "item";
   const host: session.CompositionHost = {
     projectId: "example",
@@ -105,7 +122,7 @@ function fixture(t: TestContext, format = "sha1") {
   }
   const published = () =>
     readdirSync(join(root, "composed"), { recursive: true, encoding: "utf8" }).filter((path) => path.includes("/"));
-  return { root, git, seal, base, w, writer, run, composed, published, host, itemId, source };
+  return { root, git, seal, extraEntry, base, w, writer, run, composed, published, host, itemId, source };
 }
 
 for (const format of ["sha1", "sha256"]) {
@@ -127,9 +144,11 @@ for (const format of ["sha1", "sha256"]) {
     assert.equal(git(path, "log", "-1", "--format=%P", id), w);
     assert.equal(git(path, "log", "-1", "--format=%s", id), "Combine helper changes");
     // A fresh build has the same commit, even under a different key.
-    const other = await composed([b, a], { planDigest: digest("other") });
-    assert.notEqual(other.path, path);
-    assert.equal(other.ref.headRevision, id);
+    for (const options of [{ planDigest: digest("other") }, { writerRunId: "another" }]) {
+      const other = await composed([b, a], options);
+      assert.notEqual(other.path, path);
+      assert.equal(other.ref.headRevision, id);
+    }
     assert.ok(existsSync(join(root, `${a.journalId}.git`)));
   });
 }
@@ -160,12 +179,14 @@ test("no change returns the writer, including an intake base, and an exact head 
     ok({ kind: "writer", headRevision: w }),
   );
   const a = seal(0, w, { a: "a" });
-  assert.deepEqual(await run([a]), ok({ kind: "journal", journalId: a.journalId, headRevision: a.headRevision }));
+  const same = seal(1, a.headRevision, {});
+  for (const parts of [[a], [same, a]])
+    assert.deepEqual(await run(parts), ok({ kind: "journal", journalId: a.journalId, headRevision: a.headRevision }));
 });
 
 // Why: a good sibling or a cached result cannot stand in for a missing sealed input.
 test("requires every mirror, object and ancestry proof within budget", async (t) => {
-  const { w, base, seal, run, published, writer } = fixture(t);
+  const { root, w, base, seal, run, published, writer } = fixture(t);
   const a = seal(0, w, { a: "a" });
   const b = seal(1, w, { b: "b" });
   const foreign = seal(2, base.headRevision, { c: "c" });
@@ -179,7 +200,15 @@ test("requires every mirror, object and ancestry proof within budget", async (t)
   assert.deepEqual(await run([a, { ...b, startHead: a.headRevision }]), err({ kind: "ancestry" }));
   assert.deepEqual(await run([a, a]), err({ kind: "invalid_input" }));
   assert.deepEqual(await run([{ ...a, journalId: "../outside" }]), err({ kind: "invalid_input" }));
-  assert.deepEqual(await run([a], { maxBytes: 1 }), err({ kind: "too_large" }));
+  const sizes = [writer, a].map(({ journalId }) => {
+    const objects = join(root, `${journalId}.git`, "objects");
+    return readdirSync(objects, { recursive: true, encoding: "utf8" }).reduce((sum, name) => {
+      const item = lstatSync(join(objects, name));
+      return sum + (item.isFile() ? item.size : 0);
+    }, 0);
+  });
+  for (const maxBytes of [1, Math.max(...sizes)])
+    assert.deepEqual(await run([a], { maxBytes }), err({ kind: "too_large" }));
   assert.deepEqual(published(), []);
 });
 
@@ -199,8 +228,8 @@ test("rejects equal and nested folded paths and stale old entries", async (t) =>
   for (const name of ["Straße", "STRASSE", "strasse/file"]) {
     assert.deepEqual(await run([a, seal(1, w, { [name]: "one" })]), err({ kind: "overlap" }));
   }
-  const pin = seal(1, w, { old: "other" });
-  assert.deepEqual(await run([seal(2, pin.headRevision, { old: "later" })]), err({ kind: "old_entry" }));
+  for (const pin of [seal(1, w, { old: "other" }), seal(1, w, {}, "old")])
+    assert.deepEqual(await run([seal(2, pin.headRevision, { old: "later" })]), err({ kind: "old_entry" }));
   // Git's index would silently remove the writer's file when putting a child in its place.
   const removed = seal(1, w, { old: null });
   assert.deepEqual(await run([seal(2, removed.headRevision, { "old/file": "later" })]), err({ kind: "tree_mismatch" }));
@@ -212,6 +241,13 @@ test("checks links, masks, contract tests and secrets before releasing any resul
   const { w, seal, run, published, host } = fixture(t);
   const a = seal(0, w, { a: "link:b/file" });
   assert.deepEqual(await run([a, seal(1, w, { b: "link:private" })]), err({ kind: "protected_path" }));
+  const calls: string[] = [];
+  host.quarantine = async (bytes) => {
+    calls.push(Buffer.from(bytes).includes("synthetic-login") ? "secret" : "other");
+  };
+  host.contain = async (reason) => {
+    calls.push(reason);
+  };
   for (const [name, text, kind] of [
     ["out", "link:../out", "protected_path"],
     ["masked/file", "x", "masked_path"],
@@ -220,10 +256,7 @@ test("checks links, masks, contract tests and secrets before releasing any resul
   ] as const) {
     assert.deepEqual(await run([seal(1, w, { [name]: text })]), err({ kind }));
   }
-  host.scanner.scan = async () => {
-    throw new Error("unavailable");
-  };
-  assert.deepEqual(await run([a, seal(1, w, { b: "text" })]), err({ kind: "scan_failed" }));
+  assert.deepEqual(calls, ["secret", "exact_match"]);
   assert.deepEqual(published(), []);
 });
 
@@ -260,9 +293,181 @@ test("the item sweep removes finished and partial copies only after the item end
       .concat("turn-1", "turn-2")
       .sort(),
   );
-  await session.removeEndedCompositions(root, async () => [itemId]);
+  const starting = dirname(session.compositionPath(root, "starting", digest("key")));
+  await session.removeEndedCompositions(root, async () => {
+    mkdirSync(starting, { mode: 0o700 });
+    return [itemId];
+  });
+  assert.ok(existsSync(starting));
   assert.ok(existsSync(open.path) && existsSync(`${open.path}.work-abandoned`));
   assert.ok(!existsSync(dirname(ended.path)));
   await session.removeEndedCompositions(root, async () => []);
   assert.ok(!existsSync(dirname(open.path)));
+});
+
+// Why: a sealed commit can refer to an unsupported entry or an absent blob.
+test("distinguishes unsupported entries from missing objects", async (t) => {
+  const { extraEntry, w, source, git, run, published } = fixture(t);
+  for (const [part, kind] of [
+    [extraEntry("160000 commit", w, Buffer.from("module")), "unsupported"],
+    [extraEntry("100644 blob", git(source, "rev-parse", `${w}:old`), Buffer.of(255)), "unsupported"],
+    [extraEntry("100644 blob", "3".repeat(w.length), Buffer.from("missing")), "missing_object"],
+  ] as const) {
+    assert.deepEqual(await run([part]), err({ kind }));
+  }
+  assert.deepEqual(published(), []);
+});
+
+// Why: every refusal withholds the bytes, but only an outage can be retried.
+test("distinguishes scanner outages, limits and findings", async (t) => {
+  const { w, seal, run, host, published } = fixture(t);
+  const parts = [seal(0, w, { a: "one" }), seal(1, w, { b: "two" })];
+  const reasons: string[] = [];
+  host.contain = async (reason) => {
+    reasons.push(reason);
+  };
+  const cases: [session.CompositionHost["scanner"]["scan"], string, string][] = [
+    [
+      async () => {
+        throw new Error("unavailable");
+      },
+      "interrupted",
+      "scan_failed",
+    ],
+    [async () => err({ kind: "timeout", limitMs: 1 }), "interrupted", "scan_failed"],
+    [async () => err({ kind: "input-too-large", size: 2, limit: 1 }), "too_large", "scan_failed"],
+    [
+      async () => ok([{ kind: "rule", rule: "test", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
+      "secret_detected",
+      "secret_detected",
+    ],
+  ];
+  for (const [scan, kind, reason] of cases) {
+    host.scanner.scan = scan;
+    assert.deepEqual(await run(parts), err({ kind }));
+    assert.deepEqual(reasons.splice(0), [reason]);
+  }
+  host.scanner.scan = async () => ok([]);
+  // The patch and raw blob fit individually, but together exceed the scan limit.
+  assert.deepEqual(await run([seal(0, w, { large: "x".repeat(5 * 1024 ** 2) })]), err({ kind: "too_large" }));
+  assert.deepEqual(reasons, ["scan_failed"]);
+  assert.deepEqual(published(), []);
+});
+
+// Why: a link must never redirect a build or a sweep to another folder.
+test("refuses links at both composition folders", async (t) => {
+  const { root, itemId, run } = fixture(t);
+  const folder = join(root, "composed");
+  const item = dirname(session.compositionPath(root, itemId, digest("key")));
+  const target = join(root, "target");
+  mkdirSync(target, { mode: 0o700 });
+  const keep = join(target, "a".repeat(64));
+  mkdirSync(keep);
+  for (const path of [folder, item]) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    symlinkSync(target, path);
+    assert.deepEqual(await run([]), err({ kind: "invalid_input" }));
+    await assert.rejects(session.removeEndedCompositions(root, async () => []));
+    assert.deepEqual(readdirSync(target), ["a".repeat(64)]);
+    assert.ok(lstatSync(path).isSymbolicLink());
+    rmSync(path);
+  }
+});
+
+// Why: one stuck item must not keep every later item forever.
+test("reports all removal failures once after trying every ended item", async (t) => {
+  const { root } = fixture(t);
+  const folder = join(root, "composed");
+  for (const name of ["a", "b", "c"]) mkdirSync(join(folder, name.repeat(64)), { recursive: true, mode: 0o700 });
+  const remove = fs.rm;
+  const attempted: string[] = [];
+  t.mock.method(fs, "rm", async (...args: Parameters<typeof remove>) => {
+    attempted.push(String(args[0]));
+    if (attempted.length <= 2) throw new Error("busy");
+    return remove(...args);
+  });
+  await assert.rejects(
+    session.removeEndedCompositions(root, async () => []),
+    (error) => error instanceof AggregateError && error.errors.length === 2,
+  );
+  assert.equal(attempted.length, 3);
+  assert.deepEqual(
+    readdirSync(folder)
+      .map((name) => join(folder, name))
+      .sort(),
+    attempted.slice(0, 2).sort(),
+  );
+});
+
+// Why: every partial pack has to connect to the writer, including a start different from every selected head.
+test("fsck checks the writer and every pinned start and head together", async (t) => {
+  const { w, seal, run, git, source, root, itemId, host } = fixture(t);
+  const start = seal(0, w, {});
+  const a = seal(1, start.headRevision, { a: "one" });
+  const b = seal(2, w, { b: "two" });
+  const policy = host.policy;
+  let packed = 0;
+  host.policy = async (head) => {
+    const folder = dirname(session.compositionPath(root, itemId, digest("key")));
+    const work = readdirSync(folder).find((name) => name.includes(".work-"));
+    assert.ok(work);
+    const counts = git(join(folder, work), "count-objects", "-v");
+    packed = Number(/^in-pack: (\d+)$/m.exec(counts)?.[1]);
+    return policy(head);
+  };
+  const calls = t.mock.method(childProcess, "execFile");
+  assert.ok((await run([a, b])).ok);
+  // The arms add distinct objects, so the packs should contain the writer's history exactly once.
+  assert.equal(packed, git(source, "rev-list", "--objects", a.headRevision, b.headRevision).split("\n").length);
+  const check = calls.mock.calls.find(({ arguments: args }) => Array.isArray(args[1]) && args[1].includes("fsck"));
+  const args = check?.arguments[1];
+  assert.ok(Array.isArray(args));
+  for (const id of [w, start.headRevision, a.headRevision, b.headRevision]) assert.ok(args.includes(id), id);
+});
+
+// Why: a killed process says nothing about a sealed object's existence.
+test("Git interruptions during import, ancestry, inspection and publication can be retried", async (t) => {
+  const { w, seal, run, composed } = fixture(t);
+  const parts = [seal(0, w, { a: "one" }), seal(1, w, { b: "two" })];
+  await composed(parts);
+  let command = "";
+  let remaining = 0;
+  const execute = childProcess.execFile;
+  t.mock.method(
+    childProcess,
+    "execFile",
+    (
+      file: string,
+      args: string[],
+      options: childProcess.ExecFileOptionsWithBufferEncoding,
+      callback: (error: childProcess.ExecFileException | null, stdout: Buffer, stderr: Buffer) => void,
+    ) => {
+      if (args.includes(command) && --remaining === 0)
+        return execute(process.execPath, ["-e", 'process.kill(process.pid, "SIGKILL")'], options, callback);
+      return execute(file, args, options, callback);
+    },
+  );
+  for (const [name, n] of [
+    ["pack-objects", 2],
+    ["fsck", 1],
+    ["merge-base", 1],
+    ["fsck", 2],
+    ["fsck", 3],
+  ] as const) {
+    command = name;
+    remaining = n;
+    assert.deepEqual(await run(parts), err({ kind: "interrupted" }), `${name} #${n}`);
+  }
+});
+
+// Why: an unreadable mirror can recover even when it has not changed.
+test("a disk error reading a sealed mirror is retryable", async (t) => {
+  const { root, writer, run } = fixture(t);
+  const stat = fs.lstat;
+  t.mock.method(fs, "lstat", async (...args: Parameters<typeof stat>) => {
+    if (args[0] === join(root, `${writer.journalId}.git`))
+      throw Object.assign(new Error("read failed"), { code: "EIO" });
+    return stat(...args);
+  });
+  assert.deepEqual(await run([]), err({ kind: "interrupted" }));
 });

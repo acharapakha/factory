@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import childProcess from "node:child_process";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { debuglog } from "node:util";
@@ -35,12 +35,20 @@ export function objectId(value: unknown, length: number): value is string {
   return typeof value === "string" && value.length === length && GIT_OBJECT_ID.test(value) && !/^0+$/.test(value);
 }
 
+export class Unsupported extends Error {}
+export class MissingObject extends Error {}
+class NotAncestor extends Error {}
+
 function requireValid(condition: unknown): asserts condition {
-  if (!condition) throw new Error("Untrusted Git data");
+  if (!condition) throw new Unsupported("Untrusted Git data");
 }
 
 function text(bytes: Buffer) {
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Unsupported("Invalid UTF-8");
+  }
 }
 
 export class ScanOverflow extends Error {
@@ -86,7 +94,7 @@ export function mirror(cwd: string, length: number) {
     return new Promise((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       let writeFailed = false;
-      const child = execFile(
+      const child = childProcess.execFile(
         "git",
         [...flags, ...args],
         {
@@ -97,11 +105,29 @@ export function mirror(cwd: string, length: number) {
           killSignal: "SIGKILL",
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
             reject(new ScanOverflow(stdout));
           else if (error?.code === 1 && args[0] === "merge-tree" && stdout.length) reject(new Clash(stdout));
-          else if (error || writeFailed) reject(new Error("Git failed"));
+          else if (error?.killed || error?.signal || writeFailed) reject(new Error("Git interrupted"));
+          else if (error?.code === 1 && args[0] === "merge-base") reject(new NotAncestor());
+          else if (error && (args[0] === "pack-objects" || args[0] === "fsck")) {
+            // Diagnostics are in the C locale. Confirm absence in the same store before blaming the input.
+            const id =
+              /^(?:fatal: (?:bad object|unable to read|bad tree object)|error: Could not read) ([0-9a-f]+)$/m.exec(
+                stderr.toString(),
+              )?.[1] ??
+              /^error: ([0-9a-f]+): invalid sha(?:1|256) pointer /m.exec(stderr.toString())?.[1] ??
+              /^missing (?:commit|tree|blob|tag) ([0-9a-f]+)$/m.exec(stdout.toString())?.[1];
+            if (!objectId(id, length)) return reject(new Error("Git failed"));
+            git(["cat-file", "--batch-check"], Buffer.from(`${id}\n`), env).then(
+              (answer) =>
+                reject(answer.toString() === `${id} missing\n` ? new MissingObject() : new Error("Git failed")),
+              reject,
+            );
+          } else if (args[0] === "cat-file" && args[1] === "--batch-check" && stderr.length)
+            reject(new Error("Git failed"));
+          else if (error) reject(new Error("Git failed"));
           else resolve(stdout);
         },
       );
@@ -115,12 +141,12 @@ export function mirror(cwd: string, length: number) {
   }
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
-  /** Takes a commit and all it needs from another repository, and gives the size of all objects there. */
-  async function take(repository: string, head: string, maxBytes?: number) {
+  /** Omit history already imported at base, but always charge the entire source object store. */
+  async function take(repository: string, head: string, maxBytes?: number, base?: string) {
     const { objects, size } = await ownObjects(repository, maxBytes);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
-      Buffer.from(`${head}\n`),
+      Buffer.from(base ? `${head}\n^${base}\n` : `${head}\n`),
       { ...environment, GIT_OBJECT_DIRECTORY: objects },
     );
     return size;
@@ -136,26 +162,37 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
+  /** For verified commits, only exit status 1 disproves ancestry. */
+  async function verifiedAncestor(ancestor: string, descendant: string) {
+    try {
+      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch (error) {
+      if (error instanceof NotAncestor) return false;
+      throw error;
+    }
+  }
+
   async function isAncestor(ancestor: string, descendant: string) {
     try {
       if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
-      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
-      return true;
+      return await verifiedAncestor(ancestor, descendant);
     } catch {
       return false;
     }
   }
 
-  async function verify(head: string, commits: Iterable<string>) {
-    await git(["fsck", "--strict", "--full", "--no-dangling", head]);
-    for (const revision of commits) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
+  async function verify(heads: string[], commits = heads) {
+    await git(["fsck", "--strict", "--full", "--no-dangling", ...heads]);
+    for (const revision of commits)
+      if (text(await git(["cat-file", "-t", revision])) !== "commit\n") throw new MissingObject();
   }
 
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
     await take(join(runPath, ".git"), head);
-    await verify(head, [base, head]);
+    await verify([head], [base, head]);
     await git(["merge-base", "--is-ancestor", base, head]);
     return commitsBetween(base, head);
   }
@@ -351,6 +388,7 @@ export function mirror(cwd: string, length: number) {
     fetch,
     commitsBetween,
     isAncestor,
+    verifiedAncestor,
     tree,
     changes,
     readBlobs,

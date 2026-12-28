@@ -1,13 +1,13 @@
-import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { type Digest, foldPlainPath, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
-import { mirror, objectId, ScanOverflow, TooLarge } from "./git.ts";
+import { MissingObject, mirror, objectId, ScanOverflow, TooLarge, Unsupported } from "./git.ts";
 import { compositionPath, mirrorPath } from "./mirrors.ts";
-import { privateParent } from "./private.ts";
-import { checkPush, type PushError, type PushHost, type PushInput } from "./push.ts";
+import { privateParent, Refusal } from "./private.ts";
+import { checkChange, type PushError, type PushHost, type PushInput } from "./push.ts";
 
 type Writer = { readonly headRevision: string; readonly journalId?: string };
 type Sealed = { readonly headRevision: string; readonly journalId: string };
@@ -42,7 +42,7 @@ export type Composition =
   | { readonly kind: "composed"; readonly headRevision: string; readonly key: Digest };
 
 export type CompositionError =
-  | PushError
+  | { readonly kind: Exclude<PushError["kind"], "scan_failed" | "values_unavailable" | "stage_failed"> }
   | {
       readonly kind:
         | "invalid_input"
@@ -53,7 +53,8 @@ export type CompositionError =
         | "overlap"
         | "old_entry"
         | "tree_mismatch"
-        | "composition_failed";
+        | "unsupported"
+        | "interrupted";
     };
 
 const MAX_BYTES = 4 * 1024 ** 3;
@@ -72,20 +73,22 @@ async function build(
   const git = mirror(dir, base.length);
   await git.init();
   let remaining = maxBytes;
-  try {
-    for (const { journalId, headRevision } of [writer, ...contributions]) {
-      const path = journalId ? mirrorPath(root, journalId) : request.intakePath;
-      if (!path || !(await lstat(path)).isDirectory()) return err({ kind: "missing_mirror" });
-      remaining -= await git.take(path, headRevision, remaining);
+  const pins = new Set([base]);
+  for (const part of [writer, ...contributions]) {
+    const path = part.journalId ? mirrorPath(root, part.journalId) : request.intakePath;
+    try {
+      if (!path || !(await fs.lstat(path)).isDirectory()) return err({ kind: "missing_mirror" });
+      remaining -= await git.take(path, part.headRevision, remaining, part === writer ? undefined : base);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return err({ kind: "missing_mirror" });
+      throw error;
     }
-    await git.verify(
-      base,
-      new Set([base, ...contributions.flatMap(({ startHead, headRevision }) => [startHead, headRevision])]),
-    );
-  } catch (error) {
-    if (error instanceof TooLarge || error instanceof ScanOverflow) throw error;
-    return err({ kind: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing_mirror" : "missing_object" });
   }
+  for (const part of contributions) {
+    pins.add(part.startHead);
+    pins.add(part.headRevision);
+  }
+  await git.verify([...pins]);
 
   const expected = new Map<string, string>();
   await git.tree(base, expected);
@@ -94,7 +97,7 @@ async function build(
   let size = 0;
   let stale = false;
   for (const { index, startHead, headRevision } of contributions) {
-    if (!(await git.isAncestor(base, startHead)) || !(await git.isAncestor(startHead, headRevision)))
+    if (!(await git.verifiedAncestor(base, startHead)) || !(await git.verifiedAncestor(startHead, headRevision)))
       return err({ kind: "ancestry" });
     for (const { path, before, after } of await git.delta(startHead, headRevision)) {
       size += Buffer.byteLength(path) + base.length + 8;
@@ -134,7 +137,7 @@ async function build(
     }
   const headRevision = reuse?.headRevision ?? (await git.commitOn(base, tree, "Combine helper changes\n"));
   const checked = join(work, "checked");
-  const result = await checkPush(
+  const result = await checkChange(
     { ...host, stage: async () => {} },
     {
       ...(await host.policy(headRevision)),
@@ -146,7 +149,12 @@ async function build(
       diffRef: `diff-${headRevision}`,
     },
   );
-  if (!result.ok) return result;
+  if (!result.ok) {
+    const { kind } = result.error;
+    if (kind === "scan_failed" || kind === "values_unavailable" || kind === "stage_failed")
+      return err({ kind: "interrupted" });
+    return err({ kind });
+  }
   if (reuse) return ok({ kind: "journal", headRevision, journalId: reuse.journalId });
   if (!(await publish(checked, destination, work, headRevision, tree, maxBytes))) return err({ kind: "tree_mismatch" });
   return ok({ kind: "composed", headRevision, key });
@@ -163,7 +171,7 @@ async function publish(
   maxBytes: number,
 ) {
   // Never replace even an empty directory. Concurrent publishers only install nonempty ones.
-  const found = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+  const found = await fs.lstat(destination).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
   if (!found) {
@@ -179,13 +187,20 @@ async function publish(
   const git = mirror(dir, head.length);
   await git.init();
   try {
-    for (const name of ["HEAD", "config"]) if (!(await lstat(join(destination, name))).isFile()) return false;
-    if (!(await lstat(join(destination, "refs"))).isDirectory()) return false;
+    if (!(await fs.lstat(destination)).isDirectory()) return false;
+    for (const name of ["HEAD", "config"]) if (!(await fs.lstat(join(destination, name))).isFile()) return false;
+    if (!(await fs.lstat(join(destination, "refs"))).isDirectory()) return false;
     await git.take(destination, head, maxBytes);
-    await git.verify(head, [head]);
+    await git.verify([head]);
     return (await git.treeOf(head)) === tree;
-  } catch {
-    return false;
+  } catch (error) {
+    if (
+      error instanceof MissingObject ||
+      error instanceof Unsupported ||
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    )
+      return false;
+    throw error;
   }
 }
 
@@ -228,13 +243,16 @@ export async function composeHelpers(
       return err({ kind: "invalid_input" });
     const key = digest({ itemId, writerRunId, planDigest, writer, contributions: parts });
     const destination = compositionPath(root, itemId, key);
+    await privateParent(join(root, "composed"));
     await privateParent(dirname(destination));
     work = await mkdtemp(`${destination}.work-`);
     return await build(host, { ...request, writer, contributions: parts }, work, destination, key);
   } catch (error) {
-    return err({
-      kind: error instanceof TooLarge || error instanceof ScanOverflow ? "too_large" : "composition_failed",
-    });
+    if (error instanceof TooLarge || error instanceof ScanOverflow) return err({ kind: "too_large" });
+    if (error instanceof MissingObject) return err({ kind: "missing_object" });
+    if (error instanceof Unsupported) return err({ kind: "unsupported" });
+    if (error instanceof Refusal) return err({ kind: "invalid_input" });
+    return err({ kind: "interrupted" });
   } finally {
     // A failed cleanup leaves only an unpublished work folder for the item sweep.
     if (work) await rm(work, { recursive: true, force: true }).catch(() => {});

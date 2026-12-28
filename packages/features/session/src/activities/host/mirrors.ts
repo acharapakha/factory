@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import fs, { lstat, readdir, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { type Digest, type RunId, validateDigest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -57,12 +57,27 @@ export function compositionPath(root: string, itemId: string, key: Digest) {
 export async function removeEndedCompositions(root: string, active: () => Promise<readonly string[]>) {
   if (!isAbsolute(root)) throw new Error("The mirror folder must be an absolute path");
   const folder = join(root, "composed");
-  const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+  let names: string[];
+  try {
+    if (!(await lstat(folder)).isDirectory()) throw new Error("Expected a composition folder");
+    names = await readdir(folder);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
-  });
+  }
   if (!names.length) return;
   const keep = new Set((await active()).map(itemFolder));
-  for (const name of names)
-    if (/^[0-9a-f]{64}$/.test(name) && !keep.has(name)) await rm(join(folder, name), { recursive: true, force: true });
+  const failures: Error[] = [];
+  for (const name of names) {
+    if (!/^[0-9a-f]{64}$/.test(name) || keep.has(name)) continue;
+    const path = join(folder, name);
+    try {
+      if (!(await lstat(path)).isDirectory()) throw new Error("Expected an item folder");
+      await fs.rm(path, { recursive: true, force: true });
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT")
+        failures.push(new Error(`Could not remove composition folder ${name}`, { cause }));
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, "Could not remove all ended compositions");
 }
