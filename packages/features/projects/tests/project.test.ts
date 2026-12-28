@@ -181,14 +181,17 @@ test("reject host lists that the runner could not use", () => {
   }
 });
 
-// Why: with this line a review can approve in the owner's place, so it is off unless the file says otherwise.
-test("read reviewApproval as a launch switch, off by default", () => {
+// Why: a code must never be bypassed, and a project without one can opt out.
+test("review approval defaults on only with the code explicitly off", () => {
   const read = (lines: string) => {
     const parsed = parseProjectFileWithLaunch(`${file}${lines}`, defaults);
     return parsed.ok ? parsed.value.launch.reviewApproval : parsed.error.code;
   };
   assert.equal(read(""), false);
   assert.equal(read("\nreviewApproval: false"), false);
+  assert.equal(read("\napprovalCode: false"), true);
+  assert.equal(read("\napprovalCode: false\nreviewApproval: false"), false);
+  assert.equal(read("\napprovalCode: true"), false);
   assert.equal(read("\napprovalCode: false\nreviewApproval: true"), true);
   for (const lines of [
     "\nreviewApproval: true",

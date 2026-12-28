@@ -23,6 +23,9 @@ setup=(
 # names run in setup, and all others in projects.
 projects=apps/api/tests/projects.postgres.ts
 half='^(setup|settings|start|find) '
+# The projects part runs in two halves at once: names that match here, and all others. The letters only make both take
+# equally long. Both tests of an archive ("a stop...", "permanent...") stay in one half: they check the same three ports.
+first='^(a (ch|r|s|w)|permanent )'
 isolation=(
   packages/platform-db/tests/postgres.ts
   packages/platform/bus/tests/nats.ts
@@ -76,6 +79,7 @@ FACTORY_PASSWORD="$POSTGRES_PASSWORD"
 TEMPORAL_DB_PASSWORD="$(openssl rand -hex 24)"
 project="migration-$(openssl rand -hex 8)"
 compose=(docker compose --env-file /dev/null -p "$project" -f deploy/local/compose.yaml)
+compose+=(-f packages/platform-db/tests/one-network.yaml)
 umask 077
 export FACTORY_SECRETS_ROOT
 scratch="$(mktemp -d)"
@@ -99,6 +103,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Readiness rejects access to a second database. The lost-lock test also stops sessions across the server.
+if [[ $part == projects && ${2-} != other ]]; then
+  bash "$0" projects other > "$scratch/other.log" 2>&1 & other=$!
+fi
 mkdir -p "$FACTORY_SECRETS_ROOT/postgres" "$scratch/tmp"
 for role in factory_migrator factory_app factory_proxy factory_ingress factory_supervisor factory_remediation_svc; do
   password="$(openssl rand -hex 24)"
@@ -187,6 +195,13 @@ case "$part" in
       node --test ${only[@]+"${only[@]}"} "$file" || status=$?
     done
     ;;
-  projects) node --test --test-skip-pattern="$half" "$projects" || status=$? ;;
+  projects)
+    if [[ ${2-} == other ]]; then
+      node --test --test-skip-pattern="$half|$first" "$projects" || status=$?
+    else
+      node --test --test-skip-pattern="$half" --test-name-pattern="$first" "$projects" || status=$?
+      wait "$other" || status=$?
+    fi
+    ;;
 esac
 exit "$status"

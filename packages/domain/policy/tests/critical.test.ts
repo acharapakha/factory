@@ -296,10 +296,12 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
     ["apps/cli/src/terminal-commands.ts", 3],
+    ["packages/features/human-desk/src/api/index.ts", 2],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
     ["packages/features/human-desk/src/api/approvals.ts", 17],
-    ["packages/features/human-desk/src/activities/approval.ts", 1],
-    ["packages/platform-db/src/repositories/approvals.ts", 7],
+    ["packages/features/human-desk/src/activities/approval.ts", 6],
+    ["packages/platform-db/src/repositories/approvals.ts", 13],
+    ["packages/platform-db/src/statements/runs.ts", 4],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
     ["packages/platform-db/src/statements/assemblies.ts", 4],
@@ -313,17 +315,18 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/session/src/activities/host/finish.ts", 2],
     ["packages/features/intake/src/api/index.ts", 2],
     ["packages/features/session/src/activities/host/push.ts", 4],
-    ["packages/features/projects/src/api/index.ts", 5],
+    ["packages/features/projects/src/api/index.ts", 6],
     ["apps/api/src/bindings/approvals.ts", 5],
     ["apps/api/src/bindings/commands.ts", 2],
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
-    ["apps/worker/src/bindings/shipping.ts", 10],
-    ["apps/worker/src/bindings/service.ts", 2],
-    ["apps/worker/src/bindings/worker.ts", 3],
-    ["deploy/local/factory.ts", 9],
-    ["deploy/local/launch.ts", 9],
+    ["apps/worker/src/bindings/shipping.ts", 13],
+    ["apps/worker/src/bindings/activities.ts", 2],
+    ["apps/worker/src/bindings/service.ts", 3],
+    ["apps/worker/src/bindings/worker.ts", 5],
+    ["deploy/local/factory.ts", 12],
+    ["deploy/local/launch.ts", 10],
     ["deploy/local/addition-effects.ts", 11],
     ["deploy/local/projects.ts", 3],
   ] as const) {
@@ -351,6 +354,16 @@ test("code that lets a review approve needs the owner", () => {
     ["deploy/local/projects.ts", "reviewApproval"],
     ["packages/features/projects/src/api/index.ts", "reviewApproval"],
     ["packages/platform-db/src/repositories/approvals.ts", "approveByReview"],
+    ["packages/platform-db/src/repositories/approvals.ts", "approveAs"],
+    ["packages/features/projects/src/api/index.ts", "reviewApprovalOf"],
+    ["deploy/local/factory.ts", "reviewApprovalOf"],
+    ["deploy/local/factory.ts", "FACTORY_REVIEW_APPROVAL"],
+    ["apps/worker/src/bindings/worker.ts", "reviewMayApprove"],
+    ["apps/worker/src/bindings/activities.ts", "approvalDeps"],
+    ["apps/worker/src/bindings/shipping.ts", "reviewApprovalHolds"],
+    ["apps/worker/src/bindings/shipping.ts", "byReview"],
+    [desk, "reviewMay"],
+    [desk, "tryReview"],
     [desk, "answerFromReview"],
     [desk, "approveByReview"],
     [desk, "reviewApproval"],
@@ -427,6 +440,13 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "const mark: CriticalMark = { hits: [] };",
     ],
     ["packages/platform-db/src/statements/assemblies.ts", "answer: valid ? answer : null", "answer"],
+    ["packages/platform-db/src/statements/runs.ts", "a.assembly->>'provider' as provider", "'one' as provider"],
+    [
+      "packages/platform-db/src/statements/runs.ts",
+      "left join lateral jsonb_array_elements(i.route)",
+      "join lateral jsonb_array_elements(i.route)",
+    ],
+    ["packages/platform-db/src/repositories/approvals.ts", 'actor.kind !== "service" || actor.via', "actor.via"],
     ["packages/platform-db/src/statements/assemblies.ts", "return runId;", "return other;"],
     ["packages/features/ship/src/activities/store.ts", "run: await read.review(itemId)", "run: null"],
     ["packages/features/ship/src/activities/bind.ts", "...review,", ""],
@@ -554,7 +574,7 @@ test("a command of the ticket that did not pass is critical, and one that passed
   });
   assert.deepEqual(others, []);
   assert.equal(hit?.rule, "ticket_command");
-  assert.match(hit?.reason ?? "", /only you can approve/);
+  assert.match(hit?.reason ?? "", /did not pass/);
   assert.deepEqual(hit?.subjects, [
     "FAILED with exit code 1: pnpm failed",
     "NOT FINISHED: pnpm slow",
@@ -578,7 +598,7 @@ test("the conversation warning covers only the owner's input", () => {
     hits.map(({ reason, subjects }) => [reason, ...subjects]),
     [
       ["Use factory talk to check that the change follows your remarks and answers.", "steer_unresolved: remark"],
-      ["The gate found something that only you can answer.", "out_of_scope_justified: x.ts"],
+      ["The gate found something that is still open.", "out_of_scope_justified: x.ts"],
     ],
   );
 });

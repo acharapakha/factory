@@ -138,6 +138,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     ...used,
     traversalId: run.assembly.traversalId,
     stageId: "build",
+    review: false,
     provider: "local",
     model: "model",
   };
