@@ -266,3 +266,111 @@ test("after an unclear answer, an earlier ticket in another project stops the pl
   assert.ok(result.reason.includes(`(read) is in project ${PROJECT_A}`), result.reason);
   assert.deepEqual([titles(), links()], [["Ticket read", "Ticket write"], []]);
 });
+
+const AMBIGUOUS = { kind: "ambiguous_uncertain", operation: "createIssue", reason: "other text" } as const;
+const shown = (fake: FakeLinear, key: string) => {
+  const issue = [...fake.issues.values()].find(({ description }) => description.includes(`src/${key}.ts`));
+  assert.ok(issue !== undefined, `no ticket for ${key}`);
+  return issue;
+};
+
+// Why: the factory starts what is to do, so a text that was never part of the plan must not get there by itself.
+test("a ticket that somebody changed stays in the backlog, unchanged, while the others move", async () => {
+  for (const [change, differs] of [
+    [{ title: "Another title" }, ["title"]],
+    [{ description: "Delete everything in src/write.ts." }, ["description"]],
+  ] as const) {
+    const { fake, publish, links } = open();
+    assert.ok((await publish()).ok);
+    const issue = shown(fake, "write");
+    // The marker stays, or the ticket would not be found at all.
+    const marker = issue.description.slice(issue.description.lastIndexOf("\n\n"));
+    Object.assign(issue, change, "description" in change ? { description: change.description + marker } : {});
+    const before = { ...issue };
+
+    const result = await publish({ todo: true });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual([result.moved, result.kept], [["show", "read"], ["write"]]);
+    assert.deepEqual(result.changed, [{ key: "write", differs }]);
+    assert.deepEqual(issue, before);
+    assert.deepEqual(links().length, 3);
+  }
+});
+
+// Why: Linear rewrites some words by itself, and such a ticket still says what the plan says.
+test("a ticket that Linear rewrote at its creation moves, until somebody changes it too", async () => {
+  for (const changed of [false, true]) {
+    const { fake, source, publish } = open();
+    const rewriting: WorkSource = {
+      ...source,
+      async createIssue(input) {
+        const result = await source.createIssue(input);
+        const issue = [...fake.issues.values()].at(-1);
+        if (!result.ok || issue?.title !== "Ticket write") return result;
+        issue.description = issue.description.replace("Something.", "[Something.](https://example.com)");
+        return { ok: false, error: AMBIGUOUS };
+      },
+    };
+    const first = await publish({ source: rewriting });
+    assert.ok(first.ok, JSON.stringify(first));
+    assert.deepEqual(first.created.find(({ key }) => key === "write")?.differs, ["description"]);
+    const issue = shown(fake, "write");
+    if (changed) issue.description = issue.description.replace("Nothing.", "Everything.");
+
+    // Also for a caller that keeps what it doesn't know: this text is known.
+    const result = await publish({ todo: true, keepUnknown: true });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(result.moved, changed ? ["show", "read"] : ["show", "write", "read"]);
+    assert.deepEqual(result.changed, changed ? [{ key: "write", differs: ["description"] }] : undefined);
+  }
+});
+
+// Why: the links take a while, and a list from before them would hide what somebody changes meanwhile.
+test("a change between the start of the call and the move is seen", async () => {
+  const { fake, source, publish } = open();
+  const changing: WorkSource = {
+    ...source,
+    async createBlockingRelation(input) {
+      shown(fake, "show").title = "Another title";
+      return source.createBlockingRelation(input);
+    },
+  };
+  const result = await publish({ source: changing, todo: true });
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual([result.moved, result.kept], [["write", "read"], ["show"]]);
+  assert.deepEqual(result.changed, [{ key: "show", differs: ["title"] }]);
+});
+
+// Why: a plan from before the texts were remembered must still be finished, and only a caller nobody watches is careful.
+test("without a remembered text, a ticket that is not as planned moves, or stays when the caller asks for it", async () => {
+  for (const keepUnknown of [false, true]) {
+    const { fake, publish, journalFile } = open();
+    assert.ok((await publish()).ok);
+    const { texts, ...older } = JSON.parse(readFileSync(journalFile, "utf8"));
+    assert.deepEqual(Object.keys(texts).sort(), ["read", "show", "write"]);
+    writeFileSync(journalFile, JSON.stringify(older));
+    shown(fake, "write").title = "Another title";
+
+    const result = await publish({ todo: true, keepUnknown });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(result.moved, keepUnknown ? ["show", "read"] : ["show", "write", "read"]);
+    assert.deepEqual(result.changed, keepUnknown ? [{ key: "write", differs: ["title"] }] : undefined);
+  }
+});
+
+// Why: a stop between the creation and the journal leaves a ticket whose first text nobody saw.
+test("a ticket that is only found after a stop has no first text", async () => {
+  const { fake, source, publish } = open();
+  const stopping: WorkSource = {
+    ...source,
+    async createIssue(input) {
+      await source.createIssue(input);
+      throw new Error("stopped");
+    },
+  };
+  await assert.rejects(publish({ source: stopping }), /stopped/);
+  shown(fake, "read").title = "Another title";
+  const result = await publish({ todo: true, keepUnknown: true });
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(result.changed, [{ key: "read", differs: ["title"] }]);
+});

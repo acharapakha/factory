@@ -43,8 +43,14 @@ export interface StatusSync {
 }
 
 export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
-export { type CreatedTicket, type CreateTicketsInput, type CreateTicketsResult, createTickets } from "./create.ts";
-export { type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "./order.ts";
+export {
+  type CreatedTicket,
+  type CreateTicketsInput,
+  type CreateTicketsResult,
+  createTickets,
+  type PlannedText,
+} from "./create.ts";
+export { type ChangedTicket, type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "./order.ts";
 export { type PublishPlanInput, type PublishPlanResult, publishPlan } from "./plan.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";
 export {
