@@ -4,7 +4,7 @@
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
 // Only pull_request, draft and merge_group need the changed paths, each ended by NUL.
-// A proven push needs the release packages. Other pushes and both nightly events run everything.
+// A proven push needs the release packages. Other pushes and dispatches run everything.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";

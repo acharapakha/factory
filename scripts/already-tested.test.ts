@@ -21,8 +21,9 @@ const run = {
   head_repository: repo,
   status: "completed",
   conclusion: "success",
+  run_attempt: 1,
 };
-const night = { ...run, id: 6, head_branch: "main", event: "schedule", created_at: "2026-01-01T00:00:00Z" };
+const full = { ...run, id: 6, head_branch: "main", event: "workflow_dispatch", created_at: "2026-01-01T00:00:00Z" };
 const push = { ...run, id: 7, head_sha: sha, head_branch: "main", event: "push" };
 let id = 0;
 const job = (name: string, conclusion = "success") => ({ id: ++id, name, conclusion });
@@ -37,7 +38,10 @@ const pull = {
   head: { sha: head, ref: "topic", repo },
 };
 const tested = [job("prepare (main #12)"), job("ci-ok")];
-const since = `${workflow}?branch=main&status=completed&created=%3E%3D${night.created_at}&per_page=100`;
+const dispatches = `${workflow}?branch=main&event=workflow_dispatch`;
+const finished = `${dispatches}&per_page=100`;
+const green = `${dispatches}&status=success&per_page=100`;
+const since = `${workflow}?branch=main&created=%3E%3D${full.created_at}&per_page=100`;
 const answers: Record<string, unknown> = {
   [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: tree } } },
   [`commits/${head}`]: { commit: { tree: { sha: tree } } },
@@ -45,13 +49,11 @@ const answers: Record<string, unknown> = {
   [`compare/${before}...${head}`]: { behind_by: 0 },
   [`${workflow}?head_sha=${head}&per_page=100`]: runs(run),
   [`${workflow}?head_sha=${sha}&per_page=100`]: runs(push),
-  [`${workflow}?branch=main&event=schedule&per_page=1`]: runs(night),
-  [`${workflow}?branch=main&event=workflow_dispatch&per_page=1`]: runs(),
-  [`${workflow}?branch=main&event=schedule&status=success&per_page=1`]: runs(night),
-  [`${workflow}?branch=main&event=workflow_dispatch&status=success&per_page=1`]: runs(),
-  [since]: runs(push, night),
+  [finished]: runs(full),
+  [green]: runs(full),
+  [since]: runs(push, full),
   "actions/runs/5/jobs?per_page=100": jobs(...tested),
-  "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok"), job("nightly")),
+  "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok"), job("full-run")),
   "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images", "skipped")),
 };
 const get =
@@ -64,15 +66,14 @@ const get =
 const pr = (changes: Partial<typeof run>) => ({
   [`${workflow}?head_sha=${head}&per_page=100`]: runs({ ...run, ...changes }),
 });
-const latest = (changes: Partial<typeof night>) => ({
-  [`${workflow}?branch=main&event=schedule&per_page=1`]: runs({ ...night, ...changes }),
+const latest = (changes: Partial<typeof full>) => ({
+  [finished]: runs({ ...full, ...changes }),
 });
 
 // Why: every missing fact must cost time, never coverage.
 test("only a green run of the same files can shorten main", async () => {
   const decide = (changes: Record<string, unknown>) => decision(get(changes), sha, before, now);
   assert.equal(await decide({}), 5);
-  assert.equal(await decide(latest({ conclusion: "failure" })), 5);
   assert.equal(await decision(get({}), sha, head, now), undefined);
   const queue = { ...push, id: 8, event: "merge_group", head_branch: "gh-readonly-queue/main/pr-12" };
   const queued = {
@@ -104,21 +105,16 @@ test("only a green run of the same files can shorten main", async () => {
     ambiguous: { "actions/runs/5/jobs?per_page=100": jobs(...tested, job("ci-ok (draft)")) },
     target: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
     otherQueue: { ...missing, ...queued, "actions/runs/8/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
-    none: { [`${workflow}?branch=main&event=schedule&per_page=1`]: runs() },
+    none: { [finished]: runs() },
     stale: latest({ created_at: "2025-12-31T23:59:59Z" }),
     cancelled: latest({ conclusion: "cancelled" }),
     pending: latest({ status: "in_progress" }),
-    newerManual: {
-      [`${workflow}?branch=main&event=workflow_dispatch&per_page=1`]: runs({
-        ...night,
-        event: "workflow_dispatch",
-        created_at: "2026-01-02T00:00:00Z",
-        status: "queued",
-      }),
-    },
+    wrongEvent: latest({ event: "push" }),
+    wrongBranch: latest({ head_branch: "other" }),
+    failedGate: { "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok", "failure"), job("full-run")) },
     unprepared: {
       ...latest({ conclusion: "failure" }),
-      "actions/runs/6/jobs?per_page=100": jobs(job("prepare", "failure"), job("ci-ok", "failure"), job("nightly")),
+      "actions/runs/6/jobs?per_page=100": jobs(job("prepare", "failure"), job("ci-ok", "failure"), job("full-run")),
     },
     incomplete: { "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok")) },
   }))
@@ -138,13 +134,35 @@ test("the client needs main's green push and its proof", async () => {
   );
 });
 
-// Why: a timeout is a test result, but cancelling the whole night proves nothing.
-test("a failed night with a cancelled job counts", async () => {
-  const checked = jobs(job("prepare"), job("images", "cancelled"), job("ci-ok", "failure"), job("nightly"));
-  const decide = (conclusion: string) =>
-    decision(get({ ...latest({ conclusion }), "actions/runs/6/jobs?per_page=100": checked }), sha, before, now);
-  assert.equal(await decide("failure"), 5);
-  assert.equal(await decide("cancelled"), undefined);
+// Why: cancelling a run must neither hide a failure nor erase a recent success.
+test("only a complete green full run makes main short again", async () => {
+  const red = { ...full, id: 8, conclusion: "failure" };
+  const cancelled = { ...full, id: 9, conclusion: "cancelled" };
+  const decide = (...history: (typeof full)[]) =>
+    decision(
+      get({
+        [finished]: runs(...history),
+        "actions/runs/8/jobs?per_page=100": jobs(
+          job("prepare"),
+          job("images", "cancelled"),
+          job("ci-ok", "failure"),
+          job("full-run"),
+        ),
+      }),
+      sha,
+      before,
+      now,
+    );
+  assert.equal(await decide(red, full), undefined);
+  assert.equal(await decide(cancelled, red, full), undefined);
+  assert.equal(await decide(cancelled, full), 5);
+  assert.equal(await decide({ ...full, id: 10 }, red), undefined);
+  assert.equal(await decide(full, red), 5);
+  // GitHub forgets how a run ended while it is repeated. A first attempt that still runs hides nothing.
+  const running = { ...full, id: 11, status: "in_progress" };
+  assert.equal(await decide({ ...running, run_attempt: 2 }, full), undefined);
+  assert.equal(await decide(running, full), 5);
+  assert.equal(await decide(running, red, full), undefined);
 });
 
 // Why: the same commit often runs as a draft before it is ready.
@@ -173,10 +191,10 @@ test("ignore drafts but require at least one ready run and every ready run green
   assert.equal(await decide(run, { ...other, status: "in_progress" }), undefined);
 });
 
-// Why: the night can expire or a new one start while the push runs.
-test("verify needs only the same proof, even without nightly history", () => {
+// Why: a full run can expire or a new one start while the push runs.
+test("verify needs only the same proof, even without full run history", () => {
   const preload = `globalThis.fetch = async path => {
-    if (path.includes("branch=main")) throw Error("night checked twice");
+    if (path.includes("branch=main")) throw Error("full run checked twice");
     return Response.json((${JSON.stringify(answers)})[path.split("/repos/test/")[1]]);
   }`;
   const verify = (proof: string) =>
@@ -190,24 +208,31 @@ test("verify needs only the same proof, even without nightly history", () => {
 });
 
 // Why: a short push can miss a regression already found on main.
-test("a short push needs a complete green night and no later red run on main", async () => {
+test("a short push needs a complete green full run and no later red run on main", async () => {
   const red = { ...push, id: 9, head_sha: before, conclusion: "failure" };
   const allow = (history: unknown) => releaseAllowed(get({ [since]: history }), sha);
-  assert.equal(await allow(runs(push, red, night)), false);
-  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch" }, night)), false);
-  assert.equal(await allow(runs(push, { ...red, event: "schedule", conclusion: "cancelled" }, night)), true);
+  assert.equal(await allow(runs(push, red, full)), false);
+  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch" }, full)), false);
+  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch", conclusion: "cancelled" }, full)), true);
   assert.equal(await allow(runs(push)), false);
-  assert.equal(await allow(runs(night)), false);
-  assert.equal(await allow(runs(push, push, night)), false);
-  assert.equal(await allow(runs(push, { ...red, conclusion: "cancelled" }, night)), false);
-  assert.equal(await allow({ ...runs(push, night), total_count: 101 }), false);
+  assert.equal(await allow(runs(full)), false);
+  assert.equal(await allow(runs(push, push, full)), false);
+  assert.equal(await allow(runs(push, { ...red, conclusion: "cancelled" }, full)), false);
+  assert.equal(await allow({ ...runs(push, full), total_count: 101 }), false);
+  const running = { ...red, status: "in_progress" };
+  assert.equal(await allow(runs(push, { ...running, run_attempt: 2 }, full)), false);
+  assert.equal(await allow(runs(push, running, full)), true);
+  // A pull request from a branch called main says nothing about main.
+  assert.equal(await allow(runs(push, { ...red, event: "pull_request" }, full)), true);
+  const long = { total_count: 3, workflow_runs: [push, full] };
+  assert.equal(
+    await releaseAllowed(get({ [since]: long, [`${since}&page=2`]: { total_count: 3, workflow_runs: [red] } }), sha),
+    false,
+  );
   assert.equal(await allow(undefined), false);
   assert.equal(
-    await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("nightly")) }), sha),
+    await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("full-run")) }), sha),
     false,
   );
-  assert.equal(
-    await releaseAllowed(get({ [`${workflow}?branch=main&event=schedule&status=success&per_page=1`]: runs() }), sha),
-    false,
-  );
+  assert.equal(await releaseAllowed(get({ [green]: runs() }), sha), false);
 });

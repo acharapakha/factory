@@ -292,7 +292,7 @@ test("only scoped runs need a list of changed files", (t) => {
   const file = join(folder, "changed");
   const run = (event: string) =>
     spawnSync(process.execPath, ["scripts/ci-jobs.ts", "readers", event, file], { encoding: "utf8" });
-  for (const event of ["push", "schedule", "workflow_dispatch", "proven"]) assert.equal(run(event).stdout.trim(), "[]");
+  for (const event of ["push", "workflow_dispatch", "proven"]) assert.equal(run(event).stdout.trim(), "[]");
   assert.notEqual(run("merge_group").status, 0);
   writeFileSync(file, "pnpm-lock.yaml\0");
   assert.equal(run("merge_group").stdout.trim(), "[]");
@@ -371,7 +371,7 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   for (const name of [...Object.keys(whole), "package"]) short[name] = { result: "skipped", outputs: {} };
   Object.assign(short.prepare?.outputs ?? {}, { releases: "[]" });
   assert.deepEqual(problems(short, "proven", []), []);
-  for (const event of ["push", "workflow_dispatch", "schedule"]) {
+  for (const event of ["push", "workflow_dispatch"]) {
     assert.notDeepEqual(problems(short, event, []), []);
     assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), event, []), []);
   }
@@ -382,7 +382,7 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
   const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
   assert.deepEqual(
     Object.keys(results).sort(),
-    all.filter((name) => !["ci-ok", "release", "nightly"].includes(name)).sort(),
+    all.filter((name) => !["ci-ok", "release", "full-run"].includes(name)).sort(),
   );
   const { images: _, ...without } = results;
   assert.deepEqual(wrong(without), ["images is not a part of ci-ok"]);
@@ -437,7 +437,7 @@ test("a proven push still needs every release package", (t) => {
   assert.equal(check("[]", "skipped").status, 1);
 });
 
-// Why: an advisory can appear on a night when only documentation changed.
+// Why: an advisory can appear even when only documentation changed.
 test("audit follows the lockfile and its setup", () => {
   assert.equal(affected(["README.md"])("audit"), false);
   for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".github/actions/setup/action.yml"])
