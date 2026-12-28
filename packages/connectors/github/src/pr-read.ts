@@ -100,7 +100,7 @@ export function prUrl(hostname: string, repo: CodeHostRepo, n: number, raw: Reco
     : undefined;
 }
 
-function timestamp(t: unknown): t is string {
+export function timestamp(t: unknown): t is string {
   return (
     typeof t === "string" &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(t) &&
