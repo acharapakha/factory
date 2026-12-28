@@ -66,9 +66,8 @@ function workerHome(home: string) {
   const match = /(?:^|[\\/])(Users|home)[\\/]([^\\/]+)[\\/]*$/i.exec(home);
   if (!match?.[2] || standIn(match[2])) return;
   const name = literal(match[2]);
-  // A folder named after a path writes the dots as dashes too. The limit keeps a long run from ending the search.
-  const spelled = String.raw`(?:(?:[\\/-]|%(?:25)?(?:2f|5c)){1,16}${name}|-${name.replaceAll("\\.", "-")})`;
-  return new RegExp(String.raw`${match[1]}${spelled}(?![\p{L}\p{N}])`, "iu");
+  // A folder named after a path writes the dots as dashes too.
+  return new RegExp(String.raw`${match[1]}(?:[/-]+${name}|-+${name.replaceAll("\\.", "-")})(?![\p{L}\p{N}])`, "iu");
 }
 
 const ESCAPE = String.fromCharCode(27);
@@ -77,26 +76,25 @@ const colour = new RegExp(String.raw`(?:${ESCAPE}\[|\u009b)[0-9;:]*[mK]`, "gu");
 const FILE = /\.(?:html?|css|[cm]?[jt]sx?|json|ya?ml|toml|mdx?|txt|py|rb|go|rs|php|vue|svelte|astro|svg|png)$/i;
 const looksPersonal = (name: string) => !standIn(name) && !FILE.test(name);
 
+const separated = (text: string) => text.replace(/%(?:25)?(?:2f|5c)|\\/gi, "/").replace(/\/{2,}/g, "/");
 // The worker's own home can follow anything. Other homes must start the path, or follow a mounted disk.
 // Apart from percent-encoded separators, this misses encoded or compressed text,
 // UTF-16, a home with quotes, tags or line breaks inside it, and unusual spellings of other people's homes.
 // Author names aren't searched.
 function hasHome(text: string, own: RegExp | undefined) {
-  if (own?.test(text) || own?.test(text.replace(colour, ""))) return true;
-  const plain = text
-    .replace(colour, " ")
-    .replace(/%2f|%5c|\\/gi, "/")
-    .replace(/\/{2,}/g, "/");
+  if (own?.test(separated(text)) || own?.test(separated(text.replace(colour, "")))) return true;
+  const plain = separated(text.replace(colour, " "));
   if (!/\/(?:Users|home)\//i.test(plain)) return false;
   for (const [, name = ""] of plain.matchAll(
-    /(?<![\p{L}\p{N}])(?:[A-Z]:|\/Volumes\/[^/\r\n]{1,100})\/Users\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
+    /(?<![\p{L}\p{N}])(?:[A-Z]:|\/Volumes\/[^/\r\n]{1,100})\/(?:Users|home)\/([\p{L}\p{N}_][^/:*?"<>|\r\n]*)/giu,
   )) {
     if (looksPersonal(name)) return true;
   }
   for (const { 0: path, index } of plain.matchAll(/[\p{L}\p{N}_.~/-]+/gu)) {
-    const name = /^(?:-[A-Za-z])?(?:\/mnt\/[a-z]|\/var)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
-      path,
-    )?.[1];
+    const name =
+      /^(?:-[A-Za-z])?(?:\/mnt\/[a-z]|\/var|\/Volumes\/[^/]+)?\/(?:Users|home)\/([\p{L}\p{N}_][\p{L}\p{N}._-]*)/u.exec(
+        path,
+      )?.[1];
     if (name && looksPersonal(name) && !/https?:$/i.test(plain.slice(Math.max(0, index - 6), index))) return true;
   }
   return false;

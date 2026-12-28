@@ -323,7 +323,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
-    ["apps/worker/src/bindings/shipping.ts", 14],
+    ["apps/worker/src/bindings/shipping.ts", 15],
     ["apps/worker/src/bindings/activities.ts", 3],
     ["apps/worker/src/bindings/service.ts", 3],
     ["apps/worker/src/bindings/worker.ts", 5],
@@ -365,6 +365,7 @@ test("code that lets a review or the publication rule approve needs the owner", 
     ["apps/worker/src/bindings/shipping.ts", "reviewApprovalHolds"],
     ["apps/worker/src/bindings/shipping.ts", "byReview"],
     ["apps/worker/src/bindings/shipping.ts", "publicationApprovalHolds"],
+    ["apps/worker/src/bindings/shipping.ts", "home"],
     ["packages/platform-db/src/repositories/approvals.ts", "approveByPublicationRule"],
     ["packages/platform-db/src/repositories/approvals.ts", "publicationSteps"],
     ["packages/platform-db/src/repositories/approvals.ts", "publication-rule"],
@@ -386,16 +387,20 @@ test("code that lets a review or the publication rule approve needs the owner", 
   }
 });
 
-test("the mode guard reports allowing extra publication steps or letting a client claim the rule", () => {
+test("the mode guard reports a wider publication, a client that claims the rule and a lost search for the home folder", () => {
   const storage = "packages/platform-db/src/repositories/approvals.ts";
   const api = "packages/features/human-desk/src/api/approvals.ts";
+  const worker = "apps/worker/src/bindings/shipping.ts";
   for (const [file, name, old, now] of [
     [storage, "publicationSteps", "publicationSteps.length !== 2", "publicationSteps.length < 2"],
     [storage, "publication-rule", /\|\|\s*repo\.actor\.via === "publication-rule"/, ""],
     [api, "publication-rule", 'if (pending && principal.actor.via === "publication-rule") return null;', ""],
     [api, "publication-rule", ' || principal.actor.via === "publication-rule"', ""],
+    [worker, "home", "{ title, body, branch }, home)", "{ title, body, branch })"],
+    [worker, "home", "home = homedir()", 'home = ""'],
   ] as const) {
     const before = source(file);
+    assert.notEqual(before.replace(old, now), before, String(old));
     const hits = rules([changed(file, before, before.replace(old, now))]);
     assert.ok(
       hits.some(([rule, ...subjects]) => rule === "mode_guard" && subjects.includes(`${file}: ${name}`)),

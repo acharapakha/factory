@@ -177,6 +177,7 @@ const WATCHED = new Map([
       "critical",
       "criticalFacts",
       "criticalPaths",
+      "home",
       "objective",
       "ownerInput",
       "passthrough",
