@@ -286,6 +286,23 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+### How many tickets and agents work at once
+
+A project has one limit: the number of its open tickets. `admission status` shows it. Set it with `admission manual --max-open 2` if you start each ticket yourself, or with `admission auto --max-open 2` if the factory should start the ready ones. Without a setting it is 1.
+
+| Limit | What works at the same time                                                                                     |
+| ----- | --------------------------------------------------------------------------------------------------------------- |
+| 1     | One ticket, so one agent.                                                                                       |
+| 2     | Two tickets with an agent each. A ticket in delivery takes a place, too: beside it there is room for one agent. |
+| 3     | Two tickets with an agent each, and one in delivery.                                                            |
+
+There are never more than two agents in a project, whatever the limit. An automatic start waits until an agent is free. A ticket that you start above that waits for its agent. Each agent has its own sandbox and copy of the repository, but agents of the same provider share its login and its plan.
+
+- An agent that waits for your answer or for its plan keeps its sandbox and so its place. Two of them keep every other agent waiting. Answer them, or `stop` or `cancel` the ticket.
+- **You lower the limit from 2 to 1 while two agents work:** both tickets go on to their end, and their agents take turns. No other ticket starts before both have made room.
+- **You drain while two agents work:** both go on to their end, and nothing new starts.
+- The limit stays as it is when you update the factory. If an earlier version stored `auto` with a limit of 2 or more, two agents work at once from the first start of this version on. Set the limit to 1 before the update if you don't want that.
+
 ## Let an agent use the factory
 
 Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
