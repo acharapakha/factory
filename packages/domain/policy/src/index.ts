@@ -98,6 +98,7 @@ export {
   type TierHandling,
   tierHandling,
 } from "./matrices.ts";
+export { mayPublish, type PublicationDecision } from "./publication.ts";
 export {
   checkDeclaration,
   type Fact,

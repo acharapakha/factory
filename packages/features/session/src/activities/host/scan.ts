@@ -19,12 +19,18 @@ export interface ScanHost<R extends string> {
   contain(reason: R): Promise<void>;
 }
 
+type ScanFailure = ScanReason | "too_large";
+
 type Value = Uint8Array | { readonly asciiCaseInsensitive: string };
 
-function check(bytes: Uint8Array, values: readonly Value[]): ScanReason | undefined {
+function check(bytes: Uint8Array, values: readonly Value[]): ScanFailure | undefined {
   try {
     const result = scanExact(bytes, values);
-    if (!result.ok) return result.error.kind === "too-many-findings" ? "exact_match" : "scan_failed";
+    if (!result.ok) {
+      if (result.error.kind === "too-many-findings") return "exact_match";
+      if (result.error.kind === "input-too-large" || result.error.kind === "decode-budget-exceeded") return "too_large";
+      return "scan_failed";
+    }
     return result.value.length === 0 ? undefined : "exact_match";
   } catch {
     return "scan_failed";
@@ -35,6 +41,14 @@ export async function scan(
   host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
   bytes: Uint8Array,
 ): Promise<ScanReason | undefined> {
+  const failure = await scanContent(host, bytes);
+  return failure === "too_large" ? "scan_failed" : failure;
+}
+
+export async function scanContent(
+  host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
+  bytes: Uint8Array,
+): Promise<ScanFailure | undefined> {
   try {
     const { projectId, store } = host;
     if (typeof projectId !== "string" || projectId.includes("/") || !SECRET_NAME.test(projectId))
@@ -43,7 +57,7 @@ export async function scan(
     const names = await store.list();
     if (names.ok !== true || !Array.isArray(names.value)) return "values_unavailable";
     const batch: Value[] = [];
-    function add(value: Value): ScanReason | undefined {
+    function add(value: Value): ScanFailure | undefined {
       batch.push(value);
       if (batch.length < EXACT_LIMITS.maxValues) return undefined;
       const failure = check(bytes, batch);

@@ -307,6 +307,19 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
 
   return [
     [
+      "GetDeliveryOrder",
+      async (caller, _input, { projectId }) => {
+        const context = await open(db, caller, projectId);
+        return (
+          context &&
+          readTogether(context, async (read) => ({
+            projectId: context.projectId,
+            ...(await read.deliveryOrder()),
+          }))
+        );
+      },
+    ],
+    [
       "ListWork",
       async (caller, input, { projectId }) => {
         if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");

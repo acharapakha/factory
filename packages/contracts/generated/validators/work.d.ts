@@ -4,6 +4,7 @@ import type { ArchitectureOutcomeRef } from "../types/work/ArchitectureOutcomeRe
 import type { BugTest } from "../types/work/BugTest.ts";
 import type { BugTriage } from "../types/work/BugTriage.ts";
 import type { CancelWork } from "../types/work/CancelWork.ts";
+import type { DeliveryOrder } from "../types/work/DeliveryOrder.ts";
 import type { Dissent } from "../types/work/Dissent.ts";
 import type { ItemLink } from "../types/work/ItemLink.ts";
 import type { ItemStatus } from "../types/work/ItemStatus.ts";
@@ -43,6 +44,7 @@ export declare const validateArchitectureOutcomeRef: Validator<ArchitectureOutco
 export declare const validateBugTest: Validator<BugTest>;
 export declare const validateBugTriage: Validator<BugTriage>;
 export declare const validateCancelWork: Validator<CancelWork>;
+export declare const validateDeliveryOrder: Validator<DeliveryOrder>;
 export declare const validateDissent: Validator<Dissent>;
 export declare const validateItemLink: Validator<ItemLink>;
 export declare const validateItemStatus: Validator<ItemStatus>;
