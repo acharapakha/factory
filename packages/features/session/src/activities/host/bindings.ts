@@ -73,6 +73,8 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export interface SessionHostOptions {
+  /** Resident sessions, including preparation and cleanup. Defaults to one. */
+  maxSessions?: number;
   /** Private local storage. Never mounted in a sandbox. */
   root: string;
   /** Stable runner ID, unique among hosts using this root. */

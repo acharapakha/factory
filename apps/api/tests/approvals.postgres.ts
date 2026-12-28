@@ -46,7 +46,6 @@ import {
   readTogether,
 } from "@acharapakha/factory-platform-db";
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
-import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
 import { chatOf } from "./fixtures/client-sessions.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
@@ -55,13 +54,13 @@ import { boot, waiting } from "./fixtures/readiness.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
-const pair = aProjectPair();
 function project(value: string): ProjectId {
   assert.ok(validateProjectId(value));
   return value;
 }
-const p1 = project(pair[0].turn.projectId);
-const p2 = project(pair[1].turn.projectId);
+// The halves of this file run side by side in one database, and some tests page or count a whole project.
+const p1 = project(randomUUID());
+const p2 = project(randomUUID());
 const run = randomUUID().slice(0, 8);
 const revision = "1".repeat(40);
 const base = "2".repeat(40);

@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
@@ -36,6 +35,7 @@ export async function prepare(
   host: SessionHostOptions,
   profiles: ReadonlyMap<string, Checks>,
   receipt: AssemblyReceipt,
+  cleanup: (resources: Resources) => Promise<string[]>,
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
@@ -85,7 +85,7 @@ export async function prepare(
     resources.protect(token, tokenHash.slice("sha256:".length));
     const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
     requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
-    await privateParent(join(root, "turns"));
+    await privateParent(resources.scratch);
     const network = made(
       host,
       await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
@@ -134,7 +134,11 @@ export async function prepare(
     const values = (proxy: boolean) => ({
       provider: [],
       accountEmails: host.accountEmails,
-      rotated: [...sink.rotated(), ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : [])],
+      rotated: [
+        Buffer.from(tokenHash.slice(7)),
+        ...sink.rotated(),
+        ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : []),
+      ],
       runToken: Buffer.from(token),
     });
     const output = {
@@ -233,7 +237,7 @@ export async function prepare(
       },
     };
   } catch (error) {
-    await resources.cleanup();
+    await cleanup(resources);
     throw error;
   }
 }

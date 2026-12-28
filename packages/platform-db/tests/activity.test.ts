@@ -1016,13 +1016,16 @@ function lostItem(t: TestContext) {
         return found;
       },
     });
-  const sweep = async (inspect: Parameters<typeof recoverStageTurns>[1]["inspect"]) =>
+  const sweep = async (
+    inspect: Parameters<typeof recoverStageTurns>[1]["inspect"],
+    clean: Parameters<typeof recoverStageTurns>[1]["clean"] = async () => true,
+  ) =>
     recoverStageTurns(await ctx, {
       signal: new AbortController().signal,
       inspect,
       progress,
       canAbandon: state.canAbandon,
-      clean: async () => true,
+      clean,
       report,
       probe: async () => assert.fail(),
     });
@@ -1140,6 +1143,23 @@ for (const path of ["relay", "sweep"])
     await sweep(async () => closed());
     assert.equal(reports.length, 1);
   });
+
+test("stage recovery checks cleanup for every inspected run, including those already ended", async (t) => {
+  const { state, sweep } = lostItem(t);
+  state.status = "failed";
+  state.active = true;
+  state.runs = [{ run_id: "run-1", unfinished: false }];
+  const checked: (readonly string[])[] = [];
+  await sweep(
+    async (target) => (target.kind === "work_item" ? closed("run-2") : closed()),
+    async (ids) => {
+      checked.push(ids);
+      return false;
+    },
+  );
+  assert.deepEqual(checked, [["run-1", "run-2"]]);
+  assert.ok(state.active);
+});
 
 // Only a host failure may be treated as a blocked reservation.
 test("recovery propagates cancellation and storage loss during a turn check", async (t) => {

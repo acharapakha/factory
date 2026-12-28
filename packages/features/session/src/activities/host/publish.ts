@@ -3,9 +3,24 @@ import { type ActivityBatch, BATCH_SIZE, type TimingSample, WINDOW_SIZE } from "
 import { liveAnswers } from "./live.ts";
 import type { TurnObservation } from "./observer.ts";
 
-/** One host slot executes one turn at a time. Activity and timing posts proceed independently of live text. */
+/** Each run has its own activity batches, heartbeat and ordered output queue. */
 export function publishTurns(options: { url: string; key: string; projectId: string }) {
   const post = liveAnswers({ ...options, timeoutMs: 1_000 });
+  const runs = new Map<string, ReturnType<typeof publisher>>();
+  return (update: TurnObservation) => {
+    const { runId } = update.fence;
+    let send = runs.get(runId);
+    if (!send) {
+      if (update.output) return;
+      send = publisher(post, () => runs.delete(runId));
+      runs.set(runId, send);
+    }
+    return send(update);
+  };
+}
+
+/** The program can run twice in one turn, so what the first go still sends stays ahead of the second. */
+function publisher(post: ReturnType<typeof liveAnswers>, idle: () => void) {
   let turn: ActivityBatch | undefined;
   let sendingOutput = Promise.resolve();
   let timing: TimingSample | undefined;
@@ -34,7 +49,13 @@ export function publishTurns(options: { url: string; key: string; projectId: str
       turn.batch++;
       request = post.activity({ ...turn, rows: turn.rows.splice(0, BATCH_SIZE) });
       if (finished) turn = undefined;
-    } else return;
+    } else {
+      const last = sendingOutput;
+      void last.then(() => {
+        if (last === sendingOutput && !turn && !timing && !busy) idle();
+      });
+      return;
+    }
     busy = true;
     // Lose the sent batch on failure. A later heartbeat has its own number.
     function settled() {

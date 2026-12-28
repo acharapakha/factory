@@ -15,7 +15,7 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
-import { attemptPath, type Resources, recover } from "./cleanup.ts";
+import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
 import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
@@ -33,30 +33,63 @@ const TURN_MS = 2 * 60 * 60_000;
 /** Kept free at the end of a turn to seal what the writer has finished. */
 const SEAL_MS = 5 * 60_000;
 
-/** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
-export async function createSessionHost(options: SessionHostOptions) {
-  const host = { ...options };
-  const { root } = host;
-  const observe = host.observer && observations(host.observer);
-  let active: Prepared | undefined;
-  let executing: AbortController | undefined;
-  /** Settles once the running turn has its last record, before it is cleared away. */
-  let recorded: Promise<void> | undefined;
+function queue() {
   let tail = Promise.resolve();
-  function serial<T>(work: () => Promise<T>) {
+  return function serial<T>(work: () => Promise<T>) {
     const next = tail.then(work);
     tail = next.then(
       () => {},
       () => {},
     );
     return next;
+  };
+}
+
+class Run {
+  readonly serial = queue();
+  queued = 0;
+  active?: Prepared;
+  pending?: Resources;
+  executing?: AbortController;
+  /** Teardowns that wait or run. Another run may then wait for this one's place. */
+  teardowns = 0;
+  /** Settles once the running turn has its last record, before it is cleared away. */
+  recorded?: Promise<void>;
+}
+
+export async function createSessionHost(options: SessionHostOptions) {
+  const host = { ...options };
+  const { root, maxSessions = 1 } = host;
+  const observe = host.observer && observations(host.observer);
+  const runs = new Map<string, Run>();
+  const occupied = new Set<Run>();
+  const exclusive = queue();
+  /** All profiles are checked in the same folder. */
+  const checkProgram = queue();
+
+  // An absent teardown must serialize with a delayed provision too. Drop idle queues after the last caller.
+  function inRun<T>(runId: string, work: (run: Run) => Promise<T>) {
+    const run = runs.get(runId) ?? new Run();
+    runs.set(runId, run);
+    run.queued++;
+    return run.serial(async () => {
+      try {
+        return await work(run);
+      } finally {
+        run.queued--;
+        if (!run.active && !run.pending) {
+          occupied.delete(run);
+          if (!run.queued) runs.delete(runId);
+        }
+      }
+    });
   }
   const tools = [...host.factoryTools.map((name) => `mcp__factory__${name}`), ...WORKSPACE_TOOLS];
   const checkFolder = join(tmpdir(), `factory-check-${hash(root).slice(7)}`);
   try {
     requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
-    await rm(join(root, "turns"), { force: true, recursive: true });
+    requireHost(Number.isSafeInteger(maxSessions) && maxSessions > 0, "invalid_session_limit");
     await recover(host);
     await privateParent(checkFolder);
     await rm(checkFolder, { recursive: true });
@@ -64,7 +97,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   } catch {
     throw failure("host_recovery_failed");
   }
-  // Checks and native sessions belong to one profile. All profiles share the active slot and cleanup queue.
+  // Checks and native sessions belong to one profile. The check folder is shared by all profiles.
   const profiles = new Map<string, Checks>();
   for (const [profileId, { provider, providerAccountRef, model, effort }] of Object.entries(host.profiles)) {
     try {
@@ -76,6 +109,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         checkFolder,
         onHostTool: () => profiles.get(profileId)?.withdraw(),
         runToken: async (fence, signal) => {
+          const { active, executing } = runs.get(fence.runId) ?? {};
           requireHost(active?.check.profileId === profileId && executing, "token_unbound");
           return active.runToken(fence, AbortSignal.any([signal, executing.signal]));
         },
@@ -88,36 +122,55 @@ export async function createSessionHost(options: SessionHostOptions) {
   const { retry: retryUsage, send } = await recoverUsage(host);
   const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
     check.sessions?.refs.has(sessionId) && { resumeRef: sessionId };
-  let pending: Resources | undefined;
-  async function cleanup(p: Prepared) {
-    active = undefined;
-    pending = p.resources;
-    const errors = await p.resources.cleanup();
-    if (!errors.length) pending = undefined;
+  async function cleanup(run: Run, resources: Resources) {
+    delete run.active;
+    run.pending = resources;
+    const errors = await resources.cleanup();
+    if (!errors.length) delete run.pending;
     return errors;
   }
-  async function finishCleanup() {
-    await recover(host, pending);
-    pending = undefined;
+  async function finishCleanup(run: Run) {
+    if (!run.pending) return;
+    await retryCleanup(run.pending);
+    delete run.pending;
   }
-  async function provision(receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
+  async function provision(run: Run, receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
+    const { active } = run;
     try {
       if (active) {
-        requireHost(active.receipt.runId === receipt.runId, "host_busy");
         requireHost(isCurrent(active.receipt, receipt), "attempt_superseded");
         requireHost(isDeepStrictEqual(active.receipt, receipt), "receipt_conflict");
         await active.check.passed(active.pins);
         return active.ready;
       }
-      await finishCleanup();
-      active = await prepare(host, profiles, receipt);
-      return active.ready;
+      await finishCleanup(run);
+      const full = () => !occupied.has(run) && occupied.size >= maxSessions;
+      let left: unknown;
+      // Wait for a session that is ending. A failed cleanup still takes a place, so try it again.
+      // Only a run without a place waits, and only for one that has a place, so two can't wait for each other.
+      for (const [id, other] of runs) {
+        if (!full()) break;
+        if (!occupied.has(other) || !(other.pending || other.teardowns || other.executing?.signal.aborted)) continue;
+        try {
+          await inRun(id, finishCleanup);
+        } catch (error) {
+          left = error;
+        }
+      }
+      if (left && full()) throw left;
+      await exclusive(async () => {
+        requireHost(!full(), "host_busy");
+        occupied.add(run);
+      });
+      run.active = await prepare(host, profiles, receipt, (resources) => cleanup(run, resources));
+      return run.active.ready;
     } catch (error) {
-      if (active && (await active.resources.programFailed(error))) await cleanup(active);
+      if (active && (await active.resources.programFailed(error))) await cleanup(run, active.resources);
       return failed(error);
     }
   }
   async function runTurn(
+    run: Run,
     request: TurnExecution,
     record: ReturnType<typeof journal>,
     usage: ReturnType<typeof attemptUsage>,
@@ -125,9 +178,9 @@ export async function createSessionHost(options: SessionHostOptions) {
     /** When the checks of a finished commit and the writer's second go have to end. */
     extraUntil: number,
   ) {
-    const p = active;
+    const p = run.active;
     const end = Promise.withResolvers<void>();
-    recorded = end.promise;
+    run.recorded = end.promise;
     /** The program may have got the turn. */
     let started = false;
     let unsent = false;
@@ -157,8 +210,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         "receipt_mismatch",
       );
       owned = true;
-      executing = new AbortController();
-      const signal = AbortSignal.any([executing.signal, p.exposed, ...(activitySignal ? [activitySignal] : [])]);
+      run.executing = new AbortController();
+      const signal = AbortSignal.any([run.executing.signal, p.exposed, ...(activitySignal ? [activitySignal] : [])]);
       interrupted(signal);
       await p.bound(fence, signal);
       const previous = await sealed();
@@ -205,13 +258,13 @@ export async function createSessionHost(options: SessionHostOptions) {
         final,
       } = await finish(host, p, request, record.journalId, first, text.objective, extra, again);
       interrupted(signal);
-      if (files.summaryDigest) await keepMirror(root, record.journalId);
+      if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
-      if (final) await cleanup(p);
+      if (final) await cleanup(run, p.resources);
       else p.resources.move("finish");
       return result;
     } catch (error) {
@@ -230,7 +283,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         });
       end.resolve();
       // Cleanup already in progress leaves its pending resources for teardown.
-      const errors = owned && active ? await cleanup(active) : [];
+      const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
@@ -240,21 +293,22 @@ export async function createSessionHost(options: SessionHostOptions) {
     } finally {
       // Storage keeps the first count of a turn, so it gets only the whole one.
       usage.publish();
-      executing = undefined;
+      delete run.executing;
       end.resolve();
-      recorded = undefined;
+      delete run.recorded;
     }
   }
   const activities = [
     implementActivity("session.reproduce.v1", (request) =>
-      serial(async () => {
+      exclusive(async () => {
         const { projectId, hostId, itemId, traversalId, resultDigest, repository } = request;
         if (host.projectId !== projectId || host.hostId !== hostId) throw failure("access_denied");
         const context = asyncLocalStorage.getStore();
         const heartbeat = context && setInterval(() => context.heartbeat(), 5000);
         const unavailable = { resultDigest, outcome: { variant: "refused", reason: "unavailable" } } as const;
         try {
-          if (!host.reproduction || active) return unavailable;
+          // What a failed cleanup left belongs to its own run and doesn't stop the test.
+          if (!host.reproduction || [...occupied].some((run) => !run.pending)) return unavailable;
           const file = await host.reproduction.read(resultDigest);
           const test = file && readStageResult(file, resultDigest);
           if (
@@ -281,14 +335,14 @@ export async function createSessionHost(options: SessionHostOptions) {
       }),
     ),
     implementActivity("session.probe.v1", (request) =>
-      serial(async () => {
+      checkProgram(async () => {
         const { requestId, projectId, profileId, probeGeneration } = request;
         const check = profiles.get(profileId);
         if (!check) return { requestId, projectId, profileId, probeGeneration, outcome: "inconclusive" } as const;
         return check.probe(request);
       }),
     ),
-    implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
+    implementActivity("session.provision.v1", (request) => inRun(request.runId, (run) => provision(run, request))),
     implementActivity("session.runTurn.v1", async (request) => {
       const record = journal(root, request);
       const usage = attemptUsage(host, request, record.journalId, send);
@@ -296,7 +350,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       let limitMs = TURN_MS;
       let heartbeat: NodeJS.Timeout | undefined;
       try {
-        return await serial(() => {
+        return await inRun(request.fence.runId, (run) => {
           const context = asyncLocalStorage.getStore();
           if (context) {
             context.heartbeat();
@@ -307,7 +361,7 @@ export async function createSessionHost(options: SessionHostOptions) {
               AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000)),
             ]);
           }
-          return runTurn(request, record, usage, activitySignal, Date.now() + limitMs - SEAL_MS);
+          return runTurn(run, request, record, usage, activitySignal, Date.now() + limitMs - SEAL_MS);
         });
       } finally {
         // The journal and cleanup have their own outcome, and teardown can proceed while the send settles.
@@ -317,9 +371,10 @@ export async function createSessionHost(options: SessionHostOptions) {
     // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
     implementActivity("session.readJournal.v1", async (request) => {
       const { runId, fence, originalAttemptId } = request;
+      const run = runs.get(runId);
       // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
-      if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
-        executing?.abort();
+      if (run?.active && fence.attemptId === originalAttemptId && isCurrent(run.active.receipt, fence))
+        run.executing?.abort();
       // A broken seal or a different binding won't improve when the host comes back.
       async function read() {
         try {
@@ -338,10 +393,10 @@ export async function createSessionHost(options: SessionHostOptions) {
         const found = await read();
         return found?.variant === "found" && found.phase !== "started" ? found : undefined;
       }
-      const running = recorded;
+      const running = run?.recorded;
       const found = (await sealed()) ?? (running && (await running.then(sealed)));
       if (found) return found;
-      return serial(async () => {
+      return inRun(runId, async () => {
         const result = await read();
         if (!result) throw failure("journal_unavailable");
         return result;
@@ -355,24 +410,31 @@ export async function createSessionHost(options: SessionHostOptions) {
         assignmentId === p.receipt.assignmentId &&
         runId === p.receipt.runId &&
         isCurrent(fence, p.receipt);
-      if (active && matches(active)) executing?.abort();
-      return serial(async () => {
+      const current = runs.get(runId);
+      // While the sandbox is being prepared, nothing is active yet.
+      const ending = current && (!current.active || matches(current.active)) ? current : undefined;
+      if (ending) ending.teardowns++;
+      if (ending?.active) ending.executing?.abort();
+      return inRun(runId, async (run) => {
+        const { active } = run;
         if (projectId !== host.projectId || fence.runId !== runId) throw failure("invalid_request");
-        if (!active || active.receipt.runId !== runId) {
+        if (!active) {
           try {
             // A delayed provision must not open this attempt after we have confirmed its absence.
             const path = attemptPath(root, fence);
             if ((await read(path)) === undefined) await replace(path, "closed");
-            if (!active) await finishCleanup();
+            await finishCleanup(run);
           } catch {
             throw failure("cleanup_failed");
           }
           return { sessionId, disposition: "absent" } as const;
         }
         if (!matches(active)) throw failure("attempt_superseded");
-        const errors = await cleanup(active);
+        const errors = await cleanup(run, active.resources);
         if (errors.length) throw failure("cleanup_failed", errors);
         return { sessionId, disposition: "removed" } as const;
+      }).finally(() => {
+        if (ending) ending.teardowns--;
       });
     }),
     implementActivity("session.workerStatus.v1", async ({ projectId, hostId }) => {

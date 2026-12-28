@@ -36,6 +36,7 @@ import { readProfiles, type WorkerProfiles } from "../../packages/features/proje
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, helpersOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
@@ -1580,8 +1581,7 @@ export async function outsideWork(
 ) {
   const found: string[] = [];
   for (const { projectId } of projects) {
-    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
-      found.push(`${projectId} host cleanup`);
+    if (!(await hostClean(join(at.data, projectId, "host")))) found.push(`${projectId} host cleanup`);
   }
   if (found.length || !projects.length) return found;
   inspect ??= (await import("../../packages/platform/temporal/src/inspection.ts")).inspectTemporal;
