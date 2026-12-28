@@ -317,11 +317,11 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
       ) {
         return approveAs(input, service("publication-rule"), async (read, stored) => {
-          const { steps } = stored.state.scope;
+          const publicationSteps = stored.state.scope.steps;
           if (
-            steps.length !== 2 ||
-            steps[0]?.action !== "git_push" ||
-            (steps[1]?.action !== "open_pr" && steps[1]?.action !== "update_pr")
+            publicationSteps.length !== 2 ||
+            publicationSteps[0]?.action !== "git_push" ||
+            (publicationSteps[1]?.action !== "open_pr" && publicationSteps[1]?.action !== "update_pr")
           )
             refuse("ineligible_approver", "publication steps");
           return { review: (await mayApprove(read, stored)) === true, answer: null };

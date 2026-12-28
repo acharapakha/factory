@@ -1502,7 +1502,7 @@ test("a chat of the owner reads an approval and has no way to answer it", async 
 });
 
 test("the publication rule answers a safe push and pull request once, before the review", async (t) => {
-  const { admin, ctx, ask, as, reviewActivity, signals } = await open(t);
+  const { admin, db, ctx, ask, as, reviewActivity, signals } = await open(t);
   const unsafe = { hits: [{ ...lost.hits[0], rule: "outside_effect" }] };
   for (const [kind, mark, expected] of [
     ["publication", none, "approved"],
@@ -1559,6 +1559,24 @@ test("the publication rule answers a safe push and pull request once, before the
           },
         ),
         { code: "ineligible_approver" },
+      );
+      const { program: publisher, owner } = people;
+      assert.ok(publisher?.origin === "connector" && owner);
+      const client = { ...publisher, actor: { ...publisher.actor, via: "publication-rule" } };
+      const project = await db.resolveScope(client, p1, owner.actor);
+      assert.ok(project.ok);
+      await assert.rejects(
+        recordApproval(
+          project.value,
+          { workflowId: approvalId, effectSeq: 1, operation: "program", input: response },
+          approvalPolicy,
+          async ({ area }) => {
+            await area.approveWithoutOwner(response, async () => true);
+            return { result: approvalId };
+          },
+          client,
+        ),
+        { code: "invalid_request" },
       );
     }
     if (expected === "pending") continue;

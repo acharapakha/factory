@@ -5,6 +5,7 @@ import {
   type ApprovalAnswer,
   type ApprovalAnswerRequest,
   type ApprovalRef,
+  type ApprovalScope,
   implementActivity,
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
@@ -148,7 +149,19 @@ async function storeAnswer(
   );
 }
 
-async function tryPublication(deps: ApprovalRequestDeps, ctx: ProjectContext, ref: ApprovalRef) {
+async function tryPublication(
+  deps: ApprovalRequestDeps,
+  ctx: ProjectContext,
+  ref: ApprovalRef,
+  { steps }: ApprovalScope,
+) {
+  // A merge must reach its review even when the publication rule cannot be read.
+  if (
+    steps.length !== 2 ||
+    steps[0]?.action !== "git_push" ||
+    (steps[1]?.action !== "open_pr" && steps[1]?.action !== "update_pr")
+  )
+    return tryReview(deps, ctx, ref);
   const result = await answerAutomatically(
     deps,
     ref.approvalId,
@@ -203,7 +216,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       isDeepStrictEqual(stored.waiter, { kind: "item", itemId });
     if (!same) return refuse("the approval ID is taken");
     const ref = { approvalId, scopeDigest, state: stored.state.tag };
-    if (ref.state === "pending") await tryPublication(deps, ctx, ref);
+    if (ref.state === "pending") await tryPublication(deps, ctx, ref, stored.state.scope);
     return ref;
   }
   if (!review) return refuse("unknown assessment");
@@ -280,7 +293,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   }
   // The item already listens for the signal. Its answer can arrive before this request returns.
   const ref = { approvalId, scopeDigest, state: "pending" } as const;
-  await tryPublication(deps, ctx, ref);
+  await tryPublication(deps, ctx, ref, approvalScope);
   return ref;
 }
 

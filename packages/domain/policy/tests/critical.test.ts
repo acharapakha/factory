@@ -299,9 +299,9 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/cli/src/terminal-commands.ts", 3],
     ["packages/features/human-desk/src/api/index.ts", 3],
     ["packages/domain/decisions/src/bind-facts.ts", 2],
-    ["packages/features/human-desk/src/api/approvals.ts", 17],
+    ["packages/features/human-desk/src/api/approvals.ts", 18],
     ["packages/features/human-desk/src/activities/approval.ts", 10],
-    ["packages/platform-db/src/repositories/approvals.ts", 14],
+    ["packages/platform-db/src/repositories/approvals.ts", 16],
     ["packages/platform-db/src/statements/runs.ts", 4],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
@@ -365,6 +365,9 @@ test("code that lets a review or the publication rule approve needs the owner", 
     ["apps/worker/src/bindings/shipping.ts", "byReview"],
     ["apps/worker/src/bindings/shipping.ts", "publicationApprovalHolds"],
     ["packages/platform-db/src/repositories/approvals.ts", "approveByPublicationRule"],
+    ["packages/platform-db/src/repositories/approvals.ts", "publicationSteps"],
+    ["packages/platform-db/src/repositories/approvals.ts", "publication-rule"],
+    ["packages/features/human-desk/src/api/approvals.ts", "publication-rule"],
     [desk, "approveByPublicationRule"],
     [desk, "publicationApprovalHolds"],
     [desk, "answerAutomatically"],
@@ -376,10 +379,33 @@ test("code that lets a review or the publication rule approve needs the owner", 
     [desk, "reviewApproval"],
   ] as const) {
     const asks = [["mode_guard", `${file}: ${name}`]];
-    const before = `const given = { ${name}: false };`;
+    const before = `const given = { ${name.includes("-") ? json(name) : name}: false };`;
     assert.deepEqual(rules([changed(file, "", before)]), asks, `added: ${file}`);
     assert.deepEqual(rules([changed(file, before, before.replace("false", "true"))]), asks, `changed: ${file}`);
   }
+});
+
+test("the mode guard reports allowing extra publication steps or letting a client claim the rule", () => {
+  const storage = "packages/platform-db/src/repositories/approvals.ts";
+  const api = "packages/features/human-desk/src/api/approvals.ts";
+  for (const [file, name, old, now] of [
+    [storage, "publicationSteps", "publicationSteps.length !== 2", "publicationSteps.length < 2"],
+    [storage, "publication-rule", /\|\|\s*repo\.actor\.via === "publication-rule"/, ""],
+    [api, "publication-rule", 'if (pending && principal.actor.via === "publication-rule") return null;', ""],
+    [api, "publication-rule", ' || principal.actor.via === "publication-rule"', ""],
+  ] as const) {
+    const before = source(file);
+    const hits = rules([changed(file, before, before.replace(old, now))]);
+    assert.ok(
+      hits.some(([rule, ...subjects]) => rule === "mode_guard" && subjects.includes(`${file}: ${name}`)),
+      String(old),
+    );
+  }
+  // The return after a failed check also reads steps.
+  const before = source(storage);
+  const after = before.replace("steps.find((step) => step.action", "steps.find((entry) => entry.action");
+  assert.notEqual(after, before);
+  assert.deepEqual(rules([changed(storage, before, after)]), []);
 });
 
 // Why: the state of a steer can be in a different piece of code from the name of the reader.

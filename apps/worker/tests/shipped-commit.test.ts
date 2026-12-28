@@ -516,11 +516,11 @@ const PUBLICATION_ACCESS = `
   read.openQuestions = async () => [];
   read.returns = async () => [];
   read.item = async () => ({ status: "running", route: [writer, scope] });
-  const counts = async (kind, actions, enabled = false) => {
+  const counts = async (kind, actions, enabled = false, tag = "approved", waiting = itemId) => {
     const steps = actions.map(action => ({ action, artifactRevision: head }));
     read.approval = async () => ({
-      approver: { kind, via: "publication-rule" }, waiter: { kind: "item", itemId },
-      state: { tag: "approved", scope: { kind: "gate", approvalId: "gate", steps } }, bundle,
+      approver: { kind, via: "publication-rule" }, waiter: { kind: "item", itemId: waiting },
+      state: { tag, scope: { kind: "gate", approvalId: "gate", steps } }, bundle,
     });
     const { access } = shipping({ ...options, reviewApproval: enabled, passthrough: enabled });
     return (await access({ scope, approval: { approvalId: "gate" } }, {}, read)).approverEligible;
@@ -532,6 +532,8 @@ const PUBLICATION_ACCESS = `
     assert.equal(await counts("service", ["merge"], enabled), false);
     assert.equal(await counts("service", [...plan, "merge"], enabled), false);
     assert.equal(await counts("client", plan, enabled), false);
+    assert.equal(await counts("service", plan, enabled, "pending"), false);
+    assert.equal(await counts("service", plan, enabled, "approved", "other"), false);
   }
   bundle.items[0].digest = digest("changed");
   assert.equal(await counts("service", plan, true), false);
