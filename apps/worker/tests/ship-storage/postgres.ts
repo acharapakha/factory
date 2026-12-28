@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { before, type TestContext, test } from "node:test";
+import { before, beforeEach, type TestContext, test } from "node:test";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
@@ -345,6 +345,13 @@ async function asOperator(text: string, values: readonly unknown[]) {
   }
 }
 /** More items like the seeded ones, copied before a test changes these. */
+// All tests share the project, and some leave a write with an unknown result. No merge is sent beside one.
+beforeEach(() =>
+  asOperator("update public.step_invocations set state='released' where project_id=$1 and state='reserved'", [
+    projectId,
+  ]),
+);
+
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
