@@ -164,6 +164,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   if (instant === null) refuse("Invalid clock");
   const candidates: Record<string, ProfileCandidateFacts> = Object.create(null);
   const remaining: Record<string, number> = Object.create(null);
+  const switches: Readonly<Record<string, unknown>> = { ...values };
   const accounts = new Map<string, ReturnType<typeof allowance>>();
   for (const profileId of chain) {
     const profile = profiles[profileId];
@@ -182,7 +183,9 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     if (left !== undefined) remaining[profileId] = left;
     candidates[profileId] = {
       providerAccountRef: pool?.providerAccountRef ?? profileId,
-      policyAllowed: values[`machine.providers.${provider}`].adapter !== "disabled",
+      // A provider without a switch in the settings is on.
+      policyAllowed:
+        (switches[`machine.providers.${provider}`] as { adapter?: string } | undefined)?.adapter !== "disabled",
       maxConcurrency: pool?.totalSlots ?? 0,
       evidenceEligible:
         provider === pin.provider &&

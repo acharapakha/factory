@@ -13413,7 +13413,7 @@
                 "additionalProperties": false,
                 "required": ["provider", "model", "effort", "modelClass"],
                 "properties": {
-                  "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                  "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                   "model": { "type": "string", "minLength": 1 },
                   "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                   "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
@@ -14476,7 +14476,7 @@
                         "additionalProperties": false,
                         "required": ["provider", "model", "effort", "modelClass"],
                         "properties": {
-                          "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                          "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                           "model": { "type": "string", "minLength": 1 },
                           "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                           "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
@@ -14499,7 +14499,7 @@
                     "additionalProperties": false,
                     "required": ["provider", "model", "effort", "modelClass"],
                     "properties": {
-                      "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                      "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "model": { "type": "string", "minLength": 1 },
                       "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }

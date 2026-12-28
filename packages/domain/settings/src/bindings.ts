@@ -76,6 +76,7 @@ export type BindingRemovalEffect = {
 
 export type ModelProfileMap = C.SettingsValues["user.model_profiles.{id}"];
 export type RoleBindingMap = C.SettingsValues["project.bindings.{role}"];
+/** The switches of this machine. A provider without a switch is on. */
 export type HostProviderMap = Readonly<Record<ProviderId, C.SettingsValues["machine.providers.claude"]>>;
 export type LiveRoleRun = { readonly runId: string; readonly itemId: string; readonly provider: ProviderId };
 export type RoleUse = { readonly role: string; readonly runs?: readonly LiveRoleRun[] };
@@ -113,7 +114,6 @@ export type BindingDelta = {
   readonly selectionChangedRoles: readonly string[];
 };
 
-export const PROVIDERS: readonly ProviderId[] = ["claude", "codex", "agy"];
 type Machine<S, E, F = never> = Transition<S, E, F, InvalidTransition>;
 
 const isGate = (g: unknown): g is Gate => g === "none" || g === "t3" || g === "t3_citation";
@@ -235,14 +235,13 @@ const isProfs = (m: unknown): m is ModelProfileMap =>
 const isBinds = (m: unknown): m is RoleBindingMap =>
   noNull(m) && C.validateSettingsPatchForProject({ "project.bindings.{role}": m });
 
-function enabledHostProviders(host: unknown): ReadonlySet<ProviderId> | undefined {
+function disabledHostProviders(host: unknown): ReadonlySet<ProviderId> | undefined {
   if (!isPlainObject(host)) return undefined;
   const out = new Set<ProviderId>();
-  for (const p of PROVIDERS) {
-    const e = host[p];
+  for (const [p, e] of Object.entries(host)) {
     if (!isPlainObject(e) || !nonEmpty(e.adapter) || !nonEmpty(e.image)) return undefined;
     if ((e.adapter === "disabled") !== (e.image === "disabled")) return undefined;
-    if (e.adapter !== "disabled") out.add(p);
+    if (e.adapter === "disabled") out.add(p);
   }
   return out;
 }
@@ -289,8 +288,8 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
     roles === undefined
       ? new Map<string, C.RoleDefinition>()
       : collectUnique<string, C.RoleDefinition>(roles, C.validateRoleDefinition, (d) => d.roleId);
-  const enabled = hostProviders === undefined ? undefined : enabledHostProviders(hostProviders);
-  if (!defs || (hostProviders !== undefined && !enabled))
+  const disabled = hostProviders === undefined ? undefined : disabledHostProviders(hostProviders);
+  if (!defs || (hostProviders !== undefined && !disabled))
     return err({ code: "INVALID_BINDING_INPUT", detail: "defs_or_host" });
   for (const r of requiredRoles) {
     if (defs.size > 0 && !defs.has(r)) return err({ code: "UNKNOWN_ROLE", role: r });
@@ -323,7 +322,7 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
       if (def && p.modelClass !== def.modelClass) return err({ code: "MODEL_CLASS_MISMATCH", role, profileId });
       if (allowed && !allowed.has(p.provider))
         return err({ code: "REMOVED_PROVIDER_REINTRODUCED", role, provider: p.provider });
-      if (!enabled || enabled.has(p.provider)) provs.add(p.provider);
+      if (!disabled?.has(p.provider)) provs.add(p.provider);
     }
     if (entry.chain.length > 0 && provs.size === 0 && requiredRoles.includes(role))
       return err({ code: "EMPTY_ACTIVE_BINDING", role });
@@ -343,11 +342,7 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
 }
 
 const okRun = (r: unknown): r is LiveRoleRun =>
-  isPlainObject(r) &&
-  nonEmpty(r.runId) &&
-  nonEmpty(r.itemId) &&
-  typeof r.provider === "string" &&
-  PROVIDERS.some((p) => p === r.provider);
+  isPlainObject(r) && nonEmpty(r.runId) && nonEmpty(r.itemId) && nonEmpty(r.provider);
 const okUse = (u: unknown): u is RoleUse =>
   isPlainObject(u) && nonEmpty(u.role) && (u.runs === undefined || (Array.isArray(u.runs) && u.runs.every(okRun)));
 
@@ -358,9 +353,9 @@ export function validateBindingChange(
   const b = isPlainObject(change) ? change.before : undefined;
   const a = isPlainObject(change) ? change.after : undefined;
   const mode = isPlainObject(change) ? (change.mode ?? C.settingsDefaults["project.bindings.removal_mode"]) : undefined;
-  const hostB = enabledHostProviders(b?.hostProviders);
-  const hostA = enabledHostProviders(a?.hostProviders);
-  if (!isPlainObject(b) || !isPlainObject(a) || !isBinds(b.bindings) || !isProfs(b.profiles) || !hostB || !hostA) {
+  const offB = disabledHostProviders(b?.hostProviders);
+  const offA = disabledHostProviders(a?.hostProviders);
+  if (!isPlainObject(b) || !isPlainObject(a) || !isBinds(b.bindings) || !isProfs(b.profiles) || !offB || !offA) {
     return err({ code: "INVALID_BINDING_INPUT", detail: "change" });
   }
   if (!Array.isArray(uses) || !uses.every(okUse) || (mode !== "drain" && mode !== "stop_now")) {
@@ -376,8 +371,8 @@ export function validateBindingChange(
   for (const role of [...new Set([...Object.keys(b.bindings), ...Object.keys(a.bindings)])].sort()) {
     const prev = own(b.bindings, role);
     const next = own(a.bindings, role);
-    const prevUse = profilesOf(prev?.chain ?? [], b.profiles).filter((p) => hostB.has(p.provider));
-    const nextUse = profilesOf(next?.chain ?? [], a.profiles).filter((p) => hostA.has(p.provider));
+    const prevUse = profilesOf(prev?.chain ?? [], b.profiles).filter((p) => !offB.has(p.provider));
+    const nextUse = profilesOf(next?.chain ?? [], a.profiles).filter((p) => !offA.has(p.provider));
     const removedProviders = [...new Set(prevUse.map((p) => p.provider))]
       .filter((p) => !nextUse.some((n) => n.provider === p))
       .sort();

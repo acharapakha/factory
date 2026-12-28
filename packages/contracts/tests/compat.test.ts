@@ -425,6 +425,54 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
   });
 });
 
+// Why: one published list was opened on purpose. The exception must not excuse any other change, even beside it.
+test("only the provider of a model profile may turn from a list into an ID", () => {
+  withMiniRepo(({ dir, stub }) => {
+    const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+    const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+    const list = "{ type: string, enum: [claude, codex, agy] }";
+    const id = '{ type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }';
+    const original = readFileSync(item, "utf8");
+    const write = (provider: string, model: string, beside: string) =>
+      writeFileSync(
+        item,
+        `${original}  provider: ${beside}
+  profile:
+    type: object
+    additionalProperties: false
+    required: [provider]
+    properties:
+      provider: ${provider}
+      model: ${model}
+      effort: { type: string }
+      modelClass: { type: string }
+`,
+      );
+    const rules = () => {
+      const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      return [...new Set(findings.map(({ rule }) => rule))];
+    };
+    const publish = () => assert.equal(run(["baseline", "--root", dir]).code, 0);
+    write(list, list, list);
+    rmSync(join(dir, "published"), { recursive: true });
+    publish();
+    commitAll(dir, "publish a profile");
+
+    write(id, list, list);
+    publish();
+    assert.deepEqual(rules(), ["version-bump-required"]);
+    writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+    assert.deepEqual(rules(), []);
+    commitAll(dir, "open the provider");
+    assert.deepEqual(rules(), []);
+
+    write(id, id, id);
+    publish();
+    const published = readFileSync(join(dir, "published", "compat", "v1", "openapi.compat.v1.json"), "utf8");
+    assert.equal(JSON.stringify(JSON.parse(published)).split('"enum":["claude","codex","agy"]').length - 1, 2);
+  });
+});
+
 // Why: old validators reject extra fields even when the new fixtures never use them.
 test("compat rejects new fields in published closed objects independently of oasdiff and fixtures", () => {
   withMiniRepo(
