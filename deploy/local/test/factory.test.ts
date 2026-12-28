@@ -11,7 +11,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -47,6 +46,7 @@ import { type Program, type Projects, type Supervision, supervise } from "../sup
 import { reopen, waitForUpdate } from "../update.ts";
 import { freePorts } from "./free-ports.ts";
 import { recoveryHome } from "./home.ts";
+import { releases } from "./releases.ts";
 import "../../../packages/testkit/src/leftovers.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -87,6 +87,11 @@ function factory(command: string, HOME: string, PATH = process.env.PATH ?? "", m
     encoding: "utf8",
   });
   return { status, stdout, stderr };
+}
+/** The file that a start of the board runs. */
+function startedProgram(home: string) {
+  const board = findBoard(home, {});
+  return "program" in board ? realpathSync(board.program) : board.problem;
 }
 function alive(pid: number): boolean {
   try {
@@ -2081,44 +2086,6 @@ test("a start goes on when another program uses the board's port, and only then"
   assert.match(problems(), new RegExp(`Another program uses port ${first}`));
 });
 
-function releases(t: TestContext, home: string) {
-  const web = join(home, "clients/web");
-  const current = () => readlinkSync(join(web, "current"));
-  const app = join(home, "app");
-  mkdirSync(join(app, "page"), { recursive: true });
-  writeFileSync(join(app, "page/index.html"), "board");
-  const archive = (version: string, changes = {}, program = `console.log("${version}")`) => {
-    const manifest = { client: "web", version, start: 1, contract: "1.0.0", program: "main.js", ...changes };
-    writeFileSync(join(app, "factory-client.json"), JSON.stringify(manifest));
-    writeFileSync(join(app, "main.js"), program);
-    return execFileSync("tar", ["--format=ustar", "-cf", "-", "-C", app, "main.js", "factory-client.json", "page"]);
-  };
-  /** Replaces GitHub's answers, and notes each address that was asked. */
-  const serve = (version: string, tar: Buffer, correct = true, release = `tags/v${version}`) => {
-    const bytes = gzipSync(tar);
-    const digest = `sha256:${createHash("sha256")
-      .update(correct ? bytes : "other")
-      .digest("hex")}`;
-    const name = `factory-web-${version}.tgz`;
-    const tag = `v${version}`;
-    const asked: string[] = [];
-    t.mock.method(globalThis, "fetch", async (url: string) => {
-      asked.push(url);
-      if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/${release}`)
-        return Response.json({ tag_name: tag, assets: [{ name, digest }] });
-      assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
-      return new Response(bytes);
-    });
-    return asked;
-  };
-  const publish = (version: string, tar: Buffer, correct = true) => {
-    serve(version, tar, correct);
-    return installBoard(home, version);
-  };
-  const newest = (version: string, tar: Buffer, correct = true) => serve(version, tar, correct, "latest");
-  return { web, app, archive, current, publish, newest };
-}
-
 test("a start with the newest board installs a newer release and uses it", async (t) => {
   const folder = home(t);
   const { web, archive, newest } = releases(t, folder);
@@ -2128,7 +2095,7 @@ test("a start with the newest board installs a newer release and uses it", async
   // Versions are compared as numbers, not as text.
   newest("1.10.0", archive("1.10.0"));
   assert.equal(await installNewestBoard(folder, {}), "Board 1.10.0 is installed.");
-  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.10.0/main.js") });
+  assert.equal(startedProgram(folder), join(web, "1.10.0/main.js"));
 });
 
 test("a start downloads no board that is the same or older than the installed one, or overridden", async (t) => {
@@ -2154,7 +2121,7 @@ test("a start keeps the old board and says why in one line when the newest one c
     const line = (await installNewestBoard(folder, {})) ?? "";
     assert.match(line, /^The newest board was not installed: .+$/);
     assert.match(line, why);
-    assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+    assert.equal(startedProgram(folder), join(web, "1.0.0/main.js"));
     assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
   };
   newest("1.1.0", archive("1.1.0"), false);
@@ -2272,7 +2239,7 @@ test("a broken download or incompatible release keeps the previous board", async
   await assert.rejects(publish("1.1.0", archive("1.1.0", { contract: "2.0.0" })), /contract 2\.0\.0/);
   await assert.rejects(publish("1.1.0", old), /does not match/);
   assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
-  assert.deepEqual(findBoard(folder, {}), { program: join(web, "1.0.0/main.js") });
+  assert.equal(startedProgram(folder), join(web, "1.0.0/main.js"));
   await publish("1.1.0", next);
   assert.equal(current(), "1.1.0");
   await publish("1.0.0", old);
@@ -2303,7 +2270,7 @@ test("installing again repairs a damaged board", async (t) => {
     change();
     assert.match(JSON.stringify(findBoard(folder, {})), /cannot check the installed board, so run/);
     await publish("1.0.0", release);
-    assert.deepEqual(findBoard(folder, {}), { program: join(installed, "main.js") });
+    assert.equal(startedProgram(folder), join(installed, "main.js"));
     assert.deepEqual(readdirSync(web).sort(), ["1.0.0", "current"]);
   }
 });
