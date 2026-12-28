@@ -501,7 +501,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
           : Object.hasOwn(entry.grantedPermissions, name),
       graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
-      getPages: (url) => pages(url, maxPages, get, aliases),
+      getPages: (url, onPage) => pages(url, maxPages, get, aliases, onPage),
     });
   }
 

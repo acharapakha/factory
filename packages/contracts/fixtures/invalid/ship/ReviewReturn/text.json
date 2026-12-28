@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "returned",
+    "number": 1,
+    "ref": "finding",
+    "text": "Review text"
+  },
+  "rejectedBy": "schema"
+}

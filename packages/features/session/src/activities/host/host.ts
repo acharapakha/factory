@@ -260,7 +260,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again);
+      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
