@@ -3,8 +3,9 @@
 ## 1.2.0
 
 - A program with approval enabled can pass `checked` on `submitApprovalDecision` to name every distinct check rule on the current digest. The card identifies decisions reserved for the owner. The shared words treat “Nothing here needs you” as ordinary text. Omitting the list still requires a clear mark for programs.
-
 - `getWorkProgress` can say `waitsFor.kind: "approval"`: an approval given without the owner no longer counts after a step under it was begun, so the merge is held. There may be no pull request yet. The shared words explain it. `getWorkReason` has no `ciWaitUntil` then.
+- Owners and readers can use the draft `getDeliveryOrder()` to see which item holds the delivery turn, its stage and claim time, and the eligible changes in order or that the order is undecided. `deliveryLine` shows it in one line.
+- Owners can use `answerAsk` with the pipeline, question ID, revision and numbered option from `getWriterConversation`. The selection grants no approval.
 - A program allowed to approve an ordinary change can also use `getApprovalReturns` and `sendBackApproval` on it. Later cards quote the program’s note as untrusted text. An owner’s return still reserves later approvals for the owner.
 - The words for the refusal `passthrough_on` say that at most one project may have `passthrough: true`. Such a project can now run beside others.
 

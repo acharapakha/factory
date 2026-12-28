@@ -401,6 +401,8 @@ export function checkAcceptedRevisionLabels(
   return out;
 }
 
+const PUBLICATION_PLAN_ID = "urn:factory:ship:PublicationPlan:1";
+
 function isMergeStep(step: Node): boolean {
   // Actions are open strings, so any connector's merge counts, not a fixed list.
   return typeof step.action === "string" && /(^|[._])merge$/.test(step.action);
@@ -448,9 +450,28 @@ function checkMergeStep(step: Node, path: string): Violation[] {
 /**
  * Every merge step in StepScopeFacts or in an ApprovalScope must carry targetRef.revision,
  * artifactRevision, a base_precondition matching targetRef.revision, and a ci_green condition
- * matching artifactRevision.
+ * matching artifactRevision. A publication plan has no merge step.
  */
-function mergeStepBound(node: Node, path: string): Violation[] {
+function mergeStepBound(node: Node, path: string, schemaId?: string): Violation[] {
+  if (schemaId === PUBLICATION_PLAN_ID && isRecord(node.proposal) && Array.isArray(node.proposal.steps)) {
+    const actions = node.proposal.steps.map((step: unknown) =>
+      isRecord(step) && isRecord(step.destination) ? step.destination.effectClass : undefined,
+    );
+    const [push, pr] = actions;
+    if (
+      node.proposal.effectClass !== "open_pr" ||
+      actions.length !== 2 ||
+      push !== "git_push" ||
+      (pr !== "open_pr" && pr !== "update_pr")
+    )
+      return [
+        {
+          rule: "merge-step-bound",
+          path: `${path}/proposal`,
+          what: "a publication is exactly a push and its pull request, never a merge",
+        },
+      ];
+  }
   if (typeof node.mergeStepId === "string" && isRecord(node.proposal) && Array.isArray(node.proposal.steps)) {
     const merges = node.proposal.steps.filter(
       (step: unknown) => isRecord(step) && isRecord(step.destination) && step.destination.effectClass === "merge",
@@ -575,6 +596,6 @@ export function shipRules(node: Node, path: string, schemaId?: string): Violatio
     ...approvalVoidCause(node, path, schemaId),
     ...acceptedRevisionLabels(node, path),
     ...stepChecksEvidence(node, path),
-    ...mergeStepBound(node, path),
+    ...mergeStepBound(node, path, schemaId),
   ];
 }

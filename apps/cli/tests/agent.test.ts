@@ -107,7 +107,12 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   assert.equal(more, false);
   assert.deepEqual(approvals[0].ownerDecides[0], "node apps/cli/src/main.ts approve appr-1");
   assert.deepEqual([questions[0].itemId, questions[0].options, unknown], ["item-2", ["Old", "New"], []]);
-  for (const path of ["approvals/appr-1/responses", "work/item-1/commands/cancel", "work/item-2/commands/steer"]) {
+  for (const path of [
+    "approvals/appr-1/responses",
+    "work/item-1/commands/cancel",
+    "work/item-2/commands/steer",
+    "pipelines/item-2/answers",
+  ]) {
     // The production HTTP binding refuses owner decisions before reading their inputs.
     for (const [login, code] of [
       [chat, "access_denied"],
