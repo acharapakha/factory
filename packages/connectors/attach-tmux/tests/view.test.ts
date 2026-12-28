@@ -682,8 +682,7 @@ test("failed startup reaps both processes before returning", async (t) => {
     }
     return emit.call(this, event, ...args);
   });
-  const result = await view.start("run");
-  assert.equal(result.ok, false);
+  assert.match(outcome(await view.start("run")), /: the renderer did not get ready"/);
   assert.ok(alive);
   assert.equal(inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}"), sibling);
   assert.deepEqual(alive(), []);
@@ -718,10 +717,50 @@ test("a failed session command leaves no process behind", async (t) => {
     alive = suspendRenderer(t, root);
     return true;
   });
-  const result = await view.start("run");
-  assert.equal(result.ok, false);
+  assert.match(outcome(await view.start("run")), /: tmux did not open the session"/);
   assert.ok(alive);
   assert.deepEqual(alive(), []);
+});
+
+/** Runs `script` with Python in the place of the tmux server. Its arguments are tmux and what tmux was called with. */
+function serverThrough(t: TestContext, script: string) {
+  const spawned = (message: unknown) => {
+    const child = typeof message === "object" && message && "process" in message && message.process;
+    assert.ok(child instanceof ChildProcess);
+    const spawn: unknown = Reflect.get(child, "spawn");
+    assert.ok(typeof spawn === "function");
+    Reflect.set(child, "spawn", (options: { file: string; args: string[] }) =>
+      spawn.call(
+        child,
+        options.args.includes("-D")
+          ? { ...options, file: "python3", args: ["python3", "-I", "-c", script, ...options.args] }
+          : options,
+      ),
+    );
+  };
+  subscribe("child_process", spawned);
+  t.after(() => unsubscribe("child_process", spawned));
+}
+
+// Why: one common reason leaves nothing to look for when a view does not start, and an error's own text can hold a path.
+test("a view that does not start says which step failed", async (t) => {
+  const reason = (text: string) => JSON.stringify({ kind: "unavailable", reason: `viewer is unavailable: ${text}` });
+  const { root, view } = fixture(t);
+  const long = join(root, "x".repeat(80));
+  mkdirSync(long, { mode: 0o700 });
+  const far = tmuxAttachView({ root: long, authority: { check: async () => true } });
+  assert.equal(outcome(await far.start("run")), reason("its private folder could not be made"));
+
+  const emit = Server.prototype.emit;
+  const feed = t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "listening") return emit.call(this, "error", new Error(root));
+    return emit.call(this, event, ...args);
+  });
+  assert.equal(outcome(await view.start("run")), reason("its feed could not be opened"));
+  feed.mock.restore();
+
+  serverThrough(t, "exit(1)");
+  assert.equal(outcome(await view.start("run")), reason("the tmux server did not start"));
 });
 
 // A failed directory removal must leave the view closed to clients but still removable.
