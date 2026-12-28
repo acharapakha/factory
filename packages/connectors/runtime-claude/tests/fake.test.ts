@@ -12,17 +12,17 @@ test("only a whole line of the fake's records counts", (t) => {
   const write = (record: string, text: string) => appendFileSync(join(fake.root, `control.json.${record}`), text);
   write("launches", "");
   write("children", "");
-  assert.deepEqual([fake.allLaunches(), fake.children()], [[], []]);
+  assert.deepEqual([fake.launches(), fake.children()], [[], []]);
   const [first, second] = [1, 2].map((pid) => `${JSON.stringify({ pid, args: ["--print", "--model"] })}\n`);
   assert.ok(first && second);
   const half = second.indexOf(',"--model"');
   write("launches", first + second.slice(0, half));
   write("children", "41\n4");
-  assert.deepEqual([fake.allLaunches().map(({ pid }) => pid), fake.children()], [[1], [41]]);
+  assert.deepEqual([fake.launches().map(({ pid }) => pid), fake.children()], [[1], [41]]);
   write("launches", second.slice(half));
   write("children", "2\n");
   assert.deepEqual(
-    [fake.allLaunches().map(({ pid }) => pid), fake.children()],
+    [fake.launches().map(({ pid }) => pid), fake.children()],
     [
       [1, 2],
       [41, 42],

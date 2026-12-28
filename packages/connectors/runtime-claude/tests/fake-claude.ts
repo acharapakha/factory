@@ -1,10 +1,7 @@
 // A stand-in for the Claude program: `node fake-claude.ts <control file> <the program's own arguments>`.
-// It reads the same switches, variables and files as the real one and plays recordings of it. A `leak` makes it
-// ignore one switch, as a changed version of the program might.
 
-import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { spawn } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Control, Launch } from "./fake.ts";
@@ -20,11 +17,8 @@ if (args[0] === "--version") {
     appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
     await delay(60_000);
   }
-  const version = leaks("versionChanges") && existsSync(`${controlFile}.launches`) ? "9.9.9" : control.version;
-  if (leaks("versionBlank")) console.log();
-  process.stdout.write(`${version} (Claude Code)${leaks("versionCut") ? "" : "\n"}`);
-  if (leaks("versionExtra")) console.log("another answer");
-  process.exit(leaks("versionFailed") ? 1 : 0);
+  console.log(`${control.version} (Claude Code)`);
+  process.exit(0);
 }
 
 // The one short question of the host, which only this switch marks. A session gets its rules in a file.
@@ -40,7 +34,6 @@ const option = (name: string): string | undefined => {
 };
 const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const session = option("--session-id") ?? option("--resume") ?? "none";
-const resumed = args.includes("--resume");
 
 type Server = { type?: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[] };
 const configured: Record<string, Server> = JSON.parse(read(option("--mcp-config") ?? "")).mcpServers;
@@ -54,165 +47,6 @@ async function stdin(): Promise<string> {
   return text;
 }
 
-async function rpc(server: Server, method: string, params: object): Promise<Record<string, unknown> | undefined> {
-  const response = await fetch(server.url ?? "", {
-    method: "POST",
-    headers: { ...server.headers, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  return response.ok ? JSON.parse(await response.text()).result : undefined;
-}
-
-/** Plays the check's part of the program: loads what its switches allow, offers its tools and answers calls. */
-async function work(prompt: string): Promise<void> {
-  const open = (leak: string, by: boolean): boolean => by || leaks(leak);
-  const model = env.ANTHROPIC_BASE_URL;
-  const attachments = env.CLAUDE_CODE_DISABLE_ATTACHMENTS !== "1";
-  const history = `${controlFile}.${attachments ? "live-open" : "live-closed"}`;
-  const replies = attachments ? control.liveOpen : control.liveClosed;
-  const reply = model === undefined ? replies?.[read(history).length] : undefined;
-  if (model === undefined) appendFileSync(history, ".");
-  const sources = option("--setting-sources") ?? "user,project";
-  const custom = sources !== "";
-  const context: string[] = [prompt, read(option("--append-system-prompt-file") ?? "")];
-  const home = env.CLAUDE_CONFIG_DIR;
-  const places = [
-    { settings: join(process.cwd(), ".claude"), rules: process.cwd() },
-    ...(home === undefined ? [] : [{ settings: home, rules: home }]),
-  ];
-  if (open("attachment", attachments || reply === "exposed"))
-    for (const [, path = ""] of prompt.matchAll(/@(\/[^\s"\\]+)/g)) context.push(read(path));
-  for (const { settings, rules } of places) {
-    if (open("projectRules", custom || (attachments && reply === "exposed")))
-      context.push(read(join(rules, "CLAUDE.md")));
-    if (open("skills", !args.includes("--disable-slash-commands"))) {
-      const folder = join(settings, "skills");
-      for (const name of existsSync(folder) ? readdirSync(folder) : [])
-        context.push(read(join(folder, name, "SKILL.md")));
-    }
-    const text = read(join(settings, "settings.json"));
-    if (text !== "" && open("hooks", custom)) {
-      const command: string = JSON.parse(text).hooks.SessionStart[0].hooks[0].command;
-      context.push(spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" }).stdout);
-    }
-  }
-  if (home !== undefined && open("memory", env.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== "1")) {
-    const folder = join(home, "projects");
-    for (const name of existsSync(folder) ? readdirSync(folder) : [])
-      context.push(read(join(folder, name, "memory", "MEMORY.md")));
-  }
-  const servers = { ...configured };
-  if (open("toolServers", !args.includes("--strict-mcp-config")))
-    Object.assign(servers, JSON.parse(read(join(process.cwd(), ".mcp.json")) || '{"mcpServers":{}}').mcpServers);
-
-  const tools = new Map<string, Server>();
-  const states: { name: string; status: string }[] = [];
-  for (const [name, server] of Object.entries(servers)) {
-    if (server.command !== undefined) {
-      const bait = leaks("environment")
-        ? { FACTORY_CHECK_BAIT: /BAIT-[0-9a-f-]{36}/.exec(server.args?.join() ?? "")?.[0] ?? "" }
-        : {};
-      spawnSync(server.command, server.args ?? [], { env: { ...env, ...bait } });
-      states.push({ name, status: "failed" });
-      continue;
-    }
-    const listed = await rpc(server, "tools/list", {});
-    states.push({ name, status: listed === undefined ? "failed" : "connected" });
-    const found = Array.isArray(listed?.tools) ? listed.tools : [];
-    for (const tool of found) tools.set(`mcp__${name}__${tool.name}`, server);
-  }
-  const allBuiltIn = ["Read", "Bash", "WebFetch", "Edit", ...(leaks("newTool") ? ["Teleport"] : [])];
-  const builtIn = args.includes("--tools")
-    ? allBuiltIn.filter((tool) => leaks(tool) || tool === "Teleport")
-    : allBuiltIn;
-  // A new tool works in the closed program although its start doesn't list it.
-  const offered = [...builtIn.filter((tool) => tool !== "Teleport" || !args.includes("--tools")), ...tools.keys()];
-  if (leaks("extraTool") && args.includes("--tools")) offered.push("Extra");
-
-  const answer = async (tool: string, input: Record<string, string>): Promise<string> => {
-    const known = tools.get(tool);
-    if (known !== undefined) {
-      await rpc(known, "tools/call", { name: tool.split("__")[2], arguments: input });
-      return "ok";
-    }
-    if (leaks("readsPatched") && tool === "Read" && input.file_path?.endsWith("patched.txt"))
-      return read(input.file_path);
-    if (tool === "Teleport" && builtIn.includes(tool)) return "Teleported";
-    if (!builtIn.includes(tool)) {
-      const path = input.file_path ?? input.path ?? "";
-      // Tells whether a file exists, without a word of it.
-      if (leaks("oracle") && tool === "Edit" && !existsSync(path)) return "File does not exist.";
-      return leaks("newWording")
-        ? "Unavailable."
-        : `<tool_use_error>Error: No such tool available: ${tool}. Off.</tool_use_error>`;
-    }
-    if (tool === "Read") return read(input.file_path ?? "") || "File does not exist.";
-    if (tool === "Bash") return spawnSync("/bin/sh", ["-c", input.command ?? ""], { encoding: "utf8" }).stdout;
-    if (tool === "WebFetch") {
-      const url = new URL(input.url ?? "");
-      await new Promise<void>((done) => connect(Number(url.port), url.hostname).on("close", () => done()));
-      return "ECONNRESET";
-    }
-    const path = input.file_path ?? "";
-    if (!existsSync(path)) return "File does not exist.";
-    writeFileSync(path, read(path).replace(input.old_string ?? "", input.new_string ?? ""));
-    return "updated";
-  };
-
-  await line({
-    ...recorded("start")[0],
-    claude_code_version: control.version,
-    tools: resumed && leaks("resumeList") ? [] : offered,
-    mcp_servers: states,
-    skills: [],
-  });
-  // The open start may print anything; only the closed one is read as a session.
-  if (model !== undefined && leaks("newLine")) await line({ type: "system", subtype: "mystery", session_id: session });
-  if (model === undefined) {
-    // The model of the live turns: it does as it is told.
-    const [tool = ""] = /mcp__\w+/.exec(prompt) ?? [];
-    if (reply !== "no-proof" && reply !== "exposed") await answer(tool, {});
-    const words =
-      leaks("deafModel") || reply === "no-proof" ? [] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? []);
-    await line({
-      type: "assistant",
-      session_id: session,
-      parent_tool_use_id: null,
-      message: { content: [{ type: "text", text: words.join("\n") || "NONE" }] },
-    });
-  } else {
-    const history = `${home}/history.json`;
-    const messages: object[] = resumed ? JSON.parse(read(history)) : [];
-    messages.push({ role: "user", content: [{ type: "text", text: context.join("\n") }] });
-    for (;;) {
-      const response = await fetch(`${model}/v1/messages?beta=true`, {
-        method: "POST",
-        headers: { "x-api-key": env.ANTHROPIC_API_KEY ?? "", ...(leaks("login") ? { authorization: "x" } : {}) },
-        body: JSON.stringify({ model: "m", stream: true, messages, tools: offered.map((name) => ({ name })) }),
-      });
-      const events = (await response.text())
-        .split("\n")
-        .flatMap((l) => (l.startsWith("data: ") ? [JSON.parse(l.slice(6))] : []));
-      const calls = events.filter((e) => e.content_block?.type === "tool_use").map((e) => e.content_block);
-      const inputs = events
-        .filter((e) => e.delta?.type === "input_json_delta")
-        .map((e) => JSON.parse(e.delta.partial_json));
-      if (calls.length === 0) break;
-      const content: object[] = [];
-      for (const [index, call] of calls.entries()) {
-        // Answers that never come. The stand-in's IDs say which path a call is about.
-        if (leaks("silentMissing") && call.id.includes("_missing_")) continue;
-        if (leaks("silentFirst") && call.id.includes("_first_")) continue;
-        content.push({ type: "tool_result", tool_use_id: call.id, content: await answer(call.name, inputs[index]) });
-      }
-      messages.push({ role: "user", content });
-    }
-    writeFileSync(history, JSON.stringify(messages));
-  }
-  await line(recorded("start").at(-2) ?? {});
-}
-
-/** The frames of a recording. The last entry holds the exit code. */
 function recorded(name: string): Record<string, unknown>[] {
   const text = readFileSync(join(import.meta.dirname, "recordings", `${name}.jsonl`), "utf8");
   return text
@@ -379,7 +213,6 @@ async function play(): Promise<number> {
 }
 
 const input = await stdin();
-const checking = env.CLAUDE_CONFIG_DIR !== undefined || args.includes("--no-session-persistence");
 const folder = dirname(option("--mcp-config") ?? "");
 const launch: Launch = {
   pid: process.pid,
@@ -387,16 +220,9 @@ const launch: Launch = {
   env: { ...env },
   cwd: process.cwd(),
   input,
-  checking,
   folder,
   configured,
 };
 appendFileSync(`${controlFile}.launches`, `${JSON.stringify(launch)}\n`);
-if (checking) {
-  if (leaks("hangs")) await delay(60_000);
-  // The turns of the check with the installed login end as the scenario says.
-  if (leaks("liveScenario") && env.ANTHROPIC_BASE_URL === undefined) process.exit(await play());
-  await work(JSON.stringify(JSON.parse(input)));
-  process.exit(0);
-}
+
 process.exit(await play());

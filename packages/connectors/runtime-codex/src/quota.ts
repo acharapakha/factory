@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CredentialIsolationEvidence, Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
+import type { Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
 import {
   count,
   exitCode,
@@ -18,7 +18,7 @@ import {
   readLines,
   removeFolder,
 } from "@acharapakha/factory-platform/host-program";
-import { checkUserRules, quotaHome, reviewerProgram, reviewModel } from "./program.ts";
+import { quotaHome, reviewerProgram, reviewModel } from "./program.ts";
 import { quotaArguments } from "./settings.ts";
 
 function kindOf(minutes: number | undefined, name: string): string {
@@ -140,14 +140,10 @@ export async function readQuota(
 }
 
 export type CodexReviewer =
-  | {
-      state: "check_failed";
-      reason: NonNullable<CredentialIsolationEvidence["failure"]> | "own_tools_on" | "timeout" | "unknown";
-    }
   | { state: "ready"; model: string; effort: "medium" }
-  | { state: "signed_out" | "limit_reached" | "user_rules" | "no_model" | "unknown" };
+  | { state: "signed_out" | "limit_reached" | "no_model" | "unknown" };
 
-export async function askReviewer({
+export async function findCodexReviewer({
   program,
   model: recorded,
   // The local server alone took up to 18 seconds to start on a busy machine. This is asked once per start.
@@ -176,11 +172,6 @@ export async function askReviewer({
       if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
       if (type !== "chatgpt") return unknown;
       if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
-      try {
-        await checkUserRules();
-      } catch {
-        return { state: "user_rules" };
-      }
       const model = reviewModel(list, recorded);
       if (!model) return { state: "no_model" };
       return { state: "ready", model, effort: "medium" };

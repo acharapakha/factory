@@ -4,11 +4,13 @@ import {
   checkToken,
   type Ended,
   failure,
+  HostProblem,
   OutputProblem,
   openTurn,
   type Reading,
   readLines,
   type ServerUrls,
+  sameProgram,
   stoppable,
 } from "@acharapakha/factory-platform/host-program";
 import type {
@@ -18,26 +20,18 @@ import type {
   SessionProfile,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { type Cause, type Frame, RESOURCE_READERS, readFrames } from "./frames.ts";
-import { checkUserRules, confirmProgram, type Program } from "./program.ts";
-import { createRunFolder, programArguments, type RunFolder, sessionEnvironment } from "./settings.ts";
+import { confirmProgram, type Program } from "./program.ts";
+import { createRunFolder, programArguments, sessionEnvironment } from "./settings.ts";
 
 export interface SessionPlan {
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
-  /** Names that the check called as tools of the host, and that the program then refused. */
-  readonly refusedNames: readonly string[];
   readonly runDir: string;
-  /** Gives the program to start, or refuses when it isn't the one that was checked. */
-  program(signal: AbortSignal): Promise<Program>;
-  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
-  stillChecked?(): void;
+  readonly program: Program;
+  readProgram(signal: AbortSignal): Promise<Program>;
   readonly rules: string;
   readonly urls: ServerUrls;
   token(signal: AbortSignal): Promise<string>;
-  /** The program used a tool it must not have. The check no longer holds. */
-  onHostTool?(): void;
-  /** Files that only the check puts into the work folder. */
-  prepare?(folder: RunFolder): Promise<void>;
 }
 
 type Result = Extract<Frame, { kind: "completed" | "failed" }>;
@@ -88,6 +82,12 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
         if (reading.state === "streaming") yield { type: "working" };
         continue;
       }
+      if (
+        (frame.kind === "call" || frame.kind === "answer") &&
+        !plan.tools.includes(frame.tool) &&
+        !RESOURCE_READERS.includes(frame.tool)
+      )
+        throw new OutputProblem("adapter_incompatible", "host_tool_answered");
       reading.expectOpen();
       switch (frame.kind) {
         case "turn":
@@ -98,26 +98,12 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
           yield { type: "assistant.text", text: frame.text };
           break;
         case "call":
-          allow(plan, frame.tool);
           yield begin(frame.id, frame.tool);
           break;
         case "answer":
           if (open.get(frame.id) !== frame.tool) throw new OutputProblem("adapter_incompatible", "answer_without_call");
           open.delete(frame.id);
           yield { type: "tool.completed", tool: frame.tool, callId: frame.id, status: frame.status };
-          break;
-        case "stray":
-          // The line is the same for a tool that ran, so only names that the check saw refused may pass.
-          if (!plan.refusedNames.includes(frame.tool))
-            throw new OutputProblem("adapter_incompatible", "host_tool_answered");
-          // A refusal can come with or without a line for its beginning.
-          if (!frame.done || !open.has(frame.id)) yield begin(frame.id, frame.tool);
-          if (frame.done) {
-            if (open.get(frame.id) !== frame.tool)
-              throw new OutputProblem("adapter_incompatible", "answer_without_call");
-            open.delete(frame.id);
-            yield { type: "tool.completed", tool: frame.tool, callId: frame.id, status: "denied" };
-          }
           break;
         case "completed":
         case "failed":
@@ -138,31 +124,22 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
   return open.size > 0 ? failure("transient", "call_left_open") : { type: "turn.completed", stopReason: "end" };
 }
 
-/** A call must be of this session's tools, or one of the three that only read what its servers offer. */
-function allow(plan: SessionPlan, tool: string): void {
-  const own = plan.tools.includes(tool);
-  if (!own && !RESOURCE_READERS.some((name) => tool === `mcp__codex__${name}`))
-    throw new OutputProblem("adapter_incompatible", "host_tool_answered");
-}
-
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir } = plan;
   const handle = openTurn<Program, Event>({
     format: (parts) => parts.join("\n\n"),
-    ...(plan.stillChecked && { stillChecked: plan.stillChecked }),
     prepare: async (signal, keep) => {
-      const program = await stoppable(plan.program(signal), signal);
-      await checkUserRules();
+      const { program } = plan;
       const token = await stoppable(plan.token(signal), signal);
       checkToken(token);
       const { base, catalogue } = program;
       const folder = await createRunFolder(runDir, { rules, base, catalogue });
       keep(folder);
-      await plan.prepare?.(folder);
       await stoppable(confirmProgram(program, signal), signal);
       // The launcher can stay the same while the program behind it changes during the token wait.
-      await stoppable(plan.program(signal), signal);
+      if (!sameProgram(program, await stoppable(plan.readProgram(signal), signal)))
+        throw new HostProblem("fatal", "program_changed");
       return {
         program,
         command: {
@@ -174,14 +151,7 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
         },
       };
     },
-    read: async function* (reading, program) {
-      try {
-        return yield* readTurn(plan, reading, program);
-      } catch (error) {
-        if (error instanceof OutputProblem && error.reason === "host_tool_answered") plan.onHostTool?.();
-        throw error;
-      }
-    },
+    read: (reading, program) => readTurn(plan, reading, program),
   });
   // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
   return { ...handle, turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>> };

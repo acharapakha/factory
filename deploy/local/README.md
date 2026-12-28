@@ -38,7 +38,7 @@ You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval
 
 At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone. The factory never reads the address of the Codex login.
 
-The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
+If Codex signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
 
 To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while the reviewer is withdrawn.
 
@@ -76,7 +76,7 @@ The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
 Board: http://factory.localhost:8093. A new browser needs a code. Get one with: pnpm factory:board
 ```
 
-After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start checks the Claude program with two short calls to the real model.
+After Ctrl-C it ends with `The factory is stopped.` Your data stays.
 
 ## If you want a code for each approval
 
@@ -208,14 +208,12 @@ Other messages before anything starts:
 
 If one program ends, all of them stop, except for the board: see "See the board". The last line names the program and its reason. These are the likely ones:
 
-While a ticket is open, a problem with Claude stops only the runner: see the next section.
+If a login is refused or a plan runs out during a turn, the runner reports the cause. The ticket goes on with the next profile of the role, or waits, and the program is tried again later.
 
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
 - **`runner … Claude's service didn't answer …`** Check the network, then start again.
 - **`runner … The Claude program was not found, or it doesn't tell its version …`** Run `claude --version`. Install or update Claude if it fails.
-- **`runner … The check failed for a reason that is not known here …`** Start again. If it fails again, run `claude` yourself and see what it says.
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
-- **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
 - **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Take the address out of `~/.factory/runner/account` and start again. The factory works without it.
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
@@ -281,7 +279,7 @@ Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These c
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
-- **Claude can't be used at a start:** its new version fails the check or doesn't tell its version, it is logged out, or its plan has reached a limit. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Stop the factory, put Claude right and start again.
+- **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
 - **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.

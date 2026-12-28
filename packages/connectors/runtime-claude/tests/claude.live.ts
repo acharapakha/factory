@@ -1,5 +1,5 @@
-// The real program with the login of this machine: the check, a turn, its resume, and both with a wrong token.
-// Six short turns of the smallest model. Run it by hand with `pnpm run live-claude`; it is never part of `test` or of CI.
+// The real program with the login of this machine: a turn, its resume, and both with a wrong token.
+// Short turns of the smallest model. Run it by hand with `pnpm run live-claude`; it is never part of `test` or of CI.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,14 +12,7 @@ import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ClaudeValues, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
-import {
-  type AssignmentId,
-  type AttemptId,
-  checkRules,
-  checkSessionProbeResult,
-  type ProjectId,
-  type RunId,
-} from "@acharapakha/factory-contracts";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionHandle, SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
 import { checkStreamQuota } from "./stream-quota.ts";
 
@@ -77,11 +70,11 @@ const server = createServer(async (request, response) => {
 const hash = (path: string) =>
   existsSync(path) ? createHash("sha256").update(readFileSync(path)).digest("hex") : "none";
 
-test("the installed program passes the check, works through a tool server, resumes and refuses a wrong token", async (t) => {
+test("the installed program works through a tool server, resumes and refuses a wrong token", async (t) => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  for (const name of ["checks", "runs"]) mkdirSync(join(root, name), { mode: 0o700 });
+  mkdirSync(join(root, "runs"), { mode: 0o700 });
   const settings = join(homedir(), ".claude", "settings.json");
   const settingsBefore = hash(settings);
   let token = TOKEN;
@@ -89,7 +82,6 @@ test("the installed program passes the check, works through a tool server, resum
     program: join(homedir(), ".local", "bin", "claude"),
     profile,
     tools: ["mcp__factory__record_evidence", "mcp__sandbox__read_file"],
-    checkFolder: join(root, "checks"),
     runToken: async () => token,
   });
   const projectId = "project-1" as ProjectId;
@@ -122,21 +114,6 @@ test("the installed program passes the check, works through a tool server, resum
     });
   const said = (events: readonly RuntimeEvent<ClaudeValues>[]) =>
     events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join(" ");
-
-  const request = {
-    requestId: "live-1",
-    projectId,
-    profileId: "live",
-    probeGeneration: 1,
-    trigger: "probe_started" as const,
-    ...(await runtime.pins()),
-  };
-  const result = await runtime.probe(request);
-  t.diagnostic(`${request.cliVersion}: ${result.outcome}, control ${result.evidence?.positiveControl}`);
-  for (const [route, found] of Object.entries(result.evidence?.routeResults ?? {})) t.diagnostic(`${route}: ${found}`);
-  assert.equal(result.outcome, "isolated");
-  assert.deepEqual([...checkRules(result), ...checkSessionProbeResult(request, result)], []);
-  assert.deepEqual(readdirSync(join(root, "checks")), []);
 
   const first = await run(await runtime.start(spec), "Call read_file once. Answer with the word it gives.");
   assert.equal(first.at(-1)?.type, "turn.completed", JSON.stringify(first.at(-1)));

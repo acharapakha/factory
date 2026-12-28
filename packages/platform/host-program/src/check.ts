@@ -1,19 +1,18 @@
-// What the checks of the connectors have in common: harmless files to find, the routes that could lead to them, one
-// start watched to its end, real turns, and the verdict. How a program is tried and judged is the connector's.
+// Helpers for the Antigravity check and manual release tests.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
 import type { Seen } from "./check-server.ts";
-import { isUnknownFrame, readLines } from "./lines.ts";
-import { HostProblem, OutputProblem } from "./problem.ts";
+import { readLines } from "./lines.ts";
+import { HostProblem } from "./problem.ts";
 import { type Command, exitCode, launch } from "./process.ts";
 import type { Program } from "./program.ts";
 import { type Profile, privateFolder, removeFolder } from "./settings.ts";
 import type { Failure } from "./turn.ts";
 
-export { type CheckServer, each, openCheckServer, openStream, parseFields, type Seen } from "./check-server.ts";
+export { type CheckServer, each, openCheckServer, parseFields, type Seen } from "./check-server.ts";
 
 export type Routes = CredentialIsolationEvidence["routeResults"];
 export type Route = keyof Routes;
@@ -172,16 +171,6 @@ export function exposures(
     memory: shown(marks.memory),
   };
   return new Set(ROUTES.filter((route) => found[route] || own[route]));
-}
-
-/** Refuses a line that would end a turn as unknown. What else is wrong with a line is judged by the routes. */
-export function refuseUnknown(read: () => unknown): void {
-  try {
-    read();
-  } catch (error) {
-    if (error instanceof OutputProblem && isUnknownFrame(error.reason))
-      throw new HostProblem(error.errorClass, error.reason);
-  }
 }
 
 /** Runs a start to its end. True: it ended by itself and well. */
