@@ -112,6 +112,7 @@ export class FakeLinear {
   readonly commands: AgentCommand[] = [];
   readonly admitted: Call[] = [];
   readonly issues = new Map<string, Issue>();
+  readonly labelNames = new Map<string, string>();
   readonly relations: { source: string; target: string; type: string }[] = [];
   readonly states = new Map<string, { id: string; name: string; stateType: string }[]>();
   readonly members = new Map<string, { private: boolean; members: Obj[] }>();
@@ -214,7 +215,7 @@ export class FakeLinear {
       ],
       statusType: state?.stateType ?? "?",
       priority: PRIORITIES[issue.priority] ?? "?",
-      labels: issue.labelIds.map((id) => ({ id })),
+      labels: issue.labelIds.map((id) => ({ id, name: this.labelNames.get(id) ?? id })),
       archivedAt: issue.archived ? iso(issue.updatedAt) : null,
       createdAt: iso(issue.createdAt),
       updatedAt: iso(issue.updatedAt),
@@ -520,6 +521,9 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
       fake.clock = Math.max(fake.clock, issue.updatedAt);
       missing.reasons.set(issue.id, reasonOf(author, false));
       return { id: issue.id, identifier: issue.identifier };
+    },
+    async seedLabel(id, name) {
+      fake.labelNames.set(id, name);
     },
     async seedComment({ issueId, body, createdAtMs, updatedAtMs, editedAtMs, author }) {
       const id = fake.addComment(issueId, body, {

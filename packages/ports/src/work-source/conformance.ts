@@ -155,6 +155,8 @@ export interface ConformanceWorkSource {
   /** Total remote write dispatches sent by the connector to the backing tracker. */
   mutationDispatchCount(): number;
   seedIssue(input: ConformanceSeedIssueInput): Promise<{ readonly id: string; readonly identifier: string }>;
+  /** Provided by fixtures for connectors that return queue label names. */
+  seedLabel?(id: string, name: string): Promise<void>;
   seedComment(input: ConformanceSeedCommentInput): Promise<{ readonly id: string }>;
   seedRelation(input: ConformanceSeedRelationInput): Promise<{ readonly id: string }>;
   seedUnknownWorkflowState(teamId: string, rawCategory: string): Promise<void>;
@@ -984,7 +986,16 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           harness.seedIssue({ teamId: harness.inScopeTeamId, title, description: "Text", stateId, ...more });
         const createdAtMs = 1_700_000_300_000;
         const waiting = await seed("Waiting", states.unstarted, { priority: 2, createdAtMs, updatedAtMs: createdAtMs });
-        const started = await seed("Started", states.started);
+        const fixtureLabels = [
+          { id: "lbl-report", name: "Report" },
+          { id: "lbl-review", name: "Needs review" },
+        ];
+        if (harness.seedLabel) {
+          for (const { id, name } of fixtureLabels) await harness.seedLabel(id, name);
+        }
+        const started = await seed("Started", states.started, {
+          labelIds: harness.seedLabel ? fixtureLabels.map(({ id }) => id) : [],
+        });
         const later = await seed("Later", states.backlog);
         const done = await seed("Done", states.completed);
         const dropped = await seed("Dropped", states.canceled);
@@ -1004,8 +1015,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         assert.deepEqual(queue.backlog, { count: 2, complete: true });
         assert.deepEqual(queue.tickets.map(({ key }) => key).sort(), [waiting.identifier, started.identifier].sort());
         const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
-        const { url, dependsOn, sourceId, sourceRevision, ...ticket } =
+        const { url, dependsOn, sourceId, sourceRevision, labels, ...ticket } =
           find(waiting.identifier) ?? assert.fail("the ticket is missing");
+        if (labels !== undefined || harness.seedLabel) assert.deepEqual(labels, []);
         assert.equal(new URL(url).protocol, "https:");
         if (sourceId !== undefined) assert.equal(sourceId, waiting.id);
         if (sourceRevision !== undefined) {
@@ -1030,7 +1042,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             { key: double.identifier, state: "unknown" },
           ].toSorted(byKey),
         );
-        const { category, dependsOn: startedAfter } = find(started.identifier) ?? assert.fail("the ticket is missing");
+        const {
+          category,
+          dependsOn: startedAfter,
+          labels: startedLabels,
+        } = find(started.identifier) ?? assert.fail("the ticket is missing");
+        if (harness.seedLabel) {
+          assert.deepEqual(startedLabels?.toSorted(), fixtureLabels.map(({ name }) => name).sort());
+        }
         assert.deepEqual(
           [category, startedAfter.map(({ key, state }) => ({ key, state }))],
           ["started", [{ key: waiting.identifier, state: "open" }]],

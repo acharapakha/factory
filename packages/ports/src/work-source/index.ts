@@ -393,6 +393,8 @@ export interface QueueTicket {
   readonly key: string;
   /** Untrusted text. */
   readonly title: string;
+  /** Untrusted label names. Absent when unavailable or truncated, empty when the ticket has no labels. */
+  readonly labels?: readonly string[];
   readonly url: string;
   readonly category: Extract<WorkflowStateCategory, "unstarted" | "started">;
   /** 1 is urgent, 2 high, 3 medium and 4 low. 0 means that the ticket has none. */

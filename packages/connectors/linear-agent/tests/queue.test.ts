@@ -40,6 +40,27 @@ test("501 open tickets stop at 500 and both cut lists say so", async () => {
   assert.equal(fake.commands.length, 26);
 });
 
+test("the queue gives label names only for complete label lists", async () => {
+  const {
+    fake,
+    source,
+    issues: [named, empty, cut],
+  } = open(3);
+  assert.ok(named && empty && cut);
+  fake.labelNames.set("label-1", "Report");
+  fake.labelNames.set("label-2", "Needs review");
+  named.labelIds = ["label-1", "label-2"];
+  cut.labelIds = Array.from({ length: 51 }, (_, index) => `label-${index + 1}`);
+
+  const { tickets, complete } = await read(source);
+  const find = (key: string) => tickets.find((ticket) => ticket.key === key) ?? assert.fail("the ticket is missing");
+  assert.deepEqual(find(named.identifier).labels, ["Report", "Needs review"]);
+  assert.deepEqual(find(empty.identifier).labels, []);
+  assert.equal(Object.hasOwn(find(cut.identifier), "labels"), false);
+  assert.equal(complete, true);
+  assert.equal(fake.commands.length, 2);
+});
+
 // Why: a state that Linear leaves out or adds later must not make a ticket look ready.
 test("a dependency whose state is missing or new, or that is a duplicate, is unknown", async () => {
   for (const given of ["null", '"paused"', '"duplicate"']) {
@@ -59,7 +80,10 @@ test("an answer that contradicts itself or the question is refused", async () =>
     ['"statusType":"unstarted"', '"statusType":"completed"'],
     ['"identifier":"TST-', '"identifier":"no key '],
     ['"direction":"inbound"', '"direction":"outbound"'],
-    ['"hasMore":false},"items"', '"hasMore":true},"items"'],
+    [
+      '"relations":{"page":{"offset":0,"count":1,"totalCount":1,"hasMore":false}',
+      '"relations":{"page":{"offset":0,"count":1,"totalCount":2,"hasMore":true}',
+    ],
     ["https://linear.app/example/", "https://linear.app/else/"],
   ];
   for (const [from, to] of wrong) {
