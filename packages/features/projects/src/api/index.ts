@@ -37,8 +37,11 @@ export {
   type ReleaseChange,
   type RuntimeFacts,
   repositoryPath,
+  runtimeManifest,
   SERVED_TOOLS,
+  type ShippedSkill,
   servedTools,
+  unservedEntries,
   usedProviders,
 } from "../release.ts";
 export {

@@ -29,6 +29,7 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
+import { listSkills } from "@acharapakha/factory-platform/skills";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
@@ -277,9 +278,10 @@ export interface Outside {
   copy: typeof copyFromGitHub;
   mergeRule: typeof mergeRuleOnGitHub;
   trackers: readonly TrackerEntry[];
+  skills: typeof listSkills;
 }
 
-async function setUp(file: string, env: Env, { namespace, copy, mergeRule, trackers }: Outside) {
+async function setUp(file: string, env: Env, { namespace, copy, mergeRule, trackers, skills }: Outside) {
   const places = env.FACTORY_AGENT_PLACES;
   if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
     throw new SetupProblem("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
@@ -360,6 +362,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
       defaults,
       packs,
       catalogue,
+      skills: await skills(),
       ...(places && { places: Number(places) }),
     };
     const kept = await setUpProject(input, host);
@@ -571,6 +574,7 @@ export async function projectCommand(
     copy: copyFromGitHub,
     mergeRule: mergeRuleOnGitHub,
     trackers: trackers(env),
+    skills: listSkills,
     ...outside,
   });
   const state = kept

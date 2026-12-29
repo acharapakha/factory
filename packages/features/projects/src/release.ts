@@ -36,9 +36,16 @@ export interface Packs {
   readonly workTypes: readonly WorkTypePackEntry[];
 }
 
-/** Hard-deny entries for what the packs and the settings add to a run and nothing serves yet: other tools, every skill. */
+/** A skill that comes with the factory. */
+export interface ShippedSkill {
+  readonly name: string;
+  readonly digest: Digest;
+}
+
+/** Hard-deny entries for what the packs and the settings add to a run and nothing serves yet: other tools and skills. */
 export function unservedEntries(
   { common, roles, workTypes }: Packs,
+  shipped: readonly ShippedSkill[],
   settings: Pick<SettingsValues, "session.skills" | "session.tools">,
 ): string[] {
   const stages = workTypes.flatMap(({ stageBindings }) => stageBindings);
@@ -56,7 +63,7 @@ export function unservedEntries(
     ...workTypes.map((w) => w.workTypeTools),
   ]);
   return [
-    ...skills.map((name) => `skill:${name}`),
+    ...skills.filter((name) => !shipped.some((skill) => skill.name === name)).map((name) => `skill:${name}`),
     ...tools.filter((name) => !SERVED_TOOLS.includes(name)).map((name) => `tool:${name}`),
   ];
 }
@@ -95,6 +102,7 @@ export function runtimeManifest(
   project: { profileId: string; storedProfiles: ModelProfileMap; helpers: boolean },
   facts: RuntimeFacts,
   catalogue: readonly ToolCatalogueEntry[],
+  shipped: readonly ShippedSkill[],
   needed?: RuntimeManifest,
 ): RuntimeManifest {
   const component = (kind: string, family: string, version: string, bytes: Digest, contractRefs: string[] = []) =>
@@ -113,6 +121,7 @@ export function runtimeManifest(
     const bytes = digest({ ...entry } satisfies Record<string, unknown> as JsonValue);
     return component("tool", name, entry.version, bytes, [entry.inputSchemaId, entry.outputSchemaId]);
   });
+  const skills = shipped.map(({ name, digest: bytes }) => component("skill", name, "shipped", bytes));
   const sandboxImage = component(
     "sandbox_image",
     "sandbox",
@@ -160,8 +169,8 @@ export function runtimeManifest(
   const packs = facts.packs.map((pack) => component("work_type_pack", pack.packId, pack.version, pack.digest));
   const content = {
     cohort: { variant: "stable" as const },
-    components: [workflowBuild, ...packs, sandboxImage, ...programs.values(), ...tools],
-    skills: [],
+    components: [workflowBuild, ...packs, sandboxImage, ...programs.values(), ...skills, ...tools],
+    skills,
     tools,
     sandboxImage,
     // Nothing was tested or probed here. The session host checks the login's isolation before each start.
