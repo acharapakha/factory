@@ -191,13 +191,12 @@ export function launch(
         const { command, ...job } = rehearse(jobs.inventory);
         return (await inventory({ ...job, command: [...command, id] }, review.signal)).get(id)?.ticket !== undefined;
       },
-      (project, account, attempt) => {
+      (project, attempt) => {
         const job = withPlaces(jobs.setup(project), planned.get(project.projectId));
         return trySetup(
           rehearse({
             ...job,
             command: attempt ? [...job.command, "--attempt"] : job.command,
-            env: { ...job.env, FACTORY_ACCOUNT_FILE: account },
           }),
         );
       },

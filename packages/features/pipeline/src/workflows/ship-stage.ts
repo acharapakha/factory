@@ -45,6 +45,7 @@ import {
   APPROVAL_WITHDRAWN,
   BASE_MOVED,
   HOST_UNREADABLE,
+  IN_MERGE_QUEUE,
   NOTHING_TO_SHIP,
   orFailure,
   orNull,
@@ -590,6 +591,7 @@ async function dispatchAll(
 
   // What the last answer waited for. The broker names it unless a check simply still runs.
   let awaited: Id | undefined;
+  let queued = false;
   // Until when the step may wait. It also holds when a call turns out never to have happened.
   let deadline: { readonly stepId: Id; readonly at: Instant } | undefined;
   // The attempt that is held for its approval, and how often it was. It is asked about again under the same ID.
@@ -602,7 +604,21 @@ async function dispatchAll(
     const digest = authority.digestOf(stepId);
     const step = proposal.steps.find((step) => step.stepId === stepId);
     const targetRef = step?.targetRef;
-    if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
+    if (digest === undefined || targetRef === undefined) return lost();
+    const dispatch = (dispatchAttemptId: Id) =>
+      run.call.dispatchStep({
+        operationId,
+        operationKey,
+        stepId,
+        scope,
+        dispatchAttemptId,
+        approval: { approvalId, stepScopeDigest: digest },
+      });
+    if (state.approval?.state !== "approved") {
+      // The broker denies this one and takes the change out. A paused item doesn't end, so no sweep would do it.
+      if (queued) await orNull(dispatch(uuid4()));
+      return lost();
+    }
     const until = deadline?.stepId === stepId ? deadline.at : undefined;
     if (until !== undefined && now() >= until) {
       return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
@@ -611,16 +627,7 @@ async function dispatchAll(
     if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatchAttemptId = held?.attemptId ?? uuid4();
-    const dispatched = await orFailure(
-      run.call.dispatchStep({
-        operationId,
-        operationKey,
-        stepId,
-        scope,
-        dispatchAttemptId,
-        approval: { approvalId, stepScopeDigest: digest },
-      }),
-    );
+    const dispatched = await orFailure(dispatch(dispatchAttemptId));
     const answer = "answer" in dispatched ? dispatched.answer : null;
     // A broker refusal or wait before the first push sent nothing. Remember every possible send before probing.
     if (
@@ -653,6 +660,7 @@ async function dispatchAll(
       }
       held = undefined;
       awaited = answer.recoveryRef;
+      queued ||= awaited === IN_MERGE_QUEUE;
       const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
       await run.waitsForCi(at);

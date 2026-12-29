@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { type CodexReviewer, findCodexReviewer } from "../../packages/connectors/runtime-codex/src/index.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
 import { generatedModel, generatedReviewer, reviewFile } from "../../packages/features/projects/src/api/index.ts";
-import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { digestAt } from "./addition-effects.ts";
 import { fileProblem, folderProblem, type LocalProject, writePrivate } from "./factory.ts";
 import type { Draft } from "./projects.ts";
@@ -107,21 +106,8 @@ export function checkReviewRecords(
   }
 }
 
-/** Setup wants a line for Codex. Codex is never asked for its address, so a missing line repeats the Claude address. */
-export function reviewAccounts(text: string) {
-  if (!parseAccountEmails(text).ok) throw new Error();
-  const lines = text.trimEnd().split("\n");
-  if (lines[0] && !lines[0].includes(":")) lines[0] = `claude: ${lines[0]}`;
-  if (!lines.some((line) => line.startsWith("codex: ")))
-    lines.push(`codex: ${lines.find((line) => line.startsWith("claude: "))?.slice(8)}`);
-  const next = lines.join("\n") + (text.endsWith("\n") ? "\n" : "");
-  if (!parseAccountEmails(next, ["claude", "codex"]).ok) throw new Error();
-  return next;
-}
-
 export interface ReviewOptions {
   signal: AbortSignal;
-  accountFile: string;
   program: string | undefined;
   read(draft?: Draft): Promise<readonly LocalProject[]>;
 }
@@ -129,23 +115,20 @@ export interface ReviewOptions {
 /** A successful attempt replaces ordinary setup. Otherwise the caller sets up the original project. */
 export function automaticReview(
   home: string,
-  { signal, accountFile, program, read }: ReviewOptions,
+  { signal, program, read }: ReviewOptions,
   say: (line: string) => void,
   open: (id: string) => Promise<boolean>,
-  setup: (project: LocalProject, account: string, attempt: boolean) => Promise<boolean>,
+  setup: (project: LocalProject, attempt: boolean) => Promise<boolean>,
   selected: readonly LocalProject[],
   archived: readonly string[],
 ) {
   const folder = join(home, "automatic-review");
   const draft = join(folder, "project.draft.yaml");
-  const accounts = join(folder, "account.draft");
   const clean = () => {
-    for (const file of [draft, accounts]) {
-      try {
-        rmSync(file, { force: true });
-      } catch {
-        say("A private Codex review draft could not be removed. The next start will try again.");
-      }
+    try {
+      rmSync(draft, { force: true });
+    } catch {
+      say("A private Codex review draft could not be removed. The next start will try again.");
     }
   };
   try {
@@ -153,7 +136,7 @@ export function automaticReview(
       if (folderProblem(folder)) throw new Error();
       clean();
       for (const name of readdirSync(folder))
-        if (/^(project\.draft\.yaml|account\.draft|[a-f0-9-]{36}\.(json|yaml))\.[a-f0-9]{16}\.new$/.test(name))
+        if (/^(project\.draft\.yaml|[a-f0-9-]{36}\.(json|yaml))\.[a-f0-9]{16}\.new$/.test(name))
           rmSync(join(folder, name));
     }
   } catch {
@@ -222,26 +205,13 @@ export function automaticReview(
       }
       let record: RecordOfReview;
       let reason = "project setup failed with Codex";
-      let account: string | undefined;
-      if (fileProblem(accountFile)) throw new Error();
-      const original = readFileSync(accountFile);
-      const unchanged = () => {
-        if (digestAt(file) !== digestBytes(before) || digestAt(accountFile) !== digestBytes(original))
-          throw new Error();
-      };
-      const replaceAccount = (next: string) => {
-        const expected = digestBytes(Buffer.from(next));
-        if (fileProblem(accounts) || digestAt(accounts) !== expected) throw new Error();
-        unchanged();
-        renameSync(accounts, accountFile);
-        if (digestAt(accountFile) !== expected) throw new Error();
-      };
+      const adding = !yaml.chosen;
       if (yaml.chosen && prior) {
         record = prior;
         if (answer.state === "ready" && answer.model !== prior.model) {
           reason = "Codex was checked for another model";
         } else if (answer.state === "ready" || answer.state === "unknown") {
-          const ready = await setup(p, accountFile, false);
+          const ready = await setup(p, false);
           signal.throwIfAborted();
           if (ready) return p;
         } else reason = reasonFor(answer);
@@ -263,17 +233,15 @@ export function automaticReview(
           profileId: generatedReviewer(p.profileId, model).profileId,
           time: new Date().toISOString(),
         };
-        account = reviewAccounts(original.toString("latin1"));
       }
       signal.throwIfAborted();
-      const text = account
+      const text = adding
         ? yaml.edit("ticket_with_review", generatedReviewer(record.leadProfileId, record.model))
         : yaml.edit(record.previousWorkType);
       if (!existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
       if (folderProblem(folder)) throw new Error();
       try {
         writePrivate(draft, text);
-        if (account) writePrivate(accounts, account);
         const proposed = await current({ file: draft, replaces: file, archived });
         signal.throwIfAborted();
         p.checkFile();
@@ -281,7 +249,7 @@ export function automaticReview(
         save(record, "applying");
         let applied = false;
         try {
-          applied = await setup({ ...proposed, file: draft }, account ? accounts : accountFile, true);
+          applied = await setup({ ...proposed, file: draft }, true);
         } finally {
           if (!applied && !signal.aborted) {
             if (previous) writePrivate(path, previous);
@@ -299,20 +267,17 @@ export function automaticReview(
         }
         signal.throwIfAborted();
         proposed.checkFile();
-        unchanged();
-        if (account) {
-          if (!existsSync(copy)) writePrivate(copy, before);
-          replaceAccount(account);
-        }
+        if (digestAt(file) !== digestBytes(before)) throw new Error();
+        if (adding && !existsSync(copy)) writePrivate(copy, before);
         p.checkFile();
         renameSync(draft, file);
         // The new file is live. A failed record write must never send the old file to setup.
         try {
-          save(record, account ? "applied" : "withdrawn");
+          save(record, adding ? "applied" : "withdrawn");
         } catch {
           say(`The factory could not record the change to Codex review for ${label}.`);
         }
-        if (account) {
+        if (adding) {
           say(
             `Codex reviews ${label} with ${record.model}. To turn it off, remove both roles and write profiles: {} and workType: ticket_without_validation in the project file.`,
           );

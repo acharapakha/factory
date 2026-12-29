@@ -32,7 +32,6 @@ import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
 import { readBuild } from "../build.ts";
 import {
-  accountProblem,
   type Machine,
   places,
   plan,
@@ -1569,56 +1568,12 @@ test("a stored password is never replaced, and no link leads a new one away", (t
   assert.equal(statSync(away).mode & 0o7777, 0o700);
 });
 
-// Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
-test("the private account file accepts one plain address per provider", (t) => {
-  const user = home(t);
-  assert.equal(factory("secrets", user).status, 0);
-  const at = places(join(user, ".factory"));
-  const file = join(at.runner, "account");
-  const problem = (content: string, mode = 0o600) => {
-    writeFileSync(file, content);
-    chmodSync(file, mode);
-    return accountProblem(at);
-  };
-  assert.equal(problem("someone@example.com\n"), undefined);
-  assert.match(problem("a@b.co\n") ?? "", /at least 8 bytes/);
-  const first = "claude: someone@example.com";
-  const second = "codex: other@example.com";
-  assert.equal(problem(`${first}\n${second}\n`), undefined);
-  assert.equal(problem(`${second}\n${first}`), undefined);
-  assert.equal(problem(second), undefined);
-  assert.match(accountProblem(at, ["claude"]) ?? "", /must hold one e-mail address per provider/);
-  for (const content of [
-    `${first}\n${first}`,
-    `${first}\n${second}\n\n`,
-    `${first}\nunknown: other@example.com`,
-    `${first}\nother@example.com`,
-    `${first}\ncodex: a@b.co`,
-    `${first}\ncodex: "other@example.com"`,
-    `${first}\ncodex: 'other@example.com'`,
-    `${first}\ncodex: <other@example.com>`,
-    `${first}\n${second},`,
-    `${first}\n${second};`,
-    "codex=other@example.com",
-    "codex:other@example.com",
-    "a@b.co",
-  ]) {
-    const message = problem(content) ?? "";
-    assert.match(message, /must hold one e-mail address per provider/, content);
-    assert.doesNotMatch(message, /@/, content);
-  }
-  for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
-    assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
-  for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);
-});
-
 // Why: the owner searches for the message printed at startup or during project setup.
-test("the local guide explains account address and profile problems", () => {
+test("the local guide explains the problems of project setup", () => {
   const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
-  assert.match(guide, /A provider account address appears in this repository.*Use another account/);
-  assert.match(guide, /must hold one e-mail address per provider.*Step 1/);
+  assert.match(guide, /A provider account address appears in this repository.*Take the address out/);
   assert.match(guide, /has invalid profile settings.*project check/);
-  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 2/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 1/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.
@@ -1734,16 +1689,14 @@ test("only the runner gets the normalized project profiles and reserves extra ti
 });
 
 // Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
-test("a missing Codex program is left to setup but the second account address is still required", (t) => {
+test("a missing Codex program is left to setup, and no account address is asked for", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
-  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
   writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
   const { stderr } = factory("up", user, "/bin:/usr/bin");
-  assert.match(stderr, /one e-mail address per provider/);
-  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
-  assert.ok(!stderr.includes("owner@example.com"));
+  assert.match(stderr, /The factory can't start yet/);
+  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM|e-mail|runner\/account/);
 });
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
@@ -1992,7 +1945,8 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.match(stderr, /Docker does not answer/);
   assert.doesNotMatch(stderr, /there is no folder/);
   // What only the owner can do. Whether there is a code to set up is said in the file that is still missing.
-  for (const own of [/runner\/account/, /project\.yaml/]) assert.match(stderr, own);
+  assert.match(stderr, /project\.yaml/);
+  assert.doesNotMatch(stderr, /e-mail|runner\/account/);
   assert.doesNotMatch(stderr, /stepup enroll/);
   assert.match(stderr, /Claude program is not installed/);
   assert.match(stderr, /No Claude plugin brings Linear/);
@@ -2370,7 +2324,7 @@ test("the secrets command makes a private folder, prints its place and enrols no
     assert.equal(status, 0);
     assert.ok(stdout.startsWith(`The secrets folder is ${secrets}\n`));
     assert.match(stdout, /stepup enroll/);
-    assert.ok(stdout.includes(join(runner, "account")));
+    assert.doesNotMatch(stdout, /e-mail|account/);
   }
   for (const path of [secrets, logins, runner, data]) assert.equal(statSync(path).mode & 0o7777, 0o700);
   assert.equal(existsSync(join(secrets, "stepup")), false);

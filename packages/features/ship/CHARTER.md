@@ -46,11 +46,9 @@ the broker's `readShipment` as `shipment`. The gate reads all of them on one sna
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
 a given item and traversal. It answers false on a miss and throws when storage fails.
 
-`queueProof(approved, observed)` checks supplied evidence without reading the host. The queue
-must have tested and landed the same commit, with the approved head joined cleanly to its
-actual first parent. Each step back to the approved base needs its own merged pull request
-on that branch. The proof returns the landed revision and first parent or a refusal with
-a reason and field. It is separate from the direct merge check in `gate.recordAccepted.v1`.
+When the branch requires a merge queue, its rules require checks on the group. The gate accepts
+GitHub's proof that the pull request merged exactly the approved head into the approved branch
+and uses the actual first parent, which can differ from the approved base.
 
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
   including the worker's search for private paths and the ticket in the proposed public text, before planning
@@ -103,7 +101,7 @@ a reason and field. It is separate from the direct merge check in `gate.recordAc
   log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
 - `gate.returnReview.v1` returns a change before approval when the immediately preceding review
-  objects to that commit and diff for reasons the writer can correct. The worker supplies
+  objects to the writer's commit and diff for reasons they can correct, also when a join followed. The worker supplies
   `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
   A repeat gets the first answer, including `not_needed` for a withheld finding or an ineligible return.
   The finding must be safe for the writer with the review run's labels. Only `returned` sends the
