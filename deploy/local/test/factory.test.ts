@@ -1315,6 +1315,9 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   // An own folder in another place would leave out the user's instructions without a word.
   assert.equal(env("worker").FACTORY_OWN_ROOT, "/home/x/.factory/own");
   assert.equal(env("API").FACTORY_OWN_ROOT, env("worker").FACTORY_OWN_ROOT);
+  // The runner reads the files of the own skills there, and starts with no setting that it doesn't know.
+  parseRunnerConfig(env("runner"));
+  assert.equal(parseHostSettings(env("runner")).ownRoot, "/home/x/.factory/own");
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");

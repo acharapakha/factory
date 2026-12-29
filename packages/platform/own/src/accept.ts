@@ -82,7 +82,7 @@ export async function acceptOwn(
         await fs.rm(temporary, { force: true });
       }
     },
-    true,
+    { waitForLock: true },
   );
   return stored ?? false;
 }
@@ -142,13 +142,12 @@ async function acceptedTools(
         const accepted: ListedOwn[] = [];
         const waiting: string[] = [];
         for (const entry of entries) {
-          if (entry.kind !== "tool") continue;
           if (digests.get(approvalKey("tool", entry.name)) === entry.digest) accepted.push(entry);
           else waiting.push(entry.name);
         }
         return { accepted, waiting };
       },
-      true,
+      "tools",
     )) ?? { accepted: [], waiting: [] }
   );
 }

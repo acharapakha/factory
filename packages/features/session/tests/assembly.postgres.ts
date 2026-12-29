@@ -572,6 +572,74 @@ test("a text that can't be used refuses the session, and a retry decides the sam
   assert.deepEqual(await bad.run(second), receipt);
 });
 
+// Why: the release doesn't have the own skills, so nothing else would notice that a run lost one.
+test("a run gets shipped and own skills, a denied own one is left out and logged, and a resumed run keeps them", async (t) => {
+  const { attempt, host, files } = await setup(t, { deny: [...unserved, "skill:taken"] });
+  const lines: string[] = [];
+  const own = (name: string, text: string) => ({ name, digest: digest(text) });
+  let present = [own("mine", "first"), own("taken", "other")];
+  const { run } = recordAssembly({
+    ...host,
+    ownSkills: async (denied) => present.map((skill) => (denied(skill.name) ? { name: skill.name } : skill)),
+    report: (line) => void lines.push(line),
+  });
+  const skillsOf = (receipt: AssemblyReceipt) =>
+    verifyLaunchContent(receipt, files.get(receipt.launchContentDigest))?.skills ?? assert.fail();
+  const request = await attempt("session");
+  const receipt = assembled(await run(request));
+  const [shipped] = aRelease({ skills: { implement: "first" } }).manifest.skills;
+  assert.ok(shipped);
+  const both = [
+    { skillId: "implement", digest: shipped.digest },
+    { skillId: "mine", digest: digest("first") },
+  ];
+  assert.deepEqual(skillsOf(receipt), both);
+  const assembly = files.get(receipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(assembly));
+  assert.deepEqual(assembly.skillDigests.toSorted(), both.map((skill) => skill.digest).toSorted());
+  assert.deepEqual(lines, [
+    'This run goes on without the own skill "taken", because a deny names it: rename it to use it.',
+  ]);
+
+  present = [own("mine", "second")];
+  assert.deepEqual(await run(request), receipt);
+  const second = await attempt("session", "second");
+  const resumed = assembled(await run({ ...second, resumeFromDigest: receipt.assemblyDigest }));
+  assert.equal(resumed.launchContentDigest, receipt.launchContentDigest);
+  assert.deepEqual(skillsOf(assembled(await run(await attempt("fresh"))))[1], {
+    skillId: "mine",
+    digest: digest("second"),
+  });
+});
+
+test("an own skill that can't be used refuses the session, and a retry decides the same", async (t) => {
+  const { attempt, host } = await setup(t);
+  const request = await attempt("session");
+  const refused = { refused: true, errors: [{ variant: "own_text_unusable" }] };
+  const bad = recordAssembly({ ...host, ownSkills: () => Promise.reject(new Error("unusable")) });
+  assert.deepEqual(await bad.run(request), refused);
+  assert.deepEqual(await recordAssembly(host).run(request), refused);
+});
+
+// Why: an assembly takes each digest once, and without this line the user would never learn which skills to change.
+test("two skills with the same files refuse the session and are named", async (t) => {
+  const { attempt, host } = await setup(t);
+  const [shipped] = aRelease({ skills: { implement: "first" } }).manifest.skills;
+  assert.ok(shipped);
+  const copies = [
+    ["copy", "implement", shipped.digest],
+    ["b", "a", digest("same")],
+  ] as const;
+  for (const [name, other, same] of copies) {
+    const lines: string[] = [];
+    const own = [other, name].filter((one) => one !== "implement").map((one) => ({ name: one, digest: same }));
+    const { run } = recordAssembly({ ...host, ownSkills: async () => own, report: (line) => void lines.push(line) });
+    const refused = { refused: true, errors: [{ variant: "own_text_unusable" }] };
+    assert.deepEqual(await run(await attempt(name)), refused);
+    assert.deepEqual(lines, [`The skills "${other}" and "${name}" have the same files: change or remove one.`]);
+  }
+});
+
 // A resumed session holds files made from the first assembly, and a revocation has to stop it all the same.
 test("a resumed session keeps its first assembly until the release is revoked", async (t) => {
   const { attempt, assemble, context, current, files } = await setup(t);
