@@ -119,6 +119,7 @@ describe("shipped commit programs", () => {
       "RETRY",
       "ORDER",
       "DESCRIPTION",
+      "REPOSITORY_CHECK",
       "CORRECTION",
       "COMPARISON",
       "LABELS",
@@ -324,6 +325,19 @@ async function runWriter(
       for (const check of checks.slice(0, 9)) check.end = { ...end, exitCode: 1 };
       checks.splice(10, 1);
       assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
+      break;
+    }
+    case "REPOSITORY_CHECK": {
+      const command = "pnpm run check:changed";
+      let checks: ChangeSummary["checks"] = [
+        { command, end: { variant: "exited", exitCode: 1 }, output: "FAIL imported.test.ts" },
+      ];
+      read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+      expect(await ships()).toBeNull();
+      await expect(resolves()).rejects.toThrow("the repository check failed");
+      checks = [{ command, end: { variant: "not_finished", reason: "time_limit" } }];
+      expect(await ships()).not.toBeNull();
+      expect((await resolves()).body).toContain("NOT FINISHED (time limit): `pnpm run check:changed`");
       break;
     }
     case "DESCRIPTION": {
@@ -689,8 +703,7 @@ async function runWriter(
         headRevision: pushed,
         paths: ["new.test.ts", "old.test.ts", "source.ts"],
       });
-      // The stand-in's ticket has no text. That is not the same as a ticket without commands.
-      assert.equal((await facts()).critical?.commands, "unreadable");
+      assert.deepEqual((await facts()).critical?.commands, []);
       await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
       break;
     }

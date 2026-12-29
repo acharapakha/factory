@@ -118,20 +118,20 @@ describe("tool start", () => {
   afterEach(closeCliFixtures);
 
   // Why: without them a chat starts a ticket again without knowing that it failed, or that nothing of it is run.
-  it("the first page of a ticket gives its commands and how the last try ended", async () => {
+  it("the first page of a ticket gives how the last try ended", async () => {
     const { call } = await chat();
     const { isError, json } = await call("ticket", { ticket: "EX-1" });
     expect(isError, JSON.stringify(json)).toBe(false);
-    expect(json.commands).toStrictEqual([COMMAND]);
+    expect("commands" in json).toBe(false);
     expect(json.lastTry.itemId).toBe("item-3");
     expect(json.lastTry.now).toMatch(/^Failed/);
   });
 
   // Why: A partial page cannot authorize a start.
-  it("a later page of a long ticket has neither commands nor the last try", async () => {
+  it("a later page of a long ticket omits the last try", async () => {
     const { call } = await chat({ padding: "x".repeat(18_000) });
     const { json: first } = await call("ticket", { ticket: "EX-1" });
-    expect([first.commands, first.lastTry.itemId]).toStrictEqual([[COMMAND], "item-3"]);
+    expect(first.lastTry.itemId).toBe("item-3");
     const { isError, json } = await call("ticket", { ticket: "EX-1", from: first.next, revision: first.revision });
     expect(isError, JSON.stringify(json)).toBe(false);
     expect(json.digest).toBe(REVISION);

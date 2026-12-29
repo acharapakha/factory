@@ -159,6 +159,8 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 Summaries report each omission with its count and flag sections the ledger did not load at the requested depth. Unloaded lists are absent. Partial decisions and open human steps remain visible. Spend must be complete, directly measured and limited to the item. Known zero spend is a fact. A briefing with only unknowns and metadata is unavailable.
 
+- The approval card shows the sandbox check results stored for the agent's commit and identifies the earlier commit when the change was joined.
+
 ## State
 
 ### Approvals

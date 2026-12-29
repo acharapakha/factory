@@ -30,7 +30,7 @@ import {
   publicationApprovalHolds,
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
-import { isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
+import { failedChangeCheck, isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
   type JoinedChange,
@@ -270,7 +270,6 @@ export function shipping(
         ticket: named,
         repairs: connectorInstanceId === REPAIR_SOURCE,
         ownSources,
-        objective: intake.ticket.objective.text,
         summary,
         // A join keeps these. Its own commit has none.
         checks: summary.checks,
@@ -852,7 +851,7 @@ export function shipping(
     },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);
-      if (!change) return null;
+      if (!change || failedChangeCheck(change.checks)) return null;
       const { headRevision, baseRevision } = change;
       const prior = await targetOf(change, read);
       const {
@@ -932,6 +931,7 @@ export function shipping(
     async resolve({ scope: { itemId, traversalId } }, read, recorded) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
+      if (failedChangeCheck(change.checks)) throw new StorageRefusal("stale_revision", "the repository check failed");
       const { headRevision, baseRevision, summary, mirrorPath } = change;
       const prior = await targetOf(change, read);
       const joins = await joinsOf(read, change.itemId);

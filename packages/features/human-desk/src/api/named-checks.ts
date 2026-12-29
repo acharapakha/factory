@@ -1,4 +1,4 @@
-// How the commands that the ticket names ended on the commit of an approval, as its change summary stored it.
+// How workspace checks ended on the commit of an approval, as its change summary stored it.
 // For a joined change these are the results on the agent's commit before the join.
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 
@@ -8,7 +8,7 @@ export function checkLines(
   beforeJoin = false,
   withOutput = false,
 ): string[] {
-  if (!checks?.length) return ["The factory ran none of the ticket's commands on this commit."];
+  if (!checks?.length) return ["The factory ran no sandbox checks on this commit."];
   const reasons = { time_limit: "time limit", output_limit: "output limit", sandbox_failed: "sandbox failed" } as const;
   const lines = checks.flatMap(({ command, end, oldCode, output }) => {
     const shown = quoted(command);
@@ -29,7 +29,7 @@ export function checkLines(
     return [line, ...(output ? output.split("\n").map((each) => `    ${quoted(each)}`) : [])];
   });
   const heading = beforeJoin
-    ? "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:"
-    : "The factory ran the ticket's own commands on this commit, in the agent's sandbox:";
+    ? "The factory ran sandbox checks before the join, on the agent's commit in its sandbox, and not again on this one:"
+    : "The factory ran sandbox checks on this commit, in the agent's sandbox:";
   return [heading, ...lines];
 }

@@ -315,8 +315,7 @@ describe("critical", () => {
       "packages/platform-db/src/statements/project-active.ts",
       "packages/domain/decisions/src/assess-gate.ts",
       "packages/features/ship/src/activities/mark.ts",
-      "packages/features/session/src/activities/named-commands.ts",
-      "packages/features/session/src/activities/host/named-checks.ts",
+      "packages/features/session/src/activities/host/change-checks.ts",
       "packages/platform-db/src/repositories/reads.ts",
       "packages/platform-db/src/statements/remarks.ts",
       "packages/features/broker/src/activities/ticket-named.ts",
@@ -326,7 +325,6 @@ describe("critical", () => {
       "packages/connectors/github/src/changed-files.ts",
       "apps/worker/src/bindings/critical.ts",
       "apps/cli/src/critical.ts",
-      "apps/cli/src/ticket-commands.ts",
     ]) {
       expect(rules([changed(file, "a", "b")])).toStrictEqual([["mode_guard", file]]);
       // A file that moved would leave its entry here without effect.

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { ItemId, RoundState, StepDispatchRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
+import type {
+  ChangeSummary,
+  ItemId,
+  RoundState,
+  StepDispatchRequest,
+  TransitionRecordRequest,
+} from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
+import { assessChangeCheck } from "../src/activities/index.ts";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -42,6 +49,53 @@ describe("ticket rounds", () => {
           undefined,
           ...END_REASONS,
         ]);
+      },
+    );
+  });
+
+  it("a failing repository check on a test absent from the ticket starts another round before publication", async () => {
+    const { entry, stagePlans } = shippedType("ticket-first");
+    const headRevision = "a".repeat(40);
+    const runs = [{ phase: "completed", headRevision }] as const;
+    let assessments = 0;
+    let summary: ChangeSummary["checks"] = [
+      { command: "pnpm run check:changed", end: { variant: "exited", exitCode: 1 }, output: "FAIL imported.test.ts" },
+    ];
+    const read = {
+      changeSummary: async (_itemId: string, revision: string) => {
+        expect(revision).toBe(headRevision);
+        return { checks: summary } as ChangeSummary;
+      },
+    };
+    await lab.item(
+      { stagePlans, workDefinition: entry.definition },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (scope.stageId === "implement" && ++assessments === 1) {
+            const red = await assessChangeCheck(read, scope.itemId, requestId, runs);
+            if (!red) expect.unreachable();
+            return red;
+          }
+          if (scope.stageId === "implement") {
+            summary = [{ command: "pnpm run check:changed", end: { variant: "not_finished", reason: "time_limit" } }];
+            expect(await assessChangeCheck(read, scope.itemId, requestId, runs)).toBeUndefined();
+          }
+          return { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+        },
+      },
+      async (item) => {
+        await item.until("approval", approvalPending);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entries = records.filter((record) => record.enteredStage);
+        expect(entries.map((r) => [r.itemId, r.enteredStage?.stageId, r.reasonRef])).toEqual([
+          [item.itemId, "implement", undefined],
+          [item.itemId, "implement", "change_checks_failed"],
+          [item.itemId, "ship", undefined],
+        ]);
+        expect(item.inputs("gate.planPublication.v1")).toHaveLength(1);
+        expect(item.inputs("effect.dispatch.v1")).toHaveLength(0);
+        await item.resolveApproval("denied");
+        expect((await item.result()).item.tag).toBe("cancelled");
       },
     );
   });
