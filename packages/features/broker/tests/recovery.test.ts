@@ -175,6 +175,7 @@ describe("recovery", () => {
     const proof = await roundProbe(f, "merge");
     expect(proof).toMatchObject({ variant: "absent", authoritative: true });
     expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "released", 2]);
+    expect(f.store.grant?.state).toMatchObject({ tag: "voided", cause: "item_cancelled" });
   });
 
   it("closes a merge using the authoritative absence already recorded by the ordinary probe", async () => {
@@ -191,6 +192,7 @@ describe("recovery", () => {
       decisionRef: "evidenceRef" in proof ? proof.evidenceRef : expect.unreachable(),
     });
     expect(uses(f)).toBe("released");
+    expect(f.store.grant?.state.tag).toBe("voided");
   });
 
   it("closes a definitively refused pull request after proving the push", async () => {
@@ -210,7 +212,75 @@ describe("recovery", () => {
       recoveryRef: "access_withdrawn",
     });
     expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "consumed", 1]);
+    expect(f.store.grant?.state.tag).toBe("voided");
   });
+
+  it.each(["proposed", "needs_owner", "denied"] as const)(
+    "checks the queue before using a stored merge absence with a %s receipt",
+    async (receipt) => {
+      const f = fixture();
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      const entry = {
+        id: "entry",
+        state: "queued",
+        position: 1,
+        enqueuedAt: new Date(f.time.value).toISOString(),
+        headSha: head,
+        groupBaseSha: null,
+        groupHeadSha: null,
+      } as const;
+      const readQueue = f.host.readQueue;
+      let status: "not_queued" | "waiting" | "unreadable" | "merged" = "not_queued";
+      let queueCommit = old;
+      f.host.readQueue = async (target) => {
+        if (status === "unreadable") throw new Error("offline");
+        const read = await readQueue(target);
+        if (!read.ok) return read;
+        const { current } = read.value;
+        const observed =
+          status === "waiting"
+            ? { ...current, status, entry }
+            : status === "merged"
+              ? { ...current, status, mergeCommitSha: queueCommit }
+              : current;
+        return { ok: true, value: { ...read.value, enabled: true, current: observed } };
+      };
+      f.host.enqueuePr = async () => {
+        status = "waiting";
+        f.store.failCommit = true;
+        return { ok: true, value: entry };
+      };
+      await expect(f.dispatch(f.request("merge"))).rejects.toThrow(/commit_failed/);
+      const show = f.hide();
+      f.time.value += (receipt === "needs_owner" ? 180 : 6) * MINUTE;
+      expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
+      if (receipt === "denied") {
+        status = "not_queued";
+        f.store.access.revocationClear = false;
+        expect(await f.dispatch(f.request("merge"))).toMatchObject({ receiptState: "denied" });
+        status = "waiting";
+      }
+      expect(receiptOf(f, "merge")).toBe(receipt);
+      const before = structuredClone([f.store.op, f.store.grant]);
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      status = "unreadable";
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      expect([f.store.op, f.store.grant]).toStrictEqual(before);
+
+      status = "merged";
+      // A queue result still needs matching merge evidence.
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      show();
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      expect([f.store.op, f.store.grant]).toStrictEqual(before);
+      queueCommit = merged;
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ variant: "present_matching" });
+      expect(f.store.op.plan.tag).toBe("complete");
+      expect(f.sends).toHaveLength(2);
+    },
+  );
 
   it("an unknown round probe keeps the operation and invocation as stored", async () => {
     const f = fixture();

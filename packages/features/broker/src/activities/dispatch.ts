@@ -523,7 +523,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       receipt(op, stepId).attempts === 0 &&
       !op.attempts.some((a) => a.request.stepId === stepId && (a.receipt || a.check?.result === "allowed"))
     )
-      closeShipment(op, request.dispatchAttemptId);
+      await closeShipment(tx, op, request.dispatchAttemptId);
     return {
       reserved,
       queue:

@@ -133,7 +133,8 @@ const guards = {
   invocation_unsettled: (state: StepState) =>
     state.tag === "needs_owner" && state.invocation !== "released" && state.lastDispatchAt !== undefined,
   absence_already_proved: (state: StepState) =>
-    state.tag === "needs_owner" && state.invocation === "released" && state.applied === "not_applied",
+    state.applied === "not_applied" &&
+    (state.tag === "denied" || (state.tag === "needs_owner" && state.invocation === "released")),
   // An authoritative absence allows another dispatch only while both budgets hold.
   within_both_budgets: (state: StepState, event: StepEvent) =>
     state.tag === "reconciling" &&
@@ -215,6 +216,8 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
   "reconciling.probe_present_matching.verified": verifiedByProbe,
   "observed.probe_present_matching.verified": verifiedByProbe,
   "proposed.queued_merge_verified.verified": verifiedByProbe,
+  "needs_owner.queued_merge_verified.verified": verifiedByProbe,
+  "denied.queued_merge_verified.verified": verifiedByProbe,
   // Back to eligibility under the same step key. A reserved invocation is released; a consumed one stays
   // consumed, so the step needs new authority.
   "reconciling.probe_absent_authoritative.proposed": (s) => ({
