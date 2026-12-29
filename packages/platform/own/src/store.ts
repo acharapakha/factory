@@ -605,8 +605,9 @@ export async function listOwn(root: string): Promise<ListedOwn[]> {
 export async function withOwnListing<T>(
   root: string,
   fn: (entries: ListedOwn[]) => Promise<T>,
+  waitForLock = false,
 ): Promise<T | undefined> {
-  return withOwnLock(root, async () => {
+  const list = async () => {
     const entries: ListedOwn[] = [];
     for (const kind of OWN_KINDS) {
       const { folder, extension } = PLACES[kind];
@@ -639,7 +640,8 @@ export async function withOwnListing<T>(
       }
     }
     return fn(entries);
-  });
+  };
+  return withOwnLock(root, list, waitForLock);
 }
 
 /**

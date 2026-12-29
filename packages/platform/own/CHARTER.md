@@ -28,7 +28,7 @@ One place to read and change what the user of this factory keeps in the own fold
 - `undoOwn(root, commit)` reverts one commit with a new commit and returns the new commit ID, or changes nothing and throws one sentence when later changes stand in the way.
 - `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, as `listOwn` gives them, and `waiting`, only their names.
   With kind `tool`, it returns accepted own tools and the names of tools waiting for approval.
-  It reads the files' digests, connector kinds and stored approvals under the own repository lock.
+  It waits briefly for the own repository lock, then reads the files' digests, connector kinds and stored approvals under it.
   A connector is accepted only while its digest is the one in `accepted.yaml`, so any change of its files makes it wait again.
   A connector without a known kind is in neither list.
   Everything that runs own code with the user's logins takes it only from `accepted`.

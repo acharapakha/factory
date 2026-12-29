@@ -54,6 +54,21 @@ test("only an accepted tool receives validated input with its files and a minima
   assert.deepEqual(await call({ page: "page.txt" }), { ok: true, value: { text: '["A page",["HOME","PATH"]]' } });
 });
 
+// Why: runs start side by side and call tools meanwhile, and a start that is refused ends its run for good.
+test("starting runs and tool calls at the same time don't refuse each other", async (t) => {
+  const { root, accept, call } = await tool(t, [process.execPath, "-e", 'process.stdout.write("done")']);
+  assert.ok(await accept());
+  const [first, second, ...calls] = await Promise.all([
+    readOwnToolText(root),
+    readOwnToolText(root),
+    call({}),
+    call({}),
+  ]);
+  assert.match(first ?? "", /"name":"wiki"/);
+  assert.equal(second, first);
+  assert.deepEqual(calls, Array(2).fill({ ok: true, value: { text: "done" } }));
+});
+
 test("exit failures and excess output withhold all process text", async (t) => {
   const exit = await tool(t, [process.execPath, "-e", 'console.log("partial"); process.exit(3)']);
   const large = await tool(t, [process.execPath, "-e", 'process.stdout.write("x".repeat(256 * 1024 + 1))']);

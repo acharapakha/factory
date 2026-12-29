@@ -75,28 +75,32 @@ export async function acceptOwn(
 
 /**
  * The entries of this kind whose files are the ones that the user accepted, and the names of those that wait for a
- * yes. Whatever runs own code takes it only from `accepted`.
+ * yes. Whatever runs own code takes it only from `accepted`. Many runs ask at the same time, so it waits for the lock.
  */
 export async function acceptedOwn(
   root: string,
   kind: ConnectorKind | "tool",
 ): Promise<{ readonly accepted: readonly ListedOwn[]; readonly waiting: readonly string[] }> {
   return (
-    (await withOwnListing(root, async (entries) => {
-      const digests = await readAccepted(root);
-      const accepted: ListedOwn[] = [];
-      const waiting: string[] = [];
-      for (const entry of entries) {
-        const matches =
-          kind === "tool"
-            ? entry.kind === "tool"
-            : entry.kind === "connector" && (await connectorKind(join(root, "connectors", entry.name))) === kind;
-        if (!matches) continue;
-        if (digests.get(approvalKey(kind === "tool" ? "tool" : "connector", entry.name)) === entry.digest)
-          accepted.push(entry);
-        else waiting.push(entry.name);
-      }
-      return { accepted, waiting };
-    })) ?? { accepted: [], waiting: [] }
+    (await withOwnListing(
+      root,
+      async (entries) => {
+        const digests = await readAccepted(root);
+        const accepted: ListedOwn[] = [];
+        const waiting: string[] = [];
+        for (const entry of entries) {
+          const matches =
+            kind === "tool"
+              ? entry.kind === "tool"
+              : entry.kind === "connector" && (await connectorKind(join(root, "connectors", entry.name))) === kind;
+          if (!matches) continue;
+          if (digests.get(approvalKey(kind === "tool" ? "tool" : "connector", entry.name)) === entry.digest)
+            accepted.push(entry);
+          else waiting.push(entry.name);
+        }
+        return { accepted, waiting };
+      },
+      true,
+    )) ?? { accepted: [], waiting: [] }
   );
 }
