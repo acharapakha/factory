@@ -152,6 +152,11 @@ export interface ConformanceWorkSource {
   readonly webhooks?: ConformanceWebhookFixtures;
   /** Set true only when both strong read-after-write consistency and bounded request expiry are proven. */
   readonly provenAuthoritativeAbsence?: boolean;
+  /**
+   * The tool's own ID for a label, an account or a webhook that the suite names, the same one each time.
+   * Only for a tool that gives out these IDs itself; without it the suite uses its names as IDs.
+   */
+  idFor?(name: string): string;
   /** Total remote write dispatches sent by the connector to the backing tracker. */
   mutationDispatchCount(): number;
   seedIssue(input: ConformanceSeedIssueInput): Promise<{ readonly id: string; readonly identifier: string }>;
@@ -167,7 +172,8 @@ export interface ConformanceWorkSource {
       readonly integrations: readonly WorkSourceIntegrationSnapshot[];
     },
   ): Promise<void>;
-  setFault(fault: WorkSourceFaultMode | null): void;
+  /** `writes` is for `post_commit_ambiguous`: the reply is lost from this write on, counted from this call. Default 1. */
+  setFault(fault: WorkSourceFaultMode | null, writes?: number): void;
   readonly dispose: () => Promise<void>;
 }
 
@@ -279,6 +285,12 @@ async function captureOutput(body: () => Promise<void>): Promise<string> {
   return chunks.join("");
 }
 
+/** Gives the IDs that the tool has for the suite's names. */
+const idsOf =
+  (harness: ConformanceWorkSource) =>
+  (name: string): string =>
+    harness.idFor?.(name) ?? name;
+
 function sha256Hex(rawBody: Uint8Array): string {
   return createHash("sha256").update(rawBody).digest("hex");
 }
@@ -343,6 +355,7 @@ function expectedAuthorshipFor(
   editedAtMs: number | null,
   perRevisionAuthor: boolean,
 ): ExpectedAuthorship {
+  if (!perRevisionAuthor) return { verdict: "unattributed" };
   if (editedAtMs !== null) return { verdict: "unattributed", reason: "comment_edited" };
   if (author === undefined) return { verdict: "unattributed", reason: "bot_or_delegated" };
   if (author.groupedHistory === true) return { verdict: "unattributed", reason: "grouped_history" };
@@ -353,7 +366,6 @@ function expectedAuthorshipFor(
   if (author.actorKind !== "human" || author.via !== undefined || author.onBehalfOf !== undefined) {
     return { verdict: "unattributed", reason: "bot_or_delegated" };
   }
-  if (!perRevisionAuthor) return { verdict: "unattributed" };
   return { verdict: "attributed", accountId: author.accountId };
 }
 
@@ -539,7 +551,8 @@ interface WriteLifecycleEntry<R> {
 async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: WriteLifecycleEntry<R>): Promise<void> {
   const before = harness.mutationDispatchCount();
   const first = succeeded(await entry.runNormal());
-  assert.equal(harness.mutationDispatchCount(), before + 1, `${entry.name}: normal write must dispatch once`);
+  const writes = harness.mutationDispatchCount() - before;
+  assert.ok(writes >= 1, `${entry.name}: normal write must dispatch`);
   await entry.verifyNormalRemote(first);
 
   const beforeReplay = harness.mutationDispatchCount();
@@ -555,7 +568,7 @@ async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: Write
   } else if (entry.replayPolicy === "idempotent_ok") {
     const replayed = succeeded(replay);
     assert.ok(
-      harness.mutationDispatchCount() <= beforeReplay + 1,
+      harness.mutationDispatchCount() <= beforeReplay + writes,
       `${entry.name}: identical replay must never auto-retry`,
     );
     entry.assertSameReceipt(first, replayed);
@@ -566,13 +579,13 @@ async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: Write
       assert.equal(replay.error.kind, "conflict", `${entry.name}: replay must return existing receipt or conflict`);
     }
     assert.ok(
-      harness.mutationDispatchCount() <= beforeReplay + 1,
+      harness.mutationDispatchCount() <= beforeReplay + writes,
       `${entry.name}: identical replay must never auto-retry`,
     );
   }
   await entry.verifyNormalRemote(first);
 
-  harness.setFault("post_commit_ambiguous");
+  harness.setFault("post_commit_ambiguous", writes);
   const beforeLoss = harness.mutationDispatchCount();
   const lossErr = failed(await entry.runPostCommit());
   assert.equal(
@@ -582,8 +595,8 @@ async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: Write
   );
   assert.equal(
     harness.mutationDispatchCount(),
-    beforeLoss + 1,
-    `${entry.name}: post-commit response loss must dispatch once without auto-retry`,
+    beforeLoss + writes,
+    `${entry.name}: post-commit response loss must dispatch as often as the normal write, without auto-retry`,
   );
   harness.setFault(null);
 
@@ -603,7 +616,10 @@ async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: Write
     "ambiguous_uncertain",
     `${entry.name}: partial_error must fail closed as ambiguous_uncertain`,
   );
-  assert.ok(harness.mutationDispatchCount() <= beforePartial + 1, `${entry.name}: partial_error must never auto-retry`);
+  assert.ok(
+    harness.mutationDispatchCount() <= beforePartial + writes,
+    `${entry.name}: partial_error must never auto-retry`,
+  );
   harness.setFault(null);
 }
 
@@ -740,6 +756,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "render is deterministic, binds every dispatched field into bytes and protects canonical markers",
       "finalRepresentationDigest hashes rendered bytes before approval, so render() must deterministically bind every dispatched field including title and milestone, embed canonical markers and reject spoofed markers",
       async (harness) => {
+        const idFor = idsOf(harness);
         const dest = {
           effectClass: "work_source_create_issue",
           targetRef: harness.inScopeTeamId,
@@ -749,7 +766,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           teamId: harness.inScopeTeamId,
           title: "Build work-source port",
           description: "Line one\r\nLine two",
-          labelIds: ["lbl-b", "lbl-a"],
+          labelIds: ["lbl-b", "lbl-a"].map(idFor),
           milestoneId: "ms-1",
           priority: 2,
           markerKey: "plan-1:node-1",
@@ -763,7 +780,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         assert.equal(first.renderedFields.kind, "create_issue");
         if (first.renderedFields.kind === "create_issue") {
           assert.equal(first.renderedFields.title, "Build work-source port");
-          assert.deepEqual(first.renderedFields.labelIds, ["lbl-a", "lbl-b"]);
+          assert.deepEqual(first.renderedFields.labelIds, ["lbl-a", "lbl-b"].map(idFor).sort());
           assert.equal(first.renderedFields.milestoneId, "ms-1");
           assert.equal(first.renderedFields.priority, 2);
           assert.ok(first.renderedFields.description.includes("Line one\nLine two"));
@@ -781,7 +798,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           ["title", { ...basePayload, title: "Different title" }],
           ["priority", { ...basePayload, priority: 3 }],
           ["milestoneId", { ...basePayload, milestoneId: "ms-2" }],
-          ["labelIds", { ...basePayload, labelIds: ["lbl-a", "lbl-c"] }],
+          ["labelIds", { ...basePayload, labelIds: ["lbl-a", "lbl-c"].map(idFor) }],
           ["markerKey", { ...basePayload, markerKey: "plan-1:node-2" }],
         ] as const;
         for (const [fieldName, variant] of fieldVariants) {
@@ -906,29 +923,31 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "liveFacts is uncached and fails closed to unknown on faults, truncation or scope denial",
       "reach evaluation at the final check requires live (uncached) target facts and relies on unknown rather than private or empty defaults whenever any sub-query fails or truncates",
       async (harness) => {
+        const idFor = idsOf(harness);
         await harness.setTeamLiveState(harness.inScopeTeamId, {
           visibility: "private",
-          memberAccountIds: ["acct-1"],
+          memberAccountIds: [idFor("acct-1")],
           hasGuests: false,
           integrations: [],
         });
         const initial = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
         assert.equal(initial.teamVisibility, "private");
-        assert.deepEqual(initial.audience, { memberAccountIds: ["acct-1"], hasGuests: false });
+        assert.deepEqual(initial.audience, { memberAccountIds: [idFor("acct-1")], hasGuests: false });
         assert.deepEqual(initial.integrations, []);
 
+        const members = ["acct-1", "guest-1"].map(idFor).sort();
         const expectedIntegrations: readonly WorkSourceIntegrationSnapshot[] = [
-          { id: "wh-1", kind: "webhook", url: "https://hooks.example/tracker" },
+          { id: idFor("wh-1"), kind: "webhook", url: "https://hooks.example/tracker" },
         ];
         await harness.setTeamLiveState(harness.inScopeTeamId, {
           visibility: "workspace",
-          memberAccountIds: ["acct-1", "guest-1"],
+          memberAccountIds: members,
           hasGuests: true,
           integrations: expectedIntegrations,
         });
         const updated = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
         assert.equal(updated.teamVisibility, "workspace");
-        assert.deepEqual(updated.audience, { memberAccountIds: ["acct-1", "guest-1"], hasGuests: true });
+        assert.deepEqual(updated.audience, { memberAccountIds: members, hasGuests: true });
         assert.deepEqual(updated.integrations, expectedIntegrations);
 
         for (const fault of ["unavailable", "partial_error", "truncated"] as const) {
@@ -1093,6 +1112,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "getIssue emits per-revision authorship evidence and keeps ambiguous, nonhuman or edited objects unattributed",
       "policy lifts untrusted taint only for a single verified human revision; grouped history, truncated history, missing actors, apps, bots, delegation, status updates and edited comments must remain unattributed",
       async (harness) => {
+        const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         const baseMs = 1_700_000_400_000;
         const issueStateId = harness.workflowStateIdsByCategory.unstarted;
@@ -1101,12 +1121,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           title: "Owner authored ticket",
           description: "Clean single revision",
           stateId: issueStateId,
-          labelIds: ["lbl-alpha", "lbl-beta"],
+          labelIds: ["lbl-alpha", "lbl-beta"].map(idFor),
           ...(caps.milestones ? { milestoneId: "ms-auth-1" } : {}),
           priority: 2,
           createdAtMs: baseMs - 5_000,
           updatedAtMs: baseMs,
-          author: { accountId: "acct-owner", actorKind: "human" },
+          author: { accountId: idFor("acct-owner"), actorKind: "human" },
         });
 
         const commentSeeds: readonly {
@@ -1121,49 +1141,49 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             createdAtMs: baseMs + 1_000,
             updatedAtMs: baseMs + 1_500,
             editedAtMs: null,
-            author: { accountId: "acct-owner", actorKind: "human" },
+            author: { accountId: idFor("acct-owner"), actorKind: "human" },
           },
           {
             body: "Unedited collaborator comment",
             createdAtMs: baseMs + 2_000,
             updatedAtMs: baseMs + 2_700,
             editedAtMs: null,
-            author: { accountId: "acct-collaborator", actorKind: "human" },
+            author: { accountId: idFor("acct-collaborator"), actorKind: "human" },
           },
           {
             body: "Unedited reviewer comment",
             createdAtMs: baseMs + 3_000,
             updatedAtMs: baseMs + 3_600,
             editedAtMs: null,
-            author: { accountId: "acct-reviewer", actorKind: "human" },
+            author: { accountId: idFor("acct-reviewer"), actorKind: "human" },
           },
           {
             body: "Edited comment whose prior author history is unavailable",
             createdAtMs: baseMs + 4_000,
             updatedAtMs: baseMs + 5_200,
             editedAtMs: baseMs + 5_200,
-            author: { accountId: "acct-owner", actorKind: "human" },
+            author: { accountId: idFor("acct-owner"), actorKind: "human" },
           },
           {
             body: "App-authored comment",
             createdAtMs: baseMs + 6_000,
             updatedAtMs: baseMs + 6_400,
             editedAtMs: null,
-            author: { accountId: "app-factory", actorKind: "app" },
+            author: { accountId: idFor("app-factory"), actorKind: "app" },
           },
           {
             body: "Bot-authored comment",
             createdAtMs: baseMs + 7_000,
             updatedAtMs: baseMs + 7_300,
             editedAtMs: null,
-            author: { accountId: "bot-1", actorKind: "bot" },
+            author: { accountId: idFor("bot-1"), actorKind: "bot" },
           },
           {
             body: "Delegated comment",
             createdAtMs: baseMs + 8_000,
             updatedAtMs: baseMs + 8_900,
             editedAtMs: null,
-            author: { accountId: "acct-owner", actorKind: "human", via: "sync-app" },
+            author: { accountId: idFor("acct-owner"), actorKind: "human", via: idFor("sync-app") },
           },
         ];
 
@@ -1201,14 +1221,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             title: "Owner authored ticket",
             description: "Clean single revision",
             stateId: issueStateId,
-            labelIds: ["lbl-alpha", "lbl-beta"],
+            labelIds: ["lbl-alpha", "lbl-beta"].map(idFor),
             ...(caps.milestones ? { milestoneId: "ms-auth-1" } : {}),
             priority: 2,
             archived: false,
             createdAtMs: baseMs - 5_000,
             updatedAtMs: baseMs,
             authorship: expectedAuthorshipFor(
-              { accountId: "acct-owner", actorKind: "human" },
+              { accountId: idFor("acct-owner"), actorKind: "human" },
               null,
               caps.perRevisionAuthor,
             ),
@@ -1234,7 +1254,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             sourceObjectId: factoryComment.id,
             objectKind: "comment",
             sourceRevision: factoryComment.sourceRevision,
-            authorship: { verdict: "unattributed", reason: "bot_or_delegated" },
+            authorship: expectedAuthorshipFor(undefined, null, caps.perRevisionAuthor),
           },
           "factory comment",
         );
@@ -1262,13 +1282,13 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         );
 
         const unattributedCases: readonly [ConformanceSeedAuthor, UnattributedAuthorshipReason][] = [
-          [{ accountId: "acct-owner", actorKind: "human", groupedHistory: true }, "grouped_history"],
-          [{ accountId: "acct-owner", actorKind: "human", historyTruncated: true }, "history_truncated"],
+          [{ accountId: idFor("acct-owner"), actorKind: "human", groupedHistory: true }, "grouped_history"],
+          [{ accountId: idFor("acct-owner"), actorKind: "human", historyTruncated: true }, "history_truncated"],
           [{ accountId: null, actorKind: "unknown" }, "missing_actor"],
-          [{ accountId: "app-factory", actorKind: "app" }, "bot_or_delegated"],
-          [{ accountId: "bot-1", actorKind: "bot" }, "bot_or_delegated"],
-          [{ accountId: "acct-owner", actorKind: "human", via: "sync-app" }, "bot_or_delegated"],
-          [{ accountId: "acct-owner", actorKind: "human", onBehalfOf: "ext-user" }, "bot_or_delegated"],
+          [{ accountId: idFor("app-factory"), actorKind: "app" }, "bot_or_delegated"],
+          [{ accountId: idFor("bot-1"), actorKind: "bot" }, "bot_or_delegated"],
+          [{ accountId: idFor("acct-owner"), actorKind: "human", via: idFor("sync-app") }, "bot_or_delegated"],
+          [{ accountId: idFor("acct-owner"), actorKind: "human", onBehalfOf: idFor("ext-user") }, "bot_or_delegated"],
         ];
 
         for (const [author, expectedReason] of unattributedCases) {
@@ -1288,7 +1308,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               sourceObjectId: seeded.id,
               objectKind: "issue",
               sourceRevision: issue.sourceRevision,
-              authorship: { verdict: "unattributed", reason: expectedReason },
+              authorship: { verdict: "unattributed", ...(caps.perRevisionAuthor ? { reason: expectedReason } : {}) },
             },
             expectedReason,
           );
@@ -1298,8 +1318,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
     define(
       "all five write operations validate inputs, handle identical replay once and classify post-commit loss as ambiguous_uncertain",
-      "every write operation must validate rendered bytes, UUIDv4 IDs and capabilities, dispatch once without duplicating remote objects on identical replay, round-trip milestones when supported and classify post-commit response loss as ambiguous_uncertain",
+      "every write operation must validate rendered bytes, UUIDv4 IDs and capabilities, never dispatch more than its first run did or duplicate remote objects on identical replay, round-trip milestones when supported and classify post-commit response loss as ambiguous_uncertain",
       async (harness) => {
+        const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         const renderedCreate = succeeded(
           harness.source.render(
@@ -1310,7 +1331,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               title: "Published plan ticket",
               description: "Acceptance criteria here",
               stateId: harness.workflowStateIdsByCategory.unstarted,
-              labelIds: ["lbl-b", "lbl-a"],
+              labelIds: ["lbl-b", "lbl-a"].map(idFor),
               ...(caps.milestones ? { milestoneId: "ms-create-1" } : {}),
               priority: 1,
               markerKey: "pub-1:node-a",
@@ -1355,7 +1376,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               title: "Committed before response loss",
               description: "Must reconcile without duplicating",
               stateId: harness.workflowStateIdsByCategory.unstarted,
-              labelIds: ["lbl-loss"],
+              labelIds: ["lbl-a", "lbl-loss"].map(idFor),
               ...(caps.milestones ? { milestoneId: "ms-loss-1" } : {}),
               priority: 3,
               markerKey: "ambig-1:node-1",
@@ -1373,6 +1394,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               title: "Partial error create",
               description: "Must fail closed on partial_error",
               stateId: harness.workflowStateIdsByCategory.unstarted,
+              labelIds: ["lbl-b", "lbl-a"].map(idFor),
               markerKey: "partial-1:node-1",
             },
             CLEAN_LABELS,
@@ -1417,7 +1439,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               renderedCreate.renderedFields.kind === "create_issue" ? renderedCreate.renderedFields.description : "",
             );
             assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.unstarted);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-b"]);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-b"].map(idFor).sort());
             assert.equal(fetched.priority, 1);
             if (caps.milestones) assert.equal(fetched.milestoneId, "ms-create-1");
           },
@@ -1438,7 +1460,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             if (caps.clientSuppliedIds) assert.equal(item.id, CLIENT_ISSUE_ID_LOSS);
             assert.equal(item.title, "Committed before response loss");
             assert.equal(item.priority, 3);
-            assert.deepEqual([...item.labelIds].sort(), ["lbl-loss"]);
+            assert.deepEqual([...item.labelIds].sort(), ["lbl-a", "lbl-loss"].map(idFor).sort());
             if (caps.milestones) assert.equal(item.milestoneId, "ms-loss-1");
           },
           runPartialError: () => harness.source.createIssue(partialCreateInput),
@@ -1490,7 +1512,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               issueId: createdIssueId,
               title: "Published plan ticket (updated)",
               description: "Updated criteria",
-              labelIds: ["lbl-c", "lbl-a"],
+              labelIds: ["lbl-c", "lbl-a"].map(idFor),
               ...(caps.milestones ? { milestoneId: "ms-update-2" } : {}),
               priority: 2,
               markerKey: "pub-1:node-a",
@@ -1505,7 +1527,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               kind: "update_issue",
               issueId: createdIssueId,
               title: "Published plan ticket (post-commit)",
-              labelIds: ["lbl-d"],
+              labelIds: ["lbl-a", "lbl-d"].map(idFor),
               ...(caps.milestones ? { milestoneId: "ms-update-3" } : {}),
               priority: 4,
             },
@@ -1520,6 +1542,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               kind: "update_issue",
               issueId: createdIssueId,
               title: "Published plan ticket (partial error)",
+              labelIds: ["lbl-c", "lbl-a"].map(idFor),
             },
             CLEAN_LABELS,
           ),
@@ -1536,7 +1559,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
             assert.equal(fetched.title, "Published plan ticket (updated)");
             assert.equal(fetched.priority, 2);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-c"]);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-c"].map(idFor).sort());
             if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-2");
           },
           runPostCommit: () => harness.source.updateIssue({ rendered: renderedLossUpdate }),
@@ -1550,7 +1573,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
             assert.equal(fetched.title, "Published plan ticket (post-commit)");
             assert.equal(fetched.priority, 4);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-d"]);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-d"].map(idFor).sort());
             if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-3");
           },
           runPartialError: () => harness.source.updateIssue({ rendered: renderedPartialUpdate }),
@@ -1866,6 +1889,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "probe classifies absent, present_matching and present_conflicting across every probe kind and never maps errors to absent",
       "effect reconciliation relies on probe() to enforce absence authority and fail closed on transport faults for every probe kind, match exact canonical markers, compare every requested field including rendered status updates and reject incompatible queries",
       async (harness) => {
+        const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         const renderedIssue = succeeded(
           harness.source.render(
@@ -1877,7 +1901,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               description: "Body",
               stateId: harness.workflowStateIdsByCategory.unstarted,
               priority: 2,
-              labelIds: ["lbl-a"],
+              labelIds: [idFor("lbl-a")],
               ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
               markerKey: "k10",
             },
@@ -2039,7 +2063,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const issueDivergences = [
           ["title", { title: "Different expected title" }],
           ["priority", { priority: 4 }],
-          ["labelIds", { labelIds: ["lbl-other"] }],
+          ["labelIds", { labelIds: [idFor("lbl-other")] }],
           ...(caps.milestones ? ([["milestoneId", { milestoneId: "ms-other" }]] as const) : []),
         ] as const;
         for (const [field, override] of issueDivergences) {
@@ -2053,7 +2077,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 description: "Body",
                 stateId: harness.workflowStateIdsByCategory.unstarted,
                 priority: 2,
-                labelIds: ["lbl-a"],
+                labelIds: [idFor("lbl-a")],
                 ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
                 markerKey: "k10",
                 ...override,
@@ -2106,7 +2130,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               kind: "update_issue",
               issueId: receipt.issueId,
               priority: 2,
-              labelIds: ["lbl-a"],
+              labelIds: [idFor("lbl-a")],
               ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
             },
             CLEAN_LABELS,
@@ -2576,6 +2600,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "pollChanges drains multi-page windows across issues and comments before advancing watermarkMs",
       "bounded-window polling must drain every page of issues and comments with non-coincidental timestamps, exact whole-object fidelity, distinct authors, edited comments on later pages, complete overlap membership and distinct event IDs after updates",
       async (harness) => {
+        const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         if (!caps.polling) {
           assert.equal(failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind, "unsupported");
@@ -2584,12 +2609,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const baseMs = 1_700_002_000_000;
         const authors: readonly ConformanceSeedAuthor[] = [
-          { accountId: "acct-owner", actorKind: "human" },
-          { accountId: "acct-collaborator", actorKind: "human" },
-          { accountId: "acct-reviewer", actorKind: "human" },
-          { accountId: "app-factory", actorKind: "app" },
-          { accountId: "bot-triage", actorKind: "bot" },
-          { accountId: "acct-owner", actorKind: "human", via: "sync-app" },
+          { accountId: idFor("acct-owner"), actorKind: "human" },
+          { accountId: idFor("acct-collaborator"), actorKind: "human" },
+          { accountId: idFor("acct-reviewer"), actorKind: "human" },
+          { accountId: idFor("app-factory"), actorKind: "app" },
+          { accountId: idFor("bot-triage"), actorKind: "bot" },
+          { accountId: idFor("acct-owner"), actorKind: "human", via: idFor("sync-app") },
         ];
 
         const expectedIssues = new Map<string, SeededIssueExpectation>();
@@ -2600,7 +2625,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         // 55 issues spanning multiple pages, distinct created/updated times, timestamp ties, milestones and authors.
         for (let i = 0; i < 55; i += 1) {
           const teamId = i % 4 === 0 ? harness.secondInScopeTeamId : harness.inScopeTeamId;
-          const author = authors[i % authors.length] ?? { accountId: "app-factory", actorKind: "app" as const };
+          const author = authors[i % authors.length] ?? { accountId: idFor("app-factory"), actorKind: "app" as const };
           const createdAtMs = baseMs - 90_000 - i * 137;
           const updatedAtMs = i >= 50 ? baseMs + 9_600 + (i - 50) * 80 : baseMs + Math.floor(i / 3) * 100;
           if (updatedAtMs > maxSeededUpdatedAtMs) maxSeededUpdatedAtMs = updatedAtMs;
@@ -2610,7 +2635,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 ? harness.workflowStateIdsByCategory.unstarted
                 : harness.workflowStateIdsByCategory.started
               : undefined;
-          const labelIds = [`lbl-${i % 3}`, `grp-${i % 2}`];
+          const labelIds = [`lbl-${i % 3}`, `grp-${i % 2}`].map(idFor);
           const milestoneId = caps.milestones && i % 5 === 0 ? `ms-poll-${(i % 2) + 1}` : undefined;
           const priority = (i % 4) + 1;
           const archived = i === 54;
@@ -2655,8 +2680,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           const teamId = issueTeamById.get(targetIssueId) ?? harness.inScopeTeamId;
           const isEdited = editedIndices.has(i);
           const rawAuthor = isEdited
-            ? { accountId: "acct-owner", actorKind: "human" as const }
-            : (authors[(i + 1) % authors.length] ?? { accountId: "app-factory", actorKind: "app" as const });
+            ? { accountId: idFor("acct-owner"), actorKind: "human" as const }
+            : (authors[(i + 1) % authors.length] ?? { accountId: idFor("app-factory"), actorKind: "app" as const });
           const createdAtMs = baseMs - 60_000 - i * 97;
           const updatedAtMs = i >= 50 ? baseMs + 9_650 + (i - 50) * 70 : baseMs + 2_000 + Math.floor(i / 2) * 100;
           if (updatedAtMs > maxSeededUpdatedAtMs) maxSeededUpdatedAtMs = updatedAtMs;
@@ -2793,13 +2818,13 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         for (const offsetMs of delayedOffsetsMs) {
           const delayedUpdatedAtMs = firstDrain.cursor.watermarkMs - offsetMs;
           const delayedCreatedAtMs = delayedUpdatedAtMs - 500;
-          const delayedAuthor = { accountId: "acct-reviewer", actorKind: "human" as const };
+          const delayedAuthor = { accountId: idFor("acct-reviewer"), actorKind: "human" as const };
           const delayedIssue = await harness.seedIssue({
             teamId: harness.inScopeTeamId,
             title: `Delayed overlap issue -${offsetMs}ms`,
             description: `Arrived after first drain at -${offsetMs}ms`,
             stateId: harness.workflowStateIdsByCategory.started,
-            labelIds: ["lbl-late"],
+            labelIds: [idFor("lbl-late")],
             priority: 2,
             createdAtMs: delayedCreatedAtMs,
             updatedAtMs: delayedUpdatedAtMs,
@@ -2813,7 +2838,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             title: `Delayed overlap issue -${offsetMs}ms`,
             description: `Arrived after first drain at -${offsetMs}ms`,
             stateId: fetchedDelayed.state.id,
-            labelIds: ["lbl-late"],
+            labelIds: [idFor("lbl-late")],
             priority: 2,
             archived: false,
             createdAtMs: delayedCreatedAtMs,

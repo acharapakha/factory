@@ -83,7 +83,8 @@ export type StubFault =
   | "probe_issue_state_ignores_update_issue_target_id"
   | "queue_calls_every_dependency_open"
   | "queue_calls_cancelled_closed"
-  | "queue_shows_foreign_tickets";
+  | "queue_shows_foreign_tickets"
+  | "sends_issue_again_after_lost_reply";
 
 export interface StubOptions {
   readonly webhooks?: boolean;
@@ -92,6 +93,8 @@ export interface StubOptions {
   readonly clientSuppliedIds?: boolean;
   readonly milestones?: boolean;
   readonly perRevisionAuthor?: boolean;
+  /** The tool gives out its own IDs, takes labels in a request of their own and never says why an author is missing. */
+  readonly limitedTool?: boolean;
   readonly faults?: readonly StubFault[];
 }
 
@@ -487,6 +490,7 @@ export async function openInMemoryWorkSource(
   const clientSuppliedIdsEnabled = options.clientSuppliedIds ?? true;
   const milestonesEnabled = options.milestones ?? true;
   const perRevisionAuthorEnabled = options.perRevisionAuthor ?? true;
+  const limitedTool = options.limitedTool ?? false;
   const activeFaults = new Set<StubFault>(options.faults ?? []);
   const hasFault = (name: StubFault): boolean => activeFaults.has(name);
 
@@ -500,6 +504,8 @@ export async function openInMemoryWorkSource(
 
   let fault: WorkSourceFaultMode | null = null;
   let dispatchCount = 0;
+  let replyLostFrom = 0;
+  const replyLost = (): boolean => fault === "post_commit_ambiguous" && dispatchCount >= replyLostFrom;
   let clockMs = 1_700_000_000_000;
   let seq = 1;
   const nextSeq = (): number => {
@@ -510,6 +516,18 @@ export async function openInMemoryWorkSource(
   const nextNow = (): number => {
     clockMs += 10;
     return clockMs;
+  };
+
+  const toolIds = new Map<string, string>();
+  const idFor = (name: string): string => {
+    const id = toolIds.get(name) ?? String(toolIds.size + 1);
+    toolIds.set(name, id);
+    return id;
+  };
+  const knowsIds = (ids: readonly string[]): boolean =>
+    !limitedTool || ids.every((id) => [...toolIds.values()].includes(id));
+  const requireIds = (ids: readonly (string | null | undefined)[]): void => {
+    if (!knowsIds(ids.filter((id) => typeof id === "string"))) throw new Error(`the tool lacks an ID: ${ids}`);
   };
 
   // Hold credentials only in private closure bindings; never include them in errors or logs.
@@ -554,6 +572,16 @@ export async function openInMemoryWorkSource(
   const commentsByIssue = new Map<string, StoredComment[]>();
   const relations: StoredRelation[] = [];
 
+  const writeIssue = (issue: StoredIssue, labelsBefore: readonly string[], writesLabels: boolean): void => {
+    if (limitedTool && writesLabels) {
+      issues.set(issue.id, { ...issue, labelIds: labelsBefore });
+      if (replyLost()) return;
+      dispatchCount += 1;
+    }
+    issues.set(issue.id, issue);
+    if (replyLost() && hasFault("sends_issue_again_after_lost_reply")) dispatchCount += 1;
+  };
+
   const hasCommentMarker = (text: string, markerKey: string): boolean =>
     hasFault("comment_markers_markdown_only")
       ? text.includes(`<!-- factory:key=${markerKey} -->`)
@@ -574,6 +602,15 @@ export async function openInMemoryWorkSource(
     revision: string,
     author: ConformanceSeedIssueInput["author"],
   ): ObjectAuthorshipEvidence => {
+    if (limitedTool) {
+      return {
+        connectorInstanceId: instanceId,
+        sourceObjectId: objectId,
+        objectKind: "issue",
+        sourceRevision: revision,
+        verdict: "unattributed",
+      };
+    }
     if (author === undefined) {
       return {
         connectorInstanceId: instanceId,
@@ -650,6 +687,15 @@ export async function openInMemoryWorkSource(
     editedAtMs: number | null,
     author: ConformanceSeedCommentInput["author"],
   ): ObjectAuthorshipEvidence => {
+    if (limitedTool) {
+      return {
+        connectorInstanceId: instanceId,
+        sourceObjectId: commentId,
+        objectKind: "comment",
+        sourceRevision: revision,
+        verdict: "unattributed",
+      };
+    }
     if (editedAtMs !== null) {
       return {
         connectorInstanceId: instanceId,
@@ -813,7 +859,10 @@ export async function openInMemoryWorkSource(
       };
     },
 
-    render: renderStub,
+    render: (destination, payload, labels) =>
+      "labelIds" in payload && !knowsIds(payload.labelIds ?? [])
+        ? err({ kind: "invalid_input", field: "labelIds", reason: "the tool has no such label" })
+        : renderStub(destination, payload, labels),
 
     liveFacts: async (target) => {
       const checkedAtMs = nextNow();
@@ -1416,8 +1465,8 @@ export async function openInMemoryWorkSource(
         sourceRevision,
         authorship: computeIssueAuthorship(id, sourceRevision, undefined),
       };
-      issues.set(id, stored);
-      if (fault === "post_commit_ambiguous") {
+      writeIssue(stored, [], fields.labelIds !== undefined);
+      if (replyLost()) {
         if (hasFault("post_commit_forbidden_on_uuid_create") && input.clientIssueId !== undefined) {
           return err({ kind: "forbidden", reason: "post-commit error misclassified as forbidden" });
         }
@@ -1491,8 +1540,8 @@ export async function openInMemoryWorkSource(
         sourceRevision,
         authorship: computeIssueAuthorship(existing.id, sourceRevision, undefined),
       };
-      issues.set(existing.id, updated);
-      if (fault === "post_commit_ambiguous") {
+      writeIssue(updated, existing.labelIds, fields.labelIds !== undefined);
+      if (replyLost()) {
         if (hasFault("post_commit_forbidden_on_update_issue")) {
           return err({ kind: "forbidden", reason: "post-commit error misclassified as forbidden" });
         }
@@ -1532,7 +1581,7 @@ export async function openInMemoryWorkSource(
         authorship: computeIssueAuthorship(existing.id, sourceRevision, undefined),
       };
       issues.set(existing.id, updated);
-      if (fault === "post_commit_ambiguous") {
+      if (replyLost()) {
         if (hasFault("post_commit_forbidden_on_update_status")) {
           return err({ kind: "forbidden", reason: "post-commit error misclassified as forbidden" });
         }
@@ -1598,7 +1647,7 @@ export async function openInMemoryWorkSource(
         authorship: computeCommentAuthorship(commentId, sourceRevision, null, undefined),
       };
       commentsByIssue.set(existing.id, [...(commentsByIssue.get(existing.id) ?? []), comment]);
-      if (fault === "post_commit_ambiguous") {
+      if (replyLost()) {
         return err({
           kind: "ambiguous_uncertain",
           operation: "createComment",
@@ -1680,7 +1729,7 @@ export async function openInMemoryWorkSource(
         relatedIssueId: input.relatedIssueId,
         type: "blocks",
       });
-      if (fault === "post_commit_ambiguous") {
+      if (replyLost()) {
         if (hasFault("post_commit_forbidden_on_create_relation")) {
           return err({ kind: "forbidden", reason: "post-commit error misclassified as forbidden" });
         }
@@ -1999,8 +2048,10 @@ export async function openInMemoryWorkSource(
     outOfScopeTeamId,
     workflowStateIdsByCategory,
     ...(webhookFixtures !== undefined ? { webhooks: webhookFixtures } : {}),
+    ...(limitedTool ? { idFor } : {}),
     mutationDispatchCount: () => dispatchCount,
     seedIssue: async (input: ConformanceSeedIssueInput) => {
+      requireIds([...(input.labelIds ?? []), input.author?.accountId]);
       const id = input.id ?? `00000000-0000-4000-8000-${String(nextSeq()).padStart(12, "0")}`;
       const identifier = `ISS-${nextSeq()}`;
       const updatedAtMs = input.updatedAtMs ?? nextNow();
@@ -2029,6 +2080,7 @@ export async function openInMemoryWorkSource(
       return { id, identifier };
     },
     seedComment: async (input: ConformanceSeedCommentInput) => {
+      requireIds([input.author?.accountId]);
       const id = input.id ?? `cmt-${nextSeq()}`;
       const updatedAtMs = input.updatedAtMs ?? nextNow();
       const createdAtMs = input.createdAtMs ?? updatedAtMs - 1_000;
@@ -2059,10 +2111,12 @@ export async function openInMemoryWorkSource(
       statesByTeam.set(teamId, list);
     },
     setTeamLiveState: async (teamId: string, state: TeamLiveState) => {
+      requireIds([...state.memberAccountIds, ...state.integrations.map(({ id }) => id)]);
       liveByTeam.set(teamId, state);
     },
-    setFault: (nextFault: WorkSourceFaultMode | null) => {
+    setFault: (nextFault: WorkSourceFaultMode | null, writes = 1) => {
       fault = nextFault;
+      replyLostFrom = dispatchCount + writes;
     },
     dispose: async () => {
       issues.clear();
