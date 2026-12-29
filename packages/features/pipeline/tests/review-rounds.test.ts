@@ -156,6 +156,8 @@ describe("the shipped type with a review, beside a join and a return", () => {
       await lab.item(start, calls, async (item) => {
         const state = await item.until("approval waits", approvalPending);
         assert.equal(state.edgeCounters.review_passed, returns + 1);
+        // The state says "waiting" just before the request is sent.
+        await item.called("approval.request.v1");
         assert.equal(item.inputs("approval.request.v1").length, 1);
         assert.deepEqual(host.sent, []);
         await approve(item, `appr-1.${moves + 1}`);
