@@ -1,0 +1,647 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export const ROLES = ["lead", "validator", "researcher"] as const;
+export const STAGES = ["implement", "review", "investigate"] as const;
+const INSTRUCTION_NAMES: readonly string[] = ["all", ...ROLES, ...STAGES];
+export const MAX_INSTRUCTION_BYTES = 64 * 1024;
+
+const OWN_KINDS = ["instruction", "skill", "work-type", "tool", "connector"] as const;
+export type OwnKind = (typeof OWN_KINDS)[number];
+
+export interface OwnFile {
+  readonly path: string;
+  readonly bytes: string | Uint8Array;
+  readonly executable?: boolean | undefined;
+}
+
+export interface OwnEntry {
+  readonly kind: OwnKind;
+  readonly name: string;
+  readonly files: readonly OwnFile[];
+  readonly why: string;
+}
+
+export interface ListedOwn {
+  readonly kind: OwnKind;
+  readonly name: string;
+  readonly digest: string;
+  readonly commit: string;
+  readonly time: string;
+  readonly why: string;
+}
+
+const MAX_ENTRY_FILES = 64;
+const MAX_ENTRY_BYTES = 1024 * 1024;
+const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const COMMIT_ID = /^[0-9a-f]{4,64}$/i;
+const LOCK_REFUSAL =
+  /Unable to create '.*\.lock'|Another git process seems to be running|cannot lock ref|could not lock config file/i;
+const GIT_TIMEOUT_MS = 30_000;
+
+const PLACES: Record<OwnKind, { readonly folder: string; readonly extension?: string }> = {
+  instruction: { folder: "instructions", extension: ".md" },
+  skill: { folder: "skills" },
+  "work-type": { folder: "work-types", extension: ".yaml" },
+  tool: { folder: "tools" },
+  connector: { folder: "connectors" },
+};
+
+const GIT_FLAGS = ["-c", "core.hooksPath=/dev/null"];
+
+function gitEnv() {
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    HOME: "/nonexistent",
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "Factory",
+    GIT_AUTHOR_EMAIL: "factory@example.invalid",
+    GIT_COMMITTER_NAME: "Factory",
+    GIT_COMMITTER_EMAIL: "factory@example.invalid",
+  };
+}
+
+export function decodeInstruction(name: string, bytes: Uint8Array): string {
+  const unusable = (reason: string) => new Error(`Own instruction "${name}" can't be used: ${reason}.`);
+  if (bytes.length > MAX_INSTRUCTION_BYTES) throw unusable("it is larger than 64 KiB");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+  } catch {
+    throw unusable("it isn't UTF-8");
+  }
+  // Other encodings can look like UTF-8 with these, and the database takes none.
+  if (text.includes("\0")) throw unusable("it isn't UTF-8 text");
+  return text;
+}
+
+interface NormalizedFile {
+  readonly path: string;
+  readonly bytes: Buffer;
+  readonly executable: boolean;
+}
+
+function filesDigest(files: readonly NormalizedFile[]): string {
+  const lines = [...files]
+    .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+    .map((file) => {
+      const content = createHash("sha256").update(file.bytes).digest("hex");
+      return `${content} ${file.executable ? "x" : "-"} ${file.path}\n`;
+    });
+  return `sha256:${createHash("sha256").update(lines.join("")).digest("hex")}`;
+}
+
+function validSegments(path: string): string[] | undefined {
+  if (typeof path !== "string" || !path || /[\\\r\n\0]/.test(path)) return undefined;
+  const parts = path.split("/");
+  if (
+    parts.some(
+      (part) => !part || part === "." || part === ".." || /^\.git[. ]*$/i.test(part) || /^git~[0-9]+$/i.test(part),
+    )
+  ) {
+    return undefined;
+  }
+  return parts;
+}
+
+function checkRootArg(root: string): void {
+  if (typeof root !== "string" || !root.trim() || root.includes("\0")) {
+    throw new Error("The own folder path is invalid.");
+  }
+}
+
+function cleanError(error: unknown): never {
+  if (error instanceof Error && "code" in error && typeof error.code === "string") {
+    throw new Error(`The own folder could not be accessed (${error.code}).`);
+  }
+  throw error;
+}
+
+function validateEntry(entry: OwnEntry): {
+  readonly kind: OwnKind;
+  readonly name: string;
+  readonly files: readonly NormalizedFile[];
+  readonly why: string;
+  readonly relPath: string;
+} {
+  const { kind, name, files, why } = entry;
+  if (!OWN_KINDS.includes(kind)) throw new Error(`Own entry kind must be one of ${OWN_KINDS.join(", ")}.`);
+  if (typeof name !== "string" || !NAME.test(name)) {
+    throw new Error("Own entry names may use only small letters, digits and hyphens.");
+  }
+  if (kind === "instruction" && !INSTRUCTION_NAMES.includes(name)) {
+    throw new Error(`Own instruction "${name}" must be one of ${INSTRUCTION_NAMES.join(", ")}.`);
+  }
+  const message = typeof why === "string" ? why.trim() : "";
+  if (!message || message.includes("\0")) throw new Error("Give a reason for the own change.");
+  if (!Array.isArray(files) || files.length === 0) throw new Error("An own entry needs at least one file.");
+  if (files.length > MAX_ENTRY_FILES) throw new Error("An own entry cannot have more than 64 files.");
+
+  const { folder, extension } = PLACES[kind];
+  const expectedFile = extension === undefined ? undefined : `${name}${extension}`;
+  const seenFiles = new Set<string>();
+  const seenDirs = new Set<string>();
+  const normalized: NormalizedFile[] = [];
+  let totalBytes = 0;
+
+  for (const file of files) {
+    const segments = validSegments(file.path);
+    if (!segments) throw new Error("A file path leaves the own entry.");
+    if (expectedFile !== undefined) {
+      if (file.path !== expectedFile) {
+        throw new Error(`Own ${kind} "${name}" holds only "${expectedFile}", so another path leaves the entry.`);
+      }
+      if (files.length > 1) throw new Error(`Own ${kind} "${name}" holds only "${expectedFile}".`);
+      if (file.executable) throw new Error(`Own ${kind} "${name}" cannot be executable.`);
+    }
+    if (seenFiles.has(file.path) || seenDirs.has(file.path)) {
+      throw new Error("Two files in the own entry share a path.");
+    }
+    for (let i = 1; i < segments.length; i += 1) {
+      const prefix = segments.slice(0, i).join("/");
+      if (seenFiles.has(prefix)) throw new Error("Two files in the own entry share a path.");
+      seenDirs.add(prefix);
+    }
+    seenFiles.add(file.path);
+
+    let bytes: Buffer;
+    if (typeof file.bytes === "string") {
+      if (kind === "instruction" && !file.bytes.isWellFormed()) {
+        throw new Error(`Own instruction "${name}" can't be used: it isn't UTF-8.`);
+      }
+      bytes = Buffer.from(file.bytes, "utf8");
+    } else if (file.bytes instanceof Uint8Array) {
+      bytes = Buffer.from(file.bytes);
+    } else {
+      throw new Error("Each file in an own entry needs text or bytes.");
+    }
+
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_ENTRY_BYTES) throw new Error("An own entry cannot be larger than 1 MiB.");
+    if (kind === "instruction") decodeInstruction(name, bytes);
+
+    normalized.push({ path: file.path, bytes, executable: Boolean(file.executable) });
+  }
+
+  const relPath = expectedFile === undefined ? `${folder}/${name}` : `${folder}/${expectedFile}`;
+  return { kind, name, files: normalized, why: message, relPath };
+}
+
+async function lstatOrUndefined(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function runGit(
+  root: string,
+  args: readonly string[],
+  stdin?: Buffer,
+): Promise<{ readonly code: number; readonly stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...GIT_FLAGS, "-C", root, ...args], {
+      env: gitEnv(),
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: GIT_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    child.on("error", () => reject(new Error("Git failed on the own folder.")));
+    child.on("close", (code) => {
+      const stderr = Buffer.concat(err).toString("utf8");
+      if (code !== 0 && LOCK_REFUSAL.test(stderr)) {
+        reject(new Error("Try again."));
+        return;
+      }
+      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8") });
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(stdin);
+  });
+}
+
+async function git(root: string, args: readonly string[], stdin?: Buffer): Promise<string> {
+  const { code, stdout } = await runGit(root, args, stdin);
+  if (code !== 0) throw new Error("Git failed on the own folder.");
+  return stdout;
+}
+
+async function revParse(root: string, rev: string): Promise<string | undefined> {
+  const { code, stdout } = await runGit(root, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${rev}^{commit}`,
+  ]);
+  return code === 0 ? stdout.trim() : undefined;
+}
+
+async function hasStagedChanges(root: string): Promise<boolean> {
+  const head = await revParse(root, "HEAD");
+  if (!head) return (await git(root, ["ls-files", "-z"])).length > 0;
+  const { code } = await runGit(root, ["diff", "--cached", "--quiet"]);
+  if (code === 0) return false;
+  if (code === 1) return true;
+  throw new Error("Git failed on the own folder.");
+}
+
+async function commitStaged(root: string, why: string): Promise<string> {
+  await git(root, ["commit", "--quiet", "--cleanup=whitespace", "-F", "-"], Buffer.from(why, "utf8"));
+  const commit = await revParse(root, "HEAD");
+  if (!commit) throw new Error("Git failed on the own folder.");
+  return commit;
+}
+
+async function resetIndex(root: string): Promise<void> {
+  const head = await revParse(root, "HEAD").catch(() => undefined);
+  if (head) {
+    await runGit(root, ["read-tree", "--reset", head]).catch(() => {});
+  } else {
+    await runGit(root, ["rm", "--quiet", "--cached", "-r", "--ignore-unmatch", "--", "."]).catch(() => {});
+  }
+}
+
+async function inspectWorktree(root: string): Promise<number> {
+  let files = 0;
+  async function walk(dir: string, atRoot: boolean): Promise<void> {
+    for (const name of await readdir(dir)) {
+      if (atRoot && name === ".git") continue;
+      const full = join(dir, name);
+      const st = await lstat(full);
+      if (st.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+      if (name.toLowerCase() === ".git") {
+        throw new Error("Nested Git repositories are not allowed in the own folder.");
+      }
+      if (st.isDirectory()) {
+        await walk(full, false);
+      } else if (st.isFile()) {
+        files += 1;
+      } else {
+        throw new Error("Only regular files and folders are allowed in the own folder.");
+      }
+    }
+  }
+  await walk(root, true);
+  return files;
+}
+
+function openRepoLock(lockPath: string): DatabaseSync {
+  const busy = (error: unknown) =>
+    error instanceof Error && "errcode" in error && (error.errcode === 5 || error.errcode === 6);
+  let lock: DatabaseSync;
+  try {
+    // Two simultaneous opens can both hold a read lock briefly during PRAGMA; give the loser a moment.
+    lock = new DatabaseSync(lockPath, { timeout: 25 });
+  } catch (error) {
+    if (busy(error)) throw new Error("Try again.");
+    throw new Error("The own lock file (.git/own.lock) could not be used.");
+  }
+  try {
+    // The system releases this exclusive file lock if the process ends, even on a crash or SIGKILL.
+    lock.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (busy(error)) throw new Error("Try again.");
+    throw new Error("The own lock file (.git/own.lock) could not be used.");
+  }
+}
+
+async function withRepoLock<T>(root: string, createRoot: boolean, fn: () => Promise<T>): Promise<T | undefined> {
+  const rootStat = await lstatOrUndefined(root);
+  if (!rootStat) {
+    if (!createRoot) return undefined;
+    await mkdir(root, { recursive: true, mode: 0o700 });
+  } else if (rootStat.isSymbolicLink()) {
+    throw new Error("Symbolic links are not allowed in the own folder.");
+  } else if (!rootStat.isDirectory()) {
+    throw new Error("The own path is not a folder.");
+  }
+
+  const gitDir = join(root, ".git");
+  const gitStat = await lstatOrUndefined(gitDir);
+  if (gitStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+  if (gitStat && !gitStat.isDirectory()) throw new Error("The own Git folder is damaged.");
+  if (!gitStat && !createRoot && (await readdir(root)).length === 0) {
+    return undefined;
+  }
+
+  const hadGit = Boolean(gitStat);
+  if (!hadGit) {
+    await chmod(root, 0o700);
+    await mkdir(gitDir, { recursive: true, mode: 0o700 });
+    const created = await lstat(gitDir);
+    if (created.isSymbolicLink() || !created.isDirectory()) {
+      throw new Error("The own Git folder is damaged.");
+    }
+  }
+
+  const lockPath = join(gitDir, "own.lock");
+  const lockStat = await lstatOrUndefined(lockPath);
+  if (lockStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+  if (lockStat && !lockStat.isFile()) throw new Error("The own lock file (.git/own.lock) could not be used.");
+
+  const lock = openRepoLock(lockPath);
+
+  try {
+    await chmod(lockPath, 0o600);
+    const diskFiles = await inspectWorktree(root);
+    if (!(await lstatOrUndefined(join(gitDir, "HEAD")))) {
+      if (!createRoot && diskFiles === 0) return undefined;
+      await git(root, ["init", "--quiet", "--template=", "--initial-branch=main"]);
+    }
+
+    await git(root, ["add", "-f", "-A"]);
+    const staged = (await git(root, ["ls-files", "--stage", "-z"])).split("\0").filter(Boolean);
+    if (staged.length !== diskFiles || staged.some((line) => !/^(?:100644|100755) /.test(line))) {
+      await resetIndex(root);
+      throw new Error("A file in the own folder cannot be tracked by Git.");
+    }
+    if (await hasStagedChanges(root)) {
+      try {
+        await commitStaged(root, "Changed by hand");
+      } catch (error) {
+        await resetIndex(root);
+        throw error;
+      }
+    }
+
+    return await fn();
+  } finally {
+    lock.close();
+    if (!hadGit && !(await lstatOrUndefined(join(gitDir, "HEAD")))) {
+      await rm(lockPath, { force: true }).catch(() => {});
+      await rmdir(gitDir).catch(() => {});
+    }
+  }
+}
+
+async function readDiskDigest(root: string, kind: OwnKind, name: string, strict: boolean): Promise<string | undefined> {
+  const { folder, extension } = PLACES[kind];
+  if (extension !== undefined) {
+    const fileName = `${name}${extension}`;
+    const target = join(root, folder, fileName);
+    const st = await lstatOrUndefined(target);
+    if (!st) return undefined;
+    if (st.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+    if (!st.isFile()) {
+      if (!strict) return undefined;
+      throw new Error("A folder stands where the own folder expects a file.");
+    }
+    if (st.size > MAX_ENTRY_BYTES) {
+      if (!strict) return undefined;
+      throw new Error("An own entry cannot be larger than 1 MiB.");
+    }
+    return filesDigest([{ path: fileName, bytes: await readFile(target), executable: (st.mode & 0o100) !== 0 }]);
+  }
+
+  const base = join(root, folder, name);
+  const st = await lstatOrUndefined(base);
+  if (!st) return undefined;
+  if (st.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+  if (!st.isDirectory()) {
+    if (!strict) return undefined;
+    throw new Error("A file stands where the own folder expects a folder.");
+  }
+
+  const collected: NormalizedFile[] = [];
+  let totalBytes = 0;
+  let exceeded = false;
+
+  async function collect(dir: string): Promise<void> {
+    for (const itemName of await readdir(dir)) {
+      const full = join(dir, itemName);
+      const itemStat = await lstat(full);
+      if (itemStat.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+      if (itemStat.isDirectory()) {
+        await collect(full);
+        if (exceeded) return;
+        continue;
+      }
+      if (!itemStat.isFile()) throw new Error("Only regular files and folders are allowed in the own folder.");
+      if (collected.length + 1 > MAX_ENTRY_FILES) {
+        if (!strict) {
+          exceeded = true;
+          return;
+        }
+        throw new Error("An own entry cannot have more than 64 files.");
+      }
+      totalBytes += itemStat.size;
+      if (totalBytes > MAX_ENTRY_BYTES) {
+        if (!strict) {
+          exceeded = true;
+          return;
+        }
+        throw new Error("An own entry cannot be larger than 1 MiB.");
+      }
+      const rel = relative(base, full).split(sep).join("/");
+      if (rel.includes("\n") || rel.includes("\r")) throw new Error("A file path leaves the own entry.");
+      collected.push({ path: rel, bytes: await readFile(full), executable: (itemStat.mode & 0o100) !== 0 });
+    }
+  }
+
+  await collect(base);
+  if (exceeded || collected.length === 0) return undefined;
+  return filesDigest(collected);
+}
+
+/**
+ * Writes the files of an own entry, replaces any earlier version and commits with `why` as the message. Creates the
+ * private folder and its Git repository on the first write. Returns the new commit ID, or `undefined` when unchanged.
+ */
+export async function addOwn(root: string, entry: OwnEntry): Promise<string | undefined> {
+  checkRootArg(root);
+  const checked = validateEntry(entry);
+  try {
+    return await withRepoLock(root, true, async () => {
+      const { folder, extension } = PLACES[checked.kind];
+      const categoryDir = join(root, folder);
+      const categoryStat = await lstatOrUndefined(categoryDir);
+      if (categoryStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+      if (categoryStat && !categoryStat.isDirectory()) {
+        throw new Error("A file stands where the own folder expects a folder.");
+      }
+
+      const nextDigest = filesDigest(checked.files);
+      const currentDigest = await readDiskDigest(root, checked.kind, checked.name, false);
+      if (currentDigest === nextDigest) return undefined;
+
+      const hadCategoryDir = Boolean(categoryStat);
+      const entryPath = join(root, checked.relPath);
+      const hadEntry = Boolean(await lstatOrUndefined(entryPath));
+      const backupPath = join(root, ".git", "own.backup");
+      await rm(backupPath, { recursive: true, force: true });
+      if (hadEntry) await rename(entryPath, backupPath);
+
+      try {
+        if (extension !== undefined) {
+          const [single] = checked.files;
+          if (!single) throw new Error("An own entry needs at least one file.");
+          await mkdir(categoryDir, { recursive: true, mode: 0o700 });
+          await writeFile(entryPath, single.bytes, { mode: 0o600 });
+        } else {
+          await mkdir(entryPath, { recursive: true, mode: 0o700 });
+          for (const file of checked.files) {
+            const destination = join(entryPath, file.path);
+            const inside = relative(entryPath, destination);
+            if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
+              throw new Error("A file path leaves the own entry.");
+            }
+            await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+            await writeFile(destination, file.bytes, { mode: file.executable ? 0o700 : 0o600 });
+          }
+        }
+
+        await git(root, ["add", "-f", "-A", "--", checked.relPath]);
+        if (!(await hasStagedChanges(root))) {
+          await rm(backupPath, { recursive: true, force: true });
+          return undefined;
+        }
+        const commit = await commitStaged(root, checked.why);
+        await rm(backupPath, { recursive: true, force: true });
+        return commit;
+      } catch (error) {
+        await rm(entryPath, { recursive: true, force: true }).catch(() => {});
+        if (hadEntry) {
+          await rename(backupPath, entryPath).catch(() => {});
+        } else if (!hadCategoryDir) {
+          await rmdir(categoryDir).catch(() => {});
+        }
+        await resetIndex(root);
+        throw error;
+      }
+    });
+  } catch (error) {
+    cleanError(error);
+  }
+}
+
+async function lastChange(
+  root: string,
+  relPath: string,
+): Promise<{ readonly commit: string; readonly time: string; readonly why: string }> {
+  const out = await git(root, [
+    "log",
+    "-1",
+    "--full-history",
+    "--no-show-signature",
+    "--format=%H%x00%ct%x00%B",
+    "--",
+    relPath,
+  ]);
+  const first = out.indexOf("\0");
+  const second = out.indexOf("\0", first + 1);
+  if (first < 0 || second < 0) throw new Error("The own Git history is incomplete.");
+  const commit = out.slice(0, first);
+  const seconds = Number(out.slice(first + 1, second));
+  const why = out.slice(second + 1).trim();
+  return { commit, time: new Date(seconds * 1000).toISOString(), why };
+}
+
+/**
+ * Lists every own entry with its kind, name, digest and last change (`commit`, `time`, `why`). Commits any files
+ * changed by hand first so every entry on disk has a recorded commit.
+ */
+export async function listOwn(root: string): Promise<ListedOwn[]> {
+  checkRootArg(root);
+  try {
+    const listed = await withRepoLock(root, false, async () => {
+      const entries: ListedOwn[] = [];
+      for (const kind of OWN_KINDS) {
+        const { folder, extension } = PLACES[kind];
+        const categoryDir = join(root, folder);
+        const categoryStat = await lstatOrUndefined(categoryDir);
+        if (!categoryStat) continue;
+        if (!categoryStat.isDirectory()) throw new Error("A file stands where the own folder expects a folder.");
+
+        const names: string[] = [];
+        for (const itemName of await readdir(categoryDir)) {
+          const itemStat = await lstat(join(categoryDir, itemName));
+          if (extension !== undefined) {
+            if (!itemStat.isFile() || !itemName.endsWith(extension)) continue;
+            const name = itemName.slice(0, -extension.length);
+            if (!NAME.test(name)) continue;
+            if (kind === "instruction" && !INSTRUCTION_NAMES.includes(name)) continue;
+            names.push(name);
+          } else {
+            if (!itemStat.isDirectory() || !NAME.test(itemName)) continue;
+            names.push(itemName);
+          }
+        }
+
+        for (const name of names.sort()) {
+          const digest = await readDiskDigest(root, kind, name, true);
+          if (!digest) continue;
+          const relPath = extension === undefined ? `${folder}/${name}` : `${folder}/${name}${extension}`;
+          const change = await lastChange(root, relPath);
+          entries.push({ kind, name, digest, ...change });
+        }
+      }
+      return entries;
+    });
+    return listed ?? [];
+  } catch (error) {
+    cleanError(error);
+  }
+}
+
+/**
+ * Takes back one commit with a new commit. Commits files changed by hand first, and changes nothing if later changes
+ * stand in the way.
+ */
+export async function undoOwn(root: string, commit: string): Promise<string> {
+  checkRootArg(root);
+  if (typeof commit !== "string" || !COMMIT_ID.test(commit)) {
+    throw new Error("That commit is not in the own history.");
+  }
+  try {
+    const undone = await withRepoLock(root, false, async () => {
+      const head = await revParse(root, "HEAD");
+      const target = await revParse(root, commit);
+      if (!head || !target || (await runGit(root, ["merge-base", "--is-ancestor", target, head])).code !== 0) {
+        throw new Error("That commit is not in the own history.");
+      }
+
+      const restoreHead = async () => {
+        await runGit(root, ["revert", "--abort"]).catch(() => {});
+        await runGit(root, ["read-tree", "--reset", "-u", head]).catch(() => {});
+        await runGit(root, ["clean", "-ffd", "--quiet"]).catch(() => {});
+      };
+
+      let reverted: { readonly code: number; readonly stdout: string };
+      try {
+        reverted = await runGit(root, ["revert", "--no-edit", target]);
+      } catch (error) {
+        await restoreHead();
+        throw error;
+      }
+      if (reverted.code !== 0) {
+        await restoreHead();
+        throw new Error("Later changes stand in the way of undoing that commit.");
+      }
+
+      const nextHead = await revParse(root, "HEAD");
+      if (!nextHead) throw new Error("Git failed on the own folder.");
+      return nextHead;
+    });
+    if (undone === undefined) {
+      throw new Error("That commit is not in the own history.");
+    }
+    return undone;
+  } catch (error) {
+    cleanError(error);
+  }
+}
