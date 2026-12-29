@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { linearAgentSettings } from "../apps/api/src/bindings/project-source.ts";
+import { linearAgentSettings, linearTracker } from "../apps/api/src/bindings/linear-tracker.ts";
 import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
 import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
+import type { TrackerEntry } from "../apps/api/src/bindings/trackers.ts";
 import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
 import { OtherBuild, serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
@@ -140,8 +141,15 @@ const mortal = (host: ReturnType<typeof hostOf>): typeof host => ({
   },
 });
 
-const tracker = ({ connectorInstanceId }: { connectorInstanceId: string }) =>
-  fileTicketSource(join(outside, "tickets.json"), connectorInstanceId);
+const trackers: readonly TrackerEntry[] = [
+  {
+    ...linearTracker(process.env),
+    connect:
+      () =>
+      ({ connectorInstanceId }) =>
+        fileTicketSource(join(outside, "tickets.json"), connectorInstanceId),
+  },
+];
 
 const [name, ...args] = process.argv.slice(2);
 try {
@@ -154,7 +162,7 @@ try {
         copy(hostOf(repo), branch, path);
       },
       mergeRule: async () => undefined,
-      tracker,
+      trackers,
       // The lookup itself is the real one. Only the two programs that it asks answer from here.
       repository: (address) => findGitHubRepository(address, gh),
       team: async (query) => {
@@ -165,7 +173,7 @@ try {
     });
     launcherDies(`after the setup of ${copied}`);
     console.log(said);
-  } else if (name === "api") await serveApi(process.env, { tracker });
+  } else if (name === "api") await serveApi(process.env, { trackers });
   else if (name === "worker")
     await serveWork(parseWorkerConfig(process.env), console.error, {
       codeHost: ({ repo }) => {

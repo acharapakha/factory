@@ -7,6 +7,7 @@ import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
 import {
   checkWorkType,
+  claimsOf,
   draftProjectFile,
   parseProjectFile,
   parseProjectFileWithLaunch,
@@ -441,4 +442,18 @@ test("count the way to merge in the file digest only when it is there", async ()
   const digests: (string | undefined)[] = [without];
   for (const merge of ["direct", "queue", "external"]) digests.push(await claimedDigest(`${file}\nmerge: ${merge}`));
   assert.equal(new Set(digests).size, 4);
+});
+
+// Why: two projects must never take tickets of one team, and a stored project must keep its key.
+test("claim the teams of a project's tracker", () => {
+  const teams = (connector: string, connectorInstanceId: string) => {
+    const tracker = `{port: work-source, connector: ${connector}, slot: main, requiredCapabilities: [], connectorInstanceId: "${connectorInstanceId}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}`;
+    const parsed = parseProjectFile(file.replace("  connectors: [", `  connectors: [${tracker}, `), defaults);
+    assert.ok(parsed.ok, JSON.stringify(parsed));
+    return claimsOf(parsed.value).teams;
+  };
+  assert.deepEqual(teams("connector-linear", "linear:agent:organization:user"), ['["organization","team"]']);
+  assert.deepEqual(teams("connector-other-2", "other:site:user"), ['["other:site:user","team"]']);
+  // A Linear connector without an organization claims nothing that could be compared.
+  assert.equal(teams("connector-linear", "linear:agent:organization"), undefined);
 });

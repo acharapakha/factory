@@ -86,7 +86,10 @@ mock.module("@acharapakha/factory-platform-db", {
       snapshot: { values: { "project.bindings.{role}": {} } },
       setup: {
         allowedTeamIds: [teamId, "other", "lost"],
-        configuration: { connectors: mode === "removed" ? [] : [{ port: "work-source", connectorInstanceId }] },
+        configuration: {
+          connectors:
+            mode === "removed" ? [] : [{ port: "work-source", connector: "connector-linear", connectorInstanceId }],
+        },
       },
     }),
     settleTrackerUpdates: async (...args: Parameters<typeof database.settleTrackerUpdates>) => {
