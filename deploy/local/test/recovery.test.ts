@@ -733,7 +733,8 @@ async function newHold(home: string, previous?: string) {
   while (performance.now() < deadline) {
     const since = readAdditionHold(file)?.since;
     if (since && since !== previous) return since;
-    await Bun.sleep(1);
+    // A hold can be gone again within a millisecond, so look on every turn.
+    await nextTurn();
   }
   expect.unreachable("Maintenance did not publish its hold.");
 }
