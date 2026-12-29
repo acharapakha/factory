@@ -39,6 +39,25 @@ export const operations = [
     },
   },
   {
+    operationId: "AnswerSuggestion",
+    method: "POST",
+    path: "/v1/projects/{projectId}/items/{id}/suggestions",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:AnswerSuggestion:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:AnswerSuggestion:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
+  },
+  {
     operationId: "AskDesk",
     method: "POST",
     path: "/v1/projects/{projectId}/work/{id}/conversation",
@@ -745,6 +764,15 @@ export const operations = [
         { name: "cursor", in: "query", integer: false },
       ],
     },
+  },
+  {
+    operationId: "ListSuggestions",
+    method: "GET",
+    path: "/v1/projects/{projectId}/suggestions",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
   },
   {
     operationId: "ListWork",

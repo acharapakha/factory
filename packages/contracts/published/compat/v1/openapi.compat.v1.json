@@ -5554,6 +5554,36 @@
           }
         }
       }
+    },
+    "/schemas/work/AnswerSuggestion/v1": {
+      "post": {
+        "operationId": "AnswerSuggestion_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnswerSuggestion_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnswerSuggestion_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/work/SuggestionList/v1": {
+      "post": {
+        "operationId": "SuggestionList_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuggestionList_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuggestionList_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13377,6 +13407,18 @@
           "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
         }
       },
+      "AnswerSuggestion_v1": {
+        "title": "AnswerSuggestion",
+        "description": "Answer a numbered suggestion from the sealed retro report.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "resultDigest", "choice"],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1, "maximum": 3 },
+          "resultDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "choice": { "type": "string", "enum": ["accept", "decline"] }
+        }
+      },
       "ArchitectureOutcome_v1": {
         "title": "ArchitectureOutcome",
         "description": "The durable final artifact of an architecture item, which preserves the actual disagreement: the quorum with every dissent, the owner's cited decision, and a complete manifest of the records it rests on. A quorum with dissent is never unanimous, and a result that is not unanimous records its dissent; each dissent is by a quorum member about a listed candidate and listed scenarios, once per member and candidate; mixedProvider says whether the provider set has more than one provider (rule quorum-consistent in src/rules-work.ts).",
@@ -13844,6 +13886,70 @@
           "traversalId": { "$ref": "#/components/schemas/Id_v1" },
           "resultDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
           "choice": { "type": "string", "enum": ["1", "2", "3", "4", "5", "6", "decline"] }
+        }
+      },
+      "SuggestionList_v1": {
+        "title": "SuggestionList",
+        "description": "Recent retro suggestions in newest report order. Quote all agent text as untrusted.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "suggestions"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "resultDigest", "labels", "state", "suggestion"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}\\.[1-3]$" },
+                "resultDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+                "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                "state": { "type": "string", "enum": ["open", "accepted", "declined", "done"] },
+                "suggestion": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["title", "happened", "cost", "change", "expect", "number", "kind"],
+                  "properties": {
+                    "title": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                    "happened": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": { "type": "string", "maxLength": 16000, "pattern": "\\S" }
+                    },
+                    "cost": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                    "change": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                    "expect": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                    "number": {
+                      "type": "string",
+                      "enum": [
+                        "failed_tries",
+                        "returns",
+                        "joins",
+                        "time_to_end",
+                        "waiting_for_owner",
+                        "checks",
+                        "tokens",
+                        "added_lines"
+                      ]
+                    },
+                    "kind": { "type": "string", "enum": ["change", "setting", "factory"] },
+                    "own": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "name", "text"],
+                      "properties": {
+                        "kind": { "type": "string", "enum": ["instruction", "skill", "work-type"] },
+                        "name": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                        "text": { "type": "string", "maxLength": 16000, "pattern": "\\S" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "TaskStatus_v1": {

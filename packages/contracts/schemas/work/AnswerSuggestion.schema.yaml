@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:AnswerSuggestion:1
+title: AnswerSuggestion
+description: Answer a numbered suggestion from the sealed retro report.
+type: object
+additionalProperties: false
+required: [number, resultDigest, choice]
+properties:
+  number: { type: integer, minimum: 1, maximum: 3 }
+  resultDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  choice: { type: string, enum: [accept, decline] }
