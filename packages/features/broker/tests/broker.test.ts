@@ -98,7 +98,7 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
     mergeMethod: "merge",
     requiredChecksOnHead: ["test"],
   });
-  assert.equal(reads.length, 7);
+  assert.equal(reads.length, 6);
   assert.ok(
     reads.every(
       (r) => r.pushedCommitTree?.mirrorPath === "/checked/mirror" && r.headSha === head && r.baseBranch === "main",
@@ -455,10 +455,22 @@ test("a merge waits for its checks and passes on what for", async () => {
   ] as const) {
     const f = await atMerge(["test", "late"]);
     f.remote.facts.checks_on_head = checksOf(checks);
+    const before = f.reads.length;
+    const calls: unknown[] = [];
+    const { getChecks, mergeRule } = f.host;
+    f.host.getChecks = async (...args) => {
+      calls.push(args);
+      return getChecks(...args);
+    };
+    f.host.mergeRule = async () => {
+      calls.push("rule");
+      return mergeRule(f.store.source.repo, "main");
+    };
     const waiting = await f.dispatch(f.request("merge"));
     assert.equal(waiting.receiptState, "proposed");
     assert.equal(waiting.recoveryRef, recoveryRef);
-    assert.deepEqual(f.reads.at(-1)?.requiredChecks, ["test", "late"]);
+    assert.deepEqual(calls, [[f.store.source.repo, head, ["test", "late"]]]);
+    assert.equal(f.reads.length, before);
     assert.equal(f.sends.length, 2);
     delete f.remote.facts.checks_on_head;
     await f.send("merge");
@@ -703,22 +715,15 @@ test("the time counts from the first failure, also after a restart and over othe
   }
 });
 
-// Why: only a failed check is worth the wait. What makes the approval worthless must not be hidden by it.
-test("nothing else that stops a merge waits for a failed check", async () => {
-  for (const change of ["base", "head", "closed", "withdrawn"]) {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
-    assert.deepEqual(await ask(0, "failed"), red);
-    const read = await f.host.liveFacts({ ...f.reads.at(-1), prNumber: 7 } as (typeof f.reads)[number]);
-    assert.ok(read.ok && read.value.pr_state.status === "known" && f.store.grant);
-    if (change === "base") f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-    if (change === "head") f.remote.ref = old;
-    if (change === "closed")
-      f.remote.facts.pr_state = { status: "known", pr: { ...read.value.pr_state.pr, state: "closed" } };
-    if (change === "withdrawn") f.store.access = { ...f.store.access, revocationClear: false };
-    assert.equal((await ask(1, "failed"))[0], "denied", change);
-    assert.equal(f.sends.length, 2);
-  }
+test("a withdrawal still stops the wait for a rerun", async () => {
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  const before = f.reads.length;
+  assert.deepEqual(await ask(0, "failed"), red);
+  f.store.access.revocationClear = false;
+  assert.deepEqual(await ask(1, "failed"), ["denied", "access_withdrawn"]);
+  assert.equal(f.reads.length, before);
+  assert.equal(f.sends.length, 2);
 });
 
 // Why: without a reason, the owner is told that the code host refused, and looks for the cause in the wrong place.
@@ -885,7 +890,11 @@ test("only the final denial proves which checks failed on the approved pull requ
     entries: [{ ...passedCheck("test / unit"), checkRunId: 12, suiteId: 23, appId: 34, conclusion: "failure" }],
     failedSuites: [{ id: 23, conclusion: "failure" }],
   });
-  f.remote.facts.checks_on_head = { status: "known", checks };
+  // A rerun during the target diagnosis must not replace the job whose log the writer needs.
+  const { getChecks } = f.host;
+  f.host.getChecks = async (repo, sha, required) =>
+    sha === head ? { ok: true, value: checks } : getChecks(repo, sha, required);
+  f.remote.ci = "green";
   assert.equal((await f.dispatch(request)).receiptState, "denied");
   const key = proofRequest(request.operationId, request.dispatchAttemptId);
   const { op } = f.store;
@@ -1186,8 +1195,7 @@ test("a step whose commits can't be read waits under its approval, and a withdra
   assert.equal(f.sends.length, 0);
 });
 
-// If the change were undone while the host is busy, the old approval would merge something its owner never saw like that.
-test("a known change voids at once, whatever else can't be read", async () => {
+test("a changed pull request stops the merge as soon as the checks pass", async () => {
   for (const change of ["head", "base", "text", "draft", "closed"]) {
     const f = await atMerge();
     const read = await f.host.liveFacts({ ...f.reads.at(-1), prNumber: 7 } as (typeof f.reads)[number]);
@@ -1200,9 +1208,18 @@ test("a known change voids at once, whatever else can't be read", async () => {
       draft: { draft: true },
       closed: { state: "closed" as const },
     }[change];
-    Object.assign(f.remote.facts, { checks_on_head: unknown, ref_state: unknown });
+    f.remote.ci = "pending";
     f.remote.facts.pr_state = { status: "known", pr: { ...pr, ...more } };
-    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
+    const before = f.reads.length;
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed", change);
+    assert.equal(f.reads.length, before);
+    f.remote.ci = "green";
+    assert.partialDeepStrictEqual(
+      await f.dispatch(f.request("merge")),
+      { receiptState: "denied", recoveryRef: "approval_outdated" },
+      change,
+    );
+    assert.equal(f.reads.length, before + 1);
     assert.equal(f.store.grant?.state.tag, "voided", change);
     f.remote.facts = {};
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
@@ -1231,6 +1248,25 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   assert.equal(f.store.grant?.state.tag, "approved");
   await f.propose();
   await f.send("push");
+});
+
+test("a refusal for a missing branch check keeps its reason across a green commit read", async () => {
+  for (const reason of ["ci_not_green_on_head", "host_refused_merge"]) {
+    const f = await atMerge([]);
+    const awaited = "ci_check_missing:slow";
+    const { checks } = checksOf({ overall: "pending", awaited });
+    const { mergePr } = f.host;
+    f.host.mergePr = async () => ({
+      ok: false,
+      error: { kind: "precondition_failed", reason, expected: "a", actual: "b", checks },
+    });
+    const answer = await f.dispatch(f.request("merge"));
+    assert.equal(answer.receiptState, "proposed", reason);
+    assert.equal(answer.recoveryRef, awaited, reason);
+    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    f.host.mergePr = mergePr;
+    await f.send("merge");
+  }
 });
 
 // Something can go wrong or register between the final check and the write. Most refusals still have to be final.
@@ -1618,7 +1654,7 @@ test("a queued merge waits behind another change and proves its real first paren
   f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
   f.remote.ci = "pending";
   assert.equal((await f.ask()).receiptState, "proposed");
-  assert.deepEqual(f.calls, ["main"]);
+  assert.deepEqual(f.calls, []);
   assert.equal(readShipment(f.store.op).mergeTried, false, "it only waited for the checks");
   f.remote.ci = "green";
   for (let i = 0; i < 4; i++)

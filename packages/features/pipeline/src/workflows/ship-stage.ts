@@ -110,7 +110,8 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.reviewingJoin) delete state.reviewingJoin;
+    if (state.secondLookAt) delete state.secondLookAt;
+    else if (state.reviewingJoin) delete state.reviewingJoin;
     else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
@@ -250,6 +251,20 @@ export async function ship(
       if (revoked) await run.revoke(revoked);
       await run.running();
     }
+    if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
+      const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
+      if (
+        edge?.to.variant === "stage" &&
+        edge.to.stageId === "review" &&
+        !state.edgeCounters[edge.edgeId] &&
+        patched("second-look-before-approval")
+      ) {
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        state.secondLookAt = state.closedTraversalId;
+        return leave(run, "second_look", { result: "finding", findingId: verdict.assessmentRef, kind: "second_look" });
+      }
+    }
     // Set before the request: the answer may arrive before the request returns.
     state.approval = { approvalId, scopeDigest, state: "pending" };
     state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
@@ -287,7 +302,12 @@ export async function ship(
         const approval = state.approval;
         const acceptance = mergeStepId ? { scope, operationKey, approvalId, mergeStepId } : null;
         let outsideMerged = false;
-        const checksOutside = acceptance && proposal.steps.length === 1 && patched("wait-for-outside-review");
+        // Replay recorded waits, including the release and return of the delivery turn.
+        const checksOutside =
+          acceptance &&
+          proposal.steps.length === 1 &&
+          !patched("dispatch-without-outside-review") &&
+          patched("wait-for-outside-review");
         if (checksOutside) {
           const outside = await waitForOutsideReview(run, acceptance, place);
           if (outside === "expired") {
@@ -351,7 +371,7 @@ export async function ship(
   }
 }
 
-/** Polls before any merge dispatch. The delivery gives up its place for the whole host wait. */
+/** Only histories that already entered this wait can reach it. */
 async function waitForOutsideReview(
   run: ItemRun,
   input: RecordAcceptedInput & { scope: StageScope },

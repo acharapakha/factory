@@ -109,10 +109,38 @@ export function timestamp(t: unknown): t is string {
   );
 }
 
+export function checkReader(open: OpenReadSession): CodeHost["getChecks"] {
+  const read = readWith(open);
+  return async function getChecks(repo, headSha, requiredChecks = [], baseBranch) {
+    if (!sha(headSha)) return invalid("headSha");
+    if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
+    if (
+      !Array.isArray(requiredChecks) ||
+      !Array.from(requiredChecks).every((name) => typeof name === "string" && name.trim())
+    )
+      return invalid("requiredChecks");
+    const required = [...requiredChecks];
+    const checkBranch = baseBranch === undefined ? undefined : { branch: baseBranch, rulesSeen: false };
+    return read(repo, async (s, target) => {
+      // Paginated rules can use the repository's numeric ID.
+      if (checkBranch && (await fetchRepoVisibility(s, target.owner, target.name)).status !== "known")
+        return unavailable("Cannot verify repository");
+      const result = await fetchChecksOnHead(s, {
+        repo: target,
+        effectClass: "merge",
+        headSha,
+        requiredChecks: required,
+        ...(checkBranch && { checkBranch }),
+      });
+      return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
+    });
+  };
+}
+
 export function provenance(
   open: OpenReadSession,
   connectorInstanceId: string,
-): Pick<CodeHost, "getChecks" | "getPr" | "listPrComments" | "listPrReviews"> {
+): Pick<CodeHost, "getPr" | "listPrComments" | "listPrReviews"> {
   const read = readWith(open);
   async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>) {
     return read(repo, async (s, target) => {
@@ -154,20 +182,6 @@ export function provenance(
     return ok(values);
   }
   return {
-    async getChecks(repo, headSha, baseBranch) {
-      if (!sha(headSha)) return invalid("headSha");
-      if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
-      const onBranch = { rulesSeen: false };
-      return paged(repo, async (s, target) => {
-        const result = await fetchChecksOnHead(s, {
-          repo: target,
-          effectClass: "merge",
-          headSha,
-          ...(baseBranch === undefined ? {} : { baseBranch, onBranch }),
-        });
-        return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
-      });
-    },
     async getPr(target, n) {
       if (!isPositiveInt(n)) return invalid("prNumber");
       return read(target, async (s, repo) => {

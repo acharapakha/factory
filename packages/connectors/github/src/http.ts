@@ -308,8 +308,17 @@ function nextPage(
     const number = Number(numbers[0]);
     url.searchParams.delete("page");
     url.searchParams.sort();
+    // Checks can have numeric repository links without a repository lookup. Use only the page number.
+    // The next request always uses the original repository name, commit and endpoint.
+    const numeric = url.pathname.match(
+      /\/repositories\/[1-9][0-9]*(?=\/commits\/[a-f0-9]+\/(?:check-runs|check-suites|status)$)/,
+    );
+    const alias =
+      numeric &&
+      allowed.size === 1 &&
+      first.href.replace(/\/repos\/[^/]+\/[^/]+(?=\/commits\/)/, numeric[0]) === url.href;
     if (
-      !allowed.has(url.href) ||
+      (!allowed.has(url.href) && !alias) ||
       numbers.length !== 1 ||
       !Number.isSafeInteger(number) ||
       number < 1 ||

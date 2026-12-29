@@ -6,6 +6,10 @@ Sign in to your programs, then run it. That is all: the first start finds your r
 
 With a symbolic link named `factory` on your `PATH` pointing to `deploy/local/installed.ts`, you can run `factory up` from your project's folder and use the same `factory` command for ticket work, such as `factory status`. Run `factory help` to see the local launcher and ticket commands. For a shared name such as `resume`, put `--project <id>` first to reach the ticket command.
 
+To keep this factory elsewhere, export `FACTORY_HOME` with an absolute path in every terminal that starts or uses it, for example `export FACTORY_HOME="$HOME/trial"`.
+Leave `HOME` alone so Codex and `gh` can find their logins.
+In the instructions and commands below, replace `~/.factory` and `$HOME/.factory` with `$FACTORY_HOME` when you set it.
+
 ## 1. Sign in
 
 You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.
@@ -355,7 +359,7 @@ node apps/cli/src/main.ts own list
 node apps/cli/src/main.ts own undo <commit>
 ```
 
-A connector is `waiting` in the list until you accept it with `node deploy/local/factory.ts own accept <connector>`, and again after each change of its files. A tool can't be accepted yet.
+A connector or tool is `waiting` in the list until you accept it, and again after each change of its files. Accept a connector with `node deploy/local/factory.ts own accept <connector>` and a tool with `node deploy/local/factory.ts own accept tool <name>`.
 
 The chat login can't do this. If an agent should do it for you through MCP, make another login with `login create own-layer` and save it in a file like the chat login. Then set up `apps/cli/src/mcp.ts` a second time with `FACTORY_TOKEN_FILE` naming that file. There, of the tools that ask the factory, only `factory_own_list`, `factory_own_add` and `factory_own_undo` work. The file holds a login with all your rights, so an agent that can read files could also approve with it.
 

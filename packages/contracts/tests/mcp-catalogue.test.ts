@@ -83,6 +83,7 @@ test("the catalogue publishes the run tools and the existing lease and resource 
     "delegate",
     "evidence_read",
     "get_work_context",
+    "own_tool",
     "pipeline_ask",
     "pipeline_read",
     "pipeline_send",
@@ -130,6 +131,7 @@ test("run tools advertise admission, reference and operation failures in order",
     ["pipeline_read", [...refs, "cursor_expired"]],
     ["check_in", write],
     ["get_work_context", read],
+    ["own_tool", read],
     ["evidence_read", [...refs, "cursor_expired"]],
     ["record_evidence", refs],
     ["usage_get", read],
@@ -198,6 +200,21 @@ test("serving a tool whose input holds an authority field fails the tools check"
   );
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
+});
+
+test("only own_tool's command data is exempt from the authority check", () => {
+  const shape = join("schemas", "tools", "OwnToolInput.schema.yaml");
+  const tool = "  - name: own_tool\n";
+  const renamed = withTools(tool, "  - name: renamed_own_tool\n");
+  assert.deepEqual(renamed.found, ["input-authority mcp/tools.yaml"]);
+  const authority = withTools(tool, tool, (dir) => {
+    const file = join(dir, shape);
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace("properties:\n", "properties:\n  projectId: { type: string }\n"),
+    );
+  });
+  assert.deepEqual(authority.found, ["input-authority mcp/tools.yaml"]);
 });
 
 // Why: callers reference stored project objects through InputRef so the host resolves projectId and labels

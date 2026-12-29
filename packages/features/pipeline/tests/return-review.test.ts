@@ -17,6 +17,68 @@ describe("a review before approval", () => {
   const ticket = { stagePlans, workDefinition: entry.definition };
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
 
+  for (const outcome of ["approve", "object", "old definition"] as const) {
+    test(`an unsure review before approval, second look: ${outcome}`, async () => {
+      const { fakes } = codeHost(["green"]);
+      const assess = fakes["gate.assess.v1"];
+      const open = fakes["approval.request.v1"];
+      assert.ok(assess && open);
+      const old = outcome === "old definition";
+      const workDefinition = old
+        ? {
+            ...entry.definition,
+            edges: entry.definition.edges.filter((e) => e.onOutcome !== "second_look"),
+            limits: { maxTransitions: 14 },
+          }
+        : entry.definition;
+      let passes = 0;
+      const gate: Fakes = {
+        ...fakes,
+        "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), bigChange: true }),
+        "gate.assess.v1": async (request) => {
+          const verdict = await assess(request);
+          assert.ok(verdict.variant === "owner_required");
+          if (++passes === 2 && outcome === "approve") return verdict;
+          return { ...verdict, reasons: ["unfavourable"], secondLook: true };
+        },
+        "approval.request.v1": async (request) => {
+          const result = await open(request);
+          assert.ok(request.variant === "open");
+          if (passes === 2 && outcome === "approve") {
+            const { approvalId, scopeDigest } = request.approvalScope;
+            await lab.env.client.workflow
+              .getHandle(`wi/${request.scope.itemId}`)
+              .signal("pipeline.approvalResolved.v1", {
+                projectId: PROJECT,
+                approvalId,
+                scopeDigest,
+                state: "approved",
+              });
+          }
+          return result;
+        },
+      };
+      const historySoftLimit = outcome === "object" ? 1 : 10000;
+      await lab.item({ stagePlans, workDefinition, historySoftLimit }, gate, async (item) => {
+        await item.called("approval.request.v1");
+        assert.equal(passes, old ? 1 : 2);
+        if (outcome !== "approve") await approve(item, "appr-1");
+        const end = await item.result();
+        assert.equal(end.item.tag, "closed");
+        assert.equal(end.edgeCounters.ship_second_look, old ? undefined : 1);
+        if (old) await lab.replayWithDefinition(item, entry.definition);
+        if (outcome === "object") assert.ok(end.continuedRuns);
+        else {
+          const starts = await item.runStarts();
+          assert.equal(starts.length, old ? 3 : 4);
+          if (!old) assert.equal(starts[3]?.traversalId, `trv_second_look_${starts[1]?.traversalId}`);
+        }
+        assert.equal(item.inputs("gate.returnReview.v1").length, 1);
+        assert.equal(item.inputs("approval.request.v1").length, 1);
+      });
+    });
+  }
+
   // Why: two reviewers can object at once, and the writer still has only so many returns.
   test("two reviewers look at a big change at once, and their objection uses one return", async () => {
     const { host, fakes } = codeHost(["green"]);

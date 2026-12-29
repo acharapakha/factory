@@ -120,6 +120,17 @@ test("with one of each nothing is asked, and the written file is one that a star
   }
 });
 
+test("automatic starts pass FACTORY_HOME to the terminal and keep HOME", async (t) => {
+  const { user } = home(t);
+  const at = places(join(user, "trial"));
+  mkdirSync(at.home);
+  for (const file of ["project.yaml", ".starts-tickets"]) writeFileSync(join(at.home, file), "projectId: test\n");
+  mkdirSync(join(user, "apps/cli/src"), { recursive: true });
+  const cli = join(user, "apps/cli/src/main.ts");
+  writeFileSync(cli, 'if (process.env.FACTORY_HOME !== process.env.HOME + "/trial") process.exit(1);');
+  assert.equal(await startTickets(at, { HOME: user, FACTORY_HOME: at.home }, user), undefined);
+});
+
 test("only a real choice is asked, by name", async () => {
   const { asked, choose } = person("octo/two", "Team B");
   const all = [worker("Codex"), worker("Claude", false), code("octo/one", "octo/two"), tracker("A", "B")];

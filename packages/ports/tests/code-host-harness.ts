@@ -309,8 +309,12 @@ interface StoredPr {
   mergedAtIso: string | null;
 }
 
-function summarizeChecks(headSha: string, entries: readonly CheckEntry[]): ChecksSummary {
-  return { headSha, ...judgeChecks({ entries, suites: [], required: [], settled: true }), entries: [...entries] };
+function summarizeChecks(
+  headSha: string,
+  entries: readonly CheckEntry[],
+  required: readonly string[] = [],
+): ChecksSummary {
+  return { headSha, ...judgeChecks({ entries, suites: [], required, settled: true }), entries: [...entries] };
 }
 
 function checksGreenFor(
@@ -319,19 +323,8 @@ function checksGreenFor(
   requiredChecks: readonly string[],
   ignoreRequiredList: boolean,
 ): { readonly green: boolean; readonly overall: ChecksOverallStatus } {
-  const summary = summarizeChecks(sha, checksBySha.get(sha) ?? []);
-  const green =
-    summary.overall === "green" &&
-    (ignoreRequiredList ||
-      requiredChecks.every((required) =>
-        summary.entries.some(
-          (e) =>
-            e.name === required &&
-            e.status === "completed" &&
-            (e.conclusion === "success" || e.conclusion === "neutral" || e.conclusion === "skipped"),
-        ),
-      ));
-  return { green, overall: summary.overall };
+  const { overall } = summarizeChecks(sha, checksBySha.get(sha) ?? [], ignoreRequiredList ? [] : requiredChecks);
+  return { green: overall === "green", overall };
 }
 
 export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promise<ConformanceCodeHost> {
@@ -471,7 +464,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           target.headSha !== undefined
             ? {
                 status: "known",
-                checks: summarizeChecks(target.headSha, checksBySha.get(target.headSha) ?? []),
+                checks: summarizeChecks(target.headSha, checksBySha.get(target.headSha) ?? [], target.requiredChecks),
               }
             : { status: "not_applicable" },
         pr_state:
@@ -1196,11 +1189,11 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         };
       }
     },
-    getChecks: async (_repo, sha) => {
+    getChecks: async (_repo, sha, required) => {
       if (!GIT_OBJECT_ID.test(sha)) {
         return { ok: false, error: { kind: "invalid_spec", field: "sha", reason: "invalid object ID" } };
       }
-      return { ok: true, value: summarizeChecks(sha, checksBySha.get(sha) ?? []) };
+      return { ok: true, value: summarizeChecks(sha, checksBySha.get(sha) ?? [], required) };
     },
     getPr: async (_repo, prNumber) => {
       const pr = prs.get(prNumber);

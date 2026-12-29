@@ -4,10 +4,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROGRAM } from "@acharapakha/factory-contracts/words";
+import { factoryHome } from "./commands.ts";
 import type { Outcome, Verb } from "./index.ts";
 
 const ports = fileURLToPath(new URL("../../../packages/ports/", import.meta.url));
@@ -75,7 +75,9 @@ async function check(id: string, show: (lines: readonly string[]) => void): Prom
   // Such an ID can't lead out of the folder.
   if (!/^[a-z0-9-]+$/.test(id))
     return refused("invalid_connector_id", "An ID has only small letters, digits and hyphens.");
-  const folder = path.join(os.homedir(), ".factory/own/connectors", id);
+  const home = factoryHome();
+  if (!home) return { status: "refused", code: "invalid_factory_home" };
+  const folder = path.join(home, "own/connectors", id);
   if (!fs.existsSync(folder)) return refused("connector_missing", `There is no folder ${folder}.`);
   const file = path.join(folder, "connector.yaml");
   const kind = fs.existsSync(file) ? /^kind:[ \t]*(\S+)[ \t]*$/m.exec(fs.readFileSync(file, "utf8"))?.[1] : undefined;

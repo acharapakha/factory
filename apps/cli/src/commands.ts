@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
@@ -74,11 +74,16 @@ function tokenIn(file: string): string {
   }
 }
 
+export function factoryHome() {
+  const home = process.env.FACTORY_HOME ?? join(homedir(), ".factory");
+  return isAbsolute(home) ? resolve(home) : undefined;
+}
+
 /** What the launcher wrote for the owner's terminal at its last start. */
-function clientFile(): { url: string; token: string } {
+function clientFile(home: string): { url: string; token: string } {
   let text: string;
   try {
-    text = privateText(join(homedir(), ".factory", "client.json"), true);
+    text = privateText(join(home, "client.json"), true);
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
     throw new Refusal(missing ? "client_unconfigured" : "unauthenticated");
@@ -94,10 +99,12 @@ function clientFile(): { url: string; token: string } {
 
 /** The factory that the variables name. Without any of the three, the one in the launcher's file. */
 export function environmentBinding(): Binding {
+  const home = factoryHome();
+  if (!home) throw new Refusal("invalid_factory_home");
   const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN, FACTORY_TOKEN_FILE: file } = process.env;
   // Never one half from each: a login goes only to the address that came with it.
   const unset = [FACTORY_API_URL, FACTORY_TOKEN, file].every((value) => value === undefined);
-  const written = unset ? clientFile() : undefined;
+  const written = unset ? clientFile(home) : undefined;
   const baseUrl = written ? written.url : FACTORY_API_URL;
   // "localhost:8090" parses, with "localhost:" as its protocol.
   if (!baseUrl || !["http:", "https:"].includes(URL.parse(baseUrl)?.protocol ?? "")) {
@@ -106,7 +113,7 @@ export function environmentBinding(): Binding {
   const token = written ? written.token : file ? tokenIn(file) : FACTORY_TOKEN;
   if (!token?.trim()) throw new Refusal("unauthenticated");
   // Commands of two logins don't share a folder.
-  const stateDir = FACTORY_STATE_DIR || (file ? `${resolve(file)}.state` : join(homedir(), ".factory"));
+  const stateDir = FACTORY_STATE_DIR || (file ? `${resolve(file)}.state` : home);
   return { baseUrl, token, stateDir };
 }
 

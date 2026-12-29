@@ -50,7 +50,7 @@ import {
   shipActivities,
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
-import { readOwnText } from "@acharapakha/factory-platform/own";
+import { readOwnText, readOwnToolText } from "@acharapakha/factory-platform/own";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { listOwnSkills } from "@acharapakha/factory-platform/skills";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
@@ -255,7 +255,16 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         }),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       ...(ownRoot && {
-        ownText: (scope) => readOwnText(ownRoot, scope).catch(logged),
+        ownText: async (scope) => {
+          try {
+            const instructions = await readOwnText(ownRoot, scope);
+            const tools = scope.ownTools ? await readOwnToolText(ownRoot) : undefined;
+            return [instructions, tools].filter(Boolean).join("\n\n") || undefined;
+          } catch (error) {
+            if (error instanceof Error) report(error.message);
+            throw error;
+          }
+        },
         ownSkills: (denied) => listOwnSkills(pathToFileURL(join(ownRoot, "skills")), denied).catch(logged),
       }),
       report,

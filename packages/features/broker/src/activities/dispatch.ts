@@ -42,6 +42,7 @@ import {
   ruledOut,
   settleInvocation,
   targetChanged,
+  waitingFor,
 } from "./authority.ts";
 import { bindingOf, inspect, mergeDigest, sourceProblem, unread } from "./facts.ts";
 import { refShows } from "./probe.ts";
@@ -277,6 +278,7 @@ async function reserve(
     // so a long hold leaves one attempt behind. It never sends: that takes a new one.
     if (prior.reason !== APPROVAL_HELD) return prior.answer ?? answer(request, "uncertain");
     delete prior.snapshot;
+    delete prior.waiting;
   }
   if (!matchesPlan(op)) throw new Refusal("invalid_stored_operation");
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
@@ -307,18 +309,45 @@ async function reserve(
     throw new Refusal("dependencies_not_verified");
   const planned = step(op, stepId);
   if (!key) return refuse("approval_not_usable");
-  if (planned.action === "merge" && op.viaQueue === undefined) {
-    const rule = await deps.host.mergeRule(op.source.repo, op.source.baseBranch).catch(() => null);
-    const needed = rule?.ok ? rule.value.requiresMergeQueue : false;
-    if (!rule || (rule.ok ? typeof needed === "object" && unknownForNow(needed) : unreadForNow(rule, [])))
-      return wait(attempt, HOST_UNREADABLE);
-    op.viaQueue = needed === true;
-  }
   const resolved = await resolveNow(tx, op);
   const { mirror = null, ...source } = resolved ?? {};
   const problem = resolved && sourceProblem(deps, resolved);
-  if (resolved && !problem && isDeepStrictEqual(op.source, source)) {
-    attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? resolved.openPr);
+  const sameSource = resolved && !problem && isDeepStrictEqual(op.source, source);
+  let waiting: string | null = null;
+  let failure: Attempt["waiting"];
+  // A lost write or an existing queue entry can have landed even if a rerun is red.
+  if (sameSource && planned.action === "merge" && !op.queued && !op.observations.some((o) => o.stepId === stepId)) {
+    const { repo, headRevision, requiredChecks } = op.source;
+    const read = await deps.host.getChecks(repo, headRevision, requiredChecks).catch(() => null);
+    if (!read?.ok) waiting = HOST_UNREADABLE;
+    else {
+      if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
+      const checkedAtMs = deps.clock.now();
+      const at = new Date(checkedAtMs).toISOString();
+      noteFailure(op, read.value, at);
+      waiting = waitingFor(op, read.value, at);
+      const poll = { checkedAtMs, checks_on_head: { status: "known" as const, checks: read.value } };
+      if (waiting) attempt.waiting = poll;
+      else if (read.value.overall === "failed") failure = poll;
+    }
+  }
+  if (resolved && sameSource && !waiting) {
+    if (planned.action === "merge" && op.viaQueue === undefined) {
+      const rule = await deps.host.mergeRule(op.source.repo, op.source.baseBranch).catch(() => null);
+      const needed = rule?.ok ? rule.value.requiresMergeQueue : false;
+      if (!rule || (rule.ok ? typeof needed === "object" && unknownForNow(needed) : unreadForNow(rule, [])))
+        return wait(attempt, HOST_UNREADABLE);
+      op.viaQueue = needed === true;
+    }
+    attempt.snapshot = await inspect(
+      deps,
+      op.proposal,
+      planStep,
+      resolved,
+      op.verifiedPrNumber ?? resolved.openPr,
+      undefined,
+      failure,
+    );
     noteFailed(op, attempt.snapshot);
   }
 
@@ -340,7 +369,7 @@ async function reserve(
     invalidate(grant, "digest_changed");
     return refuse("digest_changed", op.plan.tag === "planned" ? APPROVAL_WITHDRAWN : APPROVAL_OUTDATED);
   }
-  if (resolved && !attempt.snapshot) {
+  if (resolved && !sameSource) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
@@ -355,6 +384,12 @@ async function reserve(
     if (op.approvalId !== undefined || op.plan.tag !== "planned") return wait(attempt, APPROVAL_HELD);
     invalidate(grant, "policy_tightened");
     return refuse("no_approver", APPROVAL_WITHDRAWN);
+  }
+  if (waiting) {
+    if (!stops && identity === "valid" && right === "allow" && revocationClear) return wait(attempt, waiting);
+    // A withdrawn right or changed policy still denies the request. A poll can never reserve it.
+    const reason = check(op, attempt, grant, onlyApprover ? { ...access, approverEligible: true } : access, planned);
+    return refuse(required(reason, "missing_denial"));
   }
   if (!readable && !(onlyApprover && stops)) return wait(attempt, HOST_UNREADABLE);
   // A merge that is seen to be done is adopted by a new attempt, too, whatever its checks say now.
@@ -466,7 +501,7 @@ async function readAgain(
   // The host refuses a merge that an earlier call did after all.
   if (hasMerged(op, planned, current)) return receipt(op, stepId).attempts > 1 ? { landed: true } : {};
   const fresh = await queuePushFacts(deps, op.source, current);
-  return fresh ? afterRefusal(op, planned, fresh, error.reason) : { awaited: HOST_UNREADABLE };
+  return fresh ? afterRefusal(op, planned, fresh, error.reason, error.checks) : { awaited: HOST_UNREADABLE };
 }
 
 /** No connector error means the broker stopped the call before send. */

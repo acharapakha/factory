@@ -458,6 +458,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
           ],
         },
       };
+      if (path === "/branches/main")
+        return json({ name: "main", protected: !!protection.requiredCheckOnDefaultBranch });
       if (path === "/rules/branches/main")
         return json(
           protection.requiredCheckOnDefaultBranch
@@ -734,16 +736,14 @@ test("refuses unknown ancestry, stale snapshots and changes during assessment", 
     if (fault === "empty") h.checks.set(nextSha, []);
     if (fault === "pending") h.checks.set(nextSha, [{ ...success, status: "in_progress", conclusion: null }]);
     if (fault === "skipped") h.checks.set(nextSha, [{ ...success, conclusion: "skipped" }]);
-    let reads = 0;
     h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => {
-      reads++;
       if (fault === "base" || fault === "head") {
         const earlier = h.pull(1);
         h.refs.set(fault === "base" ? "main" : "topic", thirdSha);
         h.overrides.set("GET /pulls/1", () => json(earlier));
       }
       if (fault === "body") h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), body: "edited" }));
-      if (fault === "ci" && reads > 1) return json({}, 503);
+      if (fault === "ci") return json({}, 503);
       if (fault === "truncated") return json({ total_count: 1, check_runs: [] });
       return undefined;
     });
@@ -751,6 +751,60 @@ test("refuses unknown ancestry, stale snapshots and changes during assessment", 
     assert.ok(!result.ok && result.error.kind === "precondition_failed", fault);
     assert.ok(!h.calls.includes(put), fault);
   }
+});
+
+test("the merge guard reads the rules, base, head and pull request once before the write", async (t) => {
+  const h = seeded(login);
+  value(await h.host.mergePr(merge));
+  const before = h.calls.slice(0, h.calls.indexOf(put));
+  t.diagnostic(`The gh login made ${before.length} requests before PUT /merge.`);
+  for (const path of [
+    "/rules/branches/main",
+    "/branches/main",
+    "/git/ref/heads/main",
+    "/git/ref/heads/topic",
+    "/pulls/1",
+  ]) {
+    assert.equal(before.filter((call) => call === `GET ${path}`).length, 1, path);
+  }
+});
+
+test("a merge waits for the app named by the branch even when another app passed", async () => {
+  const h = seeded(login);
+  Object.assign(h.protection, { requiredCheckOnDefaultBranch: "build" });
+  const request = { ...merge, requiredChecksOnHead: [] };
+  assert.partialDeepStrictEqual(await h.host.mergePr(request), {
+    error: { reason: "ci_not_green_on_head", checks: { overall: "pending", awaited: "ci_check_missing:build" } },
+  });
+  assert.ok(!h.calls.includes(put));
+  h.checks.set(nextSha, [success, { ...success, appId: h.protection.integration, conclusion: "skipped" }]);
+  value(await h.host.mergePr(request));
+});
+
+test("main waits for a classic required check before any runs and after a fast pass", async () => {
+  const h = seeded();
+  const protection = { required_status_checks: { checks: [{ context: "slow", app_id: 7 }] } };
+  h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true, protection }));
+  for (const entries of [[], [success], [success, { ...success, name: "slow", appId: 8 }]]) {
+    h.checks.set(mergedSha, entries);
+    assert.partialDeepStrictEqual(value(await h.host.getChecks(repo, mergedSha, [], "main")), {
+      overall: "pending",
+      awaited: "ci_check_missing:slow",
+    });
+  }
+  h.checks.set(mergedSha, [success, { ...success, name: "slow", appId: 7 }]);
+  assert.equal(value(await h.host.getChecks(repo, mergedSha, [], "main")).overall, "green");
+});
+
+test("unreadable rules on a protected branch block both merge and verification", async () => {
+  const h = seeded();
+  h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true }));
+  h.overrides.set("GET /rules/branches/main", () => json({}, 403));
+  assert.partialDeepStrictEqual(await h.host.mergePr(merge), { error: { reason: "host_unreadable" } });
+  assert.ok(!h.calls.includes(put));
+  assert.partialDeepStrictEqual(await h.host.getChecks(repo, nextSha, [], "main"), { error: { kind: "unavailable" } });
+  h.overrides.delete("GET /branches/main");
+  assert.equal(value(await h.host.getChecks(repo, nextSha, [], "main")).overall, "green");
 });
 
 // Why: CI skips jobs a change does not affect, so only a skipped required check may block a merge.
@@ -805,7 +859,12 @@ for (const [name, login_] of [
     ]) {
       h.checks.set(nextSha, entries);
       runs = entries.length;
+      const before = h.calls.length;
       const checks = value(await h.host.getChecks(repo, nextSha));
+      assert.deepEqual(
+        h.calls.slice(before).filter((call) => call !== "GET /user" && call !== "getPrivateKey"),
+        ["check-suites", "check-runs", "status", "check-suites"].map((kind) => `GET /commits/${nextSha}/${kind}`),
+      );
       assert.equal(checks.overall, "pending");
       assert.equal(checks.awaited, undefined);
       const refused = await h.host.mergePr(request);
@@ -820,40 +879,6 @@ for (const [name, login_] of [
   });
 }
 
-// Why: the host refuses a merge without the checks it requires, and that refusal would end the work item.
-test("a check the target branch requires is awaited by name, also without administration rights", async () => {
-  for (const source of ["ruleset", "classic"]) {
-    const h = open(login);
-    h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-    if (source === "ruleset") Object.assign(h.protection, { requiredCheckOnDefaultBranch: "ci-ok" });
-    else
-      h.overrides.set("GET /branches/main", () =>
-        json({
-          name: "main",
-          protection: { enabled: true, required_status_checks: { contexts: ["ci-ok"], checks: [] } },
-        }),
-      );
-    const target = { repo, branch: "topic", baseBranch: "main", headSha: nextSha, effectClass: "merge" as const };
-    const read = async () => {
-      const { checks_on_head: fact } = value(await h.host.liveFacts({ ...target, prNumber: 1 }));
-      assert.ok(fact.status === "known");
-      return fact.checks;
-    };
-    assert.partialDeepStrictEqual(await read(), { overall: "pending", awaited: "ci_check_missing:ci-ok" });
-    assert.ok(!(await h.host.mergePr(merge)).ok);
-    assert.ok(!h.calls.includes(put));
-    if (source === "ruleset") {
-      // The ruleset names the app that has to report the check.
-      h.checks.set(nextSha, [success, { ...success, name: "ci-ok" }]);
-      assert.equal((await read()).awaited, "ci_check_missing:ci-ok");
-    }
-    // The host accepts a skipped check as present.
-    h.checks.set(nextSha, [success, { ...success, name: "ci-ok", conclusion: "skipped", appId: 15368 }]);
-    assert.equal((await read()).overall, "green");
-    value(await h.host.mergePr(merge));
-  }
-});
-
 // Why: a hiccup of the host before the write says nothing about the change. As a changed target it would end the work.
 test("a write that can't check its target first says so and sends nothing", async () => {
   for (const path of [
@@ -864,7 +889,6 @@ test("a write that can't check its target first says so and sends nothing", asyn
     `/compare/${baseSha}...${nextSha}`,
     `/commits/${nextSha}/check-runs`,
     `/commits/${nextSha}/check-suites`,
-    "/rules/branches/main",
   ]) {
     const h = seeded();
     h.overrides.set(`GET ${path}`, () => json({}, 502));
@@ -1290,19 +1314,9 @@ test("reports numeric identities, submission time and both comment kinds without
   assert.ok(!(await h.host.listPrReviews(repo, 1)).ok);
 });
 
-// Why: a replacement run can reuse a successful name, and a combined status can contradict its entries.
-for (const fault of ["replaced run", "contradictory status", "cached response"]) {
+for (const fault of ["contradictory status", "cached response"]) {
   test(`merge refuses ${fault} before dispatch`, async () => {
     const h = seeded();
-    let id = 0;
-    if (fault === "replaced run")
-      h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => {
-        id++;
-        return json({
-          total_count: 1,
-          check_runs: [{ ...success, id, head_sha: nextSha, url: `${root}/check-runs/${id}` }],
-        });
-      });
     if (fault === "contradictory status")
       h.overrides.set(`GET /commits/${nextSha}/status`, () =>
         json({

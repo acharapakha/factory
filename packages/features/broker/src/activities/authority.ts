@@ -248,14 +248,18 @@ const notPassedSince = ({ failedChecks = [] }: BrokerOperation, entries: readonl
 export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, awaited, entries } = fact.checks;
+  return waitingFor(op, fact.checks, facts.observedAt);
+}
+
+export function waitingFor(op: BrokerOperation, checks: ChecksSummary, at: string): string | null {
+  const { overall, awaited, entries } = checks;
   if (overall === "green") {
     const open = notPassedSince(op, entries);
     return open ? missingCheck(open.name) : null;
   }
   if (overall === "failed") {
-    const until = redUntil(op, fact);
-    return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
+    const until = redUntil(op, { status: "known", checks });
+    return until !== undefined && Date.parse(at) < until ? (awaited ?? CI_FAILED) : null;
   }
   return awaited ?? CI_PENDING;
 }
@@ -306,7 +310,13 @@ export function ruledOut(op: BrokerOperation, current: DispatchSnapshot) {
  * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
  * and repository as a wait. The host's refusal by itself says nothing about the checks.
  */
-export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, reason: string) {
+export function afterRefusal(
+  op: BrokerOperation,
+  planned: Snapshot,
+  current: DispatchSnapshot,
+  reason: string,
+  checks?: ChecksSummary,
+) {
   const refusal =
     !op.viaQueue &&
     current.queuePushBase === undefined &&
@@ -318,6 +328,15 @@ export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Di
   if (targetChanged(op, planned, current)) return refusal;
   if (unread(current, op)) return { awaited: HOST_UNREADABLE };
   if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
+  // The fresh commit read doesn't know which checks the branch requires.
+  if (
+    current.facts.action === "merge" &&
+    current.facts.checks?.status !== "red" &&
+    checks?.headSha === op.source.headRevision &&
+    checks.overall === "pending" &&
+    checks.awaited?.startsWith("ci_check_missing:")
+  )
+    return { awaited: checks.awaited };
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };
   if (failedChecks(current)) return { failed: current };

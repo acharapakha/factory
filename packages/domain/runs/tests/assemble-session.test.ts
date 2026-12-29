@@ -194,6 +194,27 @@ test("only writers and code researchers receive the released checkpoint tool", (
   }
 });
 
+test("only branch-writing leads receive the own tool, even when other roles request it", () => {
+  const request = input([tool("own_tool")]);
+  const names = (input: AssemblyInput) =>
+    assembled(input)
+      .resolvedComponents.filter(({ kind }) => kind === "tool")
+      .map(({ family }) => family);
+  assert.deepEqual(names(request), ["own_tool"]);
+  assert.deepEqual(names({ ...request, hardDeny: ["tool:own_tool"] }), []);
+  assert.deepEqual(names({ ...request, runtimeManifest: input().runtimeManifest }), []);
+  for (const roleId of ["validator", "researcher"] as const) {
+    assert.deepEqual(
+      names({
+        ...request,
+        role: { ...request.role, roleId, independentContext: true, writeAccess: "none" },
+        stageBinding: { ...request.stageBinding, primaryRole: roleId },
+      }),
+      [],
+    );
+  }
+});
+
 // The helper has the same branch access as the writer. Even explicit tool lists must respect its assignment.
 test("only an enabled implementation writer can delegate, and helpers cannot ask even on resume", () => {
   const request = input([tool("delegate"), tool("pipeline_ask"), tool("lookup")]);

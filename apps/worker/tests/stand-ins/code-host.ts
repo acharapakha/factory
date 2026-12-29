@@ -119,10 +119,13 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         ...(runs ? { status: "in_progress", conclusion: null } : { status: "completed", conclusion: "success" }),
       },
     ];
-    const required = requiredChecks.map((name) => ({ name, mustSucceed: true }));
     return {
       status: "known",
-      checks: { headSha: sha, entries, ...judgeChecks({ entries, suites: [], required, settled: true }) },
+      checks: {
+        headSha: sha,
+        entries,
+        ...judgeChecks({ entries, suites: [], required: requiredChecks, settled: true }),
+      },
     };
   };
 
@@ -188,9 +191,9 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
     enqueuePr: cut,
     dequeuePr: cut,
 
-    async getChecks(asked, sha, branch) {
-      if (!known(asked) || branch !== repo.defaultBranch) return notHere;
-      const fact = checksOf(sha);
+    async getChecks(asked, sha, requiredChecks) {
+      if (!known(asked)) return notHere;
+      const fact = checksOf(sha, requiredChecks);
       return fact.status === "known" ? { ok: true, value: fact.checks } : notHere;
     },
     async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, ...more }) {

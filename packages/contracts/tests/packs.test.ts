@@ -706,7 +706,7 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       {
         roleId: "lead",
         writeAccess: "task_branch",
-        tools: ["pipeline_send", "pipeline_ask", "check_in", "usage_get"],
+        tools: ["own_tool", "pipeline_send", "pipeline_ask", "check_in", "usage_get"],
         permittedEffectClasses: [
           "git_push",
           "open_pr",

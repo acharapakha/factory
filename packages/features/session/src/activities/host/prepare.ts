@@ -128,7 +128,7 @@ export async function prepare(
     const recoveryNote = await fresh.take(receipt, revision, writer ? box : undefined);
     const continued =
       !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
-    const note = recoveryNote ?? continued?.note;
+    const note = [recoveryNote ?? continued?.note, content.objections?.text].filter(Boolean).join("\n\n") || undefined;
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
