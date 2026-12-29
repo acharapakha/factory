@@ -103,8 +103,11 @@ const folderEntry: Connector = {
   id: "tickets-folder",
   name: "A folder of Markdown files",
   purpose: "holds the tickets",
-  // It needs no program and no login. It is ready once the API's list of trackers has it.
-  check: async () => ({ state: "unclear", detail: "no project can use it yet" }),
+  // It needs no program and no login.
+  check: async () => ({
+    state: "ready",
+    next: "In the project file, write connector: connector-tickets-folder, connectorInstanceId: folder:NOTES and allowedTeamIds: [NOTES]. Put the tickets into tickets/NOTES in the factory's data folder, the first as 1.md.",
+  }),
 };
 
 export const CONNECTORS: readonly Connector[] = [

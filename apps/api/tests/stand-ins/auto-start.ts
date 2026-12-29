@@ -14,10 +14,10 @@ import { principal } from "../fixtures/client-sessions.ts";
 
 const first = "11111111-aaaa-4111-8111-111111111111";
 const second = "22222222-aaaa-4222-8222-222222222222";
-const connectorInstanceId = "linear:agent:org:address";
-const teamId = "team";
 const record = (line: string) => process.stdout.write(`event ${line}\n`);
 const mode = process.env.MODE;
+const connectorInstanceId = mode === "folder" ? "folder:NOTES" : "linear:agent:org:address";
+const teamId = mode === "folder" ? "NOTES" : "team";
 const { shippedPacks } = await loadPacks();
 
 mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
@@ -58,7 +58,11 @@ const atWork = new Map<string, Map<string, string>>([
 ]);
 let agents = 0;
 let broken = mode === "failure";
-const connector = mode === "no-tracker" ? "connector-other" : "connector-linear";
+const connectors: Record<string, string> = { "no-tracker": "connector-other", folder: "connector-tickets-folder" };
+const connector = connectors[mode ?? ""] ?? "connector-linear";
+/** Storage refuses a second automatic try of a delivered ticket. */
+let delivered = false;
+let submitted = Promise.withResolvers<void>();
 const gate = Promise.withResolvers<void>();
 
 /** What the start hands to storage. */
@@ -123,10 +127,17 @@ mock.module("@acharapakha/factory-platform-db", {
     submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account }: Claim) => {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
+      submitted.resolve();
       record(planned ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
       if (mode === "plan-unchecked" && source.workType === "research")
         return { variant: "refused", reason: "profile_not_checked:profile" };
-      const refused = mode === "earlier" ? ["EX-1"] : mode === "all-earlier" ? ["EX-1", "EX-2"] : [];
+      const refused = delivered
+        ? [identifier]
+        : mode === "earlier"
+          ? ["EX-1"]
+          : mode === "all-earlier"
+            ? ["EX-1", "EX-2"]
+            : [];
       if (refused.includes(identifier)) return { variant: "refused", reason: "earlier_try" };
       if (mode === "urgent") record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
       if (mode === "stop") {
@@ -270,7 +281,18 @@ async function play(baseUrl: string) {
     agents = 0;
     await minutes(1);
   } else if (mode === "nothing" || mode === "all-earlier" || mode === "incomplete") await minutes(11);
-  else if (mode === "failure") {
+  else if (mode === "folder") {
+    // The files are read from the disk, which takes longer than a turn of the clock.
+    await minutes(1);
+    await submitted.promise;
+    await settle();
+    atWork.get(first)?.clear();
+    delivered = true;
+    submitted = Promise.withResolvers<void>();
+    await minutes(5);
+    await submitted.promise;
+    await settle();
+  } else if (mode === "failure") {
     await minutes(11);
     broken = false;
     await minutes(5);
