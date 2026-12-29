@@ -39,5 +39,5 @@ export const folderTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
   advice: (folder) =>
     folder === undefined
       ? "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES."
-      : `Make the folder ${folder} for the tickets. It can't be a link.`,
+      : `Make the folder ${folder} for the tickets, and not as a link.`,
 });

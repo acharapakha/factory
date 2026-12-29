@@ -19,8 +19,10 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
   mkdirSync(join(folder, ".claude-plugin"));
   writeFileSync(join(folder, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(folder, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
-  mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
-  writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
+  if (mode === "folder") {
+    mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
+    writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
+  }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
   const child = spawn(

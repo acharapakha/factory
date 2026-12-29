@@ -160,6 +160,6 @@ test("a folder of tickets needs a name in capitals, its name as team, and the fo
   assert.deepEqual(said, [
     "ok",
     "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES.",
-    `Make the folder ${join(data, "tickets/GONE")} for the tickets. It can't be a link.`,
+    `Make the folder ${join(data, "tickets/GONE")} for the tickets, and not as a link.`,
   ]);
 });
