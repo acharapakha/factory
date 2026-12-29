@@ -350,7 +350,7 @@ node apps/cli/src/main.ts own list
 node apps/cli/src/main.ts own undo <commit>
 ```
 
-A connector is `waiting` in the list until you accept it with `node deploy/local/factory.ts own accept <connector>`, and again after each change of its files. A tool can't be accepted yet.
+A connector or tool is `waiting` in the list until you accept it, and again after each change of its files. Accept a connector with `node deploy/local/factory.ts own accept <connector>` and a tool with `node deploy/local/factory.ts own accept tool <name>`.
 
 The chat login can't do this. If an agent should do it for you through MCP, make another login with `login create own-layer` and save it in a file like the chat login. Then set up `apps/cli/src/mcp.ts` a second time with `FACTORY_TOKEN_FILE` naming that file. There, of the tools that ask the factory, only `factory_own_list`, `factory_own_add` and `factory_own_undo` work. The file holds a login with all your rights, so an agent that can read files could also approve with it.
 

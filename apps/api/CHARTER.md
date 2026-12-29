@@ -150,8 +150,7 @@ Without it the three operations are not registered.
 The whole input goes through the secret scan before anything is written.
 A refusal of the own layer is no HTTP problem: the answer holds its sentence unchanged.
 `ListOwn` calls instructions, skills and kinds of work `on`.
-A connector is `on` only while its files are the ones that the owner accepted with `factory.ts own accept`, and `waiting` otherwise.
-A tool is always `waiting`, because nothing takes the owner's yes for it yet.
+A connector or tool is `on` only while its files are the ones that the owner accepted with `factory.ts own accept`, and `waiting` otherwise.
 
 ### Projects of the installation
 
