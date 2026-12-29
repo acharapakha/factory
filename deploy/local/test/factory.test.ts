@@ -1713,9 +1713,7 @@ test("a missing Codex program is left to setup, and no account address is asked 
   assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM|e-mail|runner\/account/);
 });
 
-// Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
-// decide anything.
-test("only the owner's own line switches the approval code off, and the API and the worker get what it says", (t) => {
+test("only approvalCode: true asks for a code, and the API and worker get the same choice", (t) => {
   const user = home(t);
   const at = { ...places(user), home: user };
   const read = (line: string) => {
@@ -1726,15 +1724,15 @@ test("only the owner's own line switches the approval code off, and the API and 
     return readProject(at);
   };
   for (const [line, approvalCode] of [
-    ["", true],
-    ["# approvalCode: false", true],
+    ["", false],
+    ["# approvalCode: true", false],
     ["approvalCode: true", true],
     ["approvalCode: false # a plain yes", false],
   ] as const) {
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
     assert.equal(project.approvalCode, approvalCode, line);
-    assert.equal(project.reviewApproval, !approvalCode, line);
+    assert.equal(project.reviewApproval, line.startsWith("approvalCode: false"), line);
     const programs = plan(
       places(user),
       readStack(config),
@@ -1887,7 +1885,7 @@ test("a start asks for the code's setup only where the project file wants a code
   };
   assert.doesNotMatch(said(example), /stepup enroll/);
   assert.match(said(example.replace("approvalCode: false", "approvalCode: true")), /stepup enroll/);
-  assert.match(said(example.replace(/^approvalCode: false$/m, "")), /stepup enroll.*\n?.*approvalCode: false/);
+  assert.doesNotMatch(said(example.replace(/^approvalCode: false$/m, "")), /stepup enroll/);
 });
 
 // Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
@@ -2585,7 +2583,8 @@ test("the owner allows questions with the project and the revision alone", (t) =
   assert.equal(stranger.stdout, "");
   assert.match(stranger.stderr, /No project file names/);
   for (const command of [
-    ["allow-questions", projectId, "7"],
+    ["allow-questions", projectId, "7", "--yes"],
+    ["add", projectId, "policy.protected_paths", "tools/**", "--command-id", "retry", "--yes"],
     ["explain", projectId, "policy.hard_deny"],
   ]) {
     const { stdout, stderr } = settings(...command);

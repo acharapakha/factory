@@ -2,7 +2,9 @@ import { validateCommandId, validateProjectId } from "@acharapakha/factory-contr
 import { runChange } from "./project-change.ts";
 import { type Env, SetupProblem, settingsUsage } from "./project-operator.ts";
 
-export async function changeSetting(args: readonly string[], env: Env) {
+export async function changeSetting(words: readonly string[], env: Env) {
+  const yes = words.at(-1) === "--yes";
+  const args = yes ? words.slice(0, -1) : words;
   if (args[0] === "allow-questions") {
     const [, projectId, revision, flag, id] = args;
     const commandId = id ?? crypto.randomUUID();
@@ -16,7 +18,7 @@ export async function changeSetting(args: readonly string[], env: Env) {
       !validateCommandId(commandId)
     )
       throw new SetupProblem(`Use ${settingsUsage}`);
-    return runChange({ operation: "allow_questions", projectId, commandId, expectedRevision }, env);
+    return runChange({ operation: "allow_questions", projectId, commandId, expectedRevision }, env, yes);
   }
   const [, projectId, key, path, flag, id] = args;
   const commandId = id ?? crypto.randomUUID();
@@ -29,5 +31,5 @@ export async function changeSetting(args: readonly string[], env: Env) {
   )
     throw new SetupProblem(`Use ${settingsUsage}`);
 
-  return runChange({ operation: "add_protected_path", projectId, commandId, path }, env);
+  return runChange({ operation: "add_protected_path", projectId, commandId, path }, env, yes);
 }

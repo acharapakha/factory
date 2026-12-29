@@ -14,9 +14,11 @@ import type { ProjectContext } from "@acharapakha/factory-platform-db";
 import type { StepUp, StepUpError } from "@acharapakha/factory-ports/step-up";
 
 type Verified = Extract<StepUpState, { tag: "verified" }>;
+export type ProveProjectChange = (change: ProjectChange) => Promise<{ proof: Verified; approvalCode: boolean }>;
 type Subject = NonNullable<ReturnType<typeof projectChangeSubject>>;
 
 interface ProofHost {
+  readonly approvalCode: boolean;
   ownerScope(principal: ClientPrincipal, ref: string): Promise<ProjectContext | undefined>;
   stepUp(owner: ProjectContext): Promise<
     Pick<StepUp, "challenge" | "verify"> & {
@@ -24,7 +26,7 @@ interface ProofHost {
       sampledAt(): number;
     }
   >;
-  readCode(preview: string): Promise<string>;
+  readAnswer(preview: string): Promise<string>;
 }
 
 function subjectDigest(subject: Subject) {
@@ -33,11 +35,11 @@ function subjectDigest(subject: Subject) {
 }
 
 /** Rebuild the subject from the locked rows, the current login and the original request. */
-export function checkedProjectChange(change: ProjectChange, proof: StepUpState, now: Instant) {
+export function checkedProjectChange(change: ProjectChange, proof: StepUpState, now: Instant, approvalCode = true) {
   const subject = projectChangeSubject(change);
   if (!subject) return undefined;
   const hash = subjectDigest(subject);
-  if (!verifiedProjectChange(subject.projectId, hash, proof, now)) return undefined;
+  if (!verifiedProjectChange(subject.projectId, hash, proof, now, approvalCode)) return undefined;
   return { subject, subjectDigest: hash };
 }
 
@@ -56,7 +58,7 @@ function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-/** One prompt, one challenge. The connector spends the code even if the later write rolls back. */
+/** The connector consumes the challenge even if the write later rolls back. */
 export async function confirmProjectChange(
   change: ProjectChange,
   host: ProofHost,
@@ -69,6 +71,7 @@ export async function confirmProjectChange(
   if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
     return err("not_owner");
 
+  const { approvalCode } = host;
   const connector = await host.stepUp(owner);
   const approvalId = projectChangeId(projectId);
   const challenge = await connector.challenge(approvalId, aggregateDigest, principal.sessionId);
@@ -76,15 +79,20 @@ export async function confirmProjectChange(
   const issuedAt = connector.sampledAt();
   if (!instant(issuedAt)) return err("unavailable");
   const issued = issueChallenge({ challengeId: challenge.value, approvalId, aggregateDigest, issuedAt });
-  const code = await host.readCode(preview(subject));
-  if (!/^[0-9]{6}$/.test(code)) return err("invalid_input");
-  const answer = await connector.verify(challenge.value, code, aggregateDigest);
+  const input = await host.readAnswer(preview(subject));
+  if (approvalCode && !/^[0-9]{6}$/.test(input)) return err("invalid_input");
+  const answer = await connector.verify(challenge.value, input, aggregateDigest);
   if (!answer.ok) return err(answer.error.kind);
   const at = connector.sampledAt();
   if (!instant(at)) return err("unavailable");
-  const result = stepUpTransition(issued, { type: "proof_received", proof: answer.value, at });
+  const result = stepUpTransition(issued, {
+    type: "proof_received",
+    proof: answer.value,
+    at,
+    scopeKind: approvalCode ? undefined : subject.kind,
+  });
   if (!result.ok) return err(result.error.rejected === "challenge_expired" ? "challenge_expired" : "invalid_input");
   const { state } = result.value;
-  if (state.tag !== "verified" || !checkedProjectChange(change, state, at)) return err("invalid_change");
+  if (state.tag !== "verified" || !checkedProjectChange(change, state, at, approvalCode)) return err("invalid_change");
   return ok(state);
 }

@@ -24,6 +24,7 @@ export async function runChange(
     | { operation: "archive" }
   ),
   env: Env,
+  yes: boolean,
 ) {
   const { commandId } = input;
   const owner = await ownerLogin(env);
@@ -33,22 +34,24 @@ export async function runChange(
   const db = openRepositories(service);
   closing.defer(() => db.close().catch(() => {}));
   try {
+    const read = projectFileReader(env);
+    const approvalCodeForProject = async () => {
+      const file = await read();
+      if (file?.project.projectId !== input.projectId)
+        throw new SetupProblem("Check the project file and its project ID.");
+      return file.approvalCode;
+    };
     const prove = async (change: ProjectChange) => {
-      const proof = await proveProjectChange(change, db, env);
+      const approvalCode = await approvalCodeForProject();
+      const proof = await proveProjectChange(change, db, env, { approvalCode, yes });
+      if ((await approvalCodeForProject()) !== approvalCode)
+        throw new SetupProblem("The approval setting changed. Review the change again.");
       // The owner may have revoked this device while the terminal was waiting.
       if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
-      return proof;
+      return { proof, approvalCode };
     };
     if (input.operation === "allow_questions") {
-      const receipt = await allowQuestions(
-        db,
-        directory,
-        owner,
-        input,
-        await installedDefaults(env),
-        prove,
-        projectFileReader(env),
-      );
+      const receipt = await allowQuestions(db, directory, owner, input, await installedDefaults(env), prove, read);
       return JSON.stringify({ ...receipt, message: "Open tickets continue without the question tool." }, null, 2);
     }
     const receipt =

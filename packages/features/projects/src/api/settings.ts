@@ -15,13 +15,7 @@ import {
   validateSettingsKey,
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
-import {
-  checkSettingsWrite,
-  isProtectedPathAddition,
-  type ProjectChange,
-  projectChangeSubject,
-  type StepUpState,
-} from "@acharapakha/factory-domain/policy";
+import { checkSettingsWrite, isProtectedPathAddition, projectChangeSubject } from "@acharapakha/factory-domain/policy";
 import {
   applyLayerPatch,
   diff,
@@ -57,7 +51,7 @@ import type {
 } from "@acharapakha/factory-platform-db/provision";
 import { enabledProviders, machineDefaults } from "../release.ts";
 import { fileIdentity, resolveSetup, type SetupInput, setupLayers, snapshotWorkflow } from "../store.ts";
-import { checkedProjectChange } from "./proof.ts";
+import { checkedProjectChange, type ProveProjectChange } from "./proof.ts";
 
 type Defaults = { image: string; dataRoot: string; pack: PackDefaultsInput };
 type Query = { verb: "history" } | { verb: "explain"; defaults: Defaults | undefined };
@@ -328,7 +322,6 @@ type Directory = Pick<ReturnType<typeof openDirectory>, "inventory" | "commitCha
 type Input = { projectId: string; commandId: CommandId };
 
 type Current = Parameters<CheckProjectChange>[0];
-type Proof = Extract<StepUpState, { tag: "verified" }>;
 
 function settingsChange(
   { principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">,
@@ -356,14 +349,14 @@ function settingsChange(
   } as const;
 }
 
-/** Recover a lost answer before checking the revision or asking for another code. */
+/** Recover a lost answer before checking the revision or asking for confirmation. */
 export async function addProtectedPath(
   repositories: Repositories,
   directory: Directory,
   owner: ClientPrincipal,
   input: { projectId: string; path: string; commandId: CommandId },
   defaults: Defaults | undefined,
-  prove: (change: ProjectChange) => Promise<Proof>,
+  prove: ProveProjectChange,
 ) {
   return writeSetting(
     repositories,
@@ -381,7 +374,7 @@ export async function allowQuestions(
   owner: ClientPrincipal,
   input: Input & { expectedRevision: number },
   defaults: Defaults | undefined,
-  prove: (change: ProjectChange) => Promise<Proof>,
+  prove: ProveProjectChange,
   read: FileReader,
 ) {
   return writeSetting(
@@ -400,7 +393,7 @@ async function writeSetting(
   owner: ClientPrincipal,
   input: Input & ({ path: string } | { expectedRevision: number; read: FileReader }),
   defaults: Defaults | undefined,
-  prove: (change: ProjectChange) => Promise<Proof>,
+  prove: ProveProjectChange,
 ) {
   const { projectId, commandId } = input;
   const questions = "expectedRevision" in input;
@@ -499,9 +492,9 @@ async function writeSetting(
     },
   );
   if (!point || !draft.ok || draft.value.state.tag !== "awaiting_step_up") throw new StorageRefusal("invalid_input");
-  const proof = await prove(change);
+  const { proof, approvalCode } = await prove(change);
   const check: CheckProjectChange = (locked) => {
-    const checked = checkedProjectChange(settingsChange(locked, removals), proof, locked.now);
+    const checked = checkedProjectChange(settingsChange(locked, removals), proof, locked.now, approvalCode);
     if (
       !checked ||
       checked.subject.operation !== subject.operation ||
@@ -525,6 +518,7 @@ async function writeSetting(
         writeDigest: checked.subjectDigest,
         now: locked.now,
         stepUp: proof,
+        projectApprovalCode: approvalCode,
       },
     );
     const verified = settingsRevisionTransition(draft.value.state, {

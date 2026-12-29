@@ -91,7 +91,7 @@ After Ctrl-C it ends with `The factory is stopped.` Your data stays.
 
 ## If you want a code for each approval
 
-You approve a merge with a plain yes. That is what the line `approvalCode: false` in the example says. Every program that has your login can then approve, too. An independent review can approve as described below.
+You approve a merge with a plain `yes` when you omit `approvalCode` or set it to `false`. Every program that has your login can then approve, too. An independent review can approve as described below.
 
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
@@ -108,9 +108,9 @@ It worked when it prints `Approval code saved.` and your recovery codes. One of 
 
 If you run it again, it warns you first. To go on, you need the current 6-digit code or one of your recovery codes; if you have neither, delete `~/.factory/secrets/stepup/owner` and run the command again, which then asks for neither. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old entry from your app.
 
-You can change the line whenever you like, also while a ticket is open. It counts from the next start. Without the line the factory asks for a code. If the code should be there and its file is missing or damaged, the factory doesn't start. It never goes on without the code by itself.
+You can change the line whenever you like, also while a ticket is open. Merge approvals follow it from the next start. Project and incident commands read the file each time. With `approvalCode: true`, the factory needs a readable authenticator file to start. It never goes on without the code by itself.
 
-With `approvalCode: false`, don't open the API's port to other machines, for example with a tunnel. The factory can't see one, and whoever has your login could then approve from there.
+When a plain `yes` is enough, don't open the API's port to other machines, for example with a tunnel. The factory can't see one, and whoever has your login could then approve from there.
 
 ## Critical changes
 
@@ -279,11 +279,14 @@ From the installed checkout run `node deploy/local/incident.ts stop PROJECT DETE
 
 The command records the incident outside project data before it waits for the launcher to stop. It needs no login, network service or database. It cancels pending restarts and stops the local Compose stack, including a stack running before the launcher started. If it reports that starts are blocked but cannot verify shutdown, check the remaining programs and Docker. Repeat the stop with the same IDs. Keep the private register in `maintenance/register.json` (or `incident.json` before adopting maintenance).
 
-Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These commands start only the existing Postgres service for ownership and challenge checks and stop it again. A missing database leaves the installation blocked. Each question expires after five minutes.
+These commands require the owner’s own `FACTORY_TOKEN`. These commands start only the existing Postgres service for ownership and challenge checks and stop it again. A missing database leaves the installation blocked. Each question expires after five minutes.
 
 - For a false alarm run `node deploy/local/incident.ts false-positive DETECTION`. After the last false alarm is cleared, start manually.
-- Otherwise revoke the credential at its issuer. Run `node deploy/local/incident.ts rotation DETECTION TIME REFERENCE` with the UTC time in `YYYY-MM-DDTHH:mm:ss.sssZ` form and a UUID pointing to the evidence. Only the digest of that pair goes into the register. Both this and the false alarm command ask for the approval code, or for `yes` with `approvalCode: false`.
-- Check a single removal target with `node deploy/local/incident.ts confirm DETECTION ENTRY`, or use `empty` for an explicitly empty set. This always requires an authenticator code. This check changes no entries and grants no reusable approval. A real incident stays blocked pending remediation.
+- Otherwise revoke the credential at its issuer. Run `node deploy/local/incident.ts rotation DETECTION TIME REFERENCE` with the UTC time in `YYYY-MM-DDTHH:mm:ss.sssZ` form and a UUID pointing to the evidence. Only the digest of that pair goes into the register.
+- Check a single removal target with `node deploy/local/incident.ts confirm DETECTION ENTRY`, or use `empty` for an explicitly empty set. This check changes no entries and grants no reusable approval. A real incident stays blocked pending remediation.
+
+All three confirmations ask for a six-digit code if any project that hasn’t been archived has `approvalCode: true`.
+Otherwise type `yes` after checking the preview, or append `--yes` when running with the owner’s login.
 
 ## When something changed while a ticket is open
 
@@ -362,11 +365,15 @@ Use the owner's terminal login with the database running and no open ticket in t
 node deploy/local/factory.ts project settings add "$projectId" policy.protected_paths 'tools/publish/**'
 ```
 
-Give a relative path, or end it with `/**` for a subtree. The addition is permanent. The terminal shows the path, project, revision and command ID before asking for six digits from your authenticator. This also applies when you approve merges with a plain yes.
+Give a relative path, or end it with `/**` for a subtree. The addition is permanent. Check the path, project, revision and command ID in the preview before typing `yes`.
+With `approvalCode: true` in this project’s file, enter six digits from your authenticator instead.
+
+For this command, `settings allow-questions` and `project archive`, a program using the owner’s terminal login can append `--yes` after any `--command-id <id>`.
+The flag works only when the project accepts a plain `yes`.
 
 While the factory is being started, updated or backed up, `settings add` refuses and changes nothing.
 
-If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
+If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new confirmation. If the change never committed, review it again. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
 
 ## Let agents ask you questions and use new skills
 
@@ -376,7 +383,7 @@ A project that was set up before agents could ask, or before the factory brought
 node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"
 ```
 
-`settings explain` with `policy.hard_deny` shows this line with the revision filled in if the project needs it. The command asks for six digits from your authenticator.
+`settings explain` with `policy.hard_deny` shows this line with the revision filled in if the project needs it. Check the denials in the preview and type `yes`, or enter your six-digit code if the project has `approvalCode: true`.
 
 ## Archive a project permanently
 
@@ -386,7 +393,7 @@ Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a p
 node deploy/local/factory.ts project archive "$projectId"
 ```
 
-Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. A stopped project can be archived too. If a command for one of its tickets still waits, start the project first so that it is delivered. In doubt it refuses, because an archive is permanent: a push that was given up and later found on GitHub blocks it until you [answer it](#answer-a-push-that-was-found-late), for example. Some cases can't be settled yet and keep the project from being archived: a pull request or merge that was found late, a write whose outcome stays unknown, a repository that can't be read any more, and a turn of an ended run that the factory does not give back by itself. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
+Check the UUID and version before typing `yes`, or entering your six-digit code if the project has `approvalCode: true`. If work or a binding blocks archive, the command lists its kind and ID. A stopped project can be archived too. If a command for one of its tickets still waits, start the project first so that it is delivered. In doubt it refuses, because an archive is permanent: a push that was given up and later found on GitHub blocks it until you [answer it](#answer-a-push-that-was-found-late), for example. Some cases can't be settled yet and keep the project from being archived: a pull request or merge that was found late, a write whose outcome stays unknown, a repository that can't be read any more, and a turn of an ended run that the factory does not give back by itself. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
 
 The UUID can never be reactivated or reused. You can remove or replace its project file and reuse its repository, teams and profile names. If you keep the file and it conflicts with another one, or its approval code is no longer set up, `factory:up` asks the running database which project is archived. With the stack stopped it refuses: run `pnpm stack:up` first, or remove the file. After the next `factory:up`, read earlier tickets and diffs with `--project <UUID>`. The launcher skips setup and starts no worker or runner for it.
 

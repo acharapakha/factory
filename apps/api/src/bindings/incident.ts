@@ -16,11 +16,12 @@ export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv) {
     if (target.scope !== env.FACTORY_INCIDENT_SCOPE) throw new Error();
     return target;
   };
-  const { current, scope, description, removal } = ask();
+  const { current, scope, description, yes } = ask();
   const { projectId, detectionId, entryIds } = current;
   const owner = await ownerLogin(env);
   const terminal = createProcessTerminal();
-  if (!terminal.isTTY) throw new Error();
+  const code = env.FACTORY_APPROVAL_CODE !== "false";
+  if (yes ? code : !terminal.isTTY) throw new Error();
   const { db, close } = await openDatabase(await databaseLogin(env), 1);
   try {
     const authorize = async (caller: typeof owner) => {
@@ -31,7 +32,6 @@ export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv) {
     };
     const clock = stepUpStore(await authorize(owner));
     // The ledger requires a verified step-up even for the empty set.
-    const code = removal || env.FACTORY_APPROVAL_CODE !== "false";
     const step = code
       ? localStepUp({
           ...clock,
@@ -44,7 +44,9 @@ export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv) {
     terminal.write(
       `Project ${projectId}\nDetection ${detectionId}\nEntries ${entryIds.join(", ") || "none"}\n${description}\n`,
     );
-    const answer = await terminal.readHidden(code ? "Authenticator code: " : "Type yes to confirm: ");
+    const answer = yes
+      ? "yes"
+      : await terminal.readHidden(code ? "Authenticator code: " : "Type yes to confirm: ", !code);
     await authorize(await ownerLogin(env));
     ask();
     const proof = await step.verify(challenge.value, answer, scope);

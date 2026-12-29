@@ -7,7 +7,7 @@ import {
   abandonSetup,
   claimsOf,
   machineDefaults,
-  parseProjectFile,
+  parseProjectFileWithLaunch,
   questionOffer,
   readProjectSetting,
 } from "@acharapakha/factory-features/projects/api";
@@ -144,8 +144,13 @@ export function projectFileReader(env: Env) {
     if (!file?.trim()) throw new SetupProblem("Set FACTORY_PROJECT_FILE to the project file in force.");
     try {
       const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
-      const parsed = parseProjectFile(await readProjectFile(file), defaults);
-      if (parsed.ok) return { project: parsed.value, name: JSON.stringify(basename(file)) };
+      const parsed = parseProjectFileWithLaunch(await readProjectFile(file), defaults);
+      if (parsed.ok)
+        return {
+          project: parsed.value.project,
+          approvalCode: parsed.value.launch.approvalCode,
+          name: JSON.stringify(basename(file)),
+        };
     } catch {
       return;
     }
@@ -180,17 +185,21 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
     if (error instanceof ProvisionError) throw error;
     throw new SetupProblem("Could not read the project's settings. Check the database and try again.");
   });
-  if (defaults && env.FACTORY_PROJECT_FILE) {
-    const offer = await questionOffer(db, owner, projectId, defaults, projectFileReader(env)).catch(() => undefined);
+  if (defaults && env.FACTORY_PROJECT_FILE?.trim()) {
+    const file = await projectFileReader(env)();
+    const offer =
+      file && (await questionOffer(db, owner, projectId, defaults, async () => file).catch(() => undefined));
     if (offer) {
       const command = `node deploy/local/factory.ts project settings allow-questions ${projectId} ${offer.revision}`;
       const denied = `This project denies what new tickets could have: ${offer.removals.join(", ")}`;
-      const enrolled = await loadStepUpCredentials(env.FACTORY_SECRETS_ROOT).then(
-        () => true,
-        (error: unknown) => (error instanceof StepUpSetupError && error.code === "not_enrolled" ? false : undefined),
-      );
-      if (enrolled !== undefined) {
-        const questions = enrolled
+      const ready =
+        !file.approvalCode ||
+        (await loadStepUpCredentials(env.FACTORY_SECRETS_ROOT).then(
+          () => true,
+          (error: unknown) => (error instanceof StepUpSetupError && error.code === "not_enrolled" ? false : undefined),
+        ));
+      if (ready !== undefined) {
+        const questions = ready
           ? `${denied}. To allow it, run ${command}`
           : `${denied}. No authenticator is set up, so run stepup enroll before ${command}`;
         return JSON.stringify({ ...result, questions }, null, 2);
@@ -201,4 +210,4 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
 }
 
 export const settingsUsage =
-  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>] or project settings allow-questions <project UUID> <revision> [--command-id <id>].";
+  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes] or project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes].";

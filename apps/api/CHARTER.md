@@ -216,9 +216,16 @@ The setup can't know which recovery codes an approval has used, so a used one st
 
 ### Project change confirmation
 
-Set `FACTORY_PROJECT_FILE` to the project file in force. The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>]` when the release serves the tool and the project alone denies it or a skill of the release. It names every denial that it takes back. Only tickets started after confirmation get them.
+Set `FACTORY_PROJECT_FILE` to the project file in force.
+The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes]` when the release serves the tool and the project alone denies it or a skill of the release.
+It names every denial that it takes back.
+Only tickets started after confirmation get them.
 
-The local operator shows the project UUID, change, revision and command ID before asking for six hidden digits in an interactive terminal. Project changes always require an enrolled authenticator, including when a merge takes a plain yes. They share the installation owner's spent codes and lockout with approvals. A confirmation expires after five minutes.
+The local operator shows the project UUID, change, revision and command ID before asking the owner to confirm.
+Only a project with `approvalCode: true` requires six hidden digits in an interactive terminal and shares the installation owner's spent codes and lockout with approvals.
+Otherwise the owner can type `yes` or supply `--yes` with the owner's terminal login.
+A confirmation expires after five minutes.
+Incident confirmation uses the installation's choice, which requires a code if any current project requires one.
 
 The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 
