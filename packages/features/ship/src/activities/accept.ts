@@ -6,11 +6,11 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { snapshotLabels } from "@acharapakha/factory-domain/policy";
-import { GIT_BRANCH_NAME, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
-import { unknownLabels } from "./bind.ts";
+import { GIT_BRANCH_NAME, GIT_OBJECT_ID, host_unreadable } from "@acharapakha/factory-ports/code-host";
+import { type GateHost, unknownLabels } from "./bind.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import { matchMerge, stepProblem } from "./plan.ts";
-import type { ShipSource, ShipStore } from "./types.ts";
+import type { MergeSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 function invalid(field: string): never {
   throw new ActivityContractError("invalid_request", "gate.recordAccepted.v1", [field]);
@@ -28,10 +28,44 @@ export function parseBranchTarget(object: string) {
   return { repo: { owner, name }, branch };
 }
 
-export async function accept(store: ShipStore, input: RecordAcceptedInput): Promise<AcceptedRevision> {
-  const data = await store.readMerge(input);
-  if (data?.state !== "complete") invalid("operation");
+const OWN = "the factory tried to merge it itself";
+
+/** A merge without the broker's proof. Only the code host's statement shows it. */
+async function mergedOutside(store: ShipStore, host: GateHost, input: RecordAcceptedInput, found: MergeSnapshot) {
+  const { source, prNumber } = found;
+  if (prNumber === undefined || !host.prStatus || !host.firstParent) invalid("operation");
+  if (found.mergeTried) invalid(OWN);
+  const read = await host.prStatus(source.repo, prNumber);
+  if (!read.ok) throw new host_unreadable("The pull request can't be read now");
+  const pr = read.value;
+  if (pr.state !== "merged") invalid("pull request is not merged");
+  if (pr.headSha !== source.headRevision) invalid("pull request merged another commit");
+  if (pr.baseRef !== source.baseBranch) invalid("pull request merged into another branch");
+  const firstParent = await host.firstParent(source.repo, pr.mergeCommitSha);
+  if (firstParent === null) throw new host_unreadable("The merge commit can't be read now");
+  const data = await store.readMerge(input, firstParent);
+  if (!data) invalid("operation");
+  const completion: NonNullable<MergeSnapshot["completion"]> = {
+    outside: true,
+    evidenceRef: data.assessment.assessmentId,
+    stepId: input.mergeStepId,
+    approvalId: input.approvalId,
+    headRevision: pr.headSha,
+    baseBranch: pr.baseRef,
+    mergedRevision: pr.mergeCommitSha,
+    firstParent,
+  };
+  return { ...data, completion };
+}
+
+export async function accept(store: ShipStore, host: GateHost, input: RecordAcceptedInput): Promise<AcceptedRevision> {
+  const found = await store.readMerge(input);
+  if (!found || (found.completion && found.state !== "complete")) invalid("operation");
+  const data = found.completion
+    ? { ...found, completion: found.completion }
+    : await mergedOutside(store, host, input, found);
   const { proposal, source, approval, assessment, completion, approver, parent } = data;
+  const { outside } = completion;
   const { scope, operationKey, approvalId, mergeStepId } = input;
   const plan = matchMerge(scope, proposal, source);
   if (operationKey !== proposal.operationKey || mergeStepId !== plan?.mergeStepId) invalid("ship plan");
@@ -39,7 +73,7 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
   const approved = approval.scope;
   // A cancel voids the approval but can't take back a merge that was sent under it. The complete operation proves that
   // merge, and `completion` below that it was this approval's. A merge that was never sent completes no operation.
-  const cancelledAfterSend = approval.tag === "voided" && approval.cause === "item_cancelled";
+  const cancelledAfterSend = !outside && approval.tag === "voided" && approval.cause === "item_cancelled";
   if (
     (approval.tag !== "approved" && approval.tag !== "consumed" && !cancelledAfterSend) ||
     approved.approvalId !== approvalId ||
@@ -83,7 +117,7 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
     completion.baseBranch !== source.baseBranch ||
     !GIT_OBJECT_ID.test(completion.mergedRevision) ||
     !GIT_OBJECT_ID.test(completion.firstParent) ||
-    (completion.queued !== true && completion.firstParent !== source.baseRevision) ||
+    (completion.queued !== true && !outside && completion.firstParent !== source.baseRevision) ||
     completion.firstParent === completion.mergedRevision
   )
     invalid("merge evidence");
@@ -116,7 +150,13 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
     ),
   };
   if (!validateContract("urn:factory:security:AcceptedRevision:1", revision).ok) invalid("accepted revision");
-  const stored = await store.recordAccepted(input, revision);
+  // What happened while the pull request was read counts. The host had already stated the merge before this snapshot, so
+  // a merge that the factory reserves after it isn't this one, and a later withdrawal comes after the acceptance.
+  const stillHolds = (now: MergeSnapshot | null) => {
+    if (now?.approval.tag !== "approved" && now?.approval.tag !== "consumed") invalid("approval");
+    if (now.mergeTried) invalid(OWN);
+  };
+  const stored = await store.recordAccepted(input, revision, outside && stillHolds);
   if (fingerprint(stored) !== fingerprint(revision))
     throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: target already accepted with different evidence");
   return stored;

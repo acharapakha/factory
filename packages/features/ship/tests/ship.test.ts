@@ -1261,3 +1261,70 @@ test("a queued merge accepts another valid first parent", async () => {
   merge.completion.firstParent = "9".repeat(40);
   assert.equal((await accept()).target.revision, merged);
 });
+
+/** An approved operation whose pull request a person merged. The factory sent no merge. */
+async function outside() {
+  const done = await completed();
+  const { merge, store } = done;
+  assert.ok(merge.approval.tag === "consumed");
+  merge.approval = { ...merge.approval, tag: "approved" };
+  Object.assign(merge, { state: "in_progress", completion: null, mergeTried: false });
+  const value = { state: "merged" as const, headSha: head, baseRef: "main", mergeCommitSha: merged };
+  store.pr = { ok: true, value };
+  return { ...done, value };
+}
+
+test("accepts an outside merge of the approved commit, also onto a newer first parent", async () => {
+  for (const firstParent of [base, "4".repeat(40)]) {
+    const { merge, store, accept } = await outside();
+    store.firstParent = firstParent;
+    const revision = await accept();
+    // No proof of the broker's: that tells it from a merge of the factory's own.
+    assert.deepEqual(
+      new Set(revision.evidenceRefs),
+      new Set([...merge.approval.scope.evidenceRefs, merge.assessment.assessmentId]),
+    );
+    assert.equal(revision.target.revision, merged);
+    assert.deepEqual(await accept(), revision);
+  }
+});
+
+test("refuses an outside merge of another commit or branch, and a pull request that isn't merged", async () => {
+  const { store, accept, value } = await outside();
+  for (const [pr, reason] of [
+    [{ ...value, headSha: "5".repeat(40) }, "pull request merged another commit"],
+    [{ ...value, baseRef: "release" }, "pull request merged into another branch"],
+    [{ state: "closed" as const }, "pull request is not merged"],
+  ] as const) {
+    store.pr = { ok: true, value: pr };
+    await assert.rejects(accept(), { code: "invalid_request", details: [reason] });
+  }
+  assert.equal(store.saved, null);
+});
+
+test("once the factory tried to merge, no merge counts as an outside one", async () => {
+  const { merge, store, accept } = await outside();
+  merge.mergeTried = true;
+  await assert.rejects(accept(), { code: "invalid_request", details: ["the factory tried to merge it itself"] });
+  assert.equal(store.saved, null);
+});
+
+for (const [change, reason] of [
+  ["withdrawn", "approval"],
+  ["sent", "the factory tried to merge it itself"],
+] as const)
+  test(`an outside merge is checked again when it is stored: ${change}`, async () => {
+    const { merge, store, accept } = await outside();
+    store.duringRead = () => {
+      // Only the storing transaction sees it.
+      const stored = structuredClone(merge);
+      if (change === "sent") stored.mergeTried = true;
+      else {
+        assert.ok(stored.approval.tag === "approved");
+        stored.approval = { ...stored.approval, tag: "voided", cause: "revoked" };
+      }
+      store.stored = stored;
+    };
+    await assert.rejects(accept(), { code: "invalid_request", details: [reason] });
+    assert.equal(store.saved, null);
+  });

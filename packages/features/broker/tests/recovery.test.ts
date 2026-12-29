@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { brokerActivities } from "../src/activities/index.ts";
+import { brokerActivities, readShipment } from "../src/activities/index.ts";
 import { fixture, head, merged, old } from "./fakes.ts";
 
 type Fixture = ReturnType<typeof fixture>;
@@ -726,6 +726,7 @@ test("a merge that landed late is found, whatever became of the right to merge",
     f.time.value += 5 * MINUTE;
     await f.probe("merge", "reconciling");
     assert.equal(receiptOf(f, "merge"), "proposed");
+    assert.equal(readShipment(f.store.op).mergeTried, true, "the merge can still land");
     show();
     if (change === "refused")
       f.host.mergePr = async () => {
