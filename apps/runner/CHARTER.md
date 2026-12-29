@@ -6,6 +6,7 @@ imports:
   [
     connector-artifacts-fs,
     connector-container-docker,
+    connector-providers,
     connector-runtime-agy,
     connector-runtime-claude,
     connector-runtime-codex,

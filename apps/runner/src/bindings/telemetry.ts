@@ -1,5 +1,6 @@
 import { on } from "node:events";
 import { parentPort } from "node:worker_threads";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { initTelemetry, registerExactRedactionToken, withGenAiSpan } from "@acharapakha/factory-platform/otel";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { TraceMessage } from "./tracing.ts";
@@ -30,6 +31,7 @@ async function serve(port: NonNullable<typeof parentPort>) {
     servingBuild: options.build,
     deploymentEnv: "local",
     captureContent: false,
+    traceProviderNames: PROVIDERS.flatMap(({ trace }) => (trace ? [trace.providerName] : [])),
     traces: { mode: "otlp_http", url: options.url },
     metrics: { mode: "disabled" },
     logs: { mode: "disabled" },

@@ -14,10 +14,18 @@ const scope = { name: "factory" };
 const names: readonly string[] = SPAN_OPERATION_NAMES;
 const codes: readonly string[] = LOG_EVENT_CODES;
 
-function cleanAttributes(raw: Readonly<Record<string, unknown>>, resource: Resource, prevented: PreventedReason[]) {
+function cleanAttributes(
+  raw: Readonly<Record<string, unknown>>,
+  resource: Resource,
+  prevented: PreventedReason[],
+  traceProviderNames?: readonly string[],
+) {
   const attributes: Record<string, AttributeValue> = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (!allowed(key, value) || (key === "gen_ai.conversation.id" && value !== raw["factory.run_id"])) {
+    if (
+      !allowed(key, value, traceProviderNames) ||
+      (key === "gen_ai.conversation.id" && value !== raw["factory.run_id"])
+    ) {
       prevented.push("attribute");
     } else if (typeof value === "string" && holdsToken(value)) {
       attributes[key] = "[REDACTED:TELEMETRY]";
@@ -43,7 +51,7 @@ function time(t: HrTime): HrTime {
 }
 
 // Rebuild even SDK metadata. A scope, link, status or event can contain arbitrary caller text.
-export function sanitizeSpan(span: ReadableSpan, resource: Resource) {
+export function sanitizeSpan(span: ReadableSpan, resource: Resource, traceProviderNames: readonly string[]) {
   const prevented: PreventedReason[] = [];
   let name = span.name;
   if (typeof name !== "string" || (!names.includes(name) && !TEMPORAL_SPAN.test(name))) {
@@ -56,7 +64,7 @@ export function sanitizeSpan(span: ReadableSpan, resource: Resource) {
   if (span.events.length) prevented.push("event");
   if (span.status.message) prevented.push("status_description");
   if (span.links.length) prevented.push("link_attribute");
-  const { attributes, projectId } = cleanAttributes(span.attributes, resource, prevented);
+  const { attributes, projectId } = cleanAttributes(span.attributes, resource, prevented, traceProviderNames);
   const context = cleanContext(span.spanContext());
   const record: ReadableSpan = {
     name,
