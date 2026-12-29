@@ -241,6 +241,10 @@ export interface ProviderConnector<Open = unknown> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
+  /** Public names permitted in traces. Declare only names that are safe to export. */
+  readonly trace?: { readonly providerName: string; readonly models: readonly string[] };
+  /** Assistant text arrives in pieces to join until the next non-text event. Defaults to whole messages. */
+  readonly fragmentedText?: boolean;
   /** What its user does to install the program and to sign in, each as one sentence. */
   readonly install: string;
   readonly signIn: string;

@@ -19,7 +19,7 @@ export function httpShapes(doc: OpenApiDocument) {
   };
   for (const [path, methods] of entries(doc.paths)) {
     for (const [method, op] of entries(methods)) {
-      if (!isObject(op) || !isObject(op.responses) || op["x-factory-lifecycle"] === "draft") continue;
+      if (!isObject(op) || !isObject(op.responses)) continue;
       const label = `${method.toUpperCase()} ${path}`;
       media(`${label} request`, op.requestBody, true);
       for (const parameter of [...list(get(methods, "parameters")), ...list(op.parameters)]) {

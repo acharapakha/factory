@@ -195,16 +195,22 @@ function buildCompatDocument({ published, events, envelopes }: Published): OpenA
   };
 }
 
-// Draft routes appear in the client documents but enter the baseline only at publication.
-function publishedHttp(document: OpenApiDocument): OpenApiDocument {
+const isDraftOperation = (operation: Json): boolean =>
+  isObject(operation) && operation["x-factory-lifecycle"] === "draft";
+
+export function publishedPaths(document: OpenApiDocument): JsonObject {
   const paths: Record<string, JsonObject> = {};
   for (const [path, methods] of Object.entries(document.paths)) {
     if (!isObject(methods)) throw new Error(`invalid path ${path}`);
-    const published = Object.entries(methods).filter(
-      ([, operation]) => !isObject(operation) || operation["x-factory-lifecycle"] !== "draft",
-    );
+    const published = Object.entries(methods).filter(([, operation]) => !isDraftOperation(operation));
     if (published.length) paths[path] = Object.fromEntries(published);
   }
+  return paths;
+}
+
+// Draft routes appear in the client documents but enter the baseline only at publication.
+function publishedHttp(document: OpenApiDocument): OpenApiDocument {
+  const paths = publishedPaths(document);
   const schemas = document.components.schemas;
   const reached = new Set<string>();
   const visit = (value: Json): void => {
@@ -247,7 +253,7 @@ function grown(old: JsonObject, next: Json | undefined): JsonObject {
   return result;
 }
 
-// Freeze whole operations and component schemas, including when a new method shares an old path.
+// Freeze published operations and component schemas, including when a new method shares an old path.
 function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenApiDocument {
   if (!base) return current;
   const { paths, components } = base;
@@ -255,7 +261,10 @@ function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenA
   for (const [path, methods] of Object.entries(current.paths)) {
     const old = paths[path];
     if (!isObject(methods) || (old !== undefined && !isObject(old))) throw new Error(`invalid path ${path}`);
-    merged[path] = { ...methods, ...old };
+    const frozen = Object.entries(old ?? {}).filter(
+      ([method, operation]) => !isDraftOperation(operation) || !Object.hasOwn(methods, method),
+    );
+    merged[path] = { ...methods, ...Object.fromEntries(frozen) };
   }
   const schemas = { ...current.components.schemas };
   for (const [name, old] of Object.entries(components.schemas))

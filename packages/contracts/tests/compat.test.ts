@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { JsonObject } from "../scripts/schemas.ts";
+import { digest } from "../src/digest.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -1222,6 +1223,67 @@ test("baseline leaves published/bootstrap/v1 untouched", () => {
     assert.equal(readFileSync(sentinel, "utf8"), '{"keep":true}\n');
   });
 });
+
+for (const [label, oldDraft, newDraft, removed, shared, expectCode] of [
+  ["old draft changes shape", true, false, false, false, 0],
+  ["old draft is removed", true, false, true, false, 0],
+  ["published operation is marked draft and changes shape", false, true, false, false, 1],
+  ["published operation changes shape", false, false, false, false, 1],
+  ["published operation shares a changed schema with a draft", true, true, false, true, 1],
+] as const) {
+  test(`real oasdiff: ${label}`, { skip: SKIP_REAL_OASDIFF }, () => {
+    assert.ok(OASDIFF_BIN);
+    withMiniRepo(({ dir }) => {
+      const rel = "http/v1/openapi.public.v1.json";
+      const frozen = join(dir, "published", rel);
+      const manifest = join(dir, "published", "baseline.json");
+      const current = join(dir, "documents", "openapi.public.v1.json");
+      const path = "/v1/items";
+      const sharedPath = "/v1/shared";
+      const before = JSON.parse(readFileSync(frozen, "utf8"));
+      if (shared) {
+        before.paths[sharedPath] = { post: { ...before.paths[path].post, operationId: "CreateSharedItem" } };
+      }
+      if (oldDraft) before.paths[path].post["x-factory-lifecycle"] = "draft";
+      writeFileSync(frozen, JSON.stringify(before));
+      const baseline = JSON.parse(readFileSync(manifest, "utf8"));
+      baseline.files[rel] = digest(before);
+      writeFileSync(manifest, JSON.stringify(baseline));
+      commitAll(dir, "seed frozen HTTP operations");
+
+      const after = structuredClone(before);
+      if (removed) {
+        delete after.paths[path];
+      } else {
+        if (newDraft) after.paths[path].post["x-factory-lifecycle"] = "draft";
+        else delete after.paths[path].post["x-factory-lifecycle"];
+        delete after.components.schemas.Res.properties.note;
+        after.components.schemas.Res.properties.extra = { type: "string" };
+      }
+      writeFileSync(current, JSON.stringify(after));
+      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (oldDraft && !newDraft && !removed) {
+        assert.deepEqual(JSON.parse(readFileSync(frozen, "utf8")).paths[path], after.paths[path]);
+      }
+      const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+      assert.equal(r.code, expectCode, JSON.stringify(r.findings));
+      if (expectCode === 1) {
+        assert.ok(
+          r.findings.some((f) => f.rule === "breaking"),
+          JSON.stringify(r.findings),
+        );
+        assert.ok(
+          r.findings.some(
+            (f) => f.what.startsWith(`POST ${shared ? sharedPath : path} 200`) && f.what.endsWith("/properties/extra"),
+          ),
+          JSON.stringify(r.findings),
+        );
+      } else {
+        assert.deepEqual(r.findings, []);
+      }
+    });
+  });
+}
 
 // Why: real oasdiff 1.46.0 must judge request vs response evolution accurately on real OpenAPI 3.1
 // documents: optional request fields and new request enum values pass; optional response fields,

@@ -1154,26 +1154,24 @@ test("enrollment upload uses one binary request and drops failure and deprecatio
   assert.deepEqual(notices, []);
 });
 
-// Why: an explain query must stay in the selected project and bind the returned key and member.
-test("settings explain sends scalar filters and binds the response", async (t) => {
-  const origin = { layer: "project", revision: 1, mergeRule: "override", widenGate: "t3" };
-  const result = {
-    key: "project.configuration",
-    value: "cfg-1",
-    provenance: origin,
-    contributors: [origin],
-    revision: 2,
-    policyVersion: 1,
-    readiness: { status: "ready", codes: [] },
-  };
-  const requests = replies(t, Response.json(result), Response.json(result));
-  const client = sdk.createClient(options);
-  assert.deepEqual(await client.getEffectiveSettings({ key: "project.configuration", machineId: "host-1" }), result);
-  await assert.rejects(client.getEffectiveSettings({ key: "project.bindings.{role}", member: "lead" }), /invalid/i);
-  assert.equal(
-    requests[0]?.url,
-    `${baseUrl}/v1/projects/proj-1/settings/effective?key=project.configuration&machineId=host-1`,
+// The response must stay in the selected project and match the requested key.
+test("effective settings lists values and binds the selected key", async (t) => {
+  const key = "project.configuration";
+  const result = { projectId: "proj-1", settings: [{ key, value: "cfg-1", origin: "project" }] };
+  const requests = replies(
+    t,
+    Response.json(result),
+    Response.json(result),
+    Response.json(result),
+    Response.json({ ...result, projectId: "proj-2" }),
   );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getEffectiveSettings(), result);
+  assert.deepEqual(await client.getEffectiveSettings({ key }), result);
+  await assert.rejects(client.getEffectiveSettings({ key: "unknown.key" }), /invalid/i);
+  await assert.rejects(client.getEffectiveSettings(), /invalid/i);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/settings/effective`);
+  assert.equal(requests[1]?.url, `${baseUrl}/v1/projects/proj-1/settings/effective?key=${key}`);
 });
 
 // Why: a settings verification carries both existing protected headers and only a digest in its payload.

@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import type { SessionHostOptions } from "@acharapakha/factory-features/session/activities/host";
 import type { GenAiSpanAttrs } from "@acharapakha/factory-platform/otel";
 import type { HostSettings } from "./runner.ts";
@@ -26,16 +27,6 @@ export type TraceMessage =
   /** A message was lost: export what has ended and nothing else. */
   | { kind: "lost" };
 
-const claude = ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"];
-const codex = ["gpt-6-luna", "gpt-6-sol"];
-const agy = ["gemini-4-hydrogen-low", "gemini-4-neon-high"];
-/** What a trace may name. Any other provider or model could be a private name. */
-const providers: Readonly<Record<string, { providerName: GenAiSpanAttrs["providerName"]; models: readonly string[] }>> =
-  {
-    claude: { providerName: "anthropic", models: claude },
-    codex: { providerName: "openai", models: codex },
-    agy: { providerName: "google.gemini", models: agy },
-  };
 /** How long the worker may take to export its last turns and to remove its files. */
 const CLOSE_MS = 10_000;
 
@@ -110,8 +101,9 @@ function connect(
       return () => send({ kind: "release", id });
     },
     start({ logicalTurn, fence }, provider, model) {
-      const known = providers[provider];
-      if (!known) return () => {};
+      const connector = PROVIDERS.find(({ id }) => id === provider);
+      if (!connector) return () => {};
+      const { trace } = connector;
       const id = ++next;
       send({
         kind: "start",
@@ -123,8 +115,8 @@ function connect(
           attemptGeneration: fence.generation,
           logicalTurnSeq: logicalTurn.logicalTurnSeq,
           operationName: "invoke_agent",
-          providerName: known.providerName,
-          requestModel: known.models.includes(model) ? model : "unknown",
+          ...(trace && { providerName: trace.providerName }),
+          requestModel: trace?.models.includes(model) ? model : "unknown",
         },
       });
       return (failed) => send({ kind: "end", id, failed });

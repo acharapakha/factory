@@ -248,7 +248,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = p.resources.trace((tracing) =>
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
-      const live = liveOutput(p);
+      const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
       const input = p.note ? { ...text, objective: `${text.objective}\n\n${p.note}` } : text;
       p.note = undefined;
       const first = await execute(host, p, request, input, signal, usage, observe, live, () => {

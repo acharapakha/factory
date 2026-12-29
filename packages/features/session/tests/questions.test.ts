@@ -584,7 +584,7 @@ test("runner routes follow the current projects without redirecting an outstandi
 
 type Output = Parameters<NonNullable<HostQuestions["output"]>>[0];
 
-async function observeText(t: TestContext, messages: string[][], waitFor: number) {
+async function observeText(t: TestContext, messages: string[][], waitFor: number, provider?: string) {
   const questions: Output[] = [];
   const buffer = outputBuffer();
   const ready = Promise.withResolvers<void>();
@@ -600,6 +600,8 @@ async function observeText(t: TestContext, messages: string[][], waitFor: number
       },
     },
     messages,
+    execution,
+    provider,
   );
   const snapshot = () => buffer.read(scope.projectId, fence.runId, execution);
   return { ...f, snapshot, questions, ready: ready.promise };
@@ -609,7 +611,8 @@ const timeout = 15_000;
 test("only complete scanned messages reach the live window, clipped at a UTF-8 boundary", { timeout }, async (t) => {
   const prefix = "x".repeat(16_383);
   const full = `${prefix}🌍more`;
-  const f = await observeText(t, [["I will ", "look."], [full]], 2);
+  const f = await observeText(t, [["I will ", "look."], [full]], 2, "fragmented-example");
+  f.options.fragmentedText = (provider) => provider === "fragmented-example";
   const scans: string[] = [];
   const sink = f.options.output(f.receipt);
   f.options.output = () => ({
@@ -624,6 +627,8 @@ test("only complete scanned messages reach the live window, clipped at a UTF-8 b
   const running = f.run();
   await f.ready;
   const snapshot = f.snapshot();
+  f.finish();
+  assert.equal((await running).variant, "completed");
   assert.equal(snapshot.state, "text");
   assert.deepEqual(
     snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut]),
@@ -635,9 +640,27 @@ test("only complete scanned messages reach the live window, clipped at a UTF-8 b
   // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
   assert.deepEqual(scans, ["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
   assert.doesNotMatch(JSON.stringify(f.updates), /private-call|more/);
+  assert.deepEqual([...f.errors, ...f.progress], []);
+});
+
+test("whole messages from a provider with no text declaration stay separate", { timeout }, async (t) => {
+  const f = await observeText(t, [["First message.", "Second message."]], 2, "whole-example");
+  const providers: string[] = [];
+  f.options.fragmentedText = (provider) => {
+    providers.push(provider);
+    return false;
+  };
+  const running = f.run();
+  await f.ready;
+  const snapshot = f.snapshot();
   f.finish();
   assert.equal((await running).variant, "completed");
-  assert.deepEqual([...f.errors, ...f.progress], []);
+  assert.deepEqual(providers, ["whole-example"]);
+  assert.equal(snapshot.state, "text");
+  assert.deepEqual(
+    snapshot.messages.map(({ text }) => text),
+    ["First message.", "Second message."],
+  );
 });
 
 for (const split of [false, true])

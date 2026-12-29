@@ -19,6 +19,7 @@ import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
+import { settingsBinding } from "./settings.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
@@ -126,6 +127,12 @@ export async function openItems(
   const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed, researchAvailable });
   const bindings = [
     ...admissionBindings(db, servingBuild),
+    settingsBinding(
+      {
+        resolveScope: (caller, ref) => (ref === "_instance" ? opened : db).resolveScope(caller, ref),
+      },
+      env,
+    ),
     ...resultBindings(db, files, servingBuild),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild),

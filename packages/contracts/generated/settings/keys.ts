@@ -86,6 +86,7 @@ export interface SettingsKeyMeta {
   readonly defaultSource?: SettingsDefaultSource;
   readonly widenGate: "none" | "t3" | "t3_citation";
   readonly machineSettable: boolean;
+  readonly visibility?: "secret" | "private";
   /** Ordered keys apply a tightening and a loosening at their own points; only policy.hard_deny can loosen among union_deny keys. */
   readonly apply:
     | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }

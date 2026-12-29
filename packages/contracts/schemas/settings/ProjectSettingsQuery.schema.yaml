@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:ProjectSettingsQuery:1
+title: ProjectSettingsQuery
+description: Select one catalogue key, or omit it to list the project settings.
+type: object
+additionalProperties: false
+properties:
+  key: { type: string, minLength: 1, maxLength: 128 }

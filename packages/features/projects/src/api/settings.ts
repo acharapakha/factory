@@ -2,12 +2,17 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ClientPrincipal,
   type CommandId,
+  type ProjectEffectiveSettings,
+  type ProjectSettingOrigin,
   QUESTION_DENY,
   QUESTION_TOOL,
   type SettingsKey,
+  type SettingsKeyMeta,
+  type SettingsKeyProvenance,
   type SettingsSnapshotResult,
   settingsKeyMeta,
   type TemplateSettingsKey,
+  validateSettingsKey,
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import {
@@ -87,11 +92,7 @@ export async function readProjectSetting(
   const stored = await readProjectSetup(project);
   if (!stored?.snapshot) return { key, status: "cannot_reconstruct" };
   const { snapshot, ownerLayer } = stored;
-  const current =
-    query.defaults &&
-    ownerLayer &&
-    (await readInputs(project, instance, snapshot, ownerLayer, query.defaults, "explain"));
-  const resolved = current && resolveSetup(snapshot, current.defaults, current.layers);
+  const resolved = await reconstruct(project, instance, snapshot, ownerLayer, query.defaults);
   if (!resolved)
     return {
       key,
@@ -114,6 +115,78 @@ export async function readProjectSetting(
       members: Object.keys(resolved.values[key]).map((member) => describe({ key, member } as KeyPath)),
     };
   return describe({ key } as KeyPath);
+}
+
+function origin(
+  source: Pick<SettingsKeyProvenance, "presetOrigin"> & { readonly layer: SettingsKeyProvenance["layer"] },
+  { defaultSource }: SettingsKeyMeta,
+): ProjectSettingOrigin {
+  if (source.presetOrigin || (source.layer === "defaults" && defaultSource === "pack")) return "pack";
+  if (source.layer === "defaults") return defaultSource === "project" ? "project" : "installation";
+  return source.layer;
+}
+
+export async function readEffectiveSettings(
+  repositories: Repositories,
+  owner: ClientPrincipal,
+  ref: string,
+  selected: string | undefined,
+  defaults: () => Promise<Defaults | undefined>,
+): Promise<ProjectEffectiveSettings> {
+  const { instance, project } = await ownerScopes(repositories, owner, ref);
+  const { projectId } = project;
+  const settings: ProjectEffectiveSettings["settings"] = [];
+  if (selected !== undefined && !validateSettingsKey(selected)) return { projectId, settings };
+  const stored = await readProjectSetup(project);
+  if (!stored?.snapshot || (selected !== undefined && !Object.hasOwn(stored.snapshot.values, selected)))
+    return { projectId, settings };
+  const { snapshot, ownerLayer } = stored;
+  const keys = selected === undefined ? Object.keys(snapshot.values).filter(validateSettingsKey).sort() : [selected];
+  for (const key of keys) {
+    const meta: SettingsKeyMeta = settingsKeyMeta[key];
+    const sources = template(key)
+      ? {
+          memberOrigins: Object.fromEntries(
+            meta.visibility === undefined
+              ? Object.entries(snapshot.provenance[key]).map(([member, source]) => [member, origin(source, meta)])
+              : [],
+          ),
+        }
+      : { origin: origin(snapshot.provenance[key], meta) };
+    if (meta.visibility !== undefined) {
+      settings.push({ key, ...sources });
+      continue;
+    }
+    const row = { key, ...sources, value: snapshot.values[key] };
+    const resolved =
+      selected === undefined ? undefined : await reconstruct(project, instance, snapshot, ownerLayer, await defaults());
+    if (!resolved) {
+      settings.push(row);
+      continue;
+    }
+    const paths = template(key) ? Object.keys(snapshot.values[key]).map((member) => ({ key, member })) : [{ key }];
+    const overridden = paths.flatMap((path) =>
+      explain(resolved, path as KeyPath).overridden.map((entry) => ({
+        ...("member" in path && { member: path.member }),
+        origin: origin(entry, meta),
+        value: entry.value,
+      })),
+    );
+    settings.push({ ...row, overridden });
+  }
+  return { projectId, settings };
+}
+
+async function reconstruct(
+  project: ProjectContext,
+  instance: ProjectContext,
+  snapshot: SettingsSnapshotResult,
+  ownerLayer: OwnerLayer | undefined,
+  defaults: Defaults | undefined,
+) {
+  if (!defaults || !ownerLayer) return undefined;
+  const inputs = await readInputs(project, instance, snapshot, ownerLayer, defaults, "explain");
+  return inputs && resolveSetup(snapshot, inputs.defaults, inputs.layers);
 }
 
 function template(key: SettingsKey): key is TemplateSettingsKey {

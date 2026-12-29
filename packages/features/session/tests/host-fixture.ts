@@ -61,7 +61,7 @@ export const lookup = {
 
 export const launchDigest = (launch: LaunchContent) => digest(launch as unknown as JsonValue);
 
-export function fixtureHost(t: TestContext, existingRoot?: string, target = execution) {
+export function fixtureHost(t: TestContext, existingRoot?: string, target = execution, provider = "claude") {
   const {
     fence,
     logicalTurn: { projectId, assignmentId },
@@ -79,13 +79,13 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     ...scope,
     ...fence,
     sessionId: "session",
-    provider: "claude",
+    provider,
     authorityCeilingRef: "ceiling",
     assemblyDigest: hash("assembly"),
     launchContentDigest: launchDigest(launch),
   };
   const pins: Pins = {
-    provider: "claude",
+    provider,
     adapterVersion: "adapter",
     cliVersion: "2.1.356",
     cliDigest: hash("program"),
@@ -123,7 +123,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     root,
     hostId: "host-one",
     projectId: scope.projectId,
-    profiles: { profile: { ...profile, provider: "claude", providerAccountRef: "account" } },
+    profiles: { profile: { ...profile, provider, providerAccountRef: "account" } },
     accountKind: "cli_login",
     accountEmails: [email, secondEmail],
     gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
@@ -176,7 +176,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
           if (state.pinsFault) throw state.pinsFault;
           return structuredClone(pins);
         },
-        provider: "claude",
+        provider,
         capabilities: () => ({ runsOn: "host", resume: true }),
         health: async () => ({ status: "ready", checkId: "check" }),
         probe: async ({ requestId, projectId, profileId, probeGeneration }) => {

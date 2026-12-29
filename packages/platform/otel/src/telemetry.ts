@@ -98,7 +98,7 @@ function setup(config: Required<TelemetryConfig>) {
         onStart() {},
         onEnd(span) {
           try {
-            const { record, projectId, prevented } = sanitizeSpan(span, resource);
+            const { record, projectId, prevented } = sanitizeSpan(span, resource, config.traceProviderNames);
             for (const reason of prevented)
               metrics?.record("factory.telemetry.prevented", 1, { projectId, signal: "span", reason });
             spanOut.push(record, projectId);

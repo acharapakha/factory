@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { agyProvider, agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeProvider, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexProvider, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
@@ -248,6 +249,9 @@ export async function openSessionHost(
     factoryTools: toolCatalogue.flatMap(({ name }) =>
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
+    fragmentedText(provider) {
+      return PROVIDERS.find(({ id }) => id === provider)?.fragmentedText === true;
+    },
     createRuntime(options) {
       if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
       if (options.provider === "codex" && settings.codexProgram)
