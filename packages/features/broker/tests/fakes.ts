@@ -277,6 +277,27 @@ export function fixture(existing = false, branch = defaultBranch) {
   const noQueue = async (): Promise<never> => {
     throw new Error("No merge queue");
   };
+  const checksOfHead = (): CodeHostLiveFacts["checks_on_head"] =>
+    remote.facts.checks_on_head ?? {
+      status: "known",
+      checks: {
+        headSha: remote.checksHead,
+        overall: remote.ci,
+        ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
+        ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
+        entries:
+          remote.ci === "none"
+            ? []
+            : [
+                {
+                  name: "test",
+                  kind: "check_run",
+                  status: "completed",
+                  conclusion: remote.ci === "failed" ? "failure" : "success",
+                },
+              ],
+      },
+    };
   const host: BrokerHost = {
     manifest: () =>
       CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
@@ -291,8 +312,12 @@ export function fixture(existing = false, branch = defaultBranch) {
         probe: probes[effectClass],
       })),
     getChecks: async (_repo, sha) => {
-      assert.equal(sha, base);
-      return remote.baseChecks;
+      if (sha === base) return remote.baseChecks;
+      assert.equal(sha, head);
+      const fact = checksOfHead();
+      return fact.status === "known"
+        ? { ok: true, value: fact.checks }
+        : { ok: false, error: { kind: "unavailable", statusCode: null, retryable: true, reason: "offline" } };
     },
     liveFacts: async (input) => {
       reads.push(input);
@@ -307,26 +332,7 @@ export function fixture(existing = false, branch = defaultBranch) {
           base_ref: { status: "known", state: "present", sha: base },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
-          checks_on_head: {
-            status: "known",
-            checks: {
-              headSha: remote.checksHead,
-              overall: remote.ci,
-              ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
-              ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
-              entries:
-                remote.ci === "none"
-                  ? []
-                  : [
-                      {
-                        name: "test",
-                        kind: "check_run",
-                        status: "completed",
-                        conclusion: remote.ci === "failed" ? "failure" : "success",
-                      },
-                    ],
-            },
-          },
+          checks_on_head: checksOfHead(),
           pr_state: input.prNumber
             ? {
                 status: "known",
@@ -355,15 +361,73 @@ export function fixture(existing = false, branch = defaultBranch) {
       return { ok: true, value: { ...payload, body, safe: true, stripped: [], digest: digest({ ...payload, body }) } };
     },
     pushBranch: async (input) => {
+      if (input.expectedOldSha !== remote.ref)
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", reason: "Stale ref lease", expected: "approved", actual: "changed" },
+        };
       writes(input);
       remote.ref = input.headSha;
       return { ok: true, value: { branch, headSha: head, previousSha: input.expectedOldSha } };
     },
     openPr: pr,
-    updatePr: pr,
+    updatePr: async (input) => {
+      if (
+        remote.draft ||
+        remote.bodyDigest !== input.expectedPreviousRepresentationDigest ||
+        (remote.prHead ?? remote.ref) !== input.expectedHeadSha
+      )
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            reason:
+              remote.draft || remote.bodyDigest !== input.expectedPreviousRepresentationDigest
+                ? "pr_representation_changed"
+                : "host_unreadable",
+            expected: "approved",
+            actual: "changed",
+            notSent: true,
+          },
+        };
+      return pr(input);
+    },
     closePr: async () => ({ ok: true, value: undefined }),
-    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
-    readQueue: noQueue,
+    mirrorIncludes: async () => {
+      const fact = remote.facts.headIncludesBase;
+      return !fact || (fact.status === "known" ? fact.includesBase : null);
+    },
+    readQueue: async ({ repo, prNumber }) => {
+      const read = await host.liveFacts({
+        repo,
+        prNumber,
+        effectClass: "merge",
+        branch,
+        headSha: head,
+        baseBranch: "main",
+      });
+      if (!read.ok) return read;
+      const { pr_state, base_ref, checkedAtMs } = read.value;
+      if (pr_state.status !== "known" || base_ref.status !== "known")
+        return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
+      const { pr } = pr_state;
+      const current = {
+        status: "not_queued",
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        observedAtMs: checkedAtMs,
+      } as const;
+      return {
+        ok: true,
+        value: {
+          pr,
+          current,
+          baseTip: base_ref.state === "present" ? base_ref.sha : null,
+          pullRequestId: "pull",
+          enabled: false,
+        },
+      };
+    },
     enqueuePr: noQueue,
     dequeuePr: noQueue,
     mergePr: async (input) => {
@@ -374,10 +438,6 @@ export function fixture(existing = false, branch = defaultBranch) {
           prNumber: 7,
           merged: true,
           mergeCommitSha: merged,
-          firstParentSha: base,
-          headSha: head,
-          baseRef: "main",
-          representationDigest: remote.bodyDigest,
         },
       };
     },

@@ -94,23 +94,21 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     );
   });
 
-// A push and a merge need the approved base. An opening can follow a verified push after a move.
+// Publication uses the lease. A direct merge still needs the approved base.
 for (const [what, path, content] of [
   ["a file", "other.txt", "Another file"],
   ["the workflows", CI, workflow.replace("test", "another")],
 ] as const)
   for (const [sent, step] of STEPS.entries()) {
-    const canOpen = step === "pr";
-    const refused = canOpen ? "merge" : step;
-    test(`changing ${what} on the target branch before ${step} stops ${refused}`, async (t) => {
+    test(`changing ${what} on the target branch before ${step} stops the merge`, async (t) => {
       const f = change(t, { [CI]: workflow });
       await f.propose();
       f.store.approve();
       for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
       f.commitToBase(path, content);
-      if (canOpen) assert.deepEqual(await f.send("pr"), ["present_matching"]);
-      assert.deepEqual(await f.send(refused), ["denied", "base_moved", "voided"]);
-      assert.deepEqual(f.writes, ["push", "open"].slice(0, canOpen ? 2 : sent));
+      for (const next of STEPS.slice(sent, 2)) assert.deepEqual(await f.send(next), ["present_matching"]);
+      assert.deepEqual(await f.send("merge"), ["denied", "base_moved", "voided"]);
+      assert.deepEqual(f.writes, ["push", "open"]);
     });
   }
 
@@ -143,7 +141,7 @@ test("one look at a waiting merge reads the checks of the approved commit", asyn
   assert.equal((await f.send("merge"))[0], "proposed");
   const start = f.gets.length;
   assert.equal((await f.send("merge"))[0], "proposed");
-  assert.equal(f.gets.length - start, 12);
+  assert.equal(f.gets.length - start, 4);
   const commit = `/repos/org/repo/commits/${f.headRevision}`;
   assert.deepEqual(
     f.gets.slice(start).filter((path) => path.startsWith(commit)),
@@ -155,4 +153,98 @@ test("one look at a waiting merge reads the checks of the approved commit", asyn
   );
   f.checks.running = false;
   assert.deepEqual(await f.send("merge"), ["present_matching"]);
+});
+
+test("all requests from push to verified merge", async (t) => {
+  const f = change(t, { [CI]: workflow });
+  await f.ready();
+  f.requests.length = 0;
+  // Measured on the previous implementation with the same login and one page per endpoint.
+  const before = [11, 19, 37];
+  const after = [];
+  for (const step of STEPS) {
+    const start = f.requests.length;
+    assert.deepEqual(await f.send(step), ["present_matching"]);
+    after.push(f.requests.length - start);
+  }
+  assert.deepEqual(after, [2, 2, 11]);
+  const commit = `GET /commits/${f.headRevision}`;
+  assert.deepEqual(f.requests, [
+    "git push",
+    "git ls-remote",
+    "POST /pulls",
+    "GET /pulls/1",
+    `${commit}/check-suites`,
+    `${commit}/check-runs`,
+    `${commit}/status`,
+    "GET /repos/org/repo",
+    "GET /rules/branches/main",
+    "GET /branches/main",
+    `${commit}/check-suites`,
+    "POST /graphql",
+    "PUT /pulls/1/merge",
+    "GET /pulls/1",
+    `GET /git/commits/${f.pulls[0]?.merged?.sha}`,
+  ]);
+  t.diagnostic(
+    `Requests from push through merge proof fell from ${before.reduce((n, count) => n + count)} to ${f.requests.length}`,
+  );
+});
+
+test("branch requirements are read once for the approved head and once for the merged commit", async (t) => {
+  const f = change(t, {});
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  f.requests.length = 0;
+  f.checks.required = "missing";
+  assert.equal((await f.send("merge"))[0], "proposed");
+  assert.deepEqual(
+    f.requests.filter((r) => r.includes("branches/main")),
+    ["GET /rules/branches/main", "GET /branches/main"],
+  );
+  assert.deepEqual(f.writes, ["push", "open"]);
+  f.checks.required = "test";
+  assert.deepEqual(await f.send("merge"), ["present_matching"]);
+
+  const main = f.pulls[0]?.merged?.sha;
+  assert.ok(main);
+  f.requests.length = 0;
+  f.checks.required = "missing";
+  const result = await f.host.getChecks(f.store.source.repo, main, [], "main");
+  assert.partialDeepStrictEqual(result, {
+    ok: true,
+    value: { headSha: main, overall: "pending", awaited: "ci_check_missing:missing" },
+  });
+  assert.deepEqual(
+    f.requests.filter((r) => r.includes("branches/main")),
+    ["GET /rules/branches/main", "GET /branches/main"],
+  );
+});
+
+test("a lost merge reply is proved once without another merge", async (t) => {
+  const f = change(t, {});
+  const { mergePr } = f.deps.host;
+  f.deps.host.mergePr = async (input) => {
+    await mergePr(input);
+    throw new Error("The answer was lost");
+  };
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  assert.equal((await f.send("merge"))[0], "uncertain");
+  f.requests.length = 0;
+  const proof = await f.probe("merge", "reconciling");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  await f.api["effect.reconcile.v1"]({
+    variant: "probe",
+    probeEvidenceRef: proof.evidenceRef,
+    reconcileAttempt: 1,
+    operationId: f.store.op.operationId,
+    stepId: "merge",
+    scope: f.proposal.scope,
+  });
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  assert.deepEqual(f.requests, ["GET /pulls/1", `GET /git/commits/${f.pulls[0]?.merged?.sha}`]);
+  assert.deepEqual(f.writes, ["push", "open", "merge"]);
 });

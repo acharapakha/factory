@@ -81,6 +81,21 @@ test("a command without variables uses the address and the login of the file", a
   assert.deepEqual(api.logins, [`Bearer ${LOGIN}`]);
 });
 
+test("the terminal takes its login from FACTORY_HOME even with a login in the user's home", async (t) => {
+  const api = await refusingApi(t);
+  const { write, refusal } = await home(t);
+  await write(written(api.url, "other-login-canary"));
+  const trial = await home(t);
+  await trial.write(written(api.url));
+  await refusal({ FACTORY_HOME: join(trial.user, ".factory") });
+  assert.deepEqual(api.logins, [`Bearer ${LOGIN}`]);
+});
+
+test("the terminal refuses a relative FACTORY_HOME", async (t) => {
+  const { refusal } = await home(t);
+  assert.equal(await refusal({ FACTORY_HOME: "trial" }), "invalid_factory_home");
+});
+
 // Why: the login of the file and an address from elsewhere, or the reverse, must never come together.
 test("as soon as one variable is set, only the variables count", async (t) => {
   const [filed, named] = [await refusingApi(t), await refusingApi(t)];

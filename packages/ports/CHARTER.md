@@ -117,14 +117,31 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
   - `liveFacts(target)` returns uncached `repo_visibility`, `ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state` and `headIncludesBase`, failing closed to `unknown` whenever enumeration, ancestry or access verification is incomplete.
   - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. A failed fetch is an error, never the commit of an earlier call. Each ticket starts from this copy.
-  - `pushBranch(req)`, `openPr(req)`, `updatePr(req)` and `mergePr(req)` perform atomic compare-and-swap pushes (40-hex SHA-1 and 64-hex SHA-256), idempotent pull request creation keyed by `operationId`, precondition-checked pull request updates (`expectedPreviousRepresentationDigest`), and pre-checked merges (refusing co-author trailers and exploratory `poc/*` merges or protected-branch pull requests); `probeRef`, `probePr` and `probeMerge` return `CodeHostProbeOutcome` (`CodeHostProbeObservation` or `CodeHostProbeFailure { code, retryable, reason }`).
+  - `pushBranch` uses an atomic lease for SHA-1 or SHA-256.
+    `openPr` binds the operation ID to the rendered text and `updatePr` checks the previous digest.
+    `mergePr` sends the approved head after the caller has checked the pull request, base, ancestry and checks.
+    Exploratory merges and co-author trailers are forbidden.
+    `probeRef`, `probePr` and `probeMerge` report matching or conflicting evidence, absence or a probe failure.
   - `closePr(req)` checks that the pull request is open and its branch is at the expected commit, closes it without deleting the branch, and attempts the supplied comment once.
-  - `getChecks`, `getPr`, `listPrReviews` and `listPrComments` read commit check summaries and pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`); `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches; `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.
+  - `getChecks(repo, sha, requiredChecks)` reads checks on that commit alone.
+    Every check named by the project must succeed.
+    Before a merge or queue entry and when verifying the merged commit, the fourth argument names the branch whose required checks must also be present.
+    A missing branch check gives `pending` with its name even when the commit has no checks yet.
+    `getPr`, `listPrReviews` and `listPrComments` read pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`).
+    `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches.
+    `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.
   - Errors belong to the `CodeHostError` union (`invalid_spec`, `policy_violation`, `auth_failed`, `permission_denied`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, `ambiguous`, `unavailable`, `webhook_invalid`, `unsupported`) and carry no secret value.
 - `./code-host` also exports `judgeChecks`, a pure function: suites, runs, statuses and required checks give `green`, `pending`, `failed` or `none`, with what a merge waits for or the names of the failed checks as plain identifiers. A host uses it for `checks_on_head` and before a merge.
 - `./code-host` exposes the separate read-only `CheckEvidenceReader`. Given the refused checks and the head and base commits, `readCheckEvidence` returns `CheckEvidence`. It gives either an unavailable reason or the failed `CheckExecution`, the passing one if the job ran on the base, step number and scanned, untrusted JSON extract. Keep the extract out of workflow results and diagnostics.
-- `./code-host` exposes the separate `MergeQueue` for a target branch that merges through a queue: `enqueuePr` asks for the merge, `readQueue` tells what became of it, and `dequeuePr` takes one entry out. An entry is never a merge, and `merged` is only what the host says. A look that fails or is incomplete is an error, never a status.
-- `./code-host/conformance`: `codeHostConformance(label, open)` registers the black-box conformance suite every code-host connector must pass: capabilities and health, manifest floors and reach facts, the bare copy of a branch of a real local repository that the fixture serves (`serveRepository(folder)`), deterministic `render` and untrusted-and-sensitive sanitization, atomic ref push (including stale non-null leases) and `probeRef`, exploratory `poc/*` refusal and protection audit, pull request lifecycle (stable `operationId` replay reconciliation, ambiguous historical match rejection, and `expectedPreviousRepresentationDigest` enforcement), pre-merge live-head/integrity checks, single-mutation merge replay and post-merge drift probes, fault-injected probe failures and lost write responses, uncached `liveFacts` and fail-closed authorship, host-neutral webhook verification, and zero secret leakage across output, every write/receipt, probes and errors.
+- `./code-host` exposes `MergeQueue`.
+  `readQueue` returns the pull request, current target tip, queue availability and status together.
+  An incomplete observation is an error.
+  `enqueuePr` uses that pull request ID and the approved head, and `dequeuePr` removes an entry.
+  Only the merge probe proves delivery.
+- `./code-host/conformance` exports `codeHostConformance(label, open)` for every connector.
+  It checks health, capabilities, declarations, a local Git mirror, rendering, sanitization, ref leases, exploratory protection and pull request updates.
+  It exercises recovery by operation ID, ambiguous history, guarded merges, drift, probe failures and lost replies.
+  It also checks fresh `liveFacts`, authorship, webhook verification and secret handling.
 - `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
   - The caller owns the durable `CommsOperation`: the target (project, binding, binding revision, target reference, recipient), notice key, step key, entry and its revision, input digest and render digest. It hands all of it to `send` and to `probe`, so a connector keeps no memory and a restart changes no answer.
   - `capabilities()` declares the channel's flags, `maxBytes` of plain text and its `owner_notice` effect declaration. `health()` is `ok` only while a notice could be sent.

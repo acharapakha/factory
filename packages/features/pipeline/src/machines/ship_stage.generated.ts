@@ -31,6 +31,7 @@ export const SHIP_STAGE_EVENTS = [
   "rejected",
   "sent_back",
   "review_after_join",
+  "second_look",
   "approval_unusable",
   "approval_lost",
   "ci_pending",
@@ -73,6 +74,7 @@ export type ShipStageTransitionId =
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
   | "assessing.rejected.finding"
+  | "assessing.second_look.finding"
   | "assessing.review_after_join.finding"
   | "assessing.sent_back.finding"
   | "assessing.target_moved.joining"
@@ -177,6 +179,9 @@ export function shipStageStep(
       }
       if (type === "rejected") {
         return { id: "assessing.rejected.finding", to: "finding" };
+      }
+      if (type === "second_look") {
+        return { id: "assessing.second_look.finding", to: "finding" };
       }
       if (type === "review_after_join") {
         return { id: "assessing.review_after_join.finding", to: "finding" };

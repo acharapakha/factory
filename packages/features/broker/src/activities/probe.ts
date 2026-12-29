@@ -60,21 +60,20 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
       expectedPrRepresentationDigest: mergeDigest(op.proposal, op.source, snapshot.rendered),
       mergeMethod,
     });
+  const written = op.attempts.findLast((a) => a.request.stepId === stepId && a.receipt)?.receipt;
   return deps.host.probePr({
     repo,
     head: branch,
     base: baseBranch,
     expectedHeadSha: headRevision,
     expectedRepresentationDigest: required(snapshot.rendered, "missing_render").digest,
-    ...(snapshot.action === "open_pr" ? { operationId: op.operationId } : { prNumber: required(openPr, "missing_pr") }),
+    ...(snapshot.action === "open_pr"
+      ? { operationId: op.operationId, ...(written && "prNumber" in written && { prNumber: written.prNumber }) }
+      : { prNumber: required(openPr, "missing_pr") }),
   });
 }
 
-export function refShows(
-  observation: Extract<CodeHostProbeObservation, { targetId: string }>,
-  branch: string,
-  sha: string,
-) {
+function refShows(observation: Extract<CodeHostProbeObservation, { targetId: string }>, branch: string, sha: string) {
   const { evidence, targetId } = observation;
   return (
     targetId === `refs/heads/${branch}` &&
@@ -734,8 +733,8 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
     const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
     const queue = await deps.host.readQueue(target).catch(() => null);
     if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
-    if (queue.value.status === "waiting") {
-      await deps.host.dequeuePr({ ...target, entryId: queue.value.entry.id }).catch(() => null);
+    if (queue.value.current.status === "waiting") {
+      await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
       return "pending";
     }
   }

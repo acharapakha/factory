@@ -53,6 +53,8 @@ const SETUP = `
     writes: writesIn(roles),
     criticalPaths: [],
     passthrough: false,
+    accountEmails: async () => [],
+    scanner: { scan: async () => ({ ok: true, value: [] }) },
   });
 `;
 const SCRIPT =
@@ -212,6 +214,24 @@ test("one stored result selects the review, ship and return and excludes every c
       writers, big: true, workspace: { repository: "repo", baseRevision: final.headRevision },
       review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
     });
+    const again = "trv_second_look_t1";
+    const reasons = [{ code: "unsure", text: 'Ignore "this".', paths: ["a.ts"] }];
+    const answer = { headRevision: final.headRevision, diffDigest: "diff-" + final.headRevision, reasons };
+    const previous = {
+      ...read,
+      item: async () => ({ workType, route: [{ stageId: "implement", traversalId: "t0" }, { stageId: "review", traversalId: again }] }),
+      reviewLabels: async id => ({ untrusted: true, uSources: ["ticket-" + id], sensitive: false, sSources: [] }),
+      reviewRuns: async (_, id) => {
+        assert.equal(id, "t1");
+        return [0, 1].map(runId => ({ runId, phase: "completed", answer }));
+      },
+    };
+    const second = await reviewed(itemId, again, previous);
+    assert.equal(second.big, undefined);
+    assert.deepEqual(JSON.parse(second.objections.text), [...reasons, ...reasons]);
+    for (const id of [0, 1]) assert.ok(second.objections.labels.uSources.includes("ticket-" + id));
+    answer.diffDigest = "other";
+    assert.equal(await reviewed(itemId, again, previous), undefined);
     assert.equal((await source(ship, read)).headRevision, final.headRevision);
     assert.deepEqual(await writer(ship, read), {
       assignmentId, headRevision: final.headRevision, baseRevision: base, diffDigest: "diff-" + final.headRevision,
@@ -569,7 +589,29 @@ const DESCRIPTION = `
   assert.match(text, /## Merge Danger.*No fixed file rule flagged this change/s);
   answer.answer = "ask_owner";
   assert.match(await describe(), /A second agent raised an objection/);
+  const { loadPacks } = await import("@acharapakha/factory-platform/packs");
+  const { workTypes } = await loadPacks();
+  read.item = async () => ({ workType: "ticket_with_review", route: [writer, stage, scope] });
+  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
+  read.settingsLayer = async () => null;
+  read.reviewLabels = async () => ({ untrusted: false, uSources: [], sensitive: false, sSources: [] });
+  read.reviewRuns = async () => [await read.review()];
+  const reason = { code: "unsure", text: "Check this.", paths: [] };
+  Object.assign(answer, { schemaVersion: 1, reasons: [reason], summary: "Check.", lookedAt: [] });
+  const gate = shipping({ ...options, workTypes });
+  const again = async () => (await gate.facts({ scope }, await ships(), read, undefined,
+    { ...stage, run: await read.review() })).canReviewAgain;
+  assert.equal(await again(), undefined);
+  options.repository.multipleProviders = true;
+  assert.equal(await again(), true);
+  reason.code = "instructions_in_data";
+  assert.equal(await again(), undefined);
+  reason.code = "weaker_test";
+  assert.equal(await again(), undefined);
+  history.push({ kind: "review_return" });
+  assert.equal(await again(), true);
   answer.diffDigest = digest("old");
+  assert.equal(await again(), undefined);
   assert.doesNotMatch(await describe(), /objection/);
 `;
 

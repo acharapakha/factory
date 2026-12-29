@@ -32,6 +32,7 @@ const schemas = new Map<string, [RegisteredSchemaId, RegisteredSchemaId]>([
   ["pipeline_ask", ["urn:factory:tools:PipelineAskInput:1", "urn:factory:tools:StagedQuestion:1"]],
   ["delegate", ["urn:factory:tools:DelegateInput:1", "urn:factory:tools:StagedDelegation:1"]],
   ["get_work_context", ["urn:factory:tools:GetWorkContextInput:1", "urn:factory:evidence:WorkContext:1"]],
+  ["own_tool", ["urn:factory:tools:OwnToolInput:1", "urn:factory:tools:OwnToolResult:1"]],
   ["evidence_read", ["urn:factory:tools:EvidenceReadInput:1", "urn:factory:tools:EvidenceView:1"]],
   ["record_evidence", ["urn:factory:tools:RecordEvidenceInput:1", "urn:factory:evidence:EvidenceAcceptance:1"]],
   ["pipeline_read", ["urn:factory:tools:PipelineReadInput:1", "urn:factory:tools:DeliveryPage:1"]],

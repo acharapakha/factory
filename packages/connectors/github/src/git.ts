@@ -292,6 +292,8 @@ export function gitOperations(
           if (code !== 1 || flag !== "!") return ambiguous();
           if (summary === "[remote rejected] (atomic transaction failed)")
             return fail({ kind: "conflict", resource: "ref", reason: "Atomic ref update rejected" });
+          if (summary.startsWith("[remote rejected] (") && summary.endsWith(")"))
+            return preconditionFailed(expectedOldSha ?? "absent", "rejected", "remote_rejected");
           if (summary !== "[rejected] (stale info)") return ambiguous();
         }
         return preconditionFailed(expectedOldSha ?? "absent", "different", "Stale ref lease");

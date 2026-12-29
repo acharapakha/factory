@@ -27,7 +27,7 @@ import {
   type ReadSession,
 } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
-import { gitOperations } from "./git.ts";
+import { checkMirrorAncestry, gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
 import { readGuide } from "./guide.ts";
 import {
@@ -50,7 +50,7 @@ import {
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository } from "./mirror.ts";
-import { readWith, sha } from "./pr-read.ts";
+import { checkReader, readWith, sha } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { commitParents } from "./probes.ts";
 import { pullOperations } from "./pulls.ts";
@@ -142,6 +142,7 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
+  mirrorIncludes(mirrorPath: string, base: string, head: string): Promise<boolean | null>;
   includesCommit(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
   readCheckEvidence(input: EvidenceRequest, observe?: ObserveAttempts): Promise<GitHubEvidence>;
@@ -487,7 +488,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
 
   async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
     if (!base.ok) return base;
-    const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
+    const initial = shared ? ok(shared) : await access({ owner, name }, "read", !!gh);
     if (!initial.ok) return initial;
     const entry = initial.value;
     const get = (url: string) => entry.send(url, "GET");
@@ -505,8 +506,9 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       binding: gh ? "gh" : "installation",
       canQuery: (name) =>
         gh
-          ? entry.grantedPermissions.pull === "read" &&
-            ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
+          ? name === "checks" ||
+            name === "statuses" ||
+            (entry.grantedPermissions.pull === "read" && ["contents", "pull_requests", "actions"].includes(name))
           : Object.hasOwn(entry.grantedPermissions, name),
       graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
@@ -514,9 +516,15 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     });
   }
 
+  // Delivery uses the bound login or scoped installation grant. The endpoint enforces access.
+  async function deliveryRead(repo: CodeHostRepo) {
+    const login = await access(repo, "read", false);
+    return login.ok ? openReadSession(repo, login.value) : login;
+  }
+
   const openWriter: OpenWriter = async ({ owner, name }, permission) => {
     if (!base.ok) return base;
-    const result = await access({ owner, name }, permission);
+    const result = await access({ owner, name }, permission, false);
     if (!result.ok) return result;
     const entry = result.value;
     // App read and write grants are separate. A login must keep one identity throughout.
@@ -525,7 +533,6 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     const { repoUrl } = session.value;
     return ok({
       session: session.value,
-      recheck: entry.recheck,
       write: (method, path, body) => {
         const url = path.startsWith("/issues/") ? repoUrl + path : `${repoUrl}/pulls${path}`;
         return entry.send(path === "/graphql" ? graphql(base.value) : url, method, body);
@@ -545,9 +552,14 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
-    ...queueOperations(openReadSession, openWriter, now),
-    ...pullOperations(openReadSession, openWriter, instanceId, now),
-    ...gitOperations(verifiedToken, runner, base, now, hostname, source.guard),
+    getChecks: checkReader(deliveryRead),
+    ...queueOperations(deliveryRead, openWriter, now),
+    ...pullOperations(deliveryRead, openWriter, instanceId, now),
+    ...gitOperations((repo, permission) => access(repo, permission, false), runner, base, now, hostname, source.guard),
+    async mirrorIncludes(path, base, head) {
+      const result = await checkMirrorAncestry(runner, path, base, head);
+      return result.status === "known" ? result.includesBase : null;
+    },
     health: source.health,
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),

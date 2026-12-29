@@ -29,7 +29,17 @@ A token is never read from the command line. The registry escapes control codes 
   It quotes the agent's text, including the full content of a proposed factory file.
   `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
-- `factory connector guide <kind>` prints how an agent of the user builds a connector for `work-source` or `worker-runtime`: the skill `build-connector`, the types of the interface, and for `work-source` an example. `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `.factory/own/connectors/<id>` in the user's home folder, with the kind from the line `kind:` of its `connector.yaml`. A failed check prints the failed cases and exits 1. A check over 2 minutes is stopped. Both only read files of the repository by path and start that one script. They need no login and call no API. The MCP tools `factory_connector_guide` and `factory_connector_check` give long text in pages. The MCP server keeps the last failed report of each ID, so that its pages come from one run. Another check of the same ID replaces it. A check keeps only the last million characters of its output.
+- `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
+- `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector`, its interface types and, for `work-source`, an example.
+  `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `own/connectors/<id>` in the factory's folder with the kind from the line `kind:` of its `connector.yaml`.
+  A failed check prints the failed cases and exits 1.
+  A check over 2 minutes is stopped.
+  Both commands only read repository files by path and start that one script.
+  They need no login and call no API.
+  The MCP tools `factory_connector_guide` and `factory_connector_check` give long text in pages.
+  The MCP server keeps the last failed report of each ID, so that its pages come from one run.
+  Another check of the same ID replaces it.
+  A check keeps only the last million characters of its output.
 - `factory own list` shows what the owner keeps for the whole factory: kind, name, whether it is `on` or `waiting` for the owner's yes, when and why it changed, and the commit.
   `factory own add <kind> <file or folder> --why <text>` adds an entry with the name of the file or folder, or replaces the one of that name.
   It sends the text of the files, never a path outside the entry, and refuses a link, a file that isn't UTF-8 text, more than 64 files and more than 1 MiB.
@@ -56,7 +66,13 @@ A token is never read from the command line. The registry escapes control codes 
 - `factory send-back <approval> "<note>"` closes a request and has the agent go on from its change with the owner's words. It shows the card and asks no question, since nothing ships by it. `status` offers it when the server says that the change can go back, and says how often it did.
 - `factory withdraw <approval>` takes an approval back as long as nothing was sent under it. It asks no question. With `--command-id` the server is always asked, so a withdrawal whose answer got lost gives the same answer again. `status` lists what was approved for an item and names the approver, using the title from the API. It distinguishes the publication rule from an independent review and a program.
 - For a program with a login of its own the server names no challenge. `approve` then sends the answer without one.
-- `factory command <id> [--json]` finds a stored command and rechecks access with the current login. The executable takes the binding from `FACTORY_API_URL` and `FACTORY_TOKEN`. If none of these two and `FACTORY_TOKEN_FILE` is set, it takes the address and the login from `~/.factory/client.json` (`{"url", "token"}`), which the launcher writes at each start. That file must be a file of the user, not a link, closed to others and at most 4096 bytes, or the command is refused with `unauthenticated`. A missing file, another form or an address that is not `http` or `https` gives `client_unconfigured`. Set `FACTORY_STATE_DIR` to an owner-only directory for the login when using more than one principal at an API. The default is `~/.factory`.
+- `factory command <id> [--json]` finds a stored command and rechecks access with the current login.
+  The executable takes the binding from `FACTORY_API_URL` and `FACTORY_TOKEN`.
+  If both and `FACTORY_TOKEN_FILE` are unset, it takes the address and login from `client.json` (`{"url", "token"}`), which the launcher writes in the factory's folder at each start.
+  The command refuses the file with `unauthenticated` unless the user owns it, it is closed to others, it has no links and it holds at most 4096 bytes.
+  A missing file, another form or an address outside `http` or `https` gives `client_unconfigured`.
+  Receipts default to the factory's folder.
+  Set `FACTORY_STATE_DIR` to an owner-only directory for the login when using more than one principal at an API.
 - `FACTORY_TOKEN_FILE` names a file with a login, for an agent. It wins over `FACTORY_TOKEN`. The file must belong to the user and be closed to others. The receipts of such a login are kept beside it, in `<file>.state`, unless `FACTORY_STATE_DIR` is set.
 - `factory-mcp` (`src/mcp.ts`) offers the verbs as MCP tools over standard input and output, for an agent without a shell.
   Each tool runs a verb through the registry and shortens the answer.

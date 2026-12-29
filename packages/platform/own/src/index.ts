@@ -14,6 +14,8 @@ export {
   undoOwn,
 } from "./store.ts";
 
+export { findOwnTool, readOwnToolText, runOwnTool } from "./tools.ts";
+
 /**
  * The user's own instructions for a run of this role and stage, from `instructions/` in `root`. Undefined when there are
  * none. A file that is there but can't be used throws, and the message names no folder.

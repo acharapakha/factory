@@ -24,7 +24,7 @@ function machine(t: TestContext, parent = tmpdir()) {
   const HOME = realpathSync(mkdtempSync(join(parent, "first-home-")));
   t.after(() => rmSync(HOME, { recursive: true, force: true }));
   const home = join(HOME, ".factory");
-  const env = { HOME, PATH: HOME };
+  const env: NodeJS.ProcessEnv & { HOME: string } = { HOME, PATH: HOME };
   const run = (...args: string[]) => spawnSync(process.execPath, args, { env, encoding: "utf8" });
   const up = () => {
     const { status, stderr } = run(launcher, "up");
@@ -56,6 +56,23 @@ test("up makes private folders on a new machine under either umask", (t) => {
     } finally {
       process.umask(previous);
     }
+  }
+});
+
+test("up writes factory data only in FACTORY_HOME", (t) => {
+  const { env, home, up } = machine(t);
+  env.FACTORY_HOME = join(env.HOME, "trial");
+  assert.match(up(), /Docker does not answer/);
+  assert.ok(!existsSync(home));
+  checkFolders(env.FACTORY_HOME);
+});
+
+test("up refuses a relative or empty FACTORY_HOME before writing", (t) => {
+  for (const value of ["trial", ""]) {
+    const { env, up } = machine(t);
+    env.FACTORY_HOME = value;
+    assert.equal(up(), "FACTORY_HOME must be an absolute path.\n");
+    assert.deepEqual(readdirSync(env.HOME), []);
   }
 });
 

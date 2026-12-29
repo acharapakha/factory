@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
@@ -142,7 +142,12 @@ export interface Stack {
   readonly passwords: Readonly<Record<string, string>>;
 }
 
-export function places(home = join(realpathSync(homedir()), ".factory")): Places {
+export class InvalidFactoryHome extends Refused {}
+
+export function places(folder?: string, env = process.env): Places {
+  const path = folder ?? env.FACTORY_HOME ?? join(realpathSync(homedir()), ".factory");
+  if (!isAbsolute(path)) throw new InvalidFactoryHome("FACTORY_HOME must be an absolute path.");
+  const home = resolve(path);
   const at = (name: string) => join(home, name);
   return {
     home,

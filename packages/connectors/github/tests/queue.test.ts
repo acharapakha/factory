@@ -9,11 +9,10 @@ const headSha = "a".repeat(40);
 const group = "b".repeat(40);
 const text = { head: "topic", base: "main", title: "Ship", body: "Ready" };
 const enqueue = {
-  ...target,
+  repo,
+  headRef: "topic",
   expectedHeadSha: headSha,
-  expectedBaseRef: "main",
-  expectedPrRepresentationDigest: digest(text),
-  requiredChecksOnHead: ["build"],
+  pullRequestId: "pull",
 };
 const instant = "2026-01-01T00:00:00Z";
 const seen = { headSha, baseRef: "main", observedAtMs: Date.parse(instant) };
@@ -44,6 +43,15 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
   const pr = {
     id: "pull",
     state: "OPEN",
+    number: 1,
+    title: text.title,
+    body: text.body,
+    isDraft: false,
+    headRefName: text.head,
+    baseRefOid: group,
+    headRepository: repository,
+    baseRepository: repository,
+    baseRef: { target: { oid: group } },
     headRefOid: headSha,
     baseRefName: "main",
     mergeCommit: null,
@@ -61,14 +69,10 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
       return result;
     },
     write: () => Response.json(success),
-    last: {},
-    check: "success",
   };
   const writes: { query: string; variables: unknown }[] = [];
   const calls: string[] = [];
-  let pulls = 0,
-    checks = 0;
-  const pull = { ...text, number: 1, state: "open", merged: false, draft: false };
+
   const host = githubCodeHost({
     gh: { hostname, account: "owner", allowedRepos: [repo], exec: async () => "synthetic-login\n" },
     now: () => seen.observedAtMs,
@@ -82,28 +86,6 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
         return replies.write();
       }
       if (path === "/user") return Response.json({ login: "owner" });
-      if (!path) return Response.json(repository);
-      if (path === "/pulls/1")
-        return Response.json({
-          ...pull,
-          head: { ref: "topic", sha: headSha, repo: repository },
-          base: { ref: "main", sha: String(++pulls).repeat(40), repo: repository },
-          ...(pulls === 3 && replies.last),
-        });
-      if (path === "/git/ref/heads/topic")
-        return Response.json({
-          ref: "refs/heads/topic",
-          url: r.url.replace("/ref/", "/refs/"),
-          object: { type: "commit", sha: headSha },
-        });
-      if (path.endsWith("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
-      if (path.endsWith("/check-suites")) return Response.json({ total_count: 0, check_suites: [] });
-      if (path.endsWith("/status")) {
-        const statuses = [{ context: "build", state: ++checks === 2 ? replies.check : "success" }];
-        return Response.json({ repository, sha: headSha, total_count: 1, statuses });
-      }
-      if (path === "/rules/branches/main") return Response.json([]);
-      if (path === "/branches/main") return Response.json({ name: "main" });
       return Response.json({}, { status: 404 });
     },
   });
@@ -111,49 +93,28 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
 }
 
 // Why: the queue combines the approved head with a moving main and must never jump ahead.
-test("enqueue checks twice and sends only the pinned head and pull request", async () => {
+test("enqueue sends only the pinned head and pull request", async () => {
   const { host, calls, writes } = fixture();
   assert.deepEqual(await host.enqueuePr(enqueue), { ok: true, value: receipt });
-  assert.equal(calls.filter((url) => url.endsWith("/pulls/1")).length, 3);
-  assert.equal(calls.filter((url) => url.includes("/status?")).length, 2);
-  assert.equal(calls.at(-1), "https://api.github.com/graphql");
+  assert.deepEqual(calls, ["https://api.github.com/user", "https://api.github.com/graphql"]);
   assert.equal(writes.length, 1);
   assert.match(writes[0]?.query ?? "", /enqueuePullRequest/);
   assert.deepEqual(writes[0]?.variables, { input: { pullRequestId: "pull", expectedHeadOid: headSha, jump: false } });
 });
 
-for (const [why, last] of Object.entries({
-  head: { head: { ref: "topic", sha: group, repo: { full_name: "octo/widget" } } },
-  text: { body: "Edited" },
-  marker: { body: `${text.body}\n\n<!-- factory:open-pr:${digest("other")} -->` },
-  draft: { draft: true },
-})) {
-  // Why: even a change on the final read voids the approval.
-  test(`enqueue stops on a late change to ${why}`, async () => {
-    const { host, replies, writes } = fixture();
-    replies.last = last;
-    assert.equal((await host.enqueuePr(enqueue)).ok, false);
-    assert.equal(writes.length, 0);
+test("one query binds the current tip, pull request text and queue ID", async () => {
+  const { host, calls } = fixture({ baseRef: { target: { oid: headSha } } });
+  assert.partialDeepStrictEqual(await host.readQueue(target), {
+    ok: true,
+    value: {
+      pr: { headSha, baseSha: group, representationDigest: digest(text) },
+      baseTip: headSha,
+      pullRequestId: "pull",
+      enabled: true,
+    },
   });
-}
-
-// Why: a passing first run cannot cover a red check at dispatch.
-test("enqueue refuses a check that turns red", async () => {
-  const { host, replies, writes } = fixture();
-  replies.check = "failure";
-  assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), { error: { reason: "ci_not_green_on_head" } });
-  assert.equal(writes.length, 0);
+  assert.equal(calls.length, 2);
 });
-
-// Why: a disabled queue is distinct from an unreadable one and never allows direct merge.
-test("enqueue refuses a missing queue before dispatch", async () => {
-  const { host, writes } = fixture({ isMergeQueueEnabled: false });
-  assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), {
-    error: { reason: "merge_queue_disabled", notSent: true },
-  });
-  assert.equal(writes.length, 0);
-});
-
 // Why: policy must stop exploratory work before contacting the host.
 test("enqueue respects merge policy and exploratory branches", async () => {
   const { host, calls } = fixture();
@@ -162,14 +123,6 @@ test("enqueue respects merge policy and exploratory branches", async () => {
       error: { kind: "policy_violation" },
     });
   assert.deepEqual(calls, []);
-});
-
-// Why: a repeated request can find the first entry while the group is still being built.
-test("enqueue returns the existing entry for the approved head only", async () => {
-  const { host, writes } = fixture(waiting);
-  assert.deepEqual(await host.enqueuePr(enqueue), { ok: true, value: receipt });
-  assert.equal((await host.enqueuePr({ ...enqueue, expectedHeadSha: group })).ok, false);
-  assert.equal(writes.length, 0);
 });
 
 for (const [why, reply, kind] of [
@@ -192,7 +145,10 @@ test("a re-added pull request is waiting", async () => {
   const mergeQueueEntry = { ...queued, state: "MERGEABLE", baseCommit: { oid: headSha }, headCommit: { oid: group } };
   const { host, calls } = fixture({ ...waiting, timelineItems, mergeQueueEntry }, "example.org");
   const entry = { ...receipt, state: "mergeable", groupBaseSha: headSha, groupHeadSha: group };
-  assert.deepEqual(await host.readQueue(target), { ok: true, value: { ...seen, status: "waiting", entry } });
+  assert.partialDeepStrictEqual(await host.readQueue(target), {
+    ok: true,
+    value: { current: { ...seen, status: "waiting", entry } },
+  });
   assert.equal(calls.at(-1), "https://example.org/api/graphql");
 });
 
@@ -210,7 +166,7 @@ for (const [fields, result] of [
   test(`read and dequeue agree on ${result.status}`, async () => {
     const { host, writes } = fixture(fields);
     const expected = { ok: true, value: { ...seen, ...result } };
-    assert.deepEqual(await host.readQueue(target), expected);
+    assert.partialDeepStrictEqual(await host.readQueue(target), { ok: true, value: { current: expected.value } });
     assert.deepEqual(await host.dequeuePr(dequeue), expected);
     assert.equal(writes.length, 0);
   });
@@ -225,9 +181,6 @@ test("a merge that the pull request doesn't show yet is neither removed nor clos
     assert.partialDeepStrictEqual(await host.readQueue(target), {
       error: { kind: "unavailable", retryable: true, reason: "queue_merge_unconfirmed" },
     });
-    assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), {
-      error: { reason: "queue_merge_unconfirmed", notSent: true },
-    });
     assert.equal((await host.dequeuePr(dequeue)).ok, false);
     assert.equal(writes.length, 0);
   }
@@ -236,13 +189,13 @@ test("a merge that the pull request doesn't show yet is neither removed nor clos
   const again = timeline(added, { ...removed, reason: "merged" }, later(added), later(removed));
   assert.equal((await fixture({ timelineItems: again }).host.readQueue(target)).ok, false);
   const merged = fixture({ state: "MERGED", mergeCommit: { oid: group }, timelineItems });
-  assert.partialDeepStrictEqual(await merged.host.readQueue(target), { value: { status: "merged" } });
+  assert.partialDeepStrictEqual(await merged.host.readQueue(target), { value: { current: { status: "merged" } } });
 });
 
 // Why: GitHub's times have whole seconds, and a conflict can throw a pull request out at once.
 test("a removal in the second of its addition counts by its place", async () => {
   const { host } = fixture({ timelineItems: timeline(added, { ...removed, createdAt: added.createdAt }) });
-  assert.partialDeepStrictEqual(await host.readQueue(target), { value: { status: "removed" } });
+  assert.partialDeepStrictEqual(await host.readQueue(target), { value: { current: { status: "removed" } } });
 });
 
 // Why: neither partial data nor an old removal proves absence.
@@ -253,6 +206,9 @@ test("incomplete or contradictory queue reads stay unknown", async () => {
     { timelineItems: timeline(added, removed, added) },
     { timelineItems: { nodes: [], pageInfo: { hasPreviousPage: true, hasNextPage: false } } },
     { timelineItems: timeline(null) },
+    { headRepository: { full_name: "other/widget" } },
+    { number: 2 },
+    { baseRef: {} },
     { isMergeQueueEnabled: null },
   ])
     assert.equal((await fixture(fields).host.readQueue(target)).ok, false);
@@ -294,14 +250,6 @@ test("dequeue leaves another entry alone and reads back a matching removal", asy
   assert.equal(writes.length, 1);
   assert.match(writes[0]?.query ?? "", /dequeuePullRequest/);
   assert.deepEqual(writes[0]?.variables, { input: { id: "pull" } });
-});
-
-// Why: somebody else can enqueue while the checks are being read.
-test("enqueue checks for a new entry again just before dispatch", async () => {
-  const { host, replies, writes } = fixture();
-  replies.next = waiting;
-  assert.deepEqual(await host.enqueuePr(enqueue), { ok: true, value: receipt });
-  assert.equal(writes.length, 0);
 });
 
 // Why: a successful mutation payload and the same live entry disagree about the outcome.

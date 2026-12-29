@@ -32,9 +32,9 @@ function fixture(summary: Partial<ChecksSummary>, object = target.object) {
   };
   const host: MainHost = {
     system: "host",
-    async getChecks(repo, sha, branch) {
+    async getChecks(repo, sha) {
       reads++;
-      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "release/main"]);
+      assert.deepEqual([repo, sha], [{ owner: "org", name: "repo" }, merged]);
       return { ok: true, value: { headSha: merged, overall: "failed", entries: [], ...summary } };
     },
   };
@@ -43,6 +43,15 @@ function fixture(summary: Partial<ChecksSummary>, object = target.object) {
   ];
   return { host, store, verify, run: () => verify(request), reads: () => reads, saved: () => saved };
 }
+test("main verification asks for the accepted branch's checks before saving proof", async () => {
+  const f = fixture({});
+  f.host.getChecks = async (_, headSha, _required, branch) => ({
+    ok: true,
+    value: { headSha, entries: [], overall: branch === "release/main" ? "pending" : "green" },
+  });
+  assert.deepEqual(await f.run(), { variant: "pending" });
+  assert.equal(f.saved(), null);
+});
 test("a green merge has durable proof for this branch and revision", async () => {
   const f = fixture({ overall: "green" });
   for (let n = 0; n < 2; n++) assert.deepEqual(await f.run(), { variant: "passed" });

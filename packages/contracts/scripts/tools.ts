@@ -86,7 +86,17 @@ function lintTools(tools: readonly Tool[], schemas: Parameters<typeof expand>[0]
     if (seen.has(name)) out.push(finding("duplicate-tool", `${name} is listed twice`, "List each tool once"));
     seen.add(name);
     const missing = [entry.inputSchemaId, entry.outputSchemaId].filter((id) => !authored.has(String(id)));
-    const authority = missing.length === 0 ? authorityFields(published, String(entry.inputSchemaId)) : [];
+    const inputId = String(entry.inputSchemaId);
+    let shapes = published;
+    const input = published.get(inputId);
+    // This property is passed as JSON to the owner's command, with no role in factory admission.
+    if (name === "own_tool" && inputId === "urn:factory:tools:OwnToolInput:1" && isObject(input?.properties)) {
+      shapes = new Map(published).set(inputId, {
+        ...input,
+        properties: { ...input.properties, input: { type: "object", additionalProperties: false } },
+      });
+    }
+    const authority = missing.length === 0 ? authorityFields(shapes, inputId) : [];
     if (pending) {
       if (missing.length === 0 && authority.length === 0) {
         out.push(

@@ -119,6 +119,14 @@ test("a wait after a failed check names the check and its own end", async () => 
   f.time.value += 4 * 60_000;
   assert.deepEqual(await ask("pending"), { step: "proposed", kind: "checks" });
   assert.deepEqual(await ask("failed"), failed);
+  // Older attempts kept the check result inside the full dispatch snapshot.
+  const legacy = structuredClone(f.store.op);
+  const last = legacy.attempts.at(-1);
+  const merge = legacy.steps.find((step) => step.action === "merge");
+  assert.ok(last?.waiting && merge?.live);
+  last.snapshot = { ...merge, live: { ...merge.live, ...last.waiting } };
+  delete last.waiting;
+  assert.deepEqual(readChange(legacy).wait, failed);
   // A record from before this wait has no time of a failure.
   const { redSince: _, failedChecks: __, ...before } = f.store.op;
   assert.deepEqual(readChange(before).pullRequest, opened);
@@ -137,11 +145,11 @@ test("a wait names the checks or the code host, and ends with the step", async (
   f.remote.ci = "none";
   await f.dispatch(f.request("merge"));
   assert.deepEqual(seen(f).wait, { step: "proposed", kind: "checks", reason: "ci_never_started" });
-  const { liveFacts, probeMerge } = f.host;
-  f.host.liveFacts = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
+  const { getChecks, probeMerge } = f.host;
+  f.host.getChecks = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
   await f.dispatch(f.request("merge"));
   assert.deepEqual(seen(f).wait, { step: "proposed", kind: "code_host" });
-  f.host.liveFacts = liveFacts;
+  f.host.getChecks = getChecks;
   f.remote.ci = "green";
   await f.dispatch(f.request("merge"));
   assert.equal(seen(f).wait, undefined);

@@ -59,6 +59,7 @@ type ToolCapability =
   | "checkpoint"
   | "check_in"
   | "context_read"
+  | "own_tool"
   | "evidence_read"
   | "evidence_write"
   | "knowledge_read"
@@ -88,6 +89,7 @@ const EXPLICIT_AGENT_TOOL_CAPABILITIES: Readonly<Record<string, ToolCapabilitySp
   pipeline_read: { requiredScope: "channel.read", effects: [], capabilities: ["channel_messaging"] },
   check_in: { requiredScope: "run.check_in", effects: [], capabilities: ["check_in"] },
   get_work_context: { requiredScope: "work.context.read", effects: [], capabilities: ["context_read"] },
+  own_tool: { requiredScope: "own.tool.run", effects: [], capabilities: ["own_tool"] },
   evidence_read: { requiredScope: "evidence.read", effects: [], capabilities: ["evidence_read"] },
   record_evidence: { requiredScope: "evidence.report", effects: [], capabilities: ["evidence_write"] },
   knowledge_search: { requiredScope: "knowledge.read", effects: [], capabilities: ["knowledge_read"] },

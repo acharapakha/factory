@@ -163,6 +163,34 @@ test("a yes accepts the connector that was shown, until a file changes", async (
   assert.deepEqual(await state(), WAITS);
 });
 
+test("a tool is shown and approved without running its command, and a change makes it wait", async (t) => {
+  const { at } = home(t);
+  const root = join(at, "own");
+  const folder = join(root, "tools/wiki");
+  await addOwn(root, {
+    kind: "tool",
+    name: "wiki",
+    why: "Read a page",
+    files: [
+      { path: "tool.yaml", bytes: "description: Read a page\ncommand: [./wiki.sh]\ninput: {type: object}\n" },
+      { path: "wiki.sh", bytes: "exit 1\n" },
+    ],
+  });
+  const approve = ["accept", "tool", "wiki"];
+  assert.match(await typing(at, "no\r", approve), /There was no yes/);
+  const change = () => appendFileSync(join(folder, "wiki.sh"), "# changed\n");
+  assert.match(await typing(at, "yes\r", approve, change), /A file of the tool changed/);
+  const shown = await typing(at, "yes\r", approve);
+  assert.match(shown, /Description: Read a page\nCommand: \["\.\/wiki\.sh"\]\nFiles:\n {2}tool\.yaml\n {2}wiki\.sh/);
+  assert.match(shown, /Accepted the tool wiki\./);
+  assert.deepEqual(
+    (await acceptedOwn(root, "tool")).accepted.map(({ name }) => name),
+    ["wiki"],
+  );
+  change();
+  assert.deepEqual(await acceptedOwn(root, "tool"), { accepted: [], waiting: ["wiki"] });
+});
+
 test("any other answer, and a change before the yes, store nothing", async (t) => {
   const { at, folder, stored, state } = await example(t);
   for (const typed of ["no\r", "\r", "y\r", "yes\u0003"])

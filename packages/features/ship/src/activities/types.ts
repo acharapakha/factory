@@ -93,6 +93,7 @@ export interface ShipSnapshot {
   } | null;
   /** Whether the item's kind of work goes back to its agent when the owner sends this change back. */
   mayReturn: boolean;
+  canReviewAgain?: boolean;
   /** Includes the diff and the labeled references for all other committed evidence. */
   evidence: ApprovalEvidenceBundle["items"];
 }
