@@ -438,13 +438,18 @@ export const recentRetros = declare<[string | null], C.ItemId>(
     return itemId;
   },
 );
-export const suggestionAnswers = declare<[string], C.AnswerSuggestion>(
+export const suggestionAnswers = declare<[string], C.AnswerSuggestion & { answeredAt: number }>(
   "callback",
-  "select number,result_digest,choice from public.suggestion_answers where item_id=$1",
-  ({ number, result_digest: resultDigest, choice }) => {
+  `select a.number,a.result_digest,a.choice,c.receipt->>'acceptedAt' as answered_at
+   from public.suggestion_answers a
+   join public.command_receipts c using(project_id,command_key)
+   where a.item_id=$1`,
+  ({ number, result_digest: resultDigest, choice, answered_at: at }) => {
     const saved = { number, resultDigest, choice };
-    if (!C.validateAnswerSuggestion(saved)) throw new Error("Invalid suggestion answer");
-    return saved;
+    const answeredAt = typeof at === "string" ? Date.parse(at) : NaN;
+    if (!C.validateAnswerSuggestion(saved) || !Number.isFinite(answeredAt))
+      throw new Error("Invalid suggestion answer");
+    return { ...saved, answeredAt };
   },
 );
 export const saveSuggestionAnswer = declare<[string, string, number, string, string, string], true>(

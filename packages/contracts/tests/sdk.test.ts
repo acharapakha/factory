@@ -295,6 +295,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "listInstanceProjects",
     "listLeases",
     "listOwn",
+    "listSuggestionWork",
     "listSuggestions",
     "listWork",
     "pauseWork",

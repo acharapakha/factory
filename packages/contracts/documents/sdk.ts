@@ -163,6 +163,7 @@ import {
   validateSubmitDirection,
   validateSubmitSteer,
   validateSuggestionList,
+  validateSuggestionWorkList,
   validateWorkList,
   validateWorkListInput,
   validateWorkPath,
@@ -441,6 +442,18 @@ export function createClient(options: ClientOptions) {
         undefined,
         undefined,
         { schemaId: "urn:factory:work:SuggestionList:1", noStore: true },
+      );
+    },
+    async listSuggestionWork(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/suggestions/work`,
+        "GET",
+        200,
+        validateSuggestionWorkList,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:work:SuggestionWorkList:1", noStore: true },
       );
     },
     async answerSuggestion(

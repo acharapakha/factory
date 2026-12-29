@@ -85,6 +85,7 @@ const REFUSED = [
   "GetWorkPath",
   "GetWorkTiming",
   "ListSuggestions",
+  "ListSuggestionWork",
   // Nothing serves these yet.
   "AcquireLease",
   "CloseAttach",

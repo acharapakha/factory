@@ -48,6 +48,7 @@ import {
   clashedTickets,
   intakeOf,
   REPAIR_SOURCE,
+  suggestionTry,
   ticketsAtWork,
   tryBefore,
 } from "./intakes.ts";
@@ -199,6 +200,7 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
     stageResult,
     researchBrief: stageResult,
+    suggestionTry: (id: string) => suggestionTry(tx, known(id)),
     async retroReports(itemId: string | null) {
       const reports = [];
       for (const id of await tx.query(recentRetros, itemId)) {

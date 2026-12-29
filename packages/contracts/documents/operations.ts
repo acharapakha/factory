@@ -775,6 +775,15 @@ export const operations = [
   },
   { operationId: "ListOwn", method: "GET", path: "/v1/instance/own", scope: "instance", status: 200, input: null },
   {
+    operationId: "ListSuggestionWork",
+    method: "GET",
+    path: "/v1/projects/{projectId}/suggestions/work",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "ListSuggestions",
     method: "GET",
     path: "/v1/projects/{projectId}/suggestions",
