@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import type { TestContext } from "node:test";
 import {
   type AcceptedRevision,
   type AssemblyRequest,
@@ -39,13 +38,31 @@ export const untrusted = (source: string): Labels => ({ ...clean, untrusted: tru
 export const repairObjectiveLabels = (ticket: Labels, target: AcceptedRevision["target"]) =>
   testRunRules.joinLabels(ticket, untrusted(digest(["check", target])));
 
-export async function openProject(t: TestContext) {
+const liveCleanups: (() => unknown)[] = [];
+
+export function deferLiveCleanup(close: () => unknown) {
+  liveCleanups.push(close);
+}
+
+export async function closeLiveProjects() {
+  const errors: unknown[] = [];
+  for (const close of liveCleanups.splice(0).reverse()) {
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Live test cleanup failed");
+}
+
+export async function openProject() {
   const project = await liveProject("tools");
   const ready = { open: true };
   const db = openRepositories({ ...project.options, ready });
-  t.after(() => db.close());
+  deferLiveCleanup(() => db.close());
   const scope = await db.resolveScope(project.actor, project.projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   const provenance = (provenanceId: string, labels: Labels, sourceObjectId = "ticket"): Provenance => ({
     provenanceId,
     sourceKind: "tracker",
@@ -77,7 +94,7 @@ export async function openProject(t: TestContext) {
       },
       project.projectId,
     );
-    assert.ok(opened.ok);
+    if (!opened.ok) expect.unreachable();
     return opened.value;
   };
   return { ...project, db, ready, context: scope.value, provenance, received, openAsClient };
@@ -98,7 +115,7 @@ export async function openOwner({ db, asOwner, projectId }: Pick<LiveProject, "d
     { kind: "client", actor, origin: "human", verifiedOwnerChannel: true, channel: "cli", ...ids },
     projectId,
   );
-  assert.ok(owner.ok);
+  if (!owner.ok) expect.unreachable();
   return { context: owner.value, actor };
 }
 
@@ -124,7 +141,7 @@ export async function citeOwner(
     labels: clean,
     provenanceRef: citationId,
   };
-  if (!validateCitation(citation)) assert.fail(JSON.stringify(validateCitation.errors));
+  if (!validateCitation(citation)) expect.unreachable(JSON.stringify(validateCitation.errors));
   await recordCitation(context, { workflowId: citationId, effectSeq: 0 }, citation, source);
 }
 
@@ -171,7 +188,7 @@ export async function startRun(
   } = {},
 ) {
   const itemId = `item-${item}`;
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   const traversalId = `traversal-${traversal}`;
   await asOwner(
     `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest',$3,1,'origin')
@@ -264,7 +281,7 @@ export async function startRun(
   };
   const data = { assembly, content, snapshotId: snapshotRef.id };
   const receipt = await recordAssembly(context, request, data);
-  assert.ok(!("refused" in receipt));
+  if ("refused" in receipt) expect.unreachable();
   const { assemblyDigest } = receipt;
   const issue = async (current = fence, expiry = later()) => {
     const token = randomBytes(32).toString("base64url");

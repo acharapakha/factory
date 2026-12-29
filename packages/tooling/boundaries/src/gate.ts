@@ -38,7 +38,13 @@ const RUN: Record<
 };
 
 /** Runs the given checks over the workspace at `root`. Every check runs, so one run lists every finding. */
-export async function runGate(root: string, checks: readonly CheckId[]): Promise<GateRun> {
+export interface Commands {
+  imports?: Parameters<typeof checkImports>[2];
+  lint?: Parameters<typeof checkPurity>[2];
+  bundle?: Parameters<typeof checkBundles>[2];
+  git?: Parameters<typeof import("./protected.ts").protectedSummary>[2];
+}
+export async function runGate(root: string, checks: readonly CheckId[], commands: Commands = {}): Promise<GateRun> {
   let units: readonly Unit[] = [];
   let reason: string | undefined;
   try {
@@ -61,7 +67,10 @@ export async function runGate(root: string, checks: readonly CheckId[]): Promise
       let findings: readonly Finding[];
       if (check === "C6") {
         ({ findings, conformance } = checkContracts(root, units));
-      } else findings = await RUN[check](root, units);
+      } else if (check === "C4") findings = checkPurity(root, units, commands.lint);
+      else if (check === "C3") findings = await checkImports(root, units, commands.imports);
+      else if (check === "C7") findings = await checkBundles(root, units, commands.bundle);
+      else findings = await RUN[check](root, units);
       outcomes.push(
         findings.length === 0 ? { kind: "passed", check, units: units.length } : { kind: "failed", check, findings },
       );

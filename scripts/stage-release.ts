@@ -18,13 +18,13 @@ export function stageRelease(
   {
     checkout = process.cwd(),
     install = installDependencies,
-  }: { checkout?: string; install?: (folder: string) => void } = {},
+    git = (...args: string[]) =>
+      execFileSync("git", ["--no-replace-objects", ...args], { cwd: checkout, maxBuffer: Infinity }),
+  }: { git?: (...args: string[]) => Buffer; checkout?: string; install?: (folder: string) => void } = {},
 ): void {
   const folder = resolve(destination);
   if (readdirSync(folder).length > 0) throw new Error("The release destination is not empty.");
 
-  const git = (...args: string[]) =>
-    execFileSync("git", ["--no-replace-objects", ...args], { cwd: checkout, maxBuffer: Infinity });
   const commit = git("rev-parse", "--verify", "HEAD").toString().trim();
   if (git("status", "--porcelain", "--untracked-files=no").length > 0)
     throw new Error("The checkout has uncommitted changes.");

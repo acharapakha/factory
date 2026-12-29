@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { Ajv } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parse } from "yaml";
@@ -62,20 +63,28 @@ function readManifest(files: NonNullable<Awaited<ReturnType<typeof toolFiles>>>)
 }
 
 /** Describes the exact files the owner is being asked to approve. */
-export async function findOwnTool(root: string, name: string) {
-  return withOwnListing(root, async (entries) => {
-    const entry = entries.find((entry) => entry.kind === "tool" && entry.name === name);
-    if (!entry) return undefined;
-    const files = await toolFiles(root, entry);
-    if (!files) return undefined;
-    const { description, command } = readManifest(files);
-    return { ...entry, description, command, files: files.map(({ path }) => path).sort() };
-  });
+export async function findOwnTool(root: string, name: string, git?: Parameters<typeof withOwnListing>[3]) {
+  return withOwnListing(
+    root,
+    async (entries) => {
+      const entry = entries.find((entry) => entry.kind === "tool" && entry.name === name);
+      if (!entry) return undefined;
+      const files = await toolFiles(root, entry);
+      if (!files) return undefined;
+      const { description, command } = readManifest(files);
+      return { ...entry, description, command, files: files.map(({ path }) => path).sort() };
+    },
+    "all",
+    git,
+  );
 }
 
 /** Gives the run only the name, description and schema of each currently approved tool. */
-export async function readOwnToolText(root: string): Promise<string | undefined> {
-  const { accepted } = await acceptedOwn(root, "tool");
+export async function readOwnToolText(
+  root: string,
+  git?: Parameters<typeof withOwnListing>[3],
+): Promise<string | undefined> {
+  const { accepted } = await acceptedOwn(root, "tool", git);
   const tools: string[] = [];
   for (const entry of accepted) {
     const files = await toolFiles(root, entry);
@@ -91,28 +100,52 @@ export async function readOwnToolText(root: string): Promise<string | undefined>
     : undefined;
 }
 
-function execute(cwd: string, [program, ...args]: [string, ...string[]], input: string, signal?: AbortSignal) {
-  return new Promise<Outcome>((resolve) => {
-    const child = spawn(program, args, {
-      cwd,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/nonexistent" },
-      detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let failure: Failure | undefined;
-    let size = 0;
-    const stdout: Buffer[] = [];
-    function killGroup() {
+interface ToolProcess {
+  stdin: Writable;
+  stdout: Readable;
+  stderr: Readable;
+  killGroup(): void;
+  on(event: "error", listener: () => void): void;
+  once(event: "exit" | "close", listener: (code: number | null) => void): void;
+}
+
+type SpawnTool = (program: string, args: string[], cwd: string, env: { PATH: string; HOME: string }) => ToolProcess;
+
+const spawnTool: SpawnTool = (program, args, cwd, env) => {
+  const child = spawn(program, args, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    on: child.on.bind(child),
+    once: child.once.bind(child),
+    killGroup() {
       if (child.pid === undefined) return;
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
-    }
+    },
+  };
+};
+
+function execute(
+  cwd: string,
+  env: { PATH: string; HOME: string },
+  [program, ...args]: [string, ...string[]],
+  input: string,
+  signal: AbortSignal | undefined,
+  start: SpawnTool,
+) {
+  return new Promise<Outcome>((resolve) => {
+    const child = start(program, args, cwd, env);
+    let failure: Failure | undefined;
+    let size = 0;
+    const stdout: Buffer[] = [];
     function stop(reason: Failure) {
       failure ??= reason;
-      killGroup();
+      child.killGroup();
       child.stdout.destroy();
       child.stderr.destroy();
       child.stdin.destroy();
@@ -136,7 +169,7 @@ function execute(cwd: string, [program, ...args]: [string, ...string[]], input: 
     child.once("close", (code) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
-      killGroup();
+      child.killGroup();
       if (failure) resolve(refused(failure));
       else if (code !== 0) resolve(refused("command_failed"));
       else resolve({ ok: true, value: { text: Buffer.concat(stdout).toString("utf8") } });
@@ -152,8 +185,10 @@ export async function runOwnTool(
   root: string,
   { name, input }: { name: string; input: Record<string, unknown> },
   signal?: AbortSignal,
+  spawn: SpawnTool = spawnTool,
+  git?: Parameters<typeof withOwnListing>[3],
 ): Promise<Outcome> {
-  const { accepted } = await acceptedOwn(root, "tool");
+  const { accepted } = await acceptedOwn(root, "tool", git);
   const entry = accepted.find((entry) => entry.name === name);
   if (!entry) return refused("unaccepted");
   const files = await toolFiles(root, entry);
@@ -170,7 +205,14 @@ export async function runOwnTool(
       await writeFile(destination, file.bytes, { mode: file.executable ? 0o700 : 0o600 });
     }
     if (signal?.aborted) return refused("deadline");
-    return await execute(cwd, command, JSON.stringify(input), signal);
+    return await execute(
+      cwd,
+      { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/nonexistent" },
+      command,
+      JSON.stringify(input),
+      signal,
+      spawn,
+    );
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

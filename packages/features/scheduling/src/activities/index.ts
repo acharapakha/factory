@@ -115,18 +115,52 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
 
 async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest): Promise<ProfileChoice> {
   const { context, hostId } = host;
-  const { itemId, traversalId, assignmentId, workerStatus } = request;
+  const { itemId, traversalId, assignmentId } = request;
   const { values, manifest, role } = await readSelection(host, request);
+  return selectProfile(request, {
+    values,
+    manifest,
+    role,
+    pools: (id) => readCapacityPools(context, id, hostId),
+    earlier: () =>
+      readTogether(context, async (read) => {
+        const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+        return pass && (await read.traversalRuns(itemId, pass)).findLast((run) => run.headRevision)?.provider;
+      }),
+    writers: () => host.writers(itemId, traversalId),
+    quota: (query) => readQuotaAccount(context, query),
+  });
+}
+
+type Pool = Pick<
+  Awaited<ReturnType<typeof readCapacityPools>>[number],
+  "provider" | "providerAccountRef" | "totalSlots"
+>;
+interface Selection {
+  values: Pick<
+    import("@acharapakha/factory-contracts").SettingsValues,
+    "user.model_profiles.{id}" | "project.bindings.{role}"
+  >;
+  manifest: Pick<Awaited<ReturnType<typeof readSelection>>["manifest"], "profiles">;
+  role: RoleDefinition;
+  pools(id: string): Promise<readonly Pool[]>;
+  earlier(): Promise<string | null | undefined>;
+  writers(): ReturnType<SchedulingHost["writers"]>;
+  quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
+}
+export async function selectProfile(request: ProfileChoiceRequest, selection: Selection): Promise<ProfileChoice> {
+  const { values, manifest, role } = selection;
+  const { itemId, workerStatus } = request;
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
   const exact = request.role === undefined;
   const pins = new Map(manifest.profiles.map((p) => [p.profileId, p]));
   // Older callers without a selector require one unambiguous pool. Exact recovery never walks the chain.
-  const pools = new Map<string, Awaited<ReturnType<typeof readCapacityPools>>[number]>();
+  const pools = new Map<string, Pool>();
   for (const { profileId, provider } of manifest.profiles) {
     if (exact && request.profileId && (request.profileId !== profileId || request.provider !== provider)) continue;
     if (!exact && !configured?.chain.includes(profileId)) continue;
-    const matches = await stored(readCapacityPools(context, profileId, hostId));
+    const matches = await stored(selection.pools(profileId));
     const [pool] = matches;
     if (exact && matches.length > 1) refuse("Ambiguous profile pool");
     if (pool && matches.length === 1 && pool.provider === provider) pools.set(profileId, pool);
@@ -134,12 +168,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
   let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
   if (role.roleId === "lead" && chain.length > 1) {
-    const wrote = await stored(
-      readTogether(context, async (read) => {
-        const pass = await read.earlierPass(itemId, assignmentId, traversalId);
-        return pass && (await read.traversalRuns(itemId, pass)).findLast((run) => run.headRevision)?.provider;
-      }),
-    );
+    const wrote = await stored(selection.earlier());
     // A correction waits for its writer, so the other provider can still review it.
     if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
   }
@@ -148,7 +177,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
   chain.sort((a, b) => drawn(a).localeCompare(drawn(b)));
   const reviews = role.roleId === "validator";
-  const writers = reviews ? await stored(host.writers(itemId, traversalId)) : undefined;
+  const writers = reviews ? await stored(selection.writers()) : undefined;
   const providers = writers?.providers ?? [];
   const wrote = (id: string) => providers.includes(profiles[id]?.provider ?? "");
   if (writers) chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)));
@@ -175,7 +204,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     const account = pool && `${pool.provider}:${pool.providerAccountRef}`;
     if (pool && account && !accounts.has(account)) {
       const reading = await stored(
-        readQuotaAccount(context, { provider: pool.provider, providerAccountRef: pool.providerAccountRef }),
+        selection.quota({ provider: pool.provider, providerAccountRef: pool.providerAccountRef }),
       );
       accounts.set(account, allowance(reading, now));
     }

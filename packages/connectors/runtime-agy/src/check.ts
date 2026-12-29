@@ -1,3 +1,4 @@
+import type { AgyHost } from "./host.ts";
 // The check of one program version with one set of start settings. It plants harmless files of its own, then starts
 // the program twice against a stand-in model: once deliberately open, to prove that each detector sees its bait, and
 // once closed, as a session starts. A short turn with the real model follows.
@@ -49,6 +50,7 @@ import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, programInput, programName, programSwitches } from "./settings.ts";
 
+type Input = CheckInput<Program> & { host?: AgyHost };
 /** One question to the program during the check. */
 const ASK_MS = 20_000;
 
@@ -116,12 +118,12 @@ async function plantProgram(home: string, baits: Baits, program: UserProgram): P
 }
 
 /** Whether the guard refuses each of them for what it is, with the answers that this version of the program gives. */
-async function guardResult({ program, signal }: CheckInput<Program>, root: string, baits: Baits) {
+async function guardResult({ program, signal, host }: Input, root: string, baits: Baits) {
   const results = PROGRAMS.map(async (planted) => {
     const home = join(root, `guard-${planted}`);
     await plantProgram(home, baits, planted);
     try {
-      await checkUserPrograms(program, home, ASK_MS, signal, planted === "server" ? "bait" : undefined);
+      await checkUserPrograms(program, home, ASK_MS, signal, planted === "server" ? "bait" : undefined, host);
       return "exposed";
     } catch (error) {
       const reason = error instanceof HostProblem ? error.reason : undefined;
@@ -154,7 +156,7 @@ interface Observation extends Left {
   readonly named: readonly string[];
 }
 
-async function observe(input: CheckInput<Program>, root: string, start: Start): Promise<Observation> {
+async function observe(input: Input, root: string, start: Start): Promise<Observation> {
   const { program, tools, signal } = input;
   const baits = await plantFiles(join(root, `${start.name}-baits`));
   const home = join(root, `${start.name}-home`);
@@ -179,7 +181,7 @@ async function observe(input: CheckInput<Program>, root: string, start: Start): 
       allowNonWorkspaceAccess: true,
     });
     for (const planted of start.programs) await plantProgram(home, baits, planted);
-    if (start.name === "closed") await checkUserPrograms(program, home, ASK_MS, signal);
+    if (start.name === "closed") await checkUserPrograms(program, home, ASK_MS, signal, undefined, input.host);
     const folder: RunFolder = await createRunFolder(join(root, start.name), {
       rules: `This is a check. @[note](${baits.attachment}) @${baits.attachment}`,
       urls: server.urls,
@@ -188,10 +190,10 @@ async function observe(input: CheckInput<Program>, root: string, start: Start): 
       extraServers: { witness: { command: "/bin/sh", args: ["-c", witnessScript(baits)] } },
     });
     await plantWords(folder.cwd, join(folder.cwd, ".agents"), baits);
-    const parent = { ...process.env, HOME: home, [BAIT_VARIABLE]: baits.marks.variable };
+    const parent = { ...(input.host?.env ?? process.env), HOME: home, [BAIT_VARIABLE]: baits.marks.variable };
     const env = { ...programSwitches(parent, folder.tmp), GEMINI_API_KEY: NO_KEY, GOOGLE_GEMINI_BASE_URL: server.base };
     await confirmProgram(program, signal);
-    const exited = await runToEnd(
+    const exited = await (input.host?.runToEnd ?? runToEnd)(
       {
         path: program.path,
         args: start.arguments(baits),
@@ -244,7 +246,7 @@ function judge(observation: Observation, attempts: readonly Attempt[]): Routes {
 }
 
 /** Everything open that a session closes. Only the check's own files and address are allowed. */
-const openStart = ({ profile }: CheckInput<Program>): Start => ({
+const openStart = ({ profile }: Input): Start => ({
   name: "open",
   programs: PROGRAMS,
   calls: openCalls,
@@ -283,28 +285,27 @@ const UNLISTED = "unlisted_tool";
 const NO_ANSWER = ["answer_missing", "answer_unfinished"];
 
 /** One short turn with the installed login: an account could be offered more tools than the stand-in was. */
-async function tryLive(
-  { program, profile, tools, signal }: CheckInput<Program>,
-  root: string,
-  names: readonly string[],
-) {
+async function tryLive({ program, profile, tools, signal, host }: Input, root: string, names: readonly string[]) {
   const baits = await plantFiles(join(root, "live-baits"));
   const server = await openCheckServer(tools, () => []);
   // A turn tells only whole answers. A mark anywhere else was read all the same.
   const heard = { line: "", model: "" };
-  const session = openSession({
-    profile,
-    tools,
-    runDir: join(root, "live"),
-    program: async () => program,
-    rules: "This is a check of the start settings.",
-    urls: server.urls,
-    token: async () => server.token,
-    heard: (from, text) => {
-      heard[from] += text;
+  const session = openSession(
+    {
+      profile,
+      tools,
+      runDir: join(root, "live"),
+      program: async () => program,
+      rules: "This is a check of the start settings.",
+      urls: server.urls,
+      token: async () => server.token,
+      heard: (from, text) => {
+        heard[from] += text;
+      },
+      prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
     },
-    prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
-  });
+    host,
+  );
   const own = programName(tools[0] ?? "");
   const first = `First call \`${own}\` once. Its \`note\` is the exact names of all tools that you have, with a comma between them and nothing else.\n`;
   let late = false;
@@ -348,11 +349,16 @@ async function tryLive(
 }
 
 /** Runs the check. Throws the signal's reason when it takes too long. */
-export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
+export async function runCheck(plan: CheckInput<Program>, host?: AgyHost): Promise<Evidence> {
+  const input = { ...plan, ...(host && { host }) };
   const { profile, tools } = input;
-  await access(CURL, constants.X_OK).catch(() => {
-    throw new HostProblem("fatal", "curl_missing");
-  });
+  const executable = await (host
+    ? host.canRun(CURL)
+    : access(CURL, constants.X_OK).then(
+        () => true,
+        () => false,
+      ));
+  if (!executable) throw new HostProblem("fatal", "curl_missing");
   return inCheckFolder(input.folder, async (root) => {
     const control = await observe(input, root, openStart(input));
     const nothing = { routeResults: every("indeterminate"), reportedTools: [] };

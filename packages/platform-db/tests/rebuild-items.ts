@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { validateTransitionRecordRequest } from "@acharapakha/factory-contracts";
 import {
   type ProjectContext,
@@ -23,7 +23,7 @@ export async function rebuildFromLedger(ctx: ProjectContext) {
       after = position;
       if (body.variant !== "fact" || body.factType !== "item.transition") continue;
       const request = body.data?.value;
-      assert.ok(validateTransitionRecordRequest(request));
+      if (!validateTransitionRecordRequest(request)) expect.unreachable();
       const delta = JSON.parse(body.statement) as Parameters<typeof recordItemTransition>[2];
       const previous = items.get(request.itemId);
       const links = [...(previous?.links ?? []), ...(delta.links ?? [])];

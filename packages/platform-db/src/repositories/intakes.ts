@@ -17,6 +17,8 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { installedPool } from "../statements/capacity.ts";
+import { declare } from "../statements/declare.ts";
+import { MAY_HAVE_APPLIED } from "../statements/effects.ts";
 import * as sql from "../statements/intakes.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
@@ -87,6 +89,87 @@ export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: I
 
 export const activeTries = async (query: Tx["query"]) =>
   (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
+
+/** How many tries a suggestion has had. A cancelled one says nothing about the suggestion, so it doesn't count. */
+const countedSuggestionTries = declare<[string, string], number>(
+  "callback",
+  `select count(*)::int as tries from public.intakes i
+   left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2
+     and p.status is distinct from 'cancelled'`,
+  ({ tries }) => {
+    if (typeof tries !== "number") throw new Error("Invalid stored intake");
+    return tries;
+  },
+);
+/**
+ * What rules out another try whatever end was recorded: a merge that may have reached the host (its answer or a later look
+ * can contradict a probe that found nothing), a cancelled run or a declined direction, and a turn refused for its cost.
+ */
+const ruledOut = declare<[string], boolean>(
+  "callback",
+  `select from public.operations o cross join lateral jsonb_array_elements(o.proposal->'steps') step
+   left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
+   where o.proposal#>>'{scope,itemId}'=$1 and o.state<>'planned'
+     and step->>'actionContract'='merge' and (${MAY_HAVE_APPLIED}
+       or jsonb_path_exists(o.body,'$.attempts[*] ? (@.request.stepId==$id && exists(@.receipt))',
+         jsonb_build_object('id',step->'stepId'))
+       or (select seen->'result'->>'variant'<>'absent'
+         from jsonb_array_elements(o.body->'observations') with ordinality probes(seen,n)
+         where seen->>'stepId'=step->>'stepId'
+           and (seen->'result'->>'variant'<>'absent' or seen->'result'->'authoritative'='true'::jsonb)
+         order by n desc limit 1))
+   union all select from public.research_directions where item_id=$1 and choice='decline'
+   union all select from public.outbox where target_ref=$1 and contract='urn:factory:pipeline:OwnerCommand:1'
+     and payload->>'variant'='cancel' and payload ? 'runId' and delivery_outcome='applied'
+   union all select from public.turn_meter join public.runs using(project_id,run_id)
+     where item_id=$1 and decision<>'allow' limit 1`,
+  () => true,
+);
+const MAX_TRIES = 3;
+/** The owner's no or end, a protected value and a spending limit. Only a person may go on after one of these. */
+const FINAL = new Set([
+  "rejected",
+  "direction_declined",
+  // It can have been a no.
+  "answer_unreadable",
+  "workflow_gone",
+  "workflow_gone_while_shipping",
+  "workflow_end_unproven",
+  "protected_value_shown",
+  "spend_limit",
+  "spend_unknown",
+]);
+/** The repository could not be fetched, so the try ended before it had an item. */
+const NOT_FETCHED = "source_update_failed";
+
+/** Whether how a suggestion's last try ended lets the factory start it again. */
+function mayTryAgain(
+  { status, endReason, record }: Pick<ReturnType<typeof sql.latestTry.decode>, "status" | "endReason" | "record">,
+  counted: number | undefined,
+) {
+  if (counted === undefined || counted >= MAX_TRIES) return false;
+  if (status === null) return record.disposition === "dismissed" && record.rejectionRef === NOT_FETCHED;
+  // A reason can have a case after it, and that case can be the owner's no.
+  return status === "failed" && endReason !== null && !endReason.split(":").some((part) => FINAL.has(part));
+}
+
+async function canRetry(tx: Tx, id: string, last: ReturnType<typeof sql.latestTry.decode>) {
+  return (
+    mayTryAgain(last, (await tx.query(countedSuggestionTries, SUGGESTION_SOURCE, id))[0]) &&
+    !(await tx.query(ruledOut, last.itemId))[0]
+  );
+}
+
+/** Read the latest try of a suggestion and whether an automatic start may replace it. */
+export async function suggestionTry(tx: Tx, id: string) {
+  const [last] = await tx.query(sql.latestTry, SUGGESTION_SOURCE, id);
+  if (!last) return null;
+  const { itemId, status } = last;
+  if (!validateItemId(itemId)) throw new Error("Invalid suggestion work item");
+  const failed = status === "failed" || status === "cancelled" || (status === null && over(last));
+  return { itemId, status, failed, retryable: failed && (await canRetry(tx, id, last)) };
+}
 
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
@@ -294,7 +377,11 @@ function startIntake(
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
-    if (auto && last)
+    if (
+      auto &&
+      last &&
+      (connectorInstanceId !== SUGGESTION_SOURCE || running || !(await canRetry(tx, sourceObjectId, last)))
+    )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
@@ -408,6 +495,7 @@ async function saveStart(
 }
 
 export const RETRO_SOURCE = "factory-retro";
+export const SUGGESTION_SOURCE = "factory-suggestion";
 
 /** A synthetic source has one try for the lifetime of the original, even if the host later selects another job. */
 export const REPAIR_SOURCE = "factory-repair";

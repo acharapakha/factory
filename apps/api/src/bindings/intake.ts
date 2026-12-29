@@ -26,12 +26,13 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
-  RETRO_SOURCE,
+  type RETRO_SOURCE,
   readCapacityPools,
   readRuntimeRelease,
   readTogether,
   readTrackerVersion,
   replayCommand,
+  type SUGGESTION_SOURCE,
   submitIntake,
   TransactionError,
   WORK_TYPE_MISMATCH,
@@ -112,8 +113,12 @@ function checkStart(
   return error ? { ok: false, error } : start;
 }
 
-async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSource["shippedPacks"]) {
-  const release = await readRuntimeRelease(context);
+async function matchingRelease(
+  context: ProjectContext,
+  shippedPacks: IntakeSource["shippedPacks"],
+  read = readRuntimeRelease,
+) {
+  const release = await read(context);
   if (
     !release ||
     release.revoked ||
@@ -178,12 +183,13 @@ async function roleAccounts(
   context: ProjectContext,
   { choices, profileId, provider }: IntakeSource["project"],
   role: string,
+  pools: (context: ProjectContext, id: string) => Promise<readonly QuotaQuery[]> = readCapacityPools,
 ) {
   const chain = choices?.bindings[role]?.chain;
   const usePrimary = !choices || (role === "researcher" && !chain?.length);
   const accounts: RoleAccount[] = [];
   for (const id of (usePrimary ? [profileId] : chain) ?? []) {
-    const [pool, other] = await readCapacityPools(context, id);
+    const [pool, other] = await pools(context, id);
     const expected = usePrimary ? provider : choices.profiles[id]?.provider;
     if (!pool || other || pool.provider !== expected) return [];
     const account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
@@ -220,10 +226,12 @@ async function submitWith<T extends { variant: string; reason?: string }>(
 const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
   stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
 
-/** Admits a daily retro without tracker state. */
-export async function admitRetro(
+/** Admits an internal source through the ordinary start checks, without tracker state. */
+export async function admitWithoutTracker(
   context: ProjectContext,
-  { project, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  { project, setupDigest, shippedPacks }: IntakeSource,
+  source: typeof RETRO_SOURCE | typeof SUGGESTION_SOURCE,
+  chosen: WorkTypePackEntry,
   id: string,
   objective: { text: string; labels: Labels },
   ready: ProjectReady,
@@ -232,22 +240,21 @@ export async function admitRetro(
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
-  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === "retro");
-  if (!chosen || others.length) return refused("invalid_work_type");
+  const workType = chosen.definition.typeId;
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
   const [first, ...next] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
-  const scope = { ...project, workType: "retro", connectorInstanceId: RETRO_SOURCE, allowedTeamIds: [RETRO_SOURCE] };
+  const scope = { ...project, workType, connectorInstanceId: source, allowedTeamIds: [source] };
   const submit = ({ account, profiles }: RoleAccount) =>
     submitIntake(context, {
       source: {
-        connectorInstanceId: RETRO_SOURCE,
+        connectorInstanceId: source,
         sourceObjectId: id,
         ticket: { identifier: id, objective },
-        workType: "retro",
+        workType,
         releaseId: release.releaseId,
         setupDigest,
         trackerVersion: 0,
@@ -258,8 +265,8 @@ export async function admitRetro(
           chosen,
           {
             projectId: context.projectId,
-            connectorInstanceId: RETRO_SOURCE,
-            teamId: RETRO_SOURCE,
+            connectorInstanceId: source,
+            teamId: source,
             id,
           },
           tryNumber,
@@ -280,6 +287,25 @@ export async function admitRetro(
   return submitWith(first, next, submit);
 }
 
+interface AutomaticRequest {
+  source: ReturnType<typeof prepare>["source"] & { setupDigest: string; trackerVersion: number };
+  build: (attempt: number) => ReturnType<typeof buildWorkItemStart>;
+  ready: () => boolean;
+  blockerIds: readonly string[];
+  account: QuotaQuery;
+  deadlines: typeof trackerDeadlines;
+}
+const automaticStorage = {
+  isProjectActive,
+  readRuntimeRelease,
+  readTrackerVersion,
+  readCapacityPools,
+  submit: (context: ProjectContext, request: AutomaticRequest) => submitIntake(context, request),
+};
+export type AutomaticStorage = Omit<typeof automaticStorage, "readCapacityPools"> & {
+  readCapacityPools: NonNullable<Parameters<typeof roleAccounts>[3]>;
+};
+
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
   context: ProjectContext,
@@ -289,11 +315,12 @@ export async function admitAuto(
   passed: NonNullable<Options["passed"]>,
   researchAvailable?: boolean,
   labeled?: WorkTypePackEntry,
+  storage: AutomaticStorage = automaticStorage,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
-  if (!(await isProjectActive(context))) return refused("project_suspended");
+  if (!(await storage.isProjectActive(context))) return refused("project_suspended");
   let chosen = labeled;
   if (!chosen) {
     const fallback = chooseWorkType(project.workType, workTypes, selected.workType);
@@ -302,18 +329,18 @@ export async function admitAuto(
   }
   const readOnly = isReadOnlyTicketWork(chosen);
   if (readOnly && !researchAvailable) return refused("result_unavailable");
-  const release = await matchingRelease(context, shippedPacks);
+  const release = await matchingRelease(context, shippedPacks, storage.readRuntimeRelease);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
-  const [first, ...others] = await roleAccounts(context, project, role);
+  const [first, ...others] = await roleAccounts(context, project, role, storage.readCapacityPools);
   if (!first) return refused("provider_unavailable");
-  const trackerVersion = await readTrackerVersion(context);
+  const trackerVersion = await storage.readTrackerVersion(context);
   const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen, ticket.value, release, passed);
   const submit = ({ account, profiles }: RoleAccount) =>
-    submitIntake(context, {
+    storage.submit(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },
       build: (tryNumber) => prepared.build(tryNumber, { role, profiles }),
       ready: () => ready(context.projectId),

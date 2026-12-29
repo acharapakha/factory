@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
@@ -18,9 +18,11 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
+  type Pins,
   profileCheck,
   readAccountEmails,
   removeEndedMirrors,
+  type SessionHostOptions,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
@@ -58,17 +60,23 @@ const runnerKey = async (path: string) =>
   (await privateText(path, "The runner has no key for the API")).replace(/\n$/, "");
 
 /** Only a definite "no" from every configured project lets the whole factory stop. */
-export async function runnerStopped(live: HostSettings["live"], projectIds: readonly ProjectId[], why: string) {
+export async function runnerStopped(
+  live: HostSettings["live"],
+  projectIds: readonly ProjectId[],
+  why: string,
+  api: (options: Parameters<typeof liveAnswers>[0]) => Pick<ReturnType<typeof liveAnswers>, "open"> = liveAnswers,
+  wait: (ms: number) => Promise<void> = pause,
+) {
   const key = await runnerKey(live.keyFile).catch(() => undefined);
   async function openWork(projectId: ProjectId) {
     if (!key) return undefined;
     for (let left = 3; ; ) {
       try {
-        return await liveAnswers({ url: live.url, key, projectId }).open({ projectId });
+        return await api({ url: live.url, key, projectId }).open({ projectId });
       } catch {
         left -= 1;
         if (left === 0) return undefined;
-        await pause(1_000);
+        await wait(1_000);
       }
     }
   }
@@ -83,6 +91,7 @@ export async function checkReports(
   live: HostSettings["live"],
   ids: readonly ProjectId[],
   report: (line: string) => void,
+  api: (options: Parameters<typeof liveAnswers>[0]) => Pick<ReturnType<typeof liveAnswers>, "checked"> = liveAnswers,
 ) {
   const runnerStart = Number(process.hrtime.bigint() / 1000n);
   const key = await runnerKey(live.keyFile);
@@ -97,7 +106,7 @@ export async function checkReports(
       pending.abort();
       pending = new AbortController();
       const { signal } = pending;
-      const answers = liveAnswers({ url: live.url, key, projectId, signal, timeoutMs: connected ? 10_000 : 1_000 });
+      const answers = api({ url: live.url, key, projectId, signal, timeoutMs: connected ? 10_000 : 1_000 });
       let confirmed: boolean | undefined;
       async function send() {
         try {
@@ -144,14 +153,37 @@ export async function checkReports(
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
 
-function observe(url: string, key: string, projectId: ProjectId, opening: AsyncDisposableStack) {
+type ObserverOptions = { url: string; key: string; projectId: ProjectId };
+type Observer = NonNullable<SessionHostOptions["observer"]> &
+  AsyncDisposable & { postMessage(options: ObserverOptions): void };
+
+function startObserver() {
+  return new Worker(new URL("./observer.ts", import.meta.url));
+}
+
+interface SessionDependencies {
+  scanner?: typeof openScanner;
+  createHost?: typeof createSessionHost;
+  observer?: () => Observer;
+}
+
+function observe(options: ObserverOptions, opening: AsyncDisposableStack, start: () => Observer) {
   try {
-    const observer = opening.use(new Worker(new URL("./observer.ts", import.meta.url)));
-    observer.postMessage({ url, key, projectId });
+    const observer = opening.use(start());
+    observer.postMessage(options);
     return { observer };
   } catch {
     return {};
   }
+}
+
+export function projectSession({ dataRoot, maxSessions, live }: HostSettings, projectId: ProjectId, key: string) {
+  return {
+    root: join(dataRoot, projectId, "host"),
+    maxSessions,
+    projectId,
+    answers: liveAnswers({ url: live.url, key, projectId }),
+  };
 }
 
 /**
@@ -167,20 +199,21 @@ export async function openSessionHost(
   checks?: CheckReports,
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
+  dependencies: SessionDependencies = {},
 ) {
-  const { dataRoot, live, proxy, image, claudeProgram } = settings;
+  const { dataRoot, live, proxy, image, claudeProgram, ownRoot } = settings;
   const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
-  const answers = liveAnswers({ url: live.url, key, projectId });
+  const { answers, root, ...session } = projectSession(settings, projectId, key);
   const reports = checks?.get(projectId);
   const passed = reports?.passed ?? new Map<string, Digest>();
-  const root = join(dataRoot, projectId, "host");
+
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
   const stored = await files.health();
   if (stored.status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");
   const readers = contentReaders(files);
-  const scanner = await openScanner({ binaryPath: settings.scanner });
+  const scanner = await (dependencies.scanner ?? openScanner)({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
   const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
   if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
@@ -234,12 +267,11 @@ export async function openSessionHost(
   // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
-  const host = await createSessionHost({
+  const host = await (dependencies.createHost ?? createSessionHost)({
     // Scheduling applies the project limit before a run reaches this host.
-    maxSessions: settings.maxSessions,
+    ...session,
     root,
     hostId,
-    projectId,
     profiles,
     onInvalidated(id) {
       reports?.invalidate(id);
@@ -275,7 +307,7 @@ export async function openSessionHost(
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
     },
     skill: (id, digest) =>
-      readSkill(id, digest).catch((error: Error) => {
+      readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined).catch((error: Error) => {
         // The host keeps the text of an error to itself.
         report(error.message);
         throw error;
@@ -306,7 +338,7 @@ export async function openSessionHost(
       },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
-    ...observe(live.url, key, projectId, opening),
+    ...observe({ url: live.url, key, projectId }, opening, dependencies.observer ?? startObserver),
     ...tracing?.(key, accountEmails),
     used: answers.used,
     async facts(execution) {
@@ -368,20 +400,53 @@ export async function openSessionHost(
 
   // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
+  await checkPrograms(profiles, passed, advice, report, async (profileId) => {
+    const pins = await host.pins(profileId);
+    const result =
+      host.needsProbe(profileId) &&
+      (await probe({
+        ...pins,
+        requestId: `start-${randomUUID()}`,
+        projectId,
+        profileId,
+        probeGeneration: 1,
+        trigger: "probe_started",
+      }));
+    return { pins, isolated: !result || result.outcome === "isolated" };
+  });
+  advice = undefined;
+
+  // A failure only leaves copies of the repository on the disk until the next round.
+  const tidy = () =>
+    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds })).then(
+      (unknown) => {
+        if (unknown.length > 0) report(`${unknown.length} Git mirrors in ${root} have no whole journal and stay`);
+      },
+      () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
+    );
+  await tidy();
+  const timer = setInterval(() => {
+    void tidy();
+    void host.retryUsage();
+  }, 3_600_000).unref();
+  const observer = opening.move();
+  lifetime?.use(observer);
+  lifetime?.defer(() => clearInterval(timer));
+  return host.activities;
+}
+
+/** A failed program check may neither advertise that profile nor disclose program output. */
+export async function checkPrograms(
+  profiles: Readonly<Record<string, { provider: string }>>,
+  passed: Map<string, Digest>,
+  advice: readonly string[],
+  report: (line: string) => void,
+  check: (profileId: string) => Promise<{ pins: Pins; isolated: boolean }>,
+) {
   for (const [profileId, { provider }] of Object.entries(profiles)) {
     try {
-      const pins = await host.pins(profileId);
-      const result =
-        host.needsProbe(profileId) &&
-        (await probe({
-          ...pins,
-          requestId: `start-${randomUUID()}`,
-          projectId,
-          profileId,
-          probeGeneration: 1,
-          trigger: "probe_started",
-        }));
-      if (!result || result.outcome === "isolated") {
+      const { pins, isolated } = await check(profileId);
+      if (isolated) {
         passed.set(profileId, profileCheck(profileId, pins));
         continue;
       }
@@ -394,23 +459,4 @@ export async function openSessionHost(
     throw new ProgramCheckFailed(
       `No configured profile is available. ${[...new Set(advice)].join(" ")} No agent runs until a profile is available at startup.`,
     );
-
-  advice = undefined;
-
-  // A failure only leaves copies of the repository on the disk until the next round.
-  const tidy = () =>
-    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds })).then(
-      (unknown) => {
-        if (unknown.length > 0) report(`${unknown.length} Git mirrors in ${root} have no whole journal and stay`);
-      },
-      () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
-    );
-  await tidy();
-  setInterval(() => {
-    void tidy();
-    void host.retryUsage();
-  }, 3_600_000).unref();
-  const observer = opening.move();
-  lifetime?.use(observer);
-  return host.activities;
 }

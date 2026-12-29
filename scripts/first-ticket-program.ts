@@ -2,7 +2,7 @@
 // factory start them in place of the real entries. Everything else is what the owner runs.
 //   node scripts/first-ticket-program.ts setup <project file> | find <request> <first file> <project ID> | api | worker | up [--after-update]
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import type { TrackerEntry } from "../apps/api/src/bindings/trackers.ts";
 import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
 import { OtherBuild, serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
-import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { diskCodeHost } from "../apps/worker/tests/stand-ins/real-code-host.ts";
 import { places, up } from "../deploy/local/factory.ts";
 import { findGitHubRepository } from "../packages/connectors/github/src/index.ts";
 import { findLinearTeam } from "../packages/connectors/linear-agent/src/index.ts";
@@ -39,7 +39,7 @@ const gh: NonNullable<Parameters<typeof findGitHubRepository>[1]> = async ({ arg
   if (args[0] === "auth")
     return JSON.stringify([{ host: "github.com", active: true, state: "success", login: first.owner }]);
   if (args[1] === "user") return JSON.stringify({ login: first.owner });
-  assert.equal(args[1], "graphql");
+  if (args[1] !== "graphql") expect.unreachable();
   const field = (key: string) => args.find((arg) => arg.startsWith(`${key}=`))?.slice(key.length + 1) ?? "";
   const asked = { owner: field("owner"), name: field("name") };
   launcherDies(`in the lookup of ${asked.name}`);
@@ -167,7 +167,7 @@ try {
       repository: (address) => findGitHubRepository(address, gh),
       team: async (query) => {
         const agent = linearAgentSettings(process.env);
-        assert.ok(agent, "the launcher names no plugin with Linear");
+        if (!agent) expect.unreachable("the launcher names no plugin with Linear");
         return findLinearTeam(query, { agent, run: linear().run });
       },
     });
@@ -190,7 +190,8 @@ try {
       },
     });
   else if (name === "up") {
-    assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--after-update"), "Unknown arguments of up");
+    if (!(args.length === 0 || (args.length === 1 && args[0] === "--after-update")))
+      expect.unreachable("Unknown arguments of up");
     // The whole start as the owner runs it. Only GitHub and Linear are not real, and the build can be another one.
     await up(
       places(),
@@ -214,7 +215,7 @@ try {
         const kind = program.name.replace(/ [0-9a-f-]{36}$/, "");
         const args = entries[kind];
         // A new program of the launcher must not reach the real GitHub or Linear from here unnoticed.
-        assert.ok(args || own.includes(kind), `no stand-in is decided for ${program.name}`);
+        if (!(args || own.includes(kind))) expect.unreachable(`no stand-in is decided for ${program.name}`);
         return args === undefined
           ? program
           : {

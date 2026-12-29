@@ -1,8 +1,7 @@
 // The clients may import no feature, so only here can their words meet what the factory writes.
-import assert from "node:assert/strict";
+import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
 import { NOW, statusFacts } from "./apple-words.ts";
@@ -34,7 +33,7 @@ function textsIn(code: string): string[] {
 function part(code: string, from: string, to: string): string {
   const start = code.indexOf(from);
   const end = code.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, from);
+  if (!(start >= 0 && end > start)) expect.unreachable(from);
   return code.slice(start, end);
 }
 
@@ -197,47 +196,6 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["A second agent reviewed this change and raised no objection.", "", "box"],
 ];
 
-// Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
-test("the board puts every warning of an approval's card into its box, also one that is new", () => {
-  const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
-  // These are put into a line and are none of their own.
-  const parts = ["pull request", "time limit", "output limit", "sandbox failed", "commit message", "file name"];
-  const written = [
-    ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
-    ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
-    ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
-    ...textsIn(part(code("joined"), "export const joinLines", "\n];\n")),
-    ...textsIn(part(code("named-checks"), "export function checkLines", "\n}\n")),
-  ].filter((text) => !parts.includes(text));
-  // A line that is new or has changed gets its place in the list above.
-  assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
-
-  const card = LINES.map(([source, example]) => example || (source ?? ""));
-  const places = warningsIn(card, true).map((warns, index) => [card[index], warns ? "box" : "text"]);
-  assert.deepEqual(
-    places,
-    LINES.map(([, , place], index) => [card[index], place]),
-  );
-  assert.equal(filesNamed(card), 2);
-
-  // Nobody has a place for these: a new line, one below a harmless one, and a card that says only why there is none.
-  for (const text of [
-    "Known to fail: one test.",
-    "push a change and open a pull request. The merge needs a separate approval. This changed.",
-    "push a change and update pull request #7. The merge needs no approval.",
-    `merge the open pull request #7 of org/repo at commit ${"1".repeat(40)}. Checks failed.`,
-    `1. Merge pull request #7 into "main" at ${"2".repeat(40)} (method: merge). Checks failed.`,
-    "Specifically, it would: skip the checks.",
-    "Do these steps, each at most once:\n  Not all of them.",
-    "Approving is not possible: …",
-  ])
-    assert.equal(warningsIn(text.split("\n"), true).at(-1), true, text);
-  // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
-  assert.deepEqual(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false), [false, true]);
-  // The board doesn't call it critical itself, so the card's word for it counts.
-  assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Review each reason below."], false)[0], true);
-});
-
 /** The first line about an item at work that waits for this. The terminal and the released board take it from one place. */
 function saysFor(kind: string | undefined, stage = "ship") {
   const facts = statusFacts({
@@ -251,30 +209,69 @@ function saysFor(kind: string | undefined, stage = "ship") {
   return workText(facts, NOW).split("\n")[0];
 }
 
-// Why: a wait that the clients don't know stands there as "State unknown", although the factory knows it.
-test("the clients recognise every kind of wait that the factory gives", () => {
-  const words: Readonly<Record<string, string>> = {
-    workflow_missing: reasonText("workflow_missing"),
-    main_repair: reasonText("main_repair"),
-    run_slot: "Waiting for a free run slot.",
-    checks: "Waiting for the checks on the pull request.",
-    resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
-    code_host: "Waiting for the code host, which can't be read at the moment.",
-    approval: "The merge is held: its approval doesn't count now.",
-  };
-  // The contract's list is open, so the server can give one that the contract doesn't name.
-  const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
-  const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
-  assert.ok(named && given.length > 0);
-  for (const kind of new Set([...named.split(", "), ...given])) assert.equal(saysFor(kind), words[kind], kind);
-  assert.equal(
-    saysFor("from_a_newer_server"),
-    "Waiting for something that this program doesn't know: from_a_newer_server.",
-  );
-});
+describe("board words", () => {
+  // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
+  it("the board puts every warning of an approval's card into its box, also one that is new", () => {
+    const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
+    // These are put into a line and are none of their own.
+    const parts = ["pull request", "time limit", "output limit", "sandbox failed", "commit message", "file name"];
+    const written = [
+      ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
+      ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
+      ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
+      ...textsIn(part(code("joined"), "export const joinLines", "\n];\n")),
+      ...textsIn(part(code("named-checks"), "export function checkLines", "\n}\n")),
+    ].filter((text) => !parts.includes(text));
+    // A line that is new or has changed gets its place in the list above.
+    expect(LINES.flatMap(([source]) => source ?? []).toSorted()).toStrictEqual(written.toSorted());
 
-// Why: a stage's name comes from the project's own plan, and every object has something called "constructor".
-test("a stage can have any name", () => {
-  const says = saysFor(undefined, "constructor");
-  assert.ok(says?.includes('the step "constructor"'), says);
+    const card = LINES.map(([source, example]) => example || (source ?? ""));
+    const places = warningsIn(card, true).map((warns, index) => [card[index], warns ? "box" : "text"]);
+    expect(places).toStrictEqual(LINES.map(([, , place], index) => [card[index], place]));
+    expect(filesNamed(card)).toBe(2);
+
+    // Nobody has a place for these: a new line, one below a harmless one, and a card that says only why there is none.
+    for (const text of [
+      "Known to fail: one test.",
+      "push a change and open a pull request. The merge needs a separate approval. This changed.",
+      "push a change and update pull request #7. The merge needs no approval.",
+      `merge the open pull request #7 of org/repo at commit ${"1".repeat(40)}. Checks failed.`,
+      `1. Merge pull request #7 into "main" at ${"2".repeat(40)} (method: merge). Checks failed.`,
+      "Specifically, it would: skip the checks.",
+      "Do these steps, each at most once:\n  Not all of them.",
+      "Approving is not possible: …",
+    ])
+      expect(warningsIn(text.split("\n"), true).at(-1), text).toBe(true);
+    // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
+    expect(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false)).toStrictEqual([false, true]);
+    // The board doesn't call it critical itself, so the card's word for it counts.
+    if (warningsIn(["MAKE A CRITICAL CHANGE. Review each reason below."], false)[0] !== true) expect.unreachable();
+  });
+
+  // Why: a wait that the clients don't know stands there as "State unknown", although the factory knows it.
+  it("the clients recognise every kind of wait that the factory gives", () => {
+    const words: Readonly<Record<string, string>> = {
+      workflow_missing: reasonText("workflow_missing"),
+      main_repair: reasonText("main_repair"),
+      run_slot: "Waiting for a free run slot.",
+      checks: "Waiting for the checks on the pull request.",
+      resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
+      code_host: "Waiting for the code host, which can't be read at the moment.",
+      approval: "The merge is held: its approval doesn't count now.",
+    };
+    // The contract's list is open, so the server can give one that the contract doesn't name.
+    const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
+    const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
+    if (!(named && given.length > 0)) expect.unreachable();
+    for (const kind of new Set([...named.split(", "), ...given])) expect(saysFor(kind), kind).toBe(words[kind]);
+    expect(saysFor("from_a_newer_server")).toBe(
+      "Waiting for something that this program doesn't know: from_a_newer_server.",
+    );
+  });
+
+  // Why: a stage's name comes from the project's own plan, and every object has something called "constructor".
+  it("a stage can have any name", () => {
+    const says = saysFor(undefined, "constructor");
+    if (!says?.includes('the step "constructor"')) expect.unreachable(says);
+  });
 });

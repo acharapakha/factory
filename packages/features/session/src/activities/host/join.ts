@@ -56,7 +56,10 @@ export type Join =
  * A corrected change is joined by its own content too, and only the new commit goes on top of the last push. Merged with
  * the pushed commit instead, the correction would clash with the lines that it corrects.
  */
-export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, request: JoinRequest): Promise<Join> {
+export async function joinBase(
+  host: Pick<PushHost, "runGit" | "scanner" | "stage">,
+  request: JoinRequest,
+): Promise<Join> {
   const {
     workPath,
     mirrorPath,
@@ -75,7 +78,7 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
   await mkdir(workPath, { mode: 0o700 }).catch(filesystemFailure);
   try {
     await mkdir(dir, { mode: 0o700 }).catch(filesystemFailure);
-    const git = mirror(dir, headRevision.length);
+    const git = mirror(dir, headRevision.length, host.runGit);
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);
     const both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
@@ -103,6 +106,7 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     let summary: ChangeSummary | undefined;
     const checked = await checkJoin(
       {
+        runGit: host.runGit,
         scanner: host.scanner,
         async stage(found, diff) {
           await host.stage(found, diff);

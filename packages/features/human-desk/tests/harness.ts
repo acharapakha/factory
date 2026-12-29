@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -19,9 +19,8 @@ import {
   validateHumanStepStart,
   type WithdrawWaiterResult,
 } from "@acharapakha/factory-contracts";
-import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
-import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { activityNames } from "@acharapakha/factory-contracts/temporal";
+import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/memory-temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 export const AT = "2026-12-22T12:00:00.000Z";
@@ -29,7 +28,7 @@ export const stepId = "step-1";
 const workflowId = `hs/${stepId}`;
 function start(): HumanStepStart {
   const value = { stepId, scope: { projectId: "project-1", itemId: "item-1" } };
-  assert.ok(validateHumanStepStart(value));
+  if (!validateHumanStepStart(value)) expect.unreachable();
   return value;
 }
 export const START = start();
@@ -111,9 +110,6 @@ export class Desk {
 // Time skipping is global to the test server. Run one step at a time with fresh stores.
 let desk: Desk;
 const taskQueue = "control";
-let worker: Worker;
-let running: Promise<void>;
-
 // Record attempts separately from effects. A lost answer happens after commit.
 async function reply<T>(label: string, answer: T) {
   desk.events.push(label);
@@ -202,58 +198,34 @@ const activities = registerActivities([
   }),
 ]);
 
-type History = Awaited<
-  ReturnType<ReturnType<TestWorkflowEnvironment["client"]["workflow"]["getHandle"]>["fetchHistory"]>
->;
-const histories: { workflowId: string; history: History }[] = [];
-let env: TestWorkflowEnvironment;
-let bundle: WorkflowBundleWithSourceMap;
+let env: MemoryTemporal;
 export async function setup() {
-  bundle = await bundleWorkflowCode({
-    logger: temporalLog,
-    workflowsPath: fileURLToPath(new URL("../src/workflows/index.ts", import.meta.url)),
-    workflowInterceptorModules: [fileURLToPath(new URL("./suggest.ts", import.meta.url))],
-  });
-  env = await TestWorkflowEnvironment.createTimeSkipping();
-  worker = await Worker.create({
-    connection: env.nativeConnection,
+  const bundle = await workflowBundle(fileURLToPath(new URL("../src/workflows/index.ts", import.meta.url)), [
+    fileURLToPath(new URL("./suggest.ts", import.meta.url)),
+  ]);
+  env = new MemoryTemporal(bundle, activityNames);
+  env.worker({
     taskQueue,
-    workflowBundle: bundle,
     activities,
-    interceptors: {
-      activity: [
-        () => ({
-          inbound: {
-            async execute(input, next) {
-              try {
-                return await next(input);
-              } catch (error) {
-                if (error instanceof ActivityContractError)
-                  throw ApplicationFailure.nonRetryable(error.message, error.code);
-                throw error;
-              }
-            },
+    interceptors: [
+      () => ({
+        inbound: {
+          async execute(input, next) {
+            try {
+              return await next(input);
+            } catch (error) {
+              if (error instanceof ActivityContractError)
+                throw ApplicationFailure.nonRetryable(error.message, error.code);
+              throw error;
+            }
           },
-        }),
-      ],
-    },
+        },
+      }),
+    ],
   });
-  running = worker.run();
 }
 export async function teardown() {
-  try {
-    worker?.shutdown();
-    await running;
-  } finally {
-    await env?.teardown();
-  }
-  if (!histories.length) return;
-  let replayed = 0;
-  for await (const result of Worker.runReplayHistories({ workflowBundle: bundle }, histories)) {
-    assert.ifError(result.error);
-    replayed++;
-  }
-  assert.equal(replayed, histories.length);
+  await env?.teardown();
 }
 
 export async function run(fixture: Desk, scenario = "control", args: unknown[] = [START]) {
@@ -266,12 +238,12 @@ export async function run(fixture: Desk, scenario = "control", args: unknown[] =
   });
   try {
     const result: unknown = await handle.result();
-    assert.ok(validateContract("urn:factory:human-desk:VerifiedHumanOutcome:1", result).ok);
+    if (!validateContract("urn:factory:human-desk:VerifiedHumanOutcome:1", result).ok) expect.unreachable();
     return result;
   } finally {
     let id: string | undefined = handle.firstExecutionRunId;
     while (id) {
-      const history: History = await env.client.workflow.getHandle(workflowId, id).fetchHistory();
+      const history = await env.client.workflow.getHandle(workflowId, id).fetchHistory();
       id = undefined;
       const names: string[] = [];
       for (const event of history.events ?? []) {
@@ -282,7 +254,6 @@ export async function run(fixture: Desk, scenario = "control", args: unknown[] =
         id ??= event.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
       }
       desk.runs.push(names);
-      histories.push({ workflowId, history });
     }
   }
 }

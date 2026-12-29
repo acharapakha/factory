@@ -27,7 +27,10 @@ The host also removes those directories; the connector never does. On Linux the 
   - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
 - PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
 - `runReproduction` runs one Node test with a fixed command in a new read-only sandbox on its own isolated network. The host checks the file and supplies a scanner. The assertion and outcome are a report by untrusted code. A red report may let the writer begin. Neither report replaces review of the whole diff or approval. The connector refuses excess output, uncertain memory kills and incomplete results. It reports failed cleanup separately.
+- `reproductionReporter(events, setExitCode?)` consumes Node test events and yields the sandbox report.
+  The optional callback receives a refused reporter exit code.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
+  The optional `sleep(ms)` clock controls readiness retries and the second check for a memory kill.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.
   - A read may take 10 seconds. Creating, starting, connecting, killing and removing may take 60, because a busy machine can be that slow and a failed preparation ends a run. `timeoutMs` replaces both. A new sandbox has 30 seconds to become ready.

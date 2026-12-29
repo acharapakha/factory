@@ -11,12 +11,6 @@ export interface StartFaultsOptions {
   readonly onTrigger?: (name: FaultPointName) => void;
 }
 
-let started = false;
-
-const killNow = (): void => {
-  process.kill(process.pid, "SIGKILL");
-};
-
 const REGISTERED: ReadonlySet<string> = new Set(FAULT_POINTS);
 const isFaultPoint = (value: string): value is FaultPointName => REGISTERED.has(value);
 
@@ -25,31 +19,40 @@ const isFaultPoint = (value: string): value is FaultPointName => REGISTERED.has(
  * is exactly `test` and the value is exactly one registered name; then it arms that point. A
  * second call throws, whatever the first one did.
  */
-export function startFaults(options: StartFaultsOptions = {}): void {
-  if (started) throw new Error("startFaults runs once per process; it has already run");
-  started = true;
-  const value = process.env.FACTORY_FAULTS;
-  if (value === undefined) return;
-  const nodeEnv = process.env.NODE_ENV;
-  if (nodeEnv !== ARMABLE_ENV)
-    throw new Error(
-      `FACTORY_FAULTS is set but NODE_ENV is ${nodeEnv === undefined ? "unset" : JSON.stringify(nodeEnv)}: ` +
-        `fault injection runs only with NODE_ENV=${ARMABLE_ENV}. Unset FACTORY_FAULTS.`,
-    );
-  if (!isFaultPoint(value))
-    throw new Error(
-      `FACTORY_FAULTS=${JSON.stringify(value)} names no registered fault point. ` +
-        `Set it to one of: ${FAULT_POINTS.join(", ")}.`,
-    );
-  const onTrigger = options.onTrigger ?? killNow;
-  let armed = true;
-  installFaultHandler((name) => {
-    if (!armed) return;
-    // Reached outside test: disarm for good, so a later switch back to test cannot revive it.
-    if (process.env.NODE_ENV !== ARMABLE_ENV) armed = false;
-    else if (name === value) {
-      armed = false;
-      onTrigger(name);
-    }
-  });
+export const startFaults = faultStarter(process.env, installFaultHandler);
+
+export function faultStarter(
+  env: NodeJS.ProcessEnv,
+  install: typeof installFaultHandler,
+  target: Pick<NodeJS.Process, "pid" | "kill"> = process,
+) {
+  let started = false;
+  return (options: StartFaultsOptions = {}): void => {
+    if (started) throw new Error("startFaults runs once per process; it has already run");
+    started = true;
+    const value = env.FACTORY_FAULTS;
+    if (value === undefined) return;
+    const nodeEnv = env.NODE_ENV;
+    if (nodeEnv !== ARMABLE_ENV)
+      throw new Error(
+        `FACTORY_FAULTS is set but NODE_ENV is ${nodeEnv === undefined ? "unset" : JSON.stringify(nodeEnv)}: ` +
+          `fault injection runs only with NODE_ENV=${ARMABLE_ENV}. Unset FACTORY_FAULTS.`,
+      );
+    if (!isFaultPoint(value))
+      throw new Error(
+        `FACTORY_FAULTS=${JSON.stringify(value)} names no registered fault point. ` +
+          `Set it to one of: ${FAULT_POINTS.join(", ")}.`,
+      );
+    const onTrigger = options.onTrigger ?? (() => target.kill(target.pid, "SIGKILL"));
+    let armed = true;
+    install((name) => {
+      if (!armed) return;
+      // Reached outside test: disarm for good, so a later switch back to test cannot revive it.
+      if (env.NODE_ENV !== ARMABLE_ENV) armed = false;
+      else if (name === value) {
+        armed = false;
+        onTrigger(name);
+      }
+    });
+  };
 }

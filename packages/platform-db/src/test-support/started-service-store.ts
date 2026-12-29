@@ -1,0 +1,265 @@
+import {
+  type ActorRef,
+  type CommandReceipt,
+  type Fence,
+  type IntakeRecord,
+  type LogicalTurn,
+  type RunId,
+  validateCommandReceipt,
+  validateContract,
+  validateIntakeRecord,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
+import type { JsonValue } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { instanceProject, lifecycle } from "../directory.ts";
+import type { IntakeTicket, ReservedTurn, StoredRunState } from "../index.ts";
+import { openRepositoriesFor } from "../repositories/activity.ts";
+import * as approvalSql from "../statements/approvals.ts";
+import * as assembliesSql from "../statements/assemblies.ts";
+import * as capacitySql from "../statements/capacity.ts";
+import * as coreSql from "../statements/core.ts";
+import * as deliverySql from "../statements/delivery.ts";
+import * as effectsSql from "../statements/effects.ts";
+import * as intakesSql from "../statements/intakes.ts";
+import * as itemsSql from "../statements/items.ts";
+import * as lostSql from "../statements/lost-items.ts";
+import * as projectSql from "../statements/project-active.ts";
+import * as relaySql from "../statements/relay.ts";
+import * as runSql from "../statements/runs.ts";
+import * as spendSql from "../statements/spend.ts";
+import type { Statement } from "../statements.ts";
+import type { ProjectTx } from "../transaction.ts";
+
+export { ItemStartStore } from "./item-start-store.ts";
+
+type IntakeRow = {
+  record: IntakeRecord;
+  ticket: IntakeTicket;
+  item_id: string;
+  try_number: number;
+  work_type: string;
+  repository: null;
+  base_revision: null;
+  status: null;
+  end_reason: null;
+  undelivered: boolean;
+  received_at: Date;
+};
+
+type OutboxRow = {
+  target: string;
+  payload: JsonValue;
+};
+type PolicyRow = { mode: "manual" | "auto"; max_open: number; revision: number; draining: boolean };
+
+type RunRow = {
+  fence: Fence;
+  state: Pick<StoredRunState, "tag"> & { runId: RunId; turn?: LogicalTurn; attachActive?: boolean };
+  reservation?: ReservedTurn;
+};
+
+export function openMemoryProject(id: string = crypto.randomUUID()) {
+  if (!validateProjectId(id)) throw new Error("Invalid fixture project");
+  return {
+    projectId: id,
+    grants: new Map<string, number>(),
+    intakes: new Map<string, IntakeRow>(),
+    runs: new Map<string, RunRow>(),
+    receipts: new Map<string, CommandReceipt>(),
+    outbox: [] as OutboxRow[],
+    policy: undefined as PolicyRow | undefined,
+  };
+}
+
+type Project = ReturnType<typeof openMemoryProject>;
+type Row = Readonly<Record<string, unknown>>;
+
+function transaction(project: Project): ProjectTx {
+  const { receipts, intakes, runs, outbox, projectId } = project;
+  function rows(statement: { text: string }, values: readonly unknown[]): readonly Row[] {
+    const [first, second, third] = values;
+    switch (statement) {
+      case projectSql.projectActive:
+      case projectSql.projectStatus:
+        return [{ lifecycle: lifecycle.active, version: 1 }];
+      case intakesSql.admissionPolicy:
+        return project.policy ? [project.policy] : [];
+      case intakesSql.saveAdmissionPolicy: {
+        const [, mode, max_open, revision, draining] = values;
+        if (
+          (mode !== "manual" && mode !== "auto") ||
+          typeof max_open !== "number" ||
+          typeof revision !== "number" ||
+          typeof draining !== "boolean"
+        )
+          throw new Error("Invalid policy");
+        project.policy = { mode, max_open, revision, draining };
+        return [];
+      }
+      case deliverySql.receipt:
+        return [...receipts.values()]
+          .filter((receipt) => receipt.principalScopeId === first && receipt.commandId === second)
+          .map((receipt) => ({ receipt }));
+      case deliverySql.accept: {
+        const [, , , key, , json] = values;
+        const receipt: unknown = JSON.parse(String(json));
+        if (typeof key !== "string" || !validateCommandReceipt(receipt)) throw new Error("Invalid receipt");
+        receipts.set(key, receipt);
+        return [{}];
+      }
+      case relaySql.settleReceipt: {
+        const receipt = receipts.get(String(first));
+        if (!receipt || (second !== "declined" && second !== "applied")) throw new Error("Invalid receipt transition");
+        const settled: unknown = {
+          ...receipt,
+          disposition: second,
+          [second === "declined" ? "decline" : "resultingRef"]: JSON.parse(String(third)),
+        };
+        if (!validateCommandReceipt(settled)) throw new Error("Invalid settled receipt");
+        receipts.set(String(first), settled);
+        return [{ receipt: settled }];
+      }
+      case deliverySql.enqueue: {
+        const [, , , , , target, contract, json] = values;
+        const payload = JSON.parse(String(json)) as JsonValue;
+        if (typeof target !== "string" || typeof contract !== "string" || !validateContract(contract, payload).ok)
+          throw new Error("Invalid outbox row");
+        outbox.push({ target, payload });
+        return [{}];
+      }
+      case intakesSql.insertIntake: {
+        const [, , , , tryNumber, itemId, workType, recordJson, ticketJson, receivedAt] = values;
+        const record: unknown = JSON.parse(String(recordJson));
+        if (
+          typeof tryNumber !== "number" ||
+          typeof itemId !== "string" ||
+          typeof workType !== "string" ||
+          !validateIntakeRecord(record)
+        )
+          throw new Error("Invalid intake insert");
+        intakes.set(itemId, {
+          record,
+          ticket: JSON.parse(String(ticketJson)) as IntakeTicket,
+          item_id: itemId,
+          try_number: tryNumber,
+          work_type: workType,
+          base_revision: null,
+          repository: null,
+          status: null,
+          end_reason: null,
+          undelivered: false,
+          received_at: new Date(String(receivedAt)),
+        });
+        return [];
+      }
+      case intakesSql.latestTry:
+        return [...intakes.values()]
+          .filter(
+            ({ record: { sourceObject } }) =>
+              sourceObject.connectorInstanceId === first && sourceObject.sourceObjectId === second,
+          )
+          .slice(-1);
+      case intakesSql.deliveryWaits:
+        return [];
+      case intakesSql.openTries:
+      case intakesSql.startedItems:
+        return [...intakes.values()];
+      case intakesSql.triesOfItems:
+        return [...intakes.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case runSql.readRun: {
+        const row = runs.get(String(first));
+        if (!row) return [];
+        const { fence, state, reservation } = row;
+        return [
+          {
+            project_id: projectId,
+            run_id: fence.runId,
+            generation: String(fence.generation),
+            prior_attempt_id: fence.attemptId,
+            attempt_id: fence.generation ? fence.attemptId : null,
+            reason: "new_attempt",
+            terminal: false,
+            run_state: state,
+            revision: "0",
+            assignment_id: reservation?.logicalTurn.assignmentId ?? null,
+            logical_turn_seq: String(reservation?.logicalTurn.logicalTurnSeq),
+            turn_generation: String(reservation?.fence.generation),
+            turn_attempt: reservation?.fence.attemptId,
+          },
+        ];
+      }
+      case assembliesSql.lastReviews:
+      case assembliesSql.workRuns:
+      case coreSql.head:
+      case effectsSql.bodiesOfItems:
+      case spendSql.spendStarts:
+      case spendSql.spendAttempts:
+      case approvalSql.list:
+      case capacitySql.waitingForSlot:
+      case deliverySql.recordChannel:
+      case intakesSql.lockStarts:
+      case intakesSql.repairWaits:
+      case itemsSql.anyShipment:
+      case itemsSql.deliveryClaims:
+      case itemsSql.stageTurns:
+      case itemsSql.item:
+      case itemsSql.itemsOf:
+      case lostSql.missingWorkflows:
+      case runSql.itemTurns:
+      case runSql.itemUsage:
+      case capacitySql.agentSeconds:
+        return [];
+      default:
+        throw new Error(`Unhandled statement: ${statement.text}`);
+    }
+  }
+  const tx: ProjectTx = {
+    async query<P extends readonly unknown[], R>(statement: Statement<P, R>, ...values: P) {
+      return rows(statement, values).map(statement.decode);
+    },
+    duringWrite: (write) => write(tx),
+  };
+  return tx;
+}
+
+export function memoryRepositories(ownerActorId: string, project: Project, others: readonly Project[]) {
+  const installation = openMemoryProject(instanceProject);
+  const projects = new Map([...others, project, installation].map((target) => [target.projectId, target]));
+  const grant = (right: number, target = project) => {
+    projects.set(target.projectId, target);
+    target.grants.set(ownerActorId, right);
+  };
+  const contexts = new WeakMap<object, { target: Project; actorId: string }>();
+  const database = openRepositoriesFor({
+    async close() {},
+    async withMachineTx() {
+      throw new Error("Unexpected machine transaction");
+    },
+    isOwner(context) {
+      const bound = contexts.get(context);
+      return bound?.target.grants.get(bound.actorId) === 1;
+    },
+    async resolveScope(actor: ActorRef, ref: string) {
+      const target = validateProjectId(ref) ? projects.get(ref) : ref === "_instance" ? installation : undefined;
+      if (!target?.grants.has(actor.actorId)) return err("not_found");
+      const context = { projectId: target.projectId };
+      contexts.set(context, { target, actorId: actor.actorId });
+      return ok(context);
+    },
+    async listProjects(actor, owned) {
+      return [...projects.values()]
+        .filter(({ projectId, grants }) => {
+          const grant = grants.get(actor.actorId);
+          return projectId !== instanceProject && (owned ? grant === 1 : grant !== undefined);
+        })
+        .map(({ projectId }) => projectId);
+    },
+    withProjectTx(context, work) {
+      const bound = contexts.get(context);
+      if (!bound) throw new Error("Unknown project context");
+      return work(transaction(bound.target));
+    },
+  });
+  return { database, grant, grantInstance: () => grant(1, installation) };
+}

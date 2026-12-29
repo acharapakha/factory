@@ -13,6 +13,7 @@ export {
   type OwnFile,
   type OwnKind,
   undoOwn,
+  withGit,
 } from "./store.ts";
 
 export { findOwnTool, readOwnToolText, runOwnTool } from "./tools.ts";

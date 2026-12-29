@@ -4,12 +4,14 @@ import { text } from "node:stream/consumers";
 import { changeText } from "@acharapakha/factory-contracts/words";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { agentBinding, chatLoginCheck } from "./commands.ts";
+import type { RunSuite } from "./connector.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
 import { ticketBody } from "./intake.ts";
 import { REQUEST_ID } from "./project.ts";
 import { DIGEST } from "./receipt-store.ts";
 import { type Progress, type Reason, summary, type Work } from "./status-text.ts";
 import { factoryRegistry } from "./verbs.ts";
+import type { Clock } from "./wait.ts";
 
 type Input = Readonly<Record<string, string | number | readonly object[] | undefined>>;
 type Json = Readonly<Record<string, unknown>>;
@@ -197,7 +199,7 @@ async function run(
   return answer(JSON.stringify(shape ? shape(data) : data, short));
 }
 
-export function toolServer(): McpServer {
+export function toolServer(env: NodeJS.ProcessEnv = process.env, suite?: RunSuite, clock?: Clock): McpServer {
   const server = new McpServer({ name: "factory", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const checkLogin = chatLoginCheck();
   const reports: Reports = new Map();
@@ -227,7 +229,13 @@ export function toolServer(): McpServer {
       },
       (input, ctx) => {
         const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
-        const registry = factoryRegistry(agentBinding, { signal, ...(!ownersLogin && { checkLogin }) });
+        const registry = factoryRegistry(() => agentBinding(env), {
+          signal,
+          env,
+          ...(suite && { runSuite: suite }),
+          ...(clock && { clock }),
+          ...(!ownersLogin && { checkLogin }),
+        });
         return run(input, command(input), registry, reports);
       },
     );

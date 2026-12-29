@@ -30,6 +30,18 @@ export type TraceMessage =
 /** How long the worker may take to export its last turns and to remove its files. */
 const CLOSE_MS = 10_000;
 
+export interface TraceWorker {
+  once(event: "exit", listener: () => void): void;
+  on(event: "error" | "message", listener: () => void): void;
+  postMessage(message: TraceMessage): void;
+  unref(): void;
+  terminate(): Promise<number>;
+}
+
+function startTraceWorker(): TraceWorker {
+  return new Worker(new URL("./telemetry.ts", import.meta.url));
+}
+
 function remove(folder: string) {
   try {
     // The scanner makes the folder of its program read-only.
@@ -43,10 +55,11 @@ function remove(folder: string) {
 function connect(
   lifetime: AsyncDisposableStack,
   options: Omit<Extract<TraceMessage, { kind: "open" }>, "folder">,
+  start: () => TraceWorker,
 ): Tracing {
   // A terminated worker can't remove its temporary files. They are in a folder of their own, which is removed here.
   const folder = mkdtempSync(join(tmpdir(), "factory-tracing-"));
-  const worker = new Worker(new URL("./telemetry.ts", import.meta.url));
+  const worker = start();
   let pending = 0;
   let closed = false;
   const exited = new Promise<void>((resolve) => {
@@ -125,7 +138,7 @@ function connect(
 }
 
 /** All projects use the same runner key and account file. Register those values once per runner. */
-export function runnerTracing(settings: HostSettings, lifetime?: AsyncDisposableStack) {
+export function runnerTracing(settings: HostSettings, lifetime?: AsyncDisposableStack, start = startTraceWorker) {
   const config = settings.traces;
   let tracing: Tracing | undefined;
   let registered: { key: string; accounts: readonly string[] } | undefined;
@@ -135,7 +148,7 @@ export function runnerTracing(settings: HostSettings, lifetime?: AsyncDisposable
       // The files can change between opening two hosts. Only trace hosts covered by the original registrations.
       if (registered && (key !== registered.key || accounts.some((value) => !registered?.accounts.includes(value))))
         return {};
-      tracing ??= connect(lifetime, { kind: "open", ...config, scanner: settings.scanner, key, accounts });
+      tracing ??= connect(lifetime, { kind: "open", ...config, scanner: settings.scanner, key, accounts }, start);
       registered ??= { key, accounts: [...accounts] };
       return { tracing };
     } catch {

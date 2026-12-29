@@ -2,8 +2,7 @@
 // GraphQL partial-error classification, rate-limit guard, capabilities, effectDeclarations,
 // health, and zero secret canary leakage. Uses stub transports only, never the network.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { inspect } from "node:util";
 import * as connectorModule from "@acharapakha/factory-connectors/linear";
 import {
@@ -62,7 +61,7 @@ function assertNoCanaryLeak(value: unknown, label: string): void {
   ];
   const serialized = `${String(value)} ${JSON.stringify(value) ?? ""} ${inspect(value, { depth: 6 })}`;
   for (const canary of canaries) {
-    assert.equal(serialized.includes(canary), false, `${label} leaked secret canary`);
+    expect(serialized.includes(canary), `${label} leaked secret canary`).toBe(false);
   }
 }
 
@@ -99,9 +98,9 @@ function okHealthGraphqlResponse(
 
 describe("createFetchLinearTransport", () => {
   // Why: production transport must post only to hardcoded Linear URLs with redirect="error" so credentials cannot be redirected.
-  test("posts to fixed Linear URLs with redirect=error and rejects 3xx responses", async () => {
+  it("posts to fixed Linear URLs with redirect=error and rejects 3xx responses", async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
-    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+    const fakeFetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       calls.push({ url, init });
       return new Response(JSON.stringify({ ok: true }), {
@@ -119,25 +118,24 @@ describe("createFetchLinearTransport", () => {
     });
     await transport.post({ target: "graphql", headers: {}, body: "{}", timeoutMs: 5_000 });
 
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0]?.url, LINEAR_OAUTH_TOKEN_URL);
-    assert.equal(calls[0]?.init?.redirect, "error");
-    assert.equal(calls[1]?.url, LINEAR_GRAPHQL_URL);
-    assert.equal(calls[1]?.init?.redirect, "error");
+    if (calls.length !== 2) expect.unreachable();
+    if (calls[0]?.url !== LINEAR_OAUTH_TOKEN_URL) expect.unreachable();
+    if (calls[0]?.init?.redirect !== "error") expect.unreachable();
+    if (calls[1]?.url !== LINEAR_GRAPHQL_URL) expect.unreachable();
+    if (calls[1]?.init?.redirect !== "error") expect.unreachable();
 
-    const redirectFetch: typeof globalThis.fetch = async () =>
+    const redirectFetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> = async () =>
       new Response("", { status: 302, headers: { location: "https://evil.example/steal" } });
     const redirectTransport = createFetchLinearTransport({ fetch: redirectFetch });
-    await assert.rejects(
-      () => redirectTransport.post({ target: "graphql", headers: {}, body: "{}", timeoutMs: 5_000 }),
-      /redirect/i,
-    );
+    await expect(
+      (() => redirectTransport.post({ target: "graphql", headers: {}, body: "{}", timeoutMs: 5_000 }))(),
+    ).rejects.toThrow(/redirect/i);
   });
 });
 
 describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits", () => {
   // Why: concurrent requests starting unauthenticated must share one single-flight OAuth2 client_credentials exchange.
-  test("single-flight OAuth2 exchange mints one token for concurrent calls", async () => {
+  it("single-flight OAuth2 exchange mints one token for concurrent calls", async () => {
     let tokenCalls = 0;
     let graphqlCalls = 0;
     let releaseToken: (() => void) | undefined;
@@ -150,13 +148,13 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
         if (req.target === "oauth_token") {
           tokenCalls += 1;
           const expectedBasic = `Basic ${Buffer.from(`${CANARY_CLIENT_ID}:${CANARY_CLIENT_SECRET}`).toString("base64")}`;
-          assert.equal(req.headers.authorization, expectedBasic);
-          assert.equal(req.body, "grant_type=client_credentials&scope=read,write");
+          if (req.headers.authorization !== expectedBasic) expect.unreachable();
+          if (req.body !== "grant_type=client_credentials&scope=read,write") expect.unreachable();
           await tokenGate;
           return okTokenResponse();
         }
         graphqlCalls += 1;
-        assert.equal(req.headers.authorization, `Bearer ${CANARY_ACCESS_TOKEN}`);
+        expect(req.headers.authorization).toBe(`Bearer ${CANARY_ACCESS_TOKEN}`);
         return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
       },
     };
@@ -181,13 +179,13 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
     releaseToken?.();
 
     const results = await Promise.all([p1, p2, p3]);
-    assert.equal(tokenCalls, 1);
-    assert.equal(graphqlCalls, 3);
-    for (const r of results) assert.equal(r.status, "ok");
+    if (tokenCalls !== 1) expect.unreachable();
+    if (graphqlCalls !== 3) expect.unreachable();
+    for (const r of results) if (r.status !== "ok") expect.unreachable();
   });
 
   // Why: a read receiving 401 must re-mint once and retry; concurrent 401s share one re-mint via generation tracking.
-  test("401 replays once on reads and concurrent 401s share a single re-mint", async () => {
+  it("401 replays once on reads and concurrent 401s share a single re-mint", async () => {
     let tokenMints = 0;
     const seenTokens: string[] = [];
 
@@ -219,14 +217,14 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
     });
 
     const [r1, r2] = await Promise.all([source.health(), source.health()]);
-    assert.equal(r1.status, "ok");
-    assert.equal(r2.status, "ok");
-    assert.equal(tokenMints, 2);
-    assert.equal(seenTokens.length, 4);
+    if (r1.status !== "ok") expect.unreachable();
+    if (r2.status !== "ok") expect.unreachable();
+    if (tokenMints !== 2) expect.unreachable();
+    if (seenTokens.length !== 4) expect.unreachable();
   });
 
   // Why: GraphQL HTTP 200 partial errors fail closed and GraphQL RATELIMITED engages the throttle guard.
-  test("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
+  it("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
     // Partial data + errors on mutation -> ambiguous_uncertain.
     const issueReceipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const partialMut = classifyGraphqlResponse({
@@ -238,8 +236,8 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       isMutation: true,
       mutationReceipt: issueReceipt,
     });
-    assert.equal(partialMut.ok, false);
-    if (!partialMut.ok) assert.equal(partialMut.error.kind, "ambiguous_uncertain");
+    if (partialMut.ok !== false) expect.unreachable();
+    if (!partialMut.ok) if (partialMut.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     // Partial data + errors on read -> unavailable.
     const partialRead = classifyGraphqlResponse({
@@ -250,8 +248,8 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       operation: "read",
       isMutation: false,
     });
-    assert.equal(partialRead.ok, false);
-    if (!partialRead.ok) assert.equal(partialRead.error.kind, "unavailable");
+    if (partialRead.ok !== false) expect.unreachable();
+    if (!partialRead.ok) if (partialRead.error.kind !== "unavailable") expect.unreachable();
 
     // Null data + unknown GraphQL error code on mutation -> ambiguous_uncertain.
     const unknownMut = classifyGraphqlResponse({
@@ -263,8 +261,8 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       isMutation: true,
       mutationReceipt: issueReceipt,
     });
-    assert.equal(unknownMut.ok, false);
-    if (!unknownMut.ok) assert.equal(unknownMut.error.kind, "ambiguous_uncertain");
+    if (unknownMut.ok !== false) expect.unreachable();
+    if (!unknownMut.ok) if (unknownMut.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     // Null data + validation error on mutation -> invalid_input.
     const invalidMut = classifyGraphqlResponse({
@@ -276,8 +274,8 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       isMutation: true,
       mutationReceipt: issueReceipt,
     });
-    assert.equal(invalidMut.ok, false);
-    if (!invalidMut.ok) assert.equal(invalidMut.error.kind, "invalid_input");
+    if (invalidMut.ok !== false) expect.unreachable();
+    if (!invalidMut.ok) if (invalidMut.error.kind !== "invalid_input") expect.unreachable();
 
     // GraphQL RATELIMITED engages throttle guard so subsequent calls fast-fail without touching transport.
     const now = 2_000_000;
@@ -310,19 +308,19 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
     });
 
     const rl1 = await source.health();
-    assert.equal(rl1.status, "unavailable");
-    assert.equal(observed[0]?.errorKind, "rate_limited");
+    if (rl1.status !== "unavailable") expect.unreachable();
+    if (observed[0]?.errorKind !== "rate_limited") expect.unreachable();
 
     nextResponse = new Error("transport must not be called while throttled");
     const rl2 = await source.health();
-    assert.equal(rl2.status, "unavailable");
-    assert.equal(observed[1]?.errorKind, "rate_limited");
+    if (rl2.status !== "unavailable") expect.unreachable();
+    if (observed[1]?.errorKind !== "rate_limited") expect.unreachable();
   });
 });
 
 describe("linearWorkSource capabilities, effectDeclarations, and health", () => {
   // Why: constructor must fail closed on missing or blank scope/identity configuration.
-  test("constructor rejects invalid instanceId, organizationId, allowedTeamIds, or clientId", () => {
+  it("constructor rejects invalid instanceId, organizationId, allowedTeamIds, or clientId", () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -339,15 +337,15 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       transport,
     };
 
-    assert.throws(() => linearWorkSource({ ...base, instanceId: " " }));
-    assert.throws(() => linearWorkSource({ ...base, organizationId: "" }));
-    assert.throws(() => linearWorkSource({ ...base, allowedTeamIds: [] }));
-    assert.throws(() => linearWorkSource({ ...base, allowedTeamIds: [TEAM_A_ID, TEAM_A_ID] }));
-    assert.throws(() => linearWorkSource({ ...base, credentials: { ...base.credentials, clientId: "" } }));
+    expect(() => linearWorkSource({ ...base, instanceId: " " })).toThrow();
+    expect(() => linearWorkSource({ ...base, organizationId: "" })).toThrow();
+    expect(() => linearWorkSource({ ...base, allowedTeamIds: [] })).toThrow();
+    expect(() => linearWorkSource({ ...base, allowedTeamIds: [TEAM_A_ID, TEAM_A_ID] })).toThrow();
+    expect(() => linearWorkSource({ ...base, credentials: { ...base.credentials, clientId: "" } })).toThrow();
   });
 
   // Why: capabilities and effectDeclarations must match the work-source port contract and declare safe floors.
-  test("capabilities and effectDeclarations match port contract", () => {
+  it("capabilities and effectDeclarations match port contract", () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -364,7 +362,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       transport,
     });
 
-    assert.deepEqual(source.capabilities(), {
+    expect(source.capabilities()).toStrictEqual({
       port: "work-source",
       connector: "connector-linear",
       webhooks: true,
@@ -376,41 +374,41 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const declarations = source.effectDeclarations();
-    assert.equal(declarations.length, WORK_SOURCE_EFFECT_CLASSES.length);
+    expect(declarations.length).toBe(WORK_SOURCE_EFFECT_CLASSES.length);
     const byClass = new Map(declarations.map((d) => [d.effectClass, d]));
 
     for (const effectClass of WORK_SOURCE_EFFECT_CLASSES) {
       const decl = byClass.get(effectClass);
-      assert.ok(decl !== undefined, `missing ${effectClass}`);
-      assert.equal(decl.reach_floor, "project_inert");
-      assert.equal(decl.shipping, false);
-      assert.deepEqual(decl.live_facts, ["audience", "integrations", "triggers_executor"]);
-      assert.deepEqual(decl.triggers_executor, { probe: "team_integrations", on_unknown: "project_active" });
-      assert.equal(decl.absenceAuthoritativeAfter, "never");
-      assert.equal(decl.tier, effectClass === "work_source_update_status" ? "T0" : "T1");
+      if (!(decl !== undefined)) expect.unreachable(`missing ${effectClass}`);
+      if (decl.reach_floor !== "project_inert") expect.unreachable();
+      if (decl.shipping !== false) expect.unreachable();
+      expect(decl.live_facts).toStrictEqual(["audience", "integrations", "triggers_executor"]);
+      expect(decl.triggers_executor).toStrictEqual({ probe: "team_integrations", on_unknown: "project_active" });
+      if (decl.absenceAuthoritativeAfter !== "never") expect.unreachable();
+      expect(decl.tier).toBe(effectClass === "work_source_update_status" ? "T0" : "T1");
     }
 
-    assert.deepEqual(byClass.get("work_source_create_issue")?.caller_controlled, [
+    expect(byClass.get("work_source_create_issue")?.caller_controlled).toStrictEqual([
       "title",
       "description",
       "labels",
       "milestone",
       "priority",
     ]);
-    assert.deepEqual(byClass.get("work_source_update_issue")?.caller_controlled, [
+    expect(byClass.get("work_source_update_issue")?.caller_controlled).toStrictEqual([
       "title",
       "description",
       "labels",
       "milestone",
       "priority",
     ]);
-    assert.deepEqual(byClass.get("work_source_update_status")?.caller_controlled, []);
-    assert.deepEqual(byClass.get("work_source_comment")?.caller_controlled, ["body"]);
-    assert.deepEqual(byClass.get("work_source_create_relation")?.caller_controlled, []);
+    expect(byClass.get("work_source_update_status")?.caller_controlled).toStrictEqual([]);
+    expect(byClass.get("work_source_comment")?.caller_controlled).toStrictEqual(["body"]);
+    expect(byClass.get("work_source_create_relation")?.caller_controlled).toStrictEqual([]);
   });
 
   // Why: health() must verify OAuth2 token, organization match, app actor, and all allowedTeamIds, reporting rate limits and never leaking secrets.
-  test("health succeeds when org, app actor, and allowed teams match; fails closed otherwise without leaks", async () => {
+  it("health succeeds when org, app actor, and allowed teams match; fails closed otherwise without leaks", async () => {
     const observed: WorkSourceRequestMetadata[] = [];
     const observer: WorkSourceObserver = { onRequest: (meta) => observed.push(meta) };
 
@@ -454,7 +452,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const ok = await source.health();
-    assert.deepEqual(ok, {
+    expect(ok).toStrictEqual({
       status: "ok",
       workspaceId: ORG_ID,
       actorId: ACTOR_ID,
@@ -464,21 +462,21 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
         requestsResetAtMs: 1_700_003_600_000,
       },
     });
-    assert.equal(observed.length, 1);
-    assert.equal(observed[0]?.operation, "health");
-    assert.equal(observed[0]?.ok, true);
+    if (observed.length !== 1) expect.unreachable();
+    if (observed[0]?.operation !== "health") expect.unreachable();
+    if (observed[0]?.ok !== true) expect.unreachable();
     assertNoCanaryLeak(observed, "observer metadata");
 
     // Organization mismatch -> unavailable.
     nextGraphql = okHealthGraphqlResponse(ORG_OTHER_ID, [TEAM_A_ID, TEAM_B_ID]);
     const wrongOrg = await source.health();
-    assert.equal(wrongOrg.status, "unavailable");
+    if (wrongOrg.status !== "unavailable") expect.unreachable();
     assertNoCanaryLeak(wrongOrg, "wrong org health");
 
     // Missing allowed team -> unavailable.
     nextGraphql = okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
     const missingTeam = await source.health();
-    assert.equal(missingTeam.status, "unavailable");
+    if (missingTeam.status !== "unavailable") expect.unreachable();
     assertNoCanaryLeak(missingTeam, "missing team health");
 
     // OAuth failure leaking secret in upstream body -> unavailable, canary redacted.
@@ -495,12 +493,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
     tokenFails = true;
     const authFail = await failingSource.health();
-    assert.equal(authFail.status, "unavailable");
+    if (authFail.status !== "unavailable") expect.unreachable();
     assertNoCanaryLeak(authFail, "oauth fail health");
   });
 
   // Why: operations belonging to later tickets must fail closed as unsupported rather than returning stubbed success.
-  test("not-yet-implemented port operations fail closed as unsupported", async () => {
+  it("not-yet-implemented port operations fail closed as unsupported", async () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -522,16 +520,16 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       { kind: "comment", issueId: "issue-1", body: "hi" },
       { untrusted: false, sensitive: false },
     );
-    assert.equal(rendered.ok, false);
-    if (!rendered.ok) assert.equal(rendered.error.kind, "unsupported");
+    if (rendered.ok !== false) expect.unreachable();
+    if (!rendered.ok) if (rendered.error.kind !== "unsupported") expect.unreachable();
 
     const live = await source.liveFacts({ kind: "team", teamId: TEAM_A_ID });
-    assert.equal(live.ok, false);
-    if (!live.ok) assert.equal(live.error.kind, "unsupported");
+    if (live.ok !== false) expect.unreachable();
+    if (!live.ok) if (live.error.kind !== "unsupported") expect.unreachable();
   });
 
   // Why: callback rejection messages and truncated OAuth/GraphQL bodies must never reach health() or errors.
-  test("errors and health reasons use fixed texts and refuse responses containing registered credentials", async () => {
+  it("errors and health reasons use fixed texts and refuse responses containing registered credentials", async () => {
     const rawSecret = "super-secret-value-1234567890";
     // 1a: getClientSecret rejects with secret before registration
     const rejectedSource = linearWorkSource({
@@ -552,10 +550,10 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const rejHealth = await rejectedSource.health();
-    assert.equal(rejHealth.status, "unavailable");
+    if (rejHealth.status !== "unavailable") expect.unreachable();
     if (rejHealth.status === "unavailable") {
-      assert.equal(rejHealth.reason.includes(rawSecret), false);
-      assert.equal(rejHealth.reason.includes("vault boom"), false);
+      expect(rejHealth.reason.includes(rawSecret)).toBe(false);
+      expect(rejHealth.reason.includes("vault boom")).toBe(false);
     }
 
     // 1b: OAuth error body with 180 padding chars + 21-char secret
@@ -577,11 +575,11 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const oauthHealth = await oauthErrSource.health();
-    assert.equal(oauthHealth.status, "unavailable");
+    if (oauthHealth.status !== "unavailable") expect.unreachable();
     if (oauthHealth.status === "unavailable") {
-      assert.equal(oauthHealth.reason.includes("ABCDEFGHIJ"), false);
-      assert.equal(oauthHealth.reason.includes("xxxx"), false);
-      assert.equal(oauthHealth.reason.includes("400"), true);
+      expect(oauthHealth.reason.includes("ABCDEFGHIJ")).toBe(false);
+      expect(oauthHealth.reason.includes("xxxx")).toBe(false);
+      expect(oauthHealth.reason.includes("400")).toBe(true);
     }
 
     // 1c: GraphQL error body message must not appear in classified error reason
@@ -593,9 +591,9 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       operation: "read",
       isMutation: false,
     });
-    assert.equal(gqlErr.ok, false);
+    if (gqlErr.ok !== false) expect.unreachable();
     if (!gqlErr.ok && "reason" in gqlErr.error) {
-      assert.equal(gqlErr.error.reason.includes("upstream-body-leak-xyz"), false);
+      expect(gqlErr.error.reason.includes("upstream-body-leak-xyz")).toBe(false);
     }
 
     // 1d: Successful health response echoing minted access token as viewer.id is refused
@@ -626,82 +624,86 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const echoHealth = await echoSource.health();
-    assert.equal(echoHealth.status, "unavailable");
+    if (echoHealth.status !== "unavailable") expect.unreachable();
     assertNoCanaryLeak(echoHealth, "echoed token health");
   });
 
   // Why: getClientSecret must honor timeoutMs; all joined callers fail retryably and late results are dropped.
-  test("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
-    let resolveSecret: ((cred: LinearCredential) => void) | undefined;
-    let revealed = false;
-    let transportCalls = 0;
+  describe("secret acquisition deadline", () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
 
-    const source = linearWorkSource({
-      instanceId: "lin-f2",
-      organizationId: ORG_ID,
-      allowedTeamIds: [TEAM_A_ID],
-      timeoutMs: 25,
-      credentials: {
-        clientId: CANARY_CLIENT_ID,
-        getClientSecret: () =>
-          new Promise<LinearCredential>((resolve) => {
-            resolveSecret = resolve;
-          }),
-      },
-      transport: {
-        async post() {
-          transportCalls += 1;
-          return okTokenResponse();
+    it("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
+      let resolveSecret: ((cred: LinearCredential) => void) | undefined;
+      let revealed = false;
+      let transportCalls = 0;
+
+      const source = linearWorkSource({
+        instanceId: "lin-f2",
+        organizationId: ORG_ID,
+        allowedTeamIds: [TEAM_A_ID],
+        timeoutMs: 25,
+        credentials: {
+          clientId: CANARY_CLIENT_ID,
+          getClientSecret: () =>
+            new Promise<LinearCredential>((resolve) => {
+              resolveSecret = resolve;
+            }),
         },
-      },
-      clock: () => 1_700_000_000_000,
-    });
+        transport: {
+          async post() {
+            transportCalls += 1;
+            return okTokenResponse();
+          },
+        },
+        clock: () => 1_700_000_000_000,
+      });
 
-    const both = Promise.all([source.health(), source.health()]);
-    const raced = await Promise.race([both, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 200))]);
-    assert.notEqual(raced, "hung", "getClientSecret hung past timeoutMs");
-    if (raced !== "hung") {
-      assert.equal(raced[0].status, "unavailable");
-      assert.equal(raced[1].status, "unavailable");
+      const both = Promise.all([source.health(), source.health()]);
+      await Promise.resolve();
+      jest.advanceTimersByTime(25);
+      const raced = await both;
+      if (raced[0].status !== "unavailable") expect.unreachable();
+      if (raced[1].status !== "unavailable") expect.unreachable();
       if (raced[0].status === "unavailable") {
-        assert.match(raced[0].reason, /^timeout:/);
+        expect(raced[0].reason).toMatch(/^timeout:/);
       }
       if (raced[1].status === "unavailable") {
-        assert.match(raced[1].reason, /^timeout:/);
+        expect(raced[1].reason).toMatch(/^timeout:/);
       }
-    }
 
-    // Late resolution must be dropped without revealing or calling transport
-    resolveSecret?.({
-      reveal: () => {
-        revealed = true;
-        return new Uint8Array();
-      },
-      revealText: () => {
-        revealed = true;
-        return CANARY_CLIENT_SECRET;
-      },
+      // Late resolution must be dropped without revealing or calling transport
+      resolveSecret?.({
+        reveal: () => {
+          revealed = true;
+          return new Uint8Array();
+        },
+        revealText: () => {
+          revealed = true;
+          return CANARY_CLIENT_SECRET;
+        },
+      });
+      await Promise.resolve();
+      if (revealed !== false) expect.unreachable();
+      if (transportCalls !== 0) expect.unreachable();
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(revealed, false);
-    assert.equal(transportCalls, 0);
   });
 
   // Why: free GraphQL execution must not be exported; only named operations are exposed.
-  test("free GraphQL execution is not exported", () => {
-    assert.equal("createLinearClient" in connectorModule, false);
+  it("free GraphQL execution is not exported", () => {
+    if ("createLinearClient" in connectorModule !== false) expect.unreachable();
   });
 
   // Why: malformed errors fields fail closed and mutations are retryable only when every error says so.
-  test("malformed errors field fails and mixed mutation errors are ambiguous_uncertain", () => {
+  it("malformed errors field fails and mixed mutation errors are ambiguous_uncertain", () => {
     // Object-valued errors alongside data must fail
     const objErrRead = classifyGraphqlResponse({
       body: JSON.stringify({ data: { ok: true }, errors: { message: "bad" } }),
       operation: "read",
       isMutation: false,
     });
-    assert.equal(objErrRead.ok, false);
-    if (!objErrRead.ok) assert.equal(objErrRead.error.kind, "malformed_payload");
+    if (objErrRead.ok !== false) expect.unreachable();
+    if (!objErrRead.ok) if (objErrRead.error.kind !== "malformed_payload") expect.unreachable();
 
     const mutReceipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const objErrMut = classifyGraphqlResponse({
@@ -710,8 +712,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: mutReceipt,
     });
-    assert.equal(objErrMut.ok, false);
-    if (!objErrMut.ok) assert.equal(objErrMut.error.kind, "ambiguous_uncertain");
+    if (objErrMut.ok !== false) expect.unreachable();
+    if (!objErrMut.ok) if (objErrMut.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     // Mixed RATELIMITED + unknown error on mutation -> ambiguous_uncertain (not rate_limited)
     const mixedUnknown = classifyGraphqlResponse({
@@ -726,8 +728,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: mutReceipt,
     });
-    assert.equal(mixedUnknown.ok, false);
-    if (!mixedUnknown.ok) assert.equal(mixedUnknown.error.kind, "ambiguous_uncertain");
+    if (mixedUnknown.ok !== false) expect.unreachable();
+    if (!mixedUnknown.ok) if (mixedUnknown.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     // Mixed RATELIMITED + INPUT_ERROR on mutation -> ambiguous_uncertain
     const mixedKnown = classifyGraphqlResponse({
@@ -742,8 +744,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: mutReceipt,
     });
-    assert.equal(mixedKnown.ok, false);
-    if (!mixedKnown.ok) assert.equal(mixedKnown.error.kind, "ambiguous_uncertain");
+    if (mixedKnown.ok !== false) expect.unreachable();
+    if (!mixedKnown.ok) if (mixedKnown.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     // All RATELIMITED on mutation -> rate_limited
     const allRateLimited = classifyGraphqlResponse({
@@ -758,12 +760,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: mutReceipt,
     });
-    assert.equal(allRateLimited.ok, false);
-    if (!allRateLimited.ok) assert.equal(allRateLimited.error.kind, "rate_limited");
+    if (allRateLimited.ok !== false) expect.unreachable();
+    if (!allRateLimited.ok) if (allRateLimited.error.kind !== "rate_limited") expect.unreachable();
   });
 
   // Why: failed refresh preserves its failure kind through cooldown, and Retry-After is honored on 429.
-  test("failed refresh keeps its kind through cooldown and Retry-After is honored on 429", async () => {
+  it("failed refresh keeps its kind through cooldown and Retry-After is honored on 429", async () => {
     let now = 1_700_000_000_000;
     let tokenCalls = 0;
     let releaseSecond401: (() => void) | undefined;
@@ -807,19 +809,19 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const p1 = source.health();
     const p2 = source.health();
     const r1 = await p1;
-    assert.equal(r1.status, "unavailable");
-    if (r1.status === "unavailable") assert.match(r1.reason, /^unavailable:/);
+    if (r1.status !== "unavailable") expect.unreachable();
+    if (r1.status === "unavailable") expect(r1.reason).toMatch(/^unavailable:/);
 
     // Delayed sibling 401 arrives during cooldown -> must also get unavailable, not unauthenticated
     releaseSecond401?.();
     const r2 = await p2;
-    assert.equal(r2.status, "unavailable");
-    if (r2.status === "unavailable") assert.match(r2.reason, /^unavailable:/);
+    if (r2.status !== "unavailable") expect.unreachable();
+    if (r2.status === "unavailable") expect(r2.reason).toMatch(/^unavailable:/);
 
     // Subsequent caller during cooldown -> must also get unavailable
     const r3 = await source.health();
-    assert.equal(r3.status, "unavailable");
-    if (r3.status === "unavailable") assert.match(r3.reason, /^unavailable:/);
+    if (r3.status !== "unavailable") expect.unreachable();
+    if (r3.status === "unavailable") expect(r3.reason).toMatch(/^unavailable:/);
 
     // Retry-After on 429: must throttle for 60s, not 1s
     let rlDispatches = 0;
@@ -841,18 +843,18 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       },
     });
     const first429 = await rlSource.health();
-    assert.equal(first429.status, "unavailable");
-    assert.equal(rlDispatches, 1);
+    if (first429.status !== "unavailable") expect.unreachable();
+    if (rlDispatches !== 1) expect.unreachable();
 
     // Advance 2 seconds (past 1s default, still well inside 60s Retry-After)
     now += 2_000;
     const duringRetryAfter = await rlSource.health();
-    assert.equal(duringRetryAfter.status, "unavailable");
-    assert.equal(rlDispatches, 1, "must not dispatch again before Retry-After elapses");
+    if (duringRetryAfter.status !== "unavailable") expect.unreachable();
+    expect(rlDispatches, "must not dispatch again before Retry-After elapses").toBe(1);
   });
 
   // Why: health rejects non-UUID ids and drops out-of-range rate-limit numbers so tokens cannot leave health.
-  test("health enforces UUID ids and drops out-of-range rate-limit numbers", async () => {
+  it("health enforces UUID ids and drops out-of-range rate-limit numbers", async () => {
     const observed: WorkSourceRequestMetadata[] = [];
     let viewerId = "not-a-uuid-token-value";
     let rlHeader = "789123456789";
@@ -876,26 +878,26 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const badActor = await source.health();
-    assert.equal(badActor.status, "unavailable");
+    if (badActor.status !== "unavailable") expect.unreachable();
 
     viewerId = ACTOR_ID;
     const droppedRl = await source.health();
-    assert.equal(droppedRl.status, "ok");
+    if (droppedRl.status !== "ok") expect.unreachable();
     if (droppedRl.status === "ok") {
-      assert.equal(droppedRl.rateLimit, undefined);
+      if (droppedRl.rateLimit !== undefined) expect.unreachable();
     }
-    assert.equal(observed[1]?.rateLimit, undefined);
+    if (observed[1]?.rateLimit !== undefined) expect.unreachable();
 
     rlHeader = "42";
     const okRl = await source.health();
-    assert.equal(okRl.status, "ok");
+    if (okRl.status !== "ok") expect.unreachable();
     if (okRl.status === "ok") {
-      assert.equal(okRl.rateLimit?.requestsRemaining, 42);
+      if (okRl.rateLimit?.requestsRemaining !== 42) expect.unreachable();
     }
   });
 
   // Why: client secrets and access tokens shorter than 16 chars or with header-unsafe characters must be refused at acquisition.
-  test("refuses short or header-unsafe client secrets and access tokens when obtained", async () => {
+  it("refuses short or header-unsafe client secrets and access tokens when obtained", async () => {
     for (const badSecret of ["xyz", "short-15-chars!", "valid-length-with\r\nheader"]) {
       let calls = 0;
       const source = linearWorkSource({
@@ -915,8 +917,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
         clock: () => 1_700_000_000_000,
       });
       const res = await source.health();
-      assert.equal(res.status, "unavailable");
-      assert.equal(calls, 0, `must refuse bad client secret before HTTP call: ${JSON.stringify(badSecret)}`);
+      if (res.status !== "unavailable") expect.unreachable();
+      expect(calls, `must refuse bad client secret before HTTP call: ${JSON.stringify(badSecret)}`).toBe(0);
     }
 
     let gqlCalls = 0;
@@ -938,12 +940,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const badTokRes = await badTokSource.health();
-    assert.equal(badTokRes.status, "unavailable");
-    assert.equal(gqlCalls, 0, "must refuse short access token before GraphQL call");
+    if (badTokRes.status !== "unavailable") expect.unreachable();
+    expect(gqlCalls, "must refuse short access token before GraphQL call").toBe(0);
   });
 
   // Why: a request must retain every credential generation it used (both client secret and bearer token) until it ends.
-  test("retains client secret and bearer token across sibling rotation and 401 retry until request ends", async () => {
+  it("retains client secret and bearer token across sibling rotation and 401 retry until request ends", async () => {
     // Use UUID-shaped credentials so only request-scoped retention (not format validation) catches them.
     const secret1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const secret2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -991,11 +993,11 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const pHeld = sourceA.health();
     const pSibling = sourceA.health();
     const siblingRes = await pSibling;
-    assert.equal(siblingRes.status, "ok");
+    if (siblingRes.status !== "ok") expect.unreachable();
 
     releaseHeld?.();
     const heldRes = await pHeld;
-    assert.equal(heldRes.status, "unavailable");
+    if (heldRes.status !== "unavailable") expect.unreachable();
 
     // Case B: retried read returns its original bearer token after 401 refresh.
     let mintsB = 0;
@@ -1022,11 +1024,11 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const retriedRes = await sourceB.health();
-    assert.equal(retriedRes.status, "unavailable");
+    if (retriedRes.status !== "unavailable") expect.unreachable();
   });
 
   // Why: a mutation succeeds only with success=true and a valid UUID id; all other shapes fail or are ambiguous_uncertain.
-  test("mutation classification requires success=true and a valid UUID id", () => {
+  it("mutation classification requires success=true and a valid UUID id", () => {
     const receipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const failed = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: false, issue: null } } }),
@@ -1034,8 +1036,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: receipt,
     });
-    assert.equal(failed.ok, false);
-    if (!failed.ok) assert.equal(failed.error.kind, "unavailable");
+    if (failed.ok !== false) expect.unreachable();
+    if (!failed.ok) if (failed.error.kind !== "unavailable") expect.unreachable();
 
     const missingId = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: null } } }),
@@ -1043,8 +1045,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: receipt,
     });
-    assert.equal(missingId.ok, false);
-    if (!missingId.ok) assert.equal(missingId.error.kind, "ambiguous_uncertain");
+    if (missingId.ok !== false) expect.unreachable();
+    if (!missingId.ok) if (missingId.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     const nonUuidId = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: "not-a-uuid" } } } }),
@@ -1052,8 +1054,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: receipt,
     });
-    assert.equal(nonUuidId.ok, false);
-    if (!nonUuidId.ok) assert.equal(nonUuidId.error.kind, "ambiguous_uncertain");
+    if (nonUuidId.ok !== false) expect.unreachable();
+    if (!nonUuidId.ok) if (nonUuidId.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     const ok = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: ACTOR_ID } } } }),
@@ -1061,11 +1063,11 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: receipt,
     });
-    assert.equal(ok.ok, true);
+    if (ok.ok !== true) expect.unreachable();
   });
 
   // Why: a mutation is confirmed only by its own root field and id path; unrelated UUIDs or other roots must return ambiguous_uncertain.
-  test("mutation confirmation rejects unrelated nested UUIDs and wrong root fields", () => {
+  it("mutation confirmation rejects unrelated nested UUIDs and wrong root fields", () => {
     const unrelatedTeamUuid = classifyGraphqlResponse({
       body: JSON.stringify({
         data: {
@@ -1080,8 +1082,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
     });
-    assert.equal(unrelatedTeamUuid.ok, false);
-    if (!unrelatedTeamUuid.ok) assert.equal(unrelatedTeamUuid.error.kind, "ambiguous_uncertain");
+    if (unrelatedTeamUuid.ok !== false) expect.unreachable();
+    if (!unrelatedTeamUuid.ok) if (unrelatedTeamUuid.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     const wrongRoot = classifyGraphqlResponse({
       body: JSON.stringify({
@@ -1096,8 +1098,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
     });
-    assert.equal(wrongRoot.ok, false);
-    if (!wrongRoot.ok) assert.equal(wrongRoot.error.kind, "ambiguous_uncertain");
+    if (wrongRoot.ok !== false) expect.unreachable();
+    if (!wrongRoot.ok) if (wrongRoot.error.kind !== "ambiguous_uncertain") expect.unreachable();
 
     const matchingRootAndPath = classifyGraphqlResponse({
       body: JSON.stringify({
@@ -1112,11 +1114,11 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       isMutation: true,
       mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
     });
-    assert.equal(matchingRootAndPath.ok, true);
+    if (matchingRootAndPath.ok !== true) expect.unreachable();
   });
 
   // Why: paginated list reads must follow advancing pageInfo cursors to completion and fail closed on stalled cursors or page-limit exhaustion.
-  test("health follows teams pageInfo across pages and fails closed on repeating cursor or page bound", async () => {
+  it("health follows teams pageInfo across pages and fails closed on repeating cursor or page bound", async () => {
     // Multi-page: page 1 has TEAM_A_ID, page 2 has TEAM_B_ID.
     const seenAfter: Array<unknown> = [];
     const multiPageSource = linearWorkSource({
@@ -1149,7 +1151,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
               }),
             };
           }
-          assert.equal(after, "cursor-1");
+          if (after !== "cursor-1") expect.unreachable();
           return {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -1170,8 +1172,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const ok = await multiPageSource.health();
-    assert.equal(ok.status, "ok");
-    assert.deepEqual(seenAfter, [undefined, "cursor-1"]);
+    if (ok.status !== "ok") expect.unreachable();
+    expect(seenAfter).toStrictEqual([undefined, "cursor-1"]);
 
     // Repeating cursor must fail closed instead of looping.
     let stalledCalls = 0;
@@ -1206,8 +1208,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const stalled = await stalledSource.health();
-    assert.equal(stalled.status, "unavailable");
-    assert.equal(stalledCalls, 2);
+    if (stalled.status !== "unavailable") expect.unreachable();
+    if (stalledCalls !== 2) expect.unreachable();
 
     // Reaching page bound with advancing cursors must fail closed, never returning a short list.
     let boundedCalls = 0;
@@ -1242,12 +1244,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const bounded = await boundedSource.health();
-    assert.equal(bounded.status, "unavailable");
-    assert.ok(boundedCalls > 1 && boundedCalls <= 50, `expected bounded pages, got ${boundedCalls}`);
+    if (bounded.status !== "unavailable") expect.unreachable();
+    if (!(boundedCalls > 1 && boundedCalls <= 50)) expect.unreachable(`expected bounded pages, got ${boundedCalls}`);
   });
 
   // Why: UUIDs must be normalized to lowercase on entry (config and responses) so case differences match and duplicates are caught.
-  test("UUIDs normalize to lowercase across configuration, duplicate detection, and GraphQL responses", async () => {
+  it("UUIDs normalize to lowercase across configuration, duplicate detection, and GraphQL responses", async () => {
     const upperOrg = "AAAAAAAB-1234-4555-B666-777777777777";
     const lowerOrg = upperOrg.toLowerCase();
     const upperTeam = "BBBBBBAC-1234-4555-B666-777777777777";
@@ -1261,7 +1263,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       },
     };
     // Case-only duplicates and non-UUID config values must be rejected at construction.
-    assert.throws(() =>
+    expect(() =>
       linearWorkSource({
         instanceId: "lin-uuid-dup",
         organizationId: upperOrg,
@@ -1272,8 +1274,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
         },
         transport: dummyTransport,
       }),
-    );
-    assert.throws(() =>
+    ).toThrow();
+    expect(() =>
       linearWorkSource({
         instanceId: "lin-uuid-bad-org",
         organizationId: "not-a-uuid",
@@ -1284,7 +1286,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
         },
         transport: dummyTransport,
       }),
-    );
+    ).toThrow();
 
     // Uppercase config matched against lowercase GraphQL answer (and uppercase viewer id normalized).
     let sentTeamIds: unknown;
@@ -1307,13 +1309,13 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const res1 = await upperConfigSource.health();
-    assert.deepEqual(res1, {
+    expect(res1).toStrictEqual({
       status: "ok",
       workspaceId: lowerOrg,
       actorId: lowerActor,
       actorKind: "app",
     });
-    assert.deepEqual(sentTeamIds, [lowerTeam]);
+    expect(sentTeamIds).toStrictEqual([lowerTeam]);
 
     // Lowercase config matched against uppercase GraphQL answer.
     const lowerConfigSource = linearWorkSource({
@@ -1333,7 +1335,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       clock: () => 1_700_000_000_000,
     });
     const res2 = await lowerConfigSource.health();
-    assert.deepEqual(res2, {
+    expect(res2).toStrictEqual({
       status: "ok",
       workspaceId: lowerOrg,
       actorId: lowerActor,
@@ -1342,10 +1344,10 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: mutating a request's isMutation flag while it is in flight must never cause a write to be dispatched twice on 401.
-  test("changing request flags while in flight does not replay a write on 401", async () => {
+  it("changing request flags while in flight does not replay a write on 401", async () => {
     let tokenState = initialTokenState();
     const acq = transitionTokenState(tokenState, { type: "acquire", nowMs: 1_000 });
-    assert.equal(acq.ok, true);
+    if (acq.ok !== true) expect.unreachable();
     if (!acq.ok) return;
     tokenState = acq.state;
     const recv = transitionTokenState(tokenState, {
@@ -1354,7 +1356,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       expiresAtMs: 3_600_000,
       nowMs: 1_000,
     });
-    assert.equal(recv.ok, true);
+    if (recv.ok !== true) expect.unreachable();
     if (!recv.ok) return;
     tokenState = recv.state;
 
@@ -1376,7 +1378,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
           isMutation,
           alreadyRetried,
         });
-        assert.equal(tr.ok, true);
+        if (tr.ok !== true) expect.unreachable();
         if (!tr.ok) return { retry: false, result: "invalid" };
         tokenState = tr.state;
         if (tr.action.kind === "start_fetch" || tr.action.kind === "retry_with_current") {
@@ -1389,12 +1391,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       },
     });
 
-    assert.equal(dispatches, 1, "mutation must never be dispatched more than once");
-    assert.equal(result, "return_unauthenticated");
+    expect(dispatches, "mutation must never be dispatched more than once").toBe(1);
+    if (result !== "return_unauthenticated") expect.unreachable();
   });
 
   // Why: Retry-After on an OAuth sign-in 429 must set the token cooldown so no premature mint occurs.
-  test("Retry-After on OAuth 429 sets token cooldown", async () => {
+  it("Retry-After on OAuth 429 sets token cooldown", async () => {
     let now = 1_700_000_000_000;
     let tokenCalls = 0;
 
@@ -1422,17 +1424,17 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const first = await source.health();
-    assert.equal(first.status, "unavailable");
-    assert.equal(tokenCalls, 1);
+    if (first.status !== "unavailable") expect.unreachable();
+    if (tokenCalls !== 1) expect.unreachable();
 
     now += 2_000;
     const second = await source.health();
-    assert.equal(second.status, "unavailable");
-    assert.equal(tokenCalls, 1, "must not re-mint before OAuth Retry-After elapses");
+    if (second.status !== "unavailable") expect.unreachable();
+    expect(tokenCalls, "must not re-mint before OAuth Retry-After elapses").toBe(1);
 
     now += 58_000;
     const third = await source.health();
-    assert.equal(third.status, "ok");
-    assert.equal(tokenCalls, 2);
+    if (third.status !== "ok") expect.unreachable();
+    expect<unknown>(tokenCalls).toBe(2);
   });
 });

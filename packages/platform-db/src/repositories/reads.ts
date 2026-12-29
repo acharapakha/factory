@@ -42,7 +42,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, suggestionTry, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -193,6 +193,7 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
     stageResult,
     researchBrief: stageResult,
+    suggestionTry: (id: string) => suggestionTry(tx, known(id)),
     async retroReports(itemId: string | null) {
       const reports = [];
       for (const id of await tx.query(recentRetros, itemId)) {

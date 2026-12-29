@@ -1,10 +1,15 @@
-import assert from "node:assert/strict";
+import "@acharapakha/factory-testkit-processes";
+import { afterEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
+
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { install, MODEL } from "./fake.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const entry = (slug: string, priority: number, more = {}) => ({
   ...MODEL,
@@ -16,9 +21,9 @@ const entry = (slug: string, priority: number, more = {}) => ({
   ...more,
 });
 
-function installed(t: TestContext) {
+function installed() {
   const fake = install();
-  t.after(() => fake.dispose());
+  registerTestCleanup(() => fake.dispose());
   const models = [
     entry("gpt-5-sol", 3),
     entry("gpt-6-sol", 2),
@@ -37,7 +42,7 @@ function installed(t: TestContext) {
     frame,
   });
   return {
-    connector: codexProvider,
+    connector: fake.connector,
     env: { PATH: join(fake.root, "bin") },
     fake,
     failQuestion: () => fake.set({ scenario: "failed_exit" }),
@@ -45,61 +50,78 @@ function installed(t: TestContext) {
   };
 }
 
-providerConformance("codex", installed);
+describe("models", () => {
+  providerConformance("codex", installed);
 
-test("each family gives its first model that the program shows", async (t) => {
-  const { env } = installed(t);
-  const models = await codexProvider.models(codexProvider.find(env) ?? "", t.signal);
-  assert.deepEqual(
-    models.map(({ model, tier }) => [model, tier]),
-    [
+  it("each family gives its first model that the program shows", async () => {
+    const { connector, env } = installed();
+    const models = await connector.models(connector.find(env) ?? "", new AbortController().signal);
+    expect(models.map(({ model, tier }) => [model, tier])).toStrictEqual([
       ["gpt-6-astra", "deep"],
       ["gpt-6-sol", "strong"],
       ["gpt-6-luna", "fast"],
-    ],
-  );
+    ]);
+  });
+
+  // Why: a key bills each token beyond the plan.
+  it("a login with an API key joins no pool", async () => {
+    const { connector, env, fake } = installed();
+    fake.set({ account: { type: "apiKey" } });
+    await expect(connector.models(connector.find(env) ?? "", new AbortController().signal)).rejects.toMatchObject({
+      reason: "login_missing",
+    });
+  });
+
+  // Why: discovery starts a program that the owner never named, so nobody else may be able to change it.
+  it("a program that others can write to is never started", async () => {
+    const { connector, env, fake } = installed();
+    const program = connector.find(env) ?? "";
+    chmodSync(program, 0o777);
+    await expect(connector.models(program, new AbortController().signal)).rejects.toMatchObject({
+      reason: "program_path_invalid",
+    });
+    if (fake.allLaunches().length !== 0) expect.unreachable();
+  });
+
+  // Why: the question contains ticket text and runs with no tools or run identity.
+  it("a question uses an ephemeral closed catalogue and sends text on stdin", async () => {
+    const { connector, env, fake } = installed();
+    const question = { rules: "Private rules", text: "Private ticket text" };
+    expect(await connector.ask?.(connector.find(env) ?? "", question, 10_000, new AbortController().signal)).toBe(
+      "answer",
+    );
+    const [launch] = fake.launches();
+    if (!launch) expect.unreachable();
+    if (launch.args[launch.args.indexOf("--model") + 1] !== "gpt-6-luna") expect.unreachable();
+    for (const arg of ["--ephemeral", "--ignore-user-config", "--ignore-rules", "shell_tool", 'web_search="disabled"'])
+      if (!launch.args.includes(arg)) expect.unreachable(arg);
+    if (launch.args[launch.args.indexOf("code_mode_host") - 1] !== "--disable") expect.unreachable();
+    if (launch.args.some((arg) => /mcp_servers|Private/.test(arg))) expect.unreachable();
+    if (launch.env.FACTORY_RUN_TOKEN !== undefined) expect.unreachable();
+    const given = fake.given();
+    expect(given.input).toBe(question.text);
+    if (!given.instructions.includes(question.rules)) expect.unreachable();
+    expect(JSON.parse(given.catalogue).models).toStrictEqual([
+      {
+        ...entry("gpt-6-luna", 4),
+        apply_patch_tool_type: null,
+        experimental_supported_tools: [],
+        input_modalities: ["text"],
+        default_service_tier: null,
+      },
+    ]);
+    expect(existsSync(launch.cwd)).toBe(false);
+  });
 });
 
-// Why: a key bills each token beyond the plan.
-test("a login with an API key joins no pool", async (t) => {
-  const { env, fake } = installed(t);
-  fake.set({ account: { type: "apiKey" } });
-  await assert.rejects(codexProvider.models(codexProvider.find(env) ?? "", t.signal), { reason: "login_missing" });
-});
-
-// Why: discovery starts a program that the owner never named, so nobody else may be able to change it.
-test("a program that others can write to is never started", async (t) => {
-  const { env, fake } = installed(t);
-  const program = codexProvider.find(env) ?? "";
-  chmodSync(program, 0o777);
-  await assert.rejects(codexProvider.models(program, t.signal), { reason: "program_path_invalid" });
-  assert.equal(fake.allLaunches().length, 0);
-});
-
-// Why: the question contains ticket text and runs with no tools or run identity.
-test("a question uses an ephemeral closed catalogue and sends text on stdin", async (t) => {
-  const { env, fake } = installed(t);
-  const question = { rules: "Private rules", text: "Private ticket text" };
-  assert.equal(await codexProvider.ask?.(codexProvider.find(env) ?? "", question, 10_000, t.signal), "answer");
-  const [launch] = fake.launches();
-  assert.ok(launch);
-  assert.equal(launch.args[launch.args.indexOf("--model") + 1], "gpt-6-luna");
-  for (const arg of ["--ephemeral", "--ignore-user-config", "--ignore-rules", "shell_tool", 'web_search="disabled"'])
-    assert.ok(launch.args.includes(arg), arg);
-  assert.equal(launch.args[launch.args.indexOf("code_mode_host") - 1], "--disable");
-  assert.ok(!launch.args.some((arg) => /mcp_servers|Private/.test(arg)));
-  assert.equal(launch.env.FACTORY_RUN_TOKEN, undefined);
-  const given = fake.given();
-  assert.equal(given.input, question.text);
-  assert.ok(given.instructions.includes(question.rules));
-  assert.deepEqual(JSON.parse(given.catalogue).models, [
-    {
-      ...entry("gpt-6-luna", 4),
-      apply_patch_tool_type: null,
-      experimental_supported_tools: [],
-      input_modalities: ["text"],
-      default_service_tier: null,
-    },
-  ]);
-  assert.equal(existsSync(launch.cwd), false);
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

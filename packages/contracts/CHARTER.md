@@ -17,6 +17,13 @@ external:
     }
   - { name: json-schema-to-typescript, verdict: direct, reason: "standard schema-to-type generator", dev: true }
   - { name: yaml, verdict: direct, reason: "authoring format parser", dev: true }
+  - {
+      name: "@typescript/typescript-wasip1-wasm",
+      verdict: direct,
+      reason: "typechecks the packaged client in memory",
+      dev: true,
+    }
+  - { name: prettier, verdict: direct, reason: "parses generated TypeScript for the gate test", dev: true }
   - { name: rolldown, verdict: direct, reason: "bundles the client release entries", dev: true }
   - {
       name: acorn,

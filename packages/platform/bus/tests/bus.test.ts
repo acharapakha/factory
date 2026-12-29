@@ -1,87 +1,122 @@
-import assert from "node:assert/strict";
-import { once } from "node:events";
-import { createServer } from "node:net";
-import { type TestContext, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ProjectId } from "@acharapakha/factory-contracts";
-import { connectBus } from "../src/index.ts";
-import { createAccount, issueCredentials } from "../src/provision.ts";
+import { connectBus, createAccount, issueCredentials } from "@acharapakha/factory-platform/bus";
 
 const topic = "lease.granted";
 const first = createAccount("10000000-0000-4000-8000-000000000001" as ProjectId);
 const second = createAccount("20000000-0000-4000-8000-000000000002" as ProjectId);
 
-/** Speaks enough of the protocol to confirm an account. It enforces nothing, so refusals come from the bus. */
-async function permissiveBroker(t: TestContext, account: string, onPublish?: () => void) {
-  const info = (fields: object) => `INFO ${JSON.stringify({ version: "2.15.4", max_payload: 1024, ...fields })}\r\n`;
-  const server = createServer((socket) => {
-    socket.on("error", () => {}).write(info({ nonce: "nonce" }));
-    socket.on("data", (data) => {
-      if (data.toString().includes("PUB wake.")) onPublish?.();
-      for (const _ of data.toString().matchAll(/^PING\r\n/gm))
-        socket.write(`PONG\r\n${info({ remote_account: account })}`);
+function permissiveBroker(account: string, onPublish?: () => void) {
+  return async () => ({
+    info: { remote_account: account },
+    async *status() {},
+    closed: () => new Promise<void>(() => {}),
+    flush: async () => {},
+    drain: async () => {},
+    close: async () => {},
+    reconnect: async () => {},
+    isClosed: () => false,
+    publish: () => {
+      if (onPublish) queueMicrotask(onPublish);
+    },
+    subscribe: () => expect.unreachable(),
+  });
+}
+const servers = "unused";
+
+describe("bus", () => {
+  // A valid credential alone cannot prove which account the server bound.
+  it("a foreign broker account cannot receive wakes", async () => {
+    const config = await issueCredentials(first, "worker", [topic]);
+    await expect(connectBus({ servers, ...config }, permissiveBroker(second.account.account))).rejects.toThrow(
+      "Bus account not verified",
+    );
+  });
+
+  // Crossed secrets authenticate correctly on the server, so only the provisioned identity exposes them.
+  it("refuses a swapped credential before connecting", async () => {
+    const { identity } = await issueCredentials(first, "api", [topic]);
+    for (const { credentials } of [
+      await issueCredentials(second, "api", [topic]),
+      await issueCredentials(first, "worker", [topic]),
+    ]) {
+      await expect(connectBus({ servers: "127.0.0.1:1", credentials, identity })).rejects.toThrow(
+        /Unexpected bus identity/,
+      );
+    }
+  });
+
+  // A broker reports a refused publish out of band, so the bus must reject it for the relay to notice.
+  describe("", () => {
+    let reader: Awaited<ReturnType<typeof connectBus>>;
+    let publisher: Awaited<ReturnType<typeof connectBus>>;
+    beforeEach(async () => {
+      const open = permissiveBroker(first.account.account);
+      reader = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) }, open);
+      publisher = await connectBus({ servers, ...(await issueCredentials(first, "worker", [topic])) }, open);
+    });
+    afterEach(async () => {
+      try {
+        await publisher?.drain();
+      } finally {
+        await reader?.drain();
+      }
+    });
+
+    it("rejects topics outside the signed credential", async () => {
+      await expect(reader.publishWake(topic)).rejects.toMatchObject({
+        message: "Wake topic not permitted",
+        nonRetryable: true,
+      });
+      await expect(publisher.publishWake("lease.denied")).rejects.toThrow(/Wake topic not permitted/);
+      await expect(reader.subscribeWake("lease.*", () => {})).rejects.toThrow(/Wake topic not permitted/);
     });
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => server.close());
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  return `127.0.0.1:${address.port}`;
-}
 
-// Crossed secrets authenticate correctly on the server, so only the provisioned identity exposes them.
-test("refuses a swapped credential before connecting", async () => {
-  const { identity } = await issueCredentials(first, "api", [topic]);
-  for (const { credentials } of [
-    await issueCredentials(second, "api", [topic]),
-    await issueCredentials(first, "worker", [topic]),
-  ]) {
-    await assert.rejects(connectBus({ servers: "127.0.0.1:1", credentials, identity }), /Unexpected bus identity/);
-  }
-});
-
-// A broker reports a refused publish out of band, so the bus must reject it for the relay to notice.
-test("rejects topics outside the signed credential", async (t) => {
-  const servers = await permissiveBroker(t, first.account.account);
-  const reader = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) });
-  const publisher = await connectBus({ servers, ...(await issueCredentials(first, "worker", [topic])) });
-  t.after(() => Promise.all([reader.drain(), publisher.drain()]));
-  await assert.rejects(reader.publishWake(topic), { message: "Wake topic not permitted", nonRetryable: true });
-  await assert.rejects(publisher.publishWake("lease.denied"), /Wake topic not permitted/);
-  await assert.rejects(
-    reader.subscribeWake("lease.*", () => {}),
-    /Wake topic not permitted/,
-  );
-});
-
-// Shutdown and rotation can both drain the same bus.
-test("draining twice succeeds", async (t) => {
-  const servers = await permissiveBroker(t, first.account.account);
-  const bus = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) });
-  await Promise.all([bus.drain(), bus.drain()]);
-  await bus.drain();
-});
-
-// A cancelled flush must not be reported as broker confirmation.
-test("wake publishing observes cancellation before sending and during the flush", async (t) => {
-  const controller = new AbortController();
-  let publishes = 0;
-  const servers = await permissiveBroker(t, first.account.account, () => {
-    publishes++;
-    controller.abort();
+  // Shutdown and rotation can both drain the same bus.
+  it("draining twice succeeds", async () => {
+    const open = permissiveBroker(first.account.account);
+    const bus = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) }, open);
+    await Promise.all([bus.drain(), bus.drain()]);
+    await bus.drain();
   });
-  const config = await issueCredentials(first, "worker", [topic]);
-  const bus = await connectBus({ servers, ...config });
-  t.after(() => bus.drain());
-  await assert.rejects(bus.publishWake(topic, "event", controller.signal), { name: "AbortError" });
-  await assert.rejects(bus.publishWake(topic, "event", controller.signal), { name: "AbortError" });
-  assert.equal(publishes, 1);
-});
 
-test("bus reports its provisioned project", async (t) => {
-  const servers = await permissiveBroker(t, first.account.account);
-  const config = await issueCredentials(first, "worker", [topic]);
-  const bus = await connectBus({ servers, ...config });
-  t.after(() => bus.drain());
-  assert.equal(bus.projectId, config.identity.projectId);
+  // A cancelled flush must not be reported as broker confirmation.
+  describe("", () => {
+    let controller: AbortController;
+    let publishes: number;
+    let bus: Awaited<ReturnType<typeof connectBus>>;
+    beforeEach(async () => {
+      controller = new AbortController();
+      publishes = 0;
+      const open = permissiveBroker(first.account.account, () => {
+        publishes++;
+        controller.abort();
+      });
+      const config = await issueCredentials(first, "worker", [topic]);
+      bus = await connectBus({ servers, ...config }, open);
+    });
+    afterEach(() => bus?.drain());
+
+    it("wake publishing observes cancellation before sending and during the flush", async () => {
+      await expect(bus.publishWake(topic, "event", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await expect(bus.publishWake(topic, "event", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+      if (publishes !== 1) expect.unreachable();
+    });
+  });
+
+  describe("", () => {
+    let config: Awaited<ReturnType<typeof issueCredentials>>;
+    let bus: Awaited<ReturnType<typeof connectBus>>;
+    beforeEach(async () => {
+      const open = permissiveBroker(first.account.account);
+      config = await issueCredentials(first, "worker", [topic]);
+      bus = await connectBus({ servers, ...config }, open);
+    });
+    afterEach(() => bus?.drain());
+
+    it("bus reports its provisioned project", async () => {
+      expect(bus.projectId).toBe(config.identity.projectId);
+    });
+  });
 });

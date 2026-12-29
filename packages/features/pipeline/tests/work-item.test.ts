@@ -1,8 +1,7 @@
 // WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
-// contract, and every history replays (harness.ts, contract-checks.ts).
+// contract, in every history (harness.ts, contract-checks.ts).
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import type {
   LeaseReleaseActivityInput,
@@ -15,7 +14,6 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
-import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
@@ -54,13 +52,57 @@ const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workfl
 
 describe("WorkItemWorkflow", () => {
   let lab: Lab;
-  before(async () => {
+  beforeEach(async () => {
     lab = await Lab.legacy();
   });
-  after(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
+
+  // Temporal applies each child's close policy even if a terminated item cannot run its cleanup.
+  it("parent close conformance for admission, shared steps and task runs", async () => {
+    const plan = { stagePlans: { build: stage(task("t1", "held")) } };
+    const expected = [
+      ["admission step", "TERMINATED"],
+      ["shared step", "RUNNING"],
+      ["task run", "CANCELLED"],
+    ] as const;
+    const terminate = async (item: Item) => {
+      const parent = lab.env.client.workflow.getHandle(`wi/${item.itemId}`);
+      await parent.terminate();
+      await lab.env.idle();
+      expect((await parent.describe()).status.name).toBe("TERMINATED");
+      await expect(parent.result()).rejects.toMatchObject({ name: "WorkflowFailedError" });
+    };
+    const observed: string[][] = [];
+    await lab.item(
+      plan,
+      {
+        "intake.prepareAdmission.v1": async () => ({ variant: "held", reasonRef: "repository_read" }),
+        "humanDesk.requestStep.v1": async () => ({ stepId: "access-test", state: "preparing" }),
+      },
+      async (item) => {
+        await item.called("humanDesk.requestStep.v1");
+        expect(await item.child("hs/access-test")).toBe("RUNNING");
+        await terminate(item);
+        observed.push(["admission step", await item.child("hs/access-test")]);
+      },
+    );
+    await lab.item(plan, {}, async (item) => {
+      const { runs } = await item.until("running", running(1));
+      const stepId = "shared-test";
+      await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId, assignmentId: "t1" });
+      await item.until("waiting", running(0));
+      await terminate(item);
+      observed.push(
+        ["shared step", await item.child(`hs/${stepId}`)],
+        ["task run", await item.child(`run/${Object.keys(runs)[0]}`)],
+      );
+      await item.endStep(stepId);
+    });
+    expect<unknown>(observed).toStrictEqual(expected);
+  });
 
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
-  test("research checks on signal and recovers a lost direction signal without shipping", async () => {
+  it("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");
     const plan = (id: string) =>
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
@@ -90,7 +132,7 @@ describe("WorkItemWorkflow", () => {
       async (item) => {
         await item.until("direction", (s) => s.awaitedEvidence === "brief-1");
         const visit = records(item).at(-1)?.enteredStage;
-        assert.ok(visit);
+        if (!visit) expect.unreachable();
         await item.signal("pipeline.directionReceived.v1", {
           projectId: PROJECT,
           itemId: item.itemId,
@@ -98,31 +140,30 @@ describe("WorkItemWorkflow", () => {
         });
         await item.until("reread on signal", (s) => s.awaitedEvidence === "brief-2");
         await lab.env.sleep("9 minutes");
-        assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+        if (item.inputs("pipeline.assessStage.v1").length !== 2) expect.unreachable();
         chosen = true;
         await item.sleep("1 minute");
         await item.called("pipeline.assessStage.v1", 3);
         const result = await item.result();
-        assert.equal(result.item.tag, "closed");
-        assert.equal(result.continuedRuns, 1);
-        assert.deepEqual(
-          records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? []),
-          ["brief", "report"],
-        );
-        assert.equal(item.inputs("gate.planShip.v1").length, 0);
+        if (result.item.tag !== "closed") expect.unreachable();
+        if (result.continuedRuns !== 1) expect.unreachable();
+        expect(records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? [])).toStrictEqual([
+          "brief",
+          "report",
+        ]);
+        if (item.inputs("gate.planShip.v1").length !== 0) expect.unreachable();
       },
     );
   });
 
   // The host runs between two assessments. Only its matching report may open the writer stage.
   for (const end of ["non_bug", "refused", "red"] as const)
-    test(`bug route ends after ${end} without shipping`, async () => {
+    it(`bug route ends after ${end} without shipping`, async () => {
       const { entry } = shippedType("bug");
       const plan = (id: string) =>
         stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
       let calls = 0;
-      const host = await Worker.create({
-        connection: lab.env.nativeConnection,
+      const host = lab.env.worker({
         taskQueue: "run.fixture",
         activities: contractChecked({
           "session.reproduce.v1": async ({ resultDigest }) => {
@@ -186,15 +227,13 @@ describe("WorkItemWorkflow", () => {
             },
           },
           async (item) => {
-            assert.equal((await item.result()).item.tag, "failed");
-            assert.equal(calls, end === "non_bug" ? 0 : 1);
-            assert.deepEqual(
-              (await item.runStarts()).map((r) => r.assignmentId),
+            if ((await item.result()).item.tag !== "failed") expect.unreachable();
+            expect(calls).toBe(end === "non_bug" ? 0 : 1);
+            expect<unknown>((await item.runStarts()).map((r) => r.assignmentId)).toStrictEqual(
               ["triage", "test", "writer"].slice(0, end === "non_bug" ? 1 : end === "refused" ? 2 : 3),
             );
-            assert.equal(item.inputs("gate.planShip.v1").length, 0);
-            assert.equal(
-              records(item).at(-1)?.reasonRef,
+            if (item.inputs("gate.planShip.v1").length !== 0) expect.unreachable();
+            expect(records(item).at(-1)?.reasonRef).toBe(
               end === "non_bug"
                 ? "triage_non_bug"
                 : end === "refused"
@@ -207,14 +246,13 @@ describe("WorkItemWorkflow", () => {
     });
 
   // Why: a closed item gives its place to the next one, while the test's sandbox would still run on the host.
-  test("a cancelled bug closes only after its reproduction is over", async () => {
+  it("a cancelled bug closes only after its reproduction is over", async () => {
     const { entry } = shippedType("bug");
     const plan = (id: string) =>
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
     const started = Promise.withResolvers<void>();
     const over = Promise.withResolvers<void>();
-    const host = await Worker.create({
-      connection: lab.env.nativeConnection,
+    const host = lab.env.worker({
       taskQueue: "run.fixture",
       activities: contractChecked({
         "session.reproduce.v1": async ({ resultDigest }) => {
@@ -259,14 +297,14 @@ describe("WorkItemWorkflow", () => {
           try {
             await started.promise;
             await item.command({ variant: "cancel" });
-            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            await lab.env.idle();
             // Waiting for the result would let the server skip to the end of the activity's time.
             const { status } = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).describe();
-            assert.equal(status.name, "RUNNING");
+            if (status.name !== "RUNNING") expect.unreachable();
           } finally {
             over.resolve();
           }
-          assert.equal((await item.result()).item.tag, "cancelled");
+          if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
         },
       ),
     );
@@ -274,7 +312,7 @@ describe("WorkItemWorkflow", () => {
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.
-    test("a held record waits for its next signal, then runs to the end", async () => {
+    it("a held record waits for its next signal, then runs to the end", async () => {
       const held = async ({ intakeId }: { intakeId: string }) =>
         intakeId === "intake-1"
           ? ({ variant: "held", reasonRef: "barrier" } as const)
@@ -284,16 +322,20 @@ describe("WorkItemWorkflow", () => {
         { "intake.prepareAdmission.v1": held },
         async (item) => {
           await item.until("held", ({ intake }) => intake.tag === "held");
-          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          if (item.inputs("releases.resolveItemManifest.v1").length !== 0) expect.unreachable();
           await item.signal("pipeline.intakeReceived.v1", intakeSignal("intake-2"));
           const { item: end, intake } = await item.result();
-          assert.equal(intake.tag, "admitted");
-          assert.equal(end.tag, "closed");
+          if (intake.tag !== "admitted") expect.unreachable();
+          if (end.tag !== "closed") expect.unreachable();
           const steps = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
-          assert.deepEqual(
-            steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState),
-            ["triaging", "ready", "running", "build", "delivered", "closed"],
-          );
+          expect(steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState)).toStrictEqual([
+            "triaging",
+            "ready",
+            "running",
+            "build",
+            "delivered",
+            "closed",
+          ]);
         },
       );
     });
@@ -302,7 +344,7 @@ describe("WorkItemWorkflow", () => {
     const plan = { stagePlans: { build: stage(task("t1")) } };
 
     // The desk can have stored the step even though its reply is still on the way.
-    test("cancel during creation drains the late step without starting a task", { timeout: 30000 }, async () => {
+    it("cancel during creation drains the late step without starting a task", async () => {
       const release = Promise.withResolvers<void>();
       const stepId = "late-access";
       await lab.item(
@@ -318,58 +360,57 @@ describe("WorkItemWorkflow", () => {
           await item.called("humanDesk.requestStep.v1");
           try {
             await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
-            assert.equal((await item.state()).item.tag, "stopping");
+            if ((await item.state()).item.tag !== "stopping") expect.unreachable();
           } finally {
             release.resolve();
           }
-          assert.equal((await item.result()).item.tag, "cancelled");
+          if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
           await item.withdrawn(stepId);
-          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          if (item.inputs("releases.resolveItemManifest.v1").length !== 0) expect.unreachable();
         },
       );
-    });
+    }, 30000);
 
-    test("a refused setup dismisses the intake even without an item transition", { timeout: 30000 }, async () => {
+    it("a refused setup dismisses the intake even without an item transition", async () => {
       await lab.item(plan, { "intake.prepareAdmission.v1": blocked }, async (item) => {
-        assert.equal((await item.result()).intake.tag, "dismissed");
-        assert.deepEqual(item.inputs("intake.dismissAdmission.v1"), [
+        if ((await item.result()).intake.tag !== "dismissed") expect.unreachable();
+        expect(item.inputs("intake.dismissAdmission.v1")).toStrictEqual([
           { projectId: PROJECT, intakeId: "intake-1", reason: "access_step_refused" },
         ]);
-        assert.deepEqual(records(item), []);
+        expect(records(item)).toStrictEqual([]);
       });
-    });
+    }, 30000);
 
     // Why: intake owns the depth decision; the workflow must report it and start nothing.
-    test("a refusal for depth is assessed and starts nothing", async () => {
+    it("a refusal for depth is assessed and starts nothing", async () => {
       const refused = async () => ({ variant: "refused_depth", reasonRef: "depth", triggerId: "due-1" }) as const;
       await lab.item(
         { stagePlans: { build: stage(task("t1")) } },
         { "intake.prepareAdmission.v1": refused },
         async (item) => {
           const { intake, item: end } = await item.result();
-          assert.equal(intake.tag, "refused_depth");
-          assert.equal(end.tag, "received");
+          if (intake.tag !== "refused_depth") expect.unreachable();
+          if (end.tag !== "received") expect.unreachable();
           // The check-in intake prepared, not a new one nothing is stored for.
-          assert.deepEqual(
+          expect(
             (item.inputs("checkIn.assess.v1") as { triggerId: string }[]).map(({ triggerId }) => triggerId),
-            ["due-1"],
-          );
+          ).toStrictEqual(["due-1"]);
         },
       );
     });
 
     // Why: a plan the workflow cannot finish must be refused before any run is paid for.
-    test("a gate this workflow does not carry is refused at the start", async () => {
+    it("a gate this workflow does not carry is refused at the start", async () => {
       await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
-        await assert.rejects(item.result());
-        assert.partialDeepStrictEqual(records(item), [NEVER_RAN]);
-        assert.equal(item.calls.length, 1);
+        await expect(item.result()).rejects.toThrow();
+        expect(records(item)).toMatchObject([NEVER_RAN]);
+        if (item.calls.length !== 1) expect.unreachable();
       });
     });
 
     // Why: a first copy of a large repository takes many minutes. A try that is given up meanwhile starts it again and
     // again, and without a heartbeat a killed worker would be noticed only when all that time is over.
-    test("the admission has the time that two Git steps take, and shows that it is alive", async () => {
+    it("the admission has the time that two Git steps take, and shows that it is alive", async () => {
       let given: { total: number; silent: number | undefined } | undefined;
       const admit = async () => {
         const { startToCloseTimeoutMs, heartbeatTimeoutMs } = activityInfo();
@@ -383,16 +424,16 @@ describe("WorkItemWorkflow", () => {
           await item.result();
         },
       );
-      assert.deepEqual(given, { total: 1_800_000, silent: 60_000 });
+      expect(given).toStrictEqual({ total: 1_800_000, silent: 60_000 });
     });
 
     // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.
     for (const call of ["intake.prepareAdmission.v1", "releases.resolveItemManifest.v1"] as const) {
-      test(`an item that fails at ${call} is stored as failed`, async () => {
+      it(`an item that fails at ${call} is stored as failed`, async () => {
         const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
         await lab.item({ stagePlans: { build: stage(task("t1")) } }, { [call]: refused }, async (item) => {
-          await assert.rejects(item.result());
-          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1"), [NEVER_RAN]);
+          await expect(item.result()).rejects.toThrow();
+          expect(item.inputs("pipeline.recordTransition.v1")).toMatchObject([NEVER_RAN]);
         });
       });
     }
@@ -400,64 +441,64 @@ describe("WorkItemWorkflow", () => {
 
   describe("tasks", () => {
     // Why: a join must wait for its last dependency, and each run must give its leases back once.
-    test("six tasks fan out, and the join starts after the last of them", async () => {
+    it("six tasks fan out, and the join starts after the last of them", async () => {
       const fan = ["a", "b", "c", "d", "e", "f"];
       const plan = { ...stage(...fan.map((id) => task(id, "held")), task("join", "default", fan)), fanOut: true };
       await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
         await item.until("six running", running(6));
         for (const id of fan.slice(1)) await item.finishRun(id);
         const waiting = await item.until("one running", running(1));
-        assert.equal(waiting.tasks["join" as keyof typeof waiting.tasks]?.tag, "pending");
+        if (waiting.tasks["join" as keyof typeof waiting.tasks]?.tag !== "pending") expect.unreachable();
         await item.finishRun("a");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(releases(item), Array(7).fill("run_ended"));
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        expect(releases(item)).toStrictEqual(Array(7).fill("run_ended"));
       });
     });
 
     // Why: a run that fails, or a child that dies without an answer, must end its task and stop its siblings,
     // never strand them or deliver. Both are one rule over the run's end, seen through the two ways it arrives.
     for (const profile of ["gives_up", "breaks"]) {
-      test(`a run that ${profile} fails the item and closes its siblings`, async () => {
+      it(`a run that ${profile} fails the item and closes its siblings`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", "held"), task("t2", profile)) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
-          assert.equal(end.tag, "failed");
-          assert.equal(lastEscalation, "task_failed_after_retries");
-          assert.deepEqual(releases(item), ["run_ended", "task_cancelled"]);
+          if (end.tag !== "failed") expect.unreachable();
+          if (lastEscalation !== "task_failed_after_retries") expect.unreachable();
+          expect(releases(item)).toStrictEqual(["run_ended", "task_cancelled"]);
         });
       });
     }
 
     // Why: a journal the host couldn't read needs a different explanation from a task that failed.
-    test("a journal outage reaches the owner as the reason the item failed", async () => {
+    it("a journal outage reaches the owner as the reason the item failed", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "journal_unread")) } }, {}, async (item) => {
-        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
-        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "journal_unread" });
+        expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
+        expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: "journal_unread" });
       });
     });
 
     // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
-    test("a two-day human step holds no slot and no lease", async () => {
+    it("a two-day human step holds no slot and no lease", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
-        const before = await item.until("running", running(1));
+        const beforeAll = await item.until("running", running(1));
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
         await item.until("waiting and released", (s) => running(0)(s) && releases(item).length > 0);
-        assert.deepEqual(releases(item), ["run_enters_wait"]);
+        expect(releases(item)).toStrictEqual(["run_enters_wait"]);
         await item.sleep("2 days");
-        assert.equal((await item.state()).heldTurnSlots, 0);
+        if ((await item.state()).heldTurnSlots !== 0) expect.unreachable();
         await item.closeStep("hs-1", "t1");
         await item.endStep("hs-1");
         const again = await item.until("running again", running(1));
-        assert.deepEqual(again.runs, before.runs);
+        expect(again.runs).toStrictEqual(beforeAll.runs);
         // The desk's own request can still be on its way; the step is over, so it must not start another wait.
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(releases(item), ["run_ended", "run_enters_wait"]);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        expect(releases(item)).toStrictEqual(["run_ended", "run_enters_wait"]);
       });
     });
 
     // Why: signals have no order between senders. A closure that comes before its request must end the wait at once.
-    test("a step closed before it was requested does not leave its task waiting", async () => {
+    it("a step closed before it was requested does not leave its task waiting", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         await item.closeStep("hs-early", "t1");
@@ -467,12 +508,12 @@ describe("WorkItemWorkflow", () => {
           assignmentId: "t1",
         });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: a run may end before the desk answers its setup request. Its task must still wait for the human.
-    test("a run that ends during its setup request does not skip the human step", async () => {
+    it("a run that ends during its setup request does not skip the human step", async () => {
       const desk = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
       const setup = { ...task("t1"), humanSetup: SETUP };
       await lab.item(
@@ -480,18 +521,18 @@ describe("WorkItemWorkflow", () => {
         { "humanDesk.requestStep.v1": () => desk.promise },
         async (item) => {
           const { runs } = await item.until("asked", () => item.inputs("humanDesk.requestStep.v1").length === 1);
-          while ((await item.child(`run/${Object.keys(runs)[0]}`)) !== "COMPLETED");
+          expect(await item.child(`run/${Object.keys(runs)[0]}`)).toBe("COMPLETED");
           desk.resolve({ stepId: "hs-setup", state: "with_human" });
           await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-setup"));
           await item.closeStep("hs-setup", "t1");
           await item.endStep("hs-setup");
-          assert.equal((await item.result()).item.tag, "closed");
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
         },
       );
     });
 
     // Why: when the workflow itself fails, one task's failed cleanup must not leave another's leases held or be hidden.
-    test("a failed cleanup of one task does not stop the others and is reported", async () => {
+    it("a failed cleanup of one task does not stop the others and is reported", async () => {
       const refuse = (type: string) => ApplicationFailure.nonRetryable(`${type} happened`, type);
       let released = 0;
       const fakes: Fakes = {
@@ -504,23 +545,25 @@ describe("WorkItemWorkflow", () => {
       };
       const plan = stage(task("t1", "held"), { ...task("t2", "held"), humanSetup: SETUP });
       await lab.item({ stagePlans: { build: plan } }, fakes, async (item) => {
-        await assert.rejects(item.result(), (error: Error) => /t1.*attempt_superseded/.test(String(error.cause)));
-        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+        await expect(item.result()).rejects.toThrow(
+          expect.toSatisfy((error: Error) => /t1.*attempt_superseded/.test(String(error.cause))),
+        );
+        expect(releases(item)).toStrictEqual(["task_cancelled", "task_cancelled"]);
       });
     });
 
     // Why: a run can push until it has closed. The item's end lets the next ticket start, so it must come after that.
-    test("an item that fails is stored as failed only when its runs have closed", async () => {
+    it("an item that fails is stored as failed only when its runs have closed", async () => {
       const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
       const plan = stage(task("t1", "lingers"), task("t2"));
       await lab.item({ stagePlans: { build: plan } }, { "lease.release.v1": refused }, async (item) => {
         await item.called("lease.release.v1", 2);
         const { runs } = await item.until("told", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
-        assert.deepEqual(Object.values(runs), ["t1"]);
-        assert.equal(records(item).at(-1)?.toState, "running");
+        expect<unknown>(Object.values(runs)).toStrictEqual(["t1"]);
+        if (records(item).at(-1)?.toState !== "running") expect.unreachable();
         await item.finishRun("t1");
-        await assert.rejects(item.result());
-        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "workflow_failed" });
+        await expect(item.result()).rejects.toThrow();
+        expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: "workflow_failed" });
       });
     });
 
@@ -530,7 +573,7 @@ describe("WorkItemWorkflow", () => {
       [["closed"], "closed", /refused/],
       [["delivered", "failed"], "failed", /the end of the item is not stored/],
     ] as const) {
-      test(`an item whose move to ${refused.join(" and ")} is refused goes to ${end}`, async () => {
+      it(`an item whose move to ${refused.join(" and ")} is refused goes to ${end}`, async () => {
         const left: string[] = [...refused];
         let revision = 0;
         const record: Fakes["pipeline.recordTransition.v1"] = async ({ itemId, toState }) => {
@@ -544,46 +587,46 @@ describe("WorkItemWorkflow", () => {
         };
         const stagePlans = { build: stage(task("t1")) };
         await lab.item({ stagePlans }, { "pipeline.recordTransition.v1": record }, async (item) => {
-          await assert.rejects(item.result(), (error: Error) => told.test(inspect(error)));
-          assert.equal(records(item).at(-1)?.toState, end);
+          await expect(item.result()).rejects.toThrow(expect.toSatisfy((error: Error) => told.test(inspect(error))));
+          if (records(item).at(-1)?.toState !== end) expect.unreachable();
         });
       });
     }
 
     // Why: the desk may refuse a setup step; that must be visible and must not become a wait nobody ends.
-    test("a refused setup step is kept and the task goes on", async () => {
+    it("a refused setup step is kept and the task goes on", async () => {
       const setup = {
         ...task("t1"),
         humanSetup: SETUP,
       } as const;
       await lab.item({ stagePlans: { build: stage(setup) } }, {}, async (item) => {
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal((await item.state()).lastRefusal?.reason, "unsupported_step");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if ((await item.state()).lastRefusal?.reason !== "unsupported_step") expect.unreachable();
       });
     });
   });
 
   describe("owner commands", () => {
     // Why: two clients can deliver one command at the same moment; it must still happen once.
-    test("concurrent Updates with one key pause once and share the answer", async () => {
+    it("concurrent Updates with one key pause once and share the answer", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         const key = crypto.randomUUID();
         const answers = await Promise.all([1, 2, 3].map(() => item.command({ variant: "pause" }, key)));
-        assert.deepEqual(answers, Array(3).fill({ variant: "applied", operationRef: key }));
+        expect(answers).toStrictEqual(Array(3).fill({ variant: "applied", operationRef: key }));
         const pauses = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).filter(
           ({ toState }) => toState === "paused",
         );
-        assert.equal(pauses.length, 1);
-        await assert.rejects(item.command({ variant: "resume" }, key), "a key names one command");
+        if (pauses.length !== 1) expect.unreachable();
+        await expect(item.command({ variant: "resume" }, key), "a key names one command").rejects.toThrow();
         await item.command({ variant: "resume" });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: cancel must reach everything the item owns: runs, leases, and each waiter of a shared human step.
-    test("cancel closes runs, releases once and withdraws every waiter", async () => {
+    it("cancel closes runs, releases once and withdraws every waiter", async () => {
       const plan = stage(task("t1", "held"), task("t2", "held"), task("t3", "held"), task("t4", "default", ["t1"]));
       await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
         const { runs } = await item.until("running", running(3));
@@ -594,32 +637,32 @@ describe("WorkItemWorkflow", () => {
         await item.until("two waiting", running(1));
         await item.command({ variant: "cancel" });
         const end = await item.result();
-        assert.equal(end.item.tag, "cancelled");
-        for (const runId of Object.keys(runs)) assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-        assert.equal(await item.child(`hs/${stepId}`), "COMPLETED");
-        assert.deepEqual(releases(item), ["run_enters_wait", "run_enters_wait", "task_cancelled"]);
+        if (end.item.tag !== "cancelled") expect.unreachable();
+        for (const runId of Object.keys(runs)) expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+        expect(await item.child(`hs/${stepId}`)).toBe("COMPLETED");
+        expect(releases(item)).toStrictEqual(["run_enters_wait", "run_enters_wait", "task_cancelled"]);
       });
     });
 
     // Why: a cancelled run can push until it has closed. Until then no other ticket may start, and the owner sees why.
-    test("a cancelled item is stopping until its runs have closed", async () => {
+    it("a cancelled item is stopping until its runs have closed", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "lingers")) } }, {}, async (item) => {
         await item.until("running", running(1));
         const commandKey = crypto.randomUUID();
         await item.command({ variant: "cancel", reasonRef: "owner_cancelled" }, commandKey);
         const { item: now, runs } = await item.state();
-        assert.deepEqual([now.tag, Object.values(runs)], ["stopping", ["t1"]]);
-        assert.partialDeepStrictEqual(records(item).at(-1), { fromState: "running", toState: "stopping", commandKey });
-        await assert.rejects(item.command({ variant: "cancel" }), "it is being cancelled already");
+        expect<unknown>([now.tag, Object.values(runs)]).toStrictEqual(["stopping", ["t1"]]);
+        expect(records(item).at(-1)).toMatchObject({ fromState: "running", toState: "stopping", commandKey });
+        await expect(item.command({ variant: "cancel" }), "it is being cancelled already").rejects.toThrow();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
         const end = { fromState: "stopping", toState: "cancelled", commandKey, reasonRef: "owner_cancelled" };
-        assert.partialDeepStrictEqual(records(item).at(-1), end);
+        expect(records(item).at(-1)).toMatchObject(end);
       });
     });
 
     // Why: a paused item's run goes on. If it asks for another step then, the item must still wait for that step.
-    test("a run that asks again while the item is paused gets its wait", async () => {
+    it("a run that asks again while the item is paused gets its wait", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-a", assignmentId: "t1" });
@@ -634,70 +677,69 @@ describe("WorkItemWorkflow", () => {
         await item.endStep("hs-a");
         await item.endStep("hs-b");
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: a command for one run must not touch the item or the other runs.
-    test("a stop for one run leaves the item running, and an unknown run is refused", async () => {
+    it("a stop for one run leaves the item running, and an unknown run is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
-        assert.equal((await item.command({ variant: "stop", runId })).variant, "applied");
-        assert.equal((await item.state()).item.tag, "running");
-        await assert.rejects(item.command({ variant: "stop", runId: "run-none" as typeof runId }));
+        if (!runId) expect.unreachable();
+        if ((await item.command({ variant: "stop", runId })).variant !== "applied") expect.unreachable();
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
+        await expect(item.command({ variant: "stop", runId: "run-none" as typeof runId })).rejects.toThrow();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: the stop is the owner's latest word. A resume that was sent before it, but comes later, must not undo it.
-    test("a resume decided before the latest stop is refused", async () => {
+    it("a resume decided before the latest stop is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         const resume = async (expectedRevision: string) => item.command({ variant: "resume", runId, expectedRevision });
         await item.command({ variant: "stop", runId });
         const seen = String((await item.state()).revision);
-        assert.equal((await resume(seen)).variant, "applied");
+        if ((await resume(seen)).variant !== "applied") expect.unreachable();
         await item.command({ variant: "stop", runId });
-        await assert.rejects(resume(seen));
-        assert.equal((await resume(String((await item.state()).revision))).variant, "applied");
+        await expect(resume(seen)).rejects.toThrow();
+        if ((await resume(String((await item.state()).revision))).variant !== "applied") expect.unreachable();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: letting the run go on withdraws the choice to end it from the same view.
-    test("a cancel decided before a run went on is refused", async () => {
+    it("a cancel decided before a run went on is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         await item.command({ variant: "stop", runId });
         const expectedRevision = String((await item.state()).revision);
         await item.command({ variant: "resume", runId, expectedRevision });
-        await assert.rejects(
-          item.command({ variant: "cancel", expectedRevision }),
-          (error: unknown) =>
-            error instanceof Error &&
-            error.cause instanceof ApplicationFailure &&
-            error.cause.type === "stale_revision",
+        await expect(item.command({ variant: "cancel", expectedRevision })).rejects.toThrow(
+          expect.toSatisfy(
+            (error: unknown) =>
+              error instanceof Error &&
+              error.cause instanceof ApplicationFailure &&
+              error.cause.type === "stale_revision",
+          ),
         );
         const now = await item.state();
-        assert.equal(now.item.tag, "running");
-        assert.equal(
-          (await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant,
-          "applied",
-        );
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if (now.item.tag !== "running") expect.unreachable();
+        if ((await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant !== "applied")
+          expect.unreachable();
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
       });
     });
 
     // Why: whoever sees the run stopping may answer with a resume at once. With the revision from before, it is refused.
-    test("a stop and a resume each store their new revision before the run hears of them", async () => {
+    it("a stop and a resume each store their new revision before the run hears of them", async () => {
       const sent: string[][] = [];
       let seen: Item | undefined;
       let revision = 0;
@@ -710,32 +752,33 @@ describe("WorkItemWorkflow", () => {
       await lab.item(plans, { "pipeline.recordTransition.v1": record }, async (item) => {
         seen = item;
         const [runId] = Object.keys((await item.until("running", running(1))).runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         await item.command({ variant: "stop", runId });
-        assert.equal(sent.length, 1);
-        assert.ok(!sent[0]?.includes("session.runCommand.v1"));
+        if (sent.length !== 1) expect.unreachable();
+        if (sent[0]?.includes("session.runCommand.v1")) expect.unreachable();
         await item.command({ variant: "resume", runId });
-        assert.equal(sent[1]?.filter((name) => name === "session.runCommand.v1").length, 1);
-        assert.equal((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length, 2);
+        if (sent[1]?.filter((name) => name === "session.runCommand.v1").length !== 1) expect.unreachable();
+        if ((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length !== 2)
+          expect.unreachable();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
     // Why: an outage behind a call must not hold up the owner's cancel.
-    test("cancel works while a call keeps failing", async () => {
+    it("cancel works while a call keeps failing", async () => {
       const down = async () => Promise.reject(new Error("the store is down"));
       await lab.item({ stagePlans: { build: stage(task("t1")) } }, { "settings.snapshot.v1": down }, async (item) => {
         await item.until("selecting", ({ stage: at }) => at?.tag === "resolving_runtime");
         await item.command({ variant: "cancel" });
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
       });
     });
   });
 
   // Why: what a run asks of its item and waits for must be answered, or the run and the item wait for ever.
   describe("what a run waits for", () => {
-    test("a due check-in is released, and that nobody looked is recorded", async () => {
+    it("a due check-in is released, and that nobody looked is recorded", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "checks_in")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs);
@@ -750,11 +793,11 @@ describe("WorkItemWorkflow", () => {
         };
         await item.signal("pipeline.checkInDue.v1", { ...due, runId: "run-other" });
         await item.signal("pipeline.checkInDue.v1", { ...due, runId });
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const { releasedCheckIns } = await item.state();
-        assert.partialDeepStrictEqual(releasedCheckIns, [{ runId, trigger: "every_turns" }]);
+        expect(releasedCheckIns).toMatchObject([{ runId, trigger: "every_turns" }]);
         const triggerId = releasedCheckIns[0]?.triggerId;
-        assert.deepEqual(await item.sent(), [
+        expect(await item.sent()).toStrictEqual([
           {
             to: `run/${runId}`,
             name: "session.checkInGate.v1",
@@ -775,16 +818,16 @@ describe("WorkItemWorkflow", () => {
       ["progress_loop", "progress_loop"],
       ["stays_down", "run_not_resumed:provision_failed"],
     ] as const)
-      test(`a run that ends by ${reason} ends the item with that reason`, async () => {
+      it(`a run that ends by ${reason} ends the item with that reason`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", profile), task("t2", "held")) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
-          assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
-          assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+          expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
+          expect(releases(item)).toStrictEqual(["task_cancelled", "task_cancelled"]);
         });
       });
 
     // Why: while the item is paused, both ends are only noted. The later one must not hide what the owner has to see.
-    test("a run that gets no session afterwards doesn't hide a protected value that another one showed", async () => {
+    it("a run that gets no session afterwards doesn't hide a protected value that another one showed", async () => {
       const build = stage(task("t1", "shows_late"), task("t2", "stays_down_late"));
       await lab.item({ stagePlans: { build } }, {}, async (item) => {
         const { runs } = await item.until("running", running(2));
@@ -796,11 +839,11 @@ describe("WorkItemWorkflow", () => {
         }
         await item.command({ variant: "resume" });
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "protected_value_shown"]);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "protected_value_shown"]);
       });
     });
 
-    test("a stopped run that asks for a successor is ended with its item", async () => {
+    it("a stopped run that asks for a successor is ended with its item", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId = ""] = Object.keys(runs);
@@ -808,81 +851,86 @@ describe("WorkItemWorkflow", () => {
         await item.signal("pipeline.successorRequested.v1", { ...ask, assignmentId: "t9" });
         await item.command({ variant: "pause" });
         await item.command({ variant: "resume" });
-        assert.equal((await item.state()).item.tag, "running", "another assignment's request changes nothing");
+        expect((await item.state()).item.tag, "another assignment's request changes nothing").toBe("running");
         await item.signal("pipeline.successorRequested.v1", ask);
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
-        assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "run_needs_another_provider"]);
+        expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
       });
     });
 
     // Why: a revision that is gone stays gone, so asking for ever would hide the failure.
-    test("a stale revision fails the call instead of repeating it", async () => {
+    it("a stale revision fails the call instead of repeating it", async () => {
       const stale = () => Promise.reject(ApplicationFailure.create({ message: "moved on", type: "stale_revision" }));
       await lab.item(
         { stagePlans: { build: stage(task("t1")) } },
         { "pipeline.assessStage.v1": stale },
         async (item) => {
-          await assert.rejects(item.result());
-          assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+          await expect(item.result()).rejects.toThrow();
+          if (item.inputs("pipeline.assessStage.v1").length !== 1) expect.unreachable();
           // Without a stored end the ticket could never be started again.
           const last = item.inputs("pipeline.recordTransition.v1").at(-1);
-          assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "workflow_failed" });
+          expect(last).toMatchObject({ toState: "failed", reasonRef: "workflow_failed" });
         },
       );
     });
   });
 
   // Why: the role decides what a run may do, so it has to be the one its task was planned with.
-  test("a run starts in its task's role, for its task alone", async () => {
+  it("a run starts in its task's role, for its task alone", async () => {
     const plan = stage({ ...task("t1"), roleMode: "web" }, task("t2"));
     await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
       await item.result();
-      assert.deepEqual(
+      expect<unknown>(
         (await item.runStarts()).map(({ assignmentId, roleMode, purpose }) => [assignmentId, roleMode, purpose]),
-        [
-          ["t1", "web", "standard"],
-          ["t2", "default", "standard"],
-        ],
-      );
+      ).toStrictEqual([
+        ["t1", "web", "standard"],
+        ["t2", "default", "standard"],
+      ]);
     });
   });
 
-  // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
-  test("continue-as-new carries the state, the command keys and a pending migration", async () => {
-    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
-    // Its own server: the shared one can stop skipping time after a run continued as new.
-    const own = await Lab.open();
-    await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
-      await item.until("running", running(1));
-      const key = crypto.randomUUID();
-      const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
-      const answer = await item.command(migration, key);
-      await item.command({ ...migration, targetManifestRef: "man-3" });
-      const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
-      await item.finishRun("t1");
-      await item.called("releases.checkMigration.v1");
-      const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
-      assert.equal(parked.continuedRuns, 1);
-      assert.ok(parked.effectSeq > effectSeq);
-      const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
-      assert.partialDeepStrictEqual(checked[0], {
-        workflowId: `wi/${item.itemId}`,
-        checkKey: { variant: "command", commandKey: key },
-      });
-      assert.deepEqual(
-        checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef),
-        ["man-2", "man-3"],
-      );
-      assert.deepEqual(await item.command(migration, key), answer);
-      await item.command({ variant: "cancel" });
-      assert.equal((await item.result()).item.tag, "cancelled");
+  describe("continue-as-new", () => {
+    let own: Lab;
+    beforeEach(async () => {
+      own = await Lab.open();
     });
-    await own.env.teardown();
+    afterEach(() => own?.env.teardown());
+
+    // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
+    it("continue-as-new carries the state, the command keys and a pending migration", async () => {
+      const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+
+      await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
+        await item.until("running", running(1));
+        const key = crypto.randomUUID();
+        const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
+        const answer = await item.command(migration, key);
+        await item.command({ ...migration, targetManifestRef: "man-3" });
+        const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
+        await item.finishRun("t1");
+        await item.called("releases.checkMigration.v1");
+        const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+        if (parked.continuedRuns !== 1) expect.unreachable();
+        if (!(parked.effectSeq > effectSeq)) expect.unreachable();
+        const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
+        expect(checked[0]).toMatchObject({
+          workflowId: `wi/${item.itemId}`,
+          checkKey: { variant: "command", commandKey: key },
+        });
+        expect(checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef)).toStrictEqual([
+          "man-2",
+          "man-3",
+        ]);
+        expect(await item.command(migration, key)).toStrictEqual(answer);
+        await item.command({ variant: "cancel" });
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+      });
+    });
   });
 
   // Why: a migration without a plan cannot be checked, so it must park the item rather than be lost.
-  test("a migration signal without a target parks the item at the next stage", async () => {
+  it("a migration signal without a target parks the item at the next stage", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")), check: stage(task("t2")) } }, {}, async (item) => {
       await item.until("running", running(1));
       await item.signal("pipeline.migrationRequired.v1", {
@@ -892,14 +940,14 @@ describe("WorkItemWorkflow", () => {
       });
       await item.finishRun("t1");
       await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
-      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
+      if (item.inputs("releases.checkMigration.v1").length !== 0) expect.unreachable();
       await item.command({ variant: "cancel" });
       await item.result();
     });
   });
 
   // Why: work on a revoked runtime must stop, give back what it holds, and restart on another as its successor.
-  test("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
+  it("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
     let selections = 0;
     const resolve = async () => {
       selections += 1;
@@ -907,33 +955,33 @@ describe("WorkItemWorkflow", () => {
     };
     const plan = stage(task("t1"), task("t2", "held"));
     await lab.item({ stagePlans: { build: plan } }, { "releases.resolveRuntime.v1": resolve }, async (item) => {
-      const before = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
+      const beforeAll = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
       const other = { ...revocation, affectedManifestRefs: ["rt-9"] };
       await item.signal("pipeline.runtimeRevoked.v1", other);
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      const [old] = Object.keys(before.runs);
-      const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
+      const [old] = Object.keys(beforeAll.runs);
+      const afterAll = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
       const toOld = (await item.sent()).filter(({ to }) => to === `run/${old}`);
-      assert.partialDeepStrictEqual(toOld, [
+      expect(toOld).toMatchObject([
         { name: "session.runFenced.v1", payload: { projectId: PROJECT, reason: "revoked", causeRef: "revo-1" } },
         { name: "session.runCommand.v1", payload: { projectId: PROJECT, kind: "cancel", causeRef: "revo-1" } },
       ]);
-      assert.equal(after.previousRuntime, "rt-2");
+      if (afterAll.previousRuntime !== "rt-2") expect.unreachable();
       const scopes = item.inputs("releases.resolveRuntime.v1") as ResolutionScope[];
-      assert.deepEqual(
-        scopes.map(({ trigger }) => trigger),
-        [{ variant: "stage_entered" }, { variant: "runtime_revoked", revocationId: "revo-1", revokedDigest: DIGEST }],
-      );
-      assert.ok((scopes[0]?.effectSeq ?? 0) < (scopes[1]?.effectSeq ?? 0));
-      assert.equal(await item.child(`run/${old}`), "COMPLETED");
+      expect(scopes.map(({ trigger }) => trigger)).toStrictEqual([
+        { variant: "stage_entered" },
+        { variant: "runtime_revoked", revocationId: "revo-1", revokedDigest: DIGEST },
+      ]);
+      if (!((scopes[0]?.effectSeq ?? 0) < (scopes[1]?.effectSeq ?? 0))) expect.unreachable();
+      expect(await item.child(`run/${old}`)).toBe("COMPLETED");
       await item.finishRun("t2");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(releases(item), ["run_ended", "run_ended", "task_cancelled"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(releases(item)).toStrictEqual(["run_ended", "run_ended", "task_cancelled"]);
     });
   });
 
   // Why: a pause must not let a revoked run's result count: it is fenced and ended at once, not after the resume.
-  test("a revocation while paused rejects the result of the revoked run", async () => {
+  it("a revocation while paused rejects the result of the revoked run", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       await item.until("running", running(1));
       await item.command({ variant: "pause" });
@@ -942,14 +990,14 @@ describe("WorkItemWorkflow", () => {
       await item.until("the run closed", ({ runs }) => Object.keys(runs).length === 0);
       await item.command({ variant: "resume" });
       const { tasks } = await item.until("restarted or over", (s) => s.item.tag !== "running" || running(1)(s));
-      assert.equal(Object.values(tasks)[0]?.tag, "running");
+      if (Object.values(tasks)[0]?.tag !== "running") expect.unreachable();
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
   // Why: a setup only a human can do is owed by the task. A replacement run must not finish the task without it.
-  test("a revocation keeps an open setup step owed by the replacement run", async () => {
+  it("a revocation keeps an open setup step owed by the replacement run", async () => {
     let asked = 0;
     const desk = async () => {
       asked += 1;
@@ -964,17 +1012,17 @@ describe("WorkItemWorkflow", () => {
         await item.until("waiting", waitsFor("hs-setup-1"));
         await item.signal("pipeline.runtimeRevoked.v1", revocation);
         await item.until("waiting again", (s) => s.item.tag === "closed" || waitsFor("hs-setup-2")(s));
-        assert.equal((await item.state()).item.tag, "running");
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
         await item.closeStep("hs-setup-2", "t1");
         await item.endStep("hs-setup-2");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(asked, 2);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (asked !== 2) expect.unreachable();
       },
     );
   });
 
   // Why: a person can finish the step just as a revocation withdraws it. They must not be asked to do it twice.
-  test("a setup step done while its waiter was withdrawn is not asked for again", async () => {
+  it("a setup step done while its waiter was withdrawn is not asked for again", async () => {
     const desk = async () => ({ stepId: "hs-done", state: "with_human" }) as const;
     const plan = stage({ ...task("t1"), humanSetup: SETUP });
     await lab.item(
@@ -987,14 +1035,14 @@ describe("WorkItemWorkflow", () => {
         await item.withdrawn("hs-done");
         await item.closeStep("hs-done", "t1");
         await item.command({ variant: "resume" });
-        await item.until("closed", (s) => s.item.tag === "closed");
-        assert.equal(item.inputs("humanDesk.requestStep.v1").length, 1);
+        expect((await item.result()).item.tag).toBe("closed");
+        if (item.inputs("humanDesk.requestStep.v1").length !== 1) expect.unreachable();
       },
     );
   });
 
   // Why: the desk owes a withdrawn waiter no closure, so a wait started by its late request would never end.
-  test("a late request for a step withdrawn by a revocation starts no wait", async () => {
+  it("a late request for a step withdrawn by a revocation starts no wait", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       const { runs } = await item.until("running", running(1));
       const request = { projectId: PROJECT, stepId: "hs-withdrawn", assignmentId: "t1" };
@@ -1006,48 +1054,55 @@ describe("WorkItemWorkflow", () => {
       // An answered Update proves that the signal before it was handled.
       await item.command({ variant: "pause" });
       await item.command({ variant: "resume" });
-      assert.equal((await item.state()).heldTurnSlots, 1);
+      if ((await item.state()).heldTurnSlots !== 1) expect.unreachable();
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
   // Why: the desk can answer after the item let go of the task. Its step must be withdrawn, not left with a dead waiter.
-  for (const end of ["revocation", "cancel"] as const) {
-    test(`a setup step the desk opens after a ${end} is withdrawn`, async (t) => {
-      // Its own server: the shared one can stop skipping time after a step's workflow outlives a cancelled item.
-      const own = await Lab.open();
-      t.after(() => own.env.teardown());
-      const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
-      let asked = 0;
-      const desk = () => {
-        asked += 1;
-        return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
-      };
-      const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
-      await own.item(
-        { stagePlans: { build: plan } },
-        { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
-        async (item) => {
-          await item.until("asked", () => asked === 1);
-          if (end === "cancel") await item.command({ variant: "cancel" });
-          else await item.signal("pipeline.runtimeRevoked.v1", revocation);
-          await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
-          const stepId = `hs-late-${end}`;
-          first.resolve({ stepId, state: "with_human" });
-          if (end === "revocation") {
-            await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
-            await item.finishRun("t1");
-          }
-          assert.equal((await item.result()).item.tag, end === "cancel" ? "cancelled" : "closed");
-          await item.withdrawn(stepId);
-        },
-      );
+  describe("late setup replies", () => {
+    let own: Lab;
+    beforeEach(async () => {
+      own = await Lab.open();
     });
-  }
+    afterEach(async () => {
+      await own?.env.teardown();
+    });
+
+    for (const end of ["revocation", "cancel"] as const) {
+      it(`a setup step the desk opens after a ${end} is withdrawn`, async () => {
+        const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+        let asked = 0;
+        const desk = () => {
+          asked += 1;
+          return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
+        };
+        const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
+        await own.item(
+          { stagePlans: { build: plan } },
+          { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
+          async (item) => {
+            await item.until("asked", () => asked === 1);
+            if (end === "cancel") await item.command({ variant: "cancel" });
+            else await item.signal("pipeline.runtimeRevoked.v1", revocation);
+            await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
+            const stepId = `hs-late-${end}`;
+            first.resolve({ stepId, state: "with_human" });
+            if (end === "revocation") {
+              await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
+              await item.finishRun("t1");
+            }
+            expect((await item.result()).item.tag).toBe(end === "cancel" ? "cancelled" : "closed");
+            await item.withdrawn(stepId);
+          },
+        );
+      });
+    }
+  });
 
   // Why: a run can ask for a step of its own first. The setup then has to be asked for again, not dropped.
-  test("a setup step answered while the task waits for another is asked for again", async () => {
+  it("a setup step answered while the task waits for another is asked for again", async () => {
     const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
     let asked = 0;
     const desk = () => {
@@ -1067,13 +1122,13 @@ describe("WorkItemWorkflow", () => {
       await item.closeStep("hs-s", "t1");
       await item.until("running again", running(1));
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(asked, 2);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (asked !== 2) expect.unreachable();
     });
   });
 
   // Why: with every runtime revoked the item must park without failing, and go on by itself once there is one.
-  test("an item without a usable runtime parks until there is one", async () => {
+  it("an item without a usable runtime parks until there is one", async () => {
     let tries = 0;
     const resolve = async () => {
       tries += 1;
@@ -1086,14 +1141,14 @@ describe("WorkItemWorkflow", () => {
       { "releases.resolveRuntime.v1": resolve },
       async (item) => {
         await item.until("parked", ({ item: now }) => now.tag === "parked_runtime");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(tries, 3);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (tries !== 3) expect.unreachable();
       },
     );
   });
 
   // Why: no eligible runtime is a wait like a revoked one, and a revocation that turns out not to matter is no runtime.
-  test("a missing runtime and a revocation that changes nothing both lead to another selection", async () => {
+  it("a missing runtime and a revocation that changes nothing both lead to another selection", async () => {
     const answers = [resolved("rt-1"), { variant: "revocation_not_affecting", evidenceRef: "ev-1" } as const];
     const missing = { variant: "unavailable", reason: "no_eligible_runtime", evidenceRef: "ev-1" } as const;
     let promoted = false;
@@ -1109,15 +1164,15 @@ describe("WorkItemWorkflow", () => {
         await item.sleep("1 minute");
         await item.until("running again", running(1));
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const triggers = (item.inputs("releases.resolveRuntime.v1") as ResolutionScope[]).map((s) => s.trigger.variant);
-        assert.deepEqual(triggers.slice(0, 3), ["stage_entered", "runtime_revoked", "stage_entered"]);
+        expect(triggers.slice(0, 3)).toStrictEqual(["stage_entered", "runtime_revoked", "stage_entered"]);
       },
     );
   });
 
   // Why: a migration must not wait for a stage to run on the old release, and no closed traversal exists to name yet.
-  test("a migration asked for before the first stage is checked before it", async () => {
+  it("a migration asked for before the first stage is checked before it", async () => {
     const stagePlans = { build: stage(task("t1", "held")) };
     const allowed: MigrationDisposition = {
       variant: "authorized",
@@ -1145,12 +1200,11 @@ describe("WorkItemWorkflow", () => {
       asked.resolve();
       await item.until("running", running(1));
       const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
-      assert.deepEqual(
-        checked.map(({ checkKey, boundaryTraversalId }) => [checkKey, boundaryTraversalId]),
-        [[{ variant: "trigger", triggerRef: "rel-2" }, undefined]],
-      );
+      expect(checked.map(({ checkKey, boundaryTraversalId }) => [checkKey, boundaryTraversalId])).toStrictEqual([
+        [{ variant: "trigger", triggerRef: "rel-2" }, undefined],
+      ]);
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -1163,7 +1217,7 @@ describe("WorkItemWorkflow", () => {
     };
     const stagePlans = { build: stage(task("t1")) };
 
-    test("pending evidence is shown and asked for again, and the delivery names the pass", async () => {
+    it("pending evidence is shown and asked for again, and the delivery names the pass", async () => {
       const arrived = Promise.withResolvers<void>();
       const assess: Assess = async (input) => {
         if (asks++ === 0) return { variant: "pending", evidenceRef: "ev-ci" };
@@ -1174,18 +1228,18 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         await item.until("waiting for the evidence", ({ awaitedEvidence }) => awaitedEvidence === "ev-ci");
         const cursor = await item.query<{ awaitingEvidenceIds: string[] }>("pipeline.cursor.v1");
-        assert.deepEqual(cursor.awaitingEvidenceIds, ["ev-ci"]);
+        expect(cursor.awaitingEvidenceIds).toStrictEqual(["ev-ci"]);
         arrived.resolve();
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const requests = item.inputs("pipeline.assessStage.v1") as { requestId: string }[];
-        assert.equal(new Set(requests.map(({ requestId }) => requestId)).size, 2);
+        if (new Set(requests.map(({ requestId }) => requestId)).size !== 2) expect.unreachable();
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const delivered = records.find(({ toState }) => toState === "delivered");
-        assert.equal(delivered?.stageEvidence?.assessmentRef, "sa-1");
+        if (delivered?.stageEvidence?.assessmentRef !== "sa-1") expect.unreachable();
       });
     });
 
-    test("a finding without a way back ends the item with the finding's reason", async () => {
+    it("a finding without a way back ends the item with the finding's reason", async () => {
       const assess: Assess = async () => ({
         variant: "finding",
         findingId: "find-1",
@@ -1195,15 +1249,15 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         await item.result();
         const last = item.inputs("pipeline.recordTransition.v1").at(-1);
-        assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "no_change_summary" });
+        expect(last).toMatchObject({ toState: "failed", reasonRef: "no_change_summary" });
       });
     });
 
-    test("an escalated assessment stops the item", async () => {
+    it("an escalated assessment stops the item", async () => {
       const assess: Assess = async () => ({ variant: "escalated", findingId: "find-1" });
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "stage_assessment_escalated"]);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "stage_assessment_escalated"]);
       });
     });
   });

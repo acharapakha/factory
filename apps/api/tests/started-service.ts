@@ -1,0 +1,961 @@
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
+import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type ActorRef,
+  type ClientPrincipal,
+  type ProjectId,
+  validateCommandId,
+  validateFence,
+  validateItemId,
+  validateLogicalTurn,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { hostStore } from "@acharapakha/factory-features/session/api";
+import { openScanner } from "@acharapakha/factory-platform/scan";
+import { isOwner, submitIntake } from "@acharapakha/factory-platform-db";
+import { memoryRepositories, openMemoryProject } from "@acharapakha/factory-platform-db/started-service-store";
+import { admissionBindings } from "../src/bindings/admission.ts";
+import { approvalBindings } from "../src/bindings/approvals.ts";
+import { chatReach } from "../src/bindings/chat-login.ts";
+import { commandBindings } from "../src/bindings/commands.ts";
+import { instanceProjects } from "../src/bindings/instance-projects.ts";
+import { intakeBindings } from "../src/bindings/intake.ts";
+import { servedProjects } from "../src/bindings/items.ts";
+import { programReach } from "../src/bindings/program-reach.ts";
+import { projectReadiness } from "../src/bindings/readiness.ts";
+import { runnerSettings } from "../src/bindings/runner.ts";
+import { spendBindings } from "../src/bindings/spend.ts";
+import { approvalNeedsCode, programsMayApprove } from "../src/bindings/switches.ts";
+import { talkBindings } from "../src/bindings/talk.ts";
+import { ticketBindings } from "../src/bindings/tickets.ts";
+import { watchBindings } from "../src/bindings/watch.ts";
+import { workBindings } from "../src/bindings/work.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
+import { baseUrl, service } from "./fixtures/http.ts";
+import { boot } from "./fixtures/readiness.ts";
+
+const runnerKey = "synthetic-runner-key".padEnd(43, "-");
+const password = "synthetic-postgres-password";
+const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+const ownerPrincipal = principal("owner");
+const scannerPath = "/started-service-test-scanner";
+
+type Project = ReturnType<typeof openMemoryProject>;
+type RunRow = NonNullable<ReturnType<Project["runs"]["get"]>>;
+
+export function startedServiceTests(cli: {
+  terminal(
+    env: NodeJS.ProcessEnv,
+    dispositionMs: number,
+    args: readonly string[],
+  ): Promise<{
+    status: number;
+    stdout: string;
+    stderr: string;
+  }>;
+  tools(env: NodeJS.ProcessEnv): Promise<{
+    close(): Promise<void>;
+    call(name: string, input?: Record<string, unknown>): Promise<{ isError: boolean; json: unknown }>;
+  }>;
+}) {
+  async function setup(
+    settings: (id: ProjectId) => Readonly<Record<string, string>> = () => ({}),
+    others: readonly Project[] = [],
+  ) {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
+    fixtureCleanups.push(() => rmSync(home, { recursive: true }));
+    const project = openMemoryProject();
+    const { database, grant, grantInstance } = memoryRepositories(ownerPrincipal.actor.actorId, project, others);
+    const env: NodeJS.ProcessEnv = { FACTORY_PROJECTS: project.projectId, ...settings(project.projectId) };
+    const approvalCode = await approvalNeedsCode(env, "127.0.0.1");
+    const passthrough = programsMayApprove(env, approvalCode);
+    const readiness = projectReadiness(env, passthrough);
+    const ownerActor = async () => ownerPrincipal.actor;
+    const db = servedProjects(chatReach(database, ownerActor), () => readiness.served?.() ?? []);
+    const approving = programReach(db, ownerPrincipal.actor, passthrough, readiness.ready);
+    const credentials = new Map<string, ClientPrincipal>([["synthetic-owner", ownerPrincipal]]);
+    const chat: ClientPrincipal = {
+      ...chatOf(ownerPrincipal),
+      actor: { ...chatOf(ownerPrincipal).actor, via: "chats" },
+    };
+    const opened = await openScanner(
+      { binaryPath: scannerPath },
+      {
+        executable: async () => ok(scannerPath),
+        async run({ args, input }) {
+          expect(args).toContain("--report-format=json");
+          const findings = [
+            [/ya29\.[a-z0-9_-]{32,}/i, "gcp-access-token"],
+            [/ghp_[a-z0-9]{36}/i, "github-pat"],
+          ] as const;
+          const text = Buffer.from(input).toString("utf8");
+          return ok(
+            Buffer.from(
+              JSON.stringify(
+                findings.flatMap(([pattern, rule]) =>
+                  pattern.test(text) ? [{ RuleID: rule, StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 1 }] : [],
+                ),
+              ),
+            ),
+          );
+        },
+      },
+    );
+    if (!opened.ok) throw new Error("Scanner unavailable");
+    const options: Parameters<typeof service>[0] = {
+      clientAuth: (token) => ({
+        async authenticate() {
+          const caller = credentials.get(token);
+          return caller ? ok(caller) : err("unauthenticated");
+        },
+      }),
+      visibleProjects: async (caller) =>
+        (await approving.listProjects(caller)).map((projectId) => ({
+          projectId,
+          name: `project-${projectId}`,
+        })),
+      checks: {
+        scanner: opened.value,
+        protectedValues: [
+          password,
+          runnerKey,
+          { asciiCaseInsensitive: "owner@example.invalid" },
+          { asciiCaseInsensitive: "other@example.invalid" },
+        ],
+      },
+    };
+    const source = async () => undefined;
+    const build = "api";
+    const bindings = [
+      ...admissionBindings(db, build),
+      ...approvalBindings({
+        repositories: approving,
+        owner: ownerPrincipal.actor,
+        approvalCode,
+        ready: readiness.ready,
+        passthrough,
+        criticalPaths: [],
+        credentials: async () => null,
+        files: undefined,
+        servingBuild: build,
+      }),
+      ...commandBindings(approving),
+      ...instanceProjects({
+        owner: ownerActor,
+        readiness,
+        folder: env.FACTORY_PROJECT_REQUESTS,
+        db,
+        bootId: env.FACTORY_BOOT_ID,
+        ownsInstance: async (caller) => {
+          const scope = await database.resolveScope(caller, "_instance");
+          return scope.ok && isOwner(scope.value);
+        },
+        listProjects: db.listProjects,
+      }),
+      ...intakeBindings({
+        db,
+        servingBuild: build,
+        source,
+        ready: readiness.ready,
+        passed: () => undefined,
+        researchAvailable: false,
+      }),
+      ...spendBindings(db),
+      ...ticketBindings(db, source),
+      ...talkBindings(db, build),
+      ...workBindings(db, build),
+    ];
+    const gateway: ActorRef = { actorId: "gateway", instanceId: project.projectId, kind: "service" };
+    for (const served of [project, ...others]) served.grants.set(gateway.actorId, 2);
+    let send: ReturnType<typeof service>;
+    let runner: ReturnType<typeof runnerSettings>;
+    const client = (token = "synthetic-owner", projectId = project.projectId) =>
+      createClient({ baseUrl, token, projectId });
+    const owner = client();
+    const launch = () => {
+      runner = runnerSettings(env);
+      const handle = service(options, [
+        ...bindings,
+        ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
+      ]);
+      send = handle;
+      return { owner };
+    };
+    launch();
+    const fetchStub = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        (input: URL | RequestInfo, init?: RequestInit) =>
+          send(input instanceof Request ? input.url : String(input), init),
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    fixtureCleanups.push(() => fetchStub.mockRestore());
+    const cliEnv = (token: string) => ({ FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: home, FACTORY_TOKEN: token });
+    const terminalOf = async (token: string, ...args: string[]) => {
+      const env = cliEnv(token);
+      const dispositionMs = 7_123;
+      const timeout = AbortSignal.timeout;
+      const deadline = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        if (ms !== dispositionMs) return timeout(ms);
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+        return controller.signal;
+      });
+      const schedule = globalThis.setTimeout;
+      const pause = spyOn(globalThis, "setTimeout").mockImplementation(
+        Object.assign((callback: () => void, ms?: number) => {
+          const timer = schedule(callback, ms);
+          if (ms === 500) queueMicrotask(() => jest.advanceTimersByTime(dispositionMs));
+          return timer;
+        }, schedule),
+      );
+      try {
+        const { status, stdout, stderr } = await cli.terminal(env, dispositionMs, args);
+        return { code: status, stdout, stderr, output: stdout + stderr };
+      } finally {
+        pause.mockRestore();
+        deadline.mockRestore();
+      }
+    };
+    const factoryStreams = (...args: string[]) => terminalOf("synthetic-owner", ...args);
+    const factory = async (...args: string[]) => {
+      const { code, output } = await factoryStreams(...args);
+      return { code, output };
+    };
+    return {
+      ...project,
+      grant,
+      grantInstance,
+      async seedItem(itemId: string, target = project) {
+        const seeder = principal("seeder");
+        target.grants.set(seeder.actor.actorId, 1);
+        const result = await database.resolveScope(seeder, target.projectId);
+        if (!result.ok) throw new Error("Fixture owner has no grant");
+        const receipt = await submitIntake(
+          result.value,
+          {
+            commandId: "seed",
+            operationName: "SubmitIntake",
+            target: "EX-1",
+            preconditions: {},
+            payload: { ticketRef: "EX-1" },
+            originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+            causation: { variant: "root", correlationId: "seed" },
+            servingBuild: "test",
+          },
+          {
+            connectorInstanceId: "tracker",
+            sourceObjectId: "id-1",
+            ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
+            workType: "ticket-first",
+          },
+          () => ok({ itemId }),
+          () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+        );
+        target.grants.delete(seeder.actor.actorId);
+        expect(receipt.disposition).toBe("applied");
+      },
+      owner,
+      client,
+      ownerFor: (id: ProjectId) => client(undefined, id),
+      factoryStreams,
+      factory,
+      terminalOf,
+      cliEnv,
+      launch,
+      observations() {
+        if (!runner) throw new Error("Runner not configured");
+        return hostStore({ db, principal: gateway, projectId: project.projectId, ...runner });
+      },
+      enableChat: () => {
+        credentials.set("synthetic-chat", chat);
+        return "synthetic-chat";
+      },
+      revokeChat: () => credentials.delete("synthetic-chat"),
+      enableDesk: () => {
+        credentials.set("synthetic-desk", { ...ownerPrincipal, sessionId: "desk" });
+        return client("synthetic-desk");
+      },
+      revokeDesk: () => credentials.delete("synthetic-desk"),
+      asProgram: () => {
+        credentials.set("synthetic-program", {
+          ...chat,
+          origin: "connector",
+          principalScopeId: "helper",
+          actor: { ...chat.actor, actorId: "helper", via: "helper" },
+        });
+        return client("synthetic-program");
+      },
+    };
+  }
+
+  // Why: an update must drain each served project, and a grant elsewhere must never let a start escape the drain.
+  async function separateDrains() {
+    const first = openMemoryProject();
+    const second = openMemoryProject();
+    const { grant, owner, ownerFor, factory, seedItem } = await setup(() => ({
+      FACTORY_PROJECTS: `${first.projectId}, ${second.projectId}`,
+    }));
+    await grant(1, first);
+    await grant(1, second);
+    await grant(1);
+    expect((await owner.getCapabilities()).authorizedChoices).toStrictEqual([first.projectId, second.projectId].sort());
+    const closed = await factory("--project", first.projectId, "admission", "drain");
+    expect(closed.code, closed.output).toBe(0);
+    if ((await ownerFor(first.projectId).getAdmission()).draining !== true) expect.unreachable();
+    await seedItem("item-second", second);
+    const other = await ownerFor(second.projectId).getAdmission();
+    if (other.draining !== false) expect.unreachable();
+    expect<unknown>(other.activeItemIds).toStrictEqual(["item-second"]);
+
+    const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+    await expect(owner.getAdmission()).rejects.toThrow(expect.toSatisfy(denied));
+    const commandId = "elsewhere";
+    if (!validateCommandId(commandId)) expect.unreachable();
+    await expect(
+      owner.submitIntake({ commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }),
+    ).rejects.toThrow(expect.toSatisfy(denied));
+  }
+
+  // Why: the owner needs the current state after a lost reply. A receipt can predate an abort.
+  async function terminalDrain() {
+    const { grant, projectId, factory, factoryStreams } = await setup();
+    await grant(1);
+    const read = async () => {
+      const { code, output } = await factory("admission", "status", "--json");
+      expect(code, output).toBe(0);
+      return JSON.parse(output);
+    };
+    const drain = ["admission", "drain", "--command-id", "close"];
+    const closed = await factoryStreams(...drain, "--json");
+    expect(closed.code, closed.stderr).toBe(0);
+    expect(JSON.parse(closed.stdout)).toStrictEqual({
+      status: "applied",
+      commandId: "close",
+      project: projectId,
+      result: { kind: "admission", id: projectId },
+    });
+    const initial = { projectId, mode: "manual", maxOpen: 1, activeItemIds: [] };
+    expect(await read()).toStrictEqual({ ...initial, draining: true, revision: 1 });
+    expect((await factory("admission")).output).toMatch(/Draining.*New starts are closed/);
+    if ((await factory("admission", "abort")).code !== 0) expect.unreachable();
+    const repeated = await factoryStreams(...drain, "--json");
+    expect(repeated.code, repeated.stderr).toBe(0);
+    expect(repeated.stdout).toBe(closed.stdout);
+    const lines = ["This command applied a drain.", "Admission is open now."];
+    expect(JSON.parse(repeated.stderr || "null")).toStrictEqual({ lines });
+    const text = await factoryStreams(...drain);
+    expect(text.code, text.stderr).toBe(0);
+    expect(text.stdout).toMatch(/This command applied a drain\. Admission is open now\./);
+    expect(await read()).toStrictEqual({ ...initial, draining: false, revision: 2 });
+  }
+
+  // Why: the owner gives this login to every chat. The started service must open the owner's project to it, for one command.
+  async function chatLogin() {
+    const subject = await setup((own) => ({
+      FACTORY_APPROVAL_CODE: "false",
+      FACTORY_PASSTHROUGH: own,
+    }));
+    const { factory, grant, terminalOf, projectId } = subject;
+    await grant(1);
+    const itemId = "item-of-owner";
+    await subject.seedItem(itemId);
+    const token = subject.enableChat();
+    const chat = (...args: string[]) => terminalOf(token, ...args);
+    const started = await chat("start", "EX-1", "--command-id", "by-chat");
+    expect(started.output).toMatch(/declined: .*\(project_not_set_up\) Command by-chat\./);
+    const stored = [...subject.receipts.values()].find(({ commandId }) => commandId === "by-chat");
+    expect(
+      Object.entries(stored?.actor ?? {})
+        .filter(([key]) => ["kind", "onBehalfOf", "via"].includes(key))
+        .sort(),
+    ).toStrictEqual([
+      ["kind", "client"],
+      ["onBehalfOf", "owner"],
+      ["via", "chats"],
+    ]);
+    expect((await chat("status", itemId)).output).toMatch(/^Item: item-of-owner$/m);
+    for (const read of ["list", "spend", "admission"])
+      expect((await chat(read)).output, read).toBe((await factory(read)).output);
+    for (const args of [
+      ["cancel", itemId],
+      ["admission", "drain"],
+      ["steer", itemId, "Do it"],
+    ])
+      expect((await chat("--project", projectId, ...args)).output, args.join(" ")).toMatch(/refused: /);
+    subject.revokeChat();
+    expect((await chat("status", itemId)).output).toMatch(/unauthenticated/);
+  }
+
+  // Why: the parts are proven alone. Here the real logins and grants decide who may bring in a repository.
+  async function projectRequests() {
+    const { env, publish } = boot();
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "factory-requests-")));
+    fixtureCleanups.push(() => rmSync(folder, { recursive: true }));
+    const service = await setup(() => ({ ...env, FACTORY_PROJECT_REQUESTS: folder }));
+    const { grant, grantInstance, owner, asProgram, projectId } = service;
+    publish([projectId], undefined, undefined, { names: { [projectId]: "first" }, additions: { open: true } });
+    await grant(1);
+    const chatToken = service.enableChat();
+    const chat = service.client(chatToken);
+    const program = await asProgram();
+    const ask = (who: typeof owner, repository = "octo/docs") =>
+      who.requestProject({ requestId: crypto.randomUUID(), repository, linearTeam: "Docs" });
+    const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+    // Owning a project is not owning the installation, and a chat has no more than its owner.
+    for (const who of [owner, chat, program]) {
+      await expect(ask(who)).rejects.toThrow(expect.toSatisfy(refused("access_denied")));
+      await expect(who.listInstanceProjects()).rejects.toThrow(expect.toSatisfy(refused("access_denied")));
+    }
+    await grantInstance();
+    await expect(ask(program)).rejects.toThrow(expect.toSatisfy(refused("access_denied")));
+    jest.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    if ((await ask(owner)).state !== "checking") expect.unreachable();
+    jest.advanceTimersByTime(1);
+    // The agents' tool refuses a login that opens no project. A chat's login has to open what its owner's does.
+    const credentialPath = join(folder, "..", `started-chat-${projectId}`);
+    writeFileSync(credentialPath, chatToken, { mode: 0o600 });
+    fixtureCleanups.push(() => rmSync(credentialPath));
+    const tools = await cli.tools({
+      ...service.cliEnv(chatToken),
+      FACTORY_TOKEN: undefined,
+      FACTORY_TOKEN_FILE: credentialPath,
+    });
+    fixtureCleanups.push(() => tools.close());
+    const opened = await tools.call("projects");
+    expect(opened.isError, JSON.stringify(opened.json)).toBe(false);
+    expect(opened.json).toMatchObject({ projects: [{ name: "first" }] });
+    expect(opened.json).toHaveProperty("projects.length", 1);
+    const asked: unknown = (await tools.call("project_add", { repository: "octo/site", team: "Docs" })).json;
+    expect(asked).toMatchObject({ status: "pending", project: { name: "site" } });
+    await expect(ask(chat, `octo/ghp_${"x9Kd2Lm4Qz".repeat(4).slice(0, 36)}`)).rejects.toThrow(
+      expect.toSatisfy(refused("quarantined")),
+    );
+    if (readdirSync(folder).length !== 2) expect.unreachable();
+    const names = async (who: typeof owner) => (await who.listInstanceProjects()).projects.map(({ name }) => name);
+    expect(await names(owner)).toStrictEqual(["first", "docs", "site"]);
+    expect(await names(chat)).toStrictEqual(["first", "site"]);
+    if (!(await chat.getCapabilities()).operations.includes("RequestProject")) expect.unreachable();
+    service.revokeChat();
+    await expect(ask(chat)).rejects.toThrow(expect.toSatisfy(refused("unauthenticated")));
+  }
+
+  // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
+  // service that starts and refuses each command.
+  async function ownerCommands(subject: Awaited<ReturnType<typeof setup>>) {
+    const { factory, grant } = subject;
+    const start = (commandId: string) => factory("start", "EX-1", "--command-id", commandId);
+    const none = await start("by-nobody");
+    await grant(2);
+    const member = await start("by-member");
+    for (const { code, output } of [none, member]) {
+      if (code !== 1) expect.unreachable();
+      expect(output).toMatch(/refused: access_denied/);
+    }
+
+    await grant(1);
+    // No project is named: the service lists the one the owner has. Nothing reads a project's setup yet.
+    const started = await start("start-1");
+    if (started.code !== 1) expect.unreachable();
+    expect(started.output).toMatch(/declined: .*\(project_not_set_up\) Command start-1\./);
+    expect(await factory("command", "start-1")).toStrictEqual(started);
+
+    // So the item to work with is stored here, as a start with a setup would.
+    const itemId = "item-started";
+    await subject.seedItem(itemId);
+    expect((await factory("status", itemId)).output).toMatch(/^The ticket is accepted\. [\s\S]*^Item: item-started\n/m);
+    const pending = {
+      code: 3,
+      output:
+        "Pending: cancel-1. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command cancel-1\n",
+    };
+    expect(await factory("cancel", itemId, "not needed", "--command-id", "cancel-1")).toStrictEqual(pending);
+    expect(await factory("command", "cancel-1")).toStrictEqual(pending);
+    const waiting = subject.outbox
+      .filter(({ target }) => target === itemId)
+      .map(({ payload }) => ({
+        variant: payload && typeof payload === "object" && "variant" in payload ? payload.variant : null,
+      }))
+      .sort((left, right) => Number(left.variant === null) - Number(right.variant === null));
+    expect(waiting).toStrictEqual([{ variant: "cancel" }, { variant: null }]);
+  }
+
+  // A running API can still be waiting for a project's worker and runner, or have lost the list altogether.
+  async function publishedProjects() {
+    const { env, publish } = boot();
+    const { factory, projectId, owner, ownerFor, grant } = await setup(() => env);
+    await grant(1);
+    const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+    const choices = async () => (await owner.getCapabilities()).authorizedChoices;
+    const closed = async () => {
+      expect(await choices()).toStrictEqual([]);
+      await expect(owner.getAdmission()).rejects.toThrow(expect.toSatisfy(denied));
+    };
+    await closed();
+    publish([], undefined, [projectId]);
+    const result = await factory("start", "EX-1", "--command-id", "early");
+    if (result.code !== 1) expect.unreachable();
+    expect(result.output).toMatch(/worker and runner.*\(project_not_ready\)/);
+
+    const other = openMemoryProject();
+    const added = ownerFor(other.projectId);
+    const both = [projectId, other.projectId].sort();
+    publish(both);
+    expect(await choices()).toStrictEqual([projectId]);
+    await grant(1, other);
+    expect(await choices()).toStrictEqual(both);
+    expect((await added.getTicket("EX-1")).answer).toStrictEqual({ variant: "refusal", reason: "project_not_set_up" });
+    const commandId = "close";
+    if (!validateCommandId(commandId)) expect.unreachable();
+    const drain = {
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: true },
+    } as const;
+    if ((await added.drainAdmission(drain)).disposition !== "applied") expect.unreachable();
+    publish([projectId]);
+    await expect(added.getAdmission()).rejects.toThrow(expect.toSatisfy(denied));
+    await expect(added.drainAdmission(drain)).rejects.toThrow(expect.toSatisfy(denied));
+    expect(await choices()).toStrictEqual([projectId]);
+    if ((await owner.getAdmission()).draining !== false) expect.unreachable();
+
+    publish([projectId], crypto.randomUUID());
+    await closed();
+    publish([projectId]);
+    chmodSync(env.FACTORY_READINESS_FILE, 0o644);
+    await closed();
+    publish([projectId]);
+    writeFileSync(env.FACTORY_READINESS_FILE, "{");
+    await closed();
+    publish([other.projectId]);
+    if ((await added.getAdmission()).draining !== true) expect.unreachable();
+    await expect(owner.getAdmission()).rejects.toThrow(expect.toSatisfy(denied));
+  }
+
+  // Why: the API stores the owner's reason even when there is no tool server.
+  async function protectedValues(subject: Awaited<ReturnType<typeof setup>>) {
+    const { owner, grant, factory } = subject;
+    const itemId = "item-private";
+    await subject.seedItem(itemId);
+    const commandId = "retry";
+    if (!validateCommandId(commandId)) expect.unreachable();
+    const cancel = (reason: string) =>
+      owner.cancelWork(itemId, {
+        commandId,
+        schemaId: "urn:factory:work:CancelWork:1",
+        expectedRevision: "0",
+        payload: { target: { variant: "item" }, reason },
+      });
+    for (const reason of ["owner@example.invalid", runnerKey, "ordinary"]) {
+      await expect(cancel(reason)).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "access_denied"),
+      );
+    }
+    await grant(1);
+    const encodedDeeply = ["Fix double encoding like %25", "2520 in query string"].join("");
+    const refusal = await factory("cancel", itemId, encodedDeeply);
+    expect(refusal.output).toMatch(/Remove credentials.*encoding/);
+    expect(refusal.output).not.toMatch(/252520/);
+    const wrapped = Buffer.from(runnerKey)
+      .toString("base64")
+      .replace(/(.{8})/g, "$1\n");
+    for (const reason of [
+      password,
+      encodedDeeply,
+      "owner@example.invalid",
+      "OTHER@Example.invalid",
+      runnerKey,
+      wrapped,
+      `ya29.${"x".repeat(32)}`,
+    ]) {
+      await expect(cancel(reason)).rejects.toThrow(
+        expect.toSatisfy(
+          (error) =>
+            error instanceof ApiError &&
+            error.problem.code === "quarantined" &&
+            error.problem.title ===
+              "Remove credentials, key-like examples and repeated encoding. Try again with plain text." &&
+            !error.problem.retryable &&
+            !JSON.stringify(error.problem).includes(JSON.stringify(reason).slice(1, -1)),
+        ),
+      );
+    }
+    expect([...subject.receipts.values()].some((receipt) => receipt.commandId === commandId)).toBe(false);
+    if ((await cancel("finished")).disposition !== "accepted") expect.unreachable();
+  }
+
+  // Why: receipts and queued work commands keep these strings before any workflow can check them.
+  async function protectedIdentifiers(subject: Awaited<ReturnType<typeof setup>>) {
+    const { owner, grant } = subject;
+    const itemId = "item-private";
+    await subject.seedItem(itemId);
+    await grant(1);
+    const secret = `ya29.${"x".repeat(32)}`;
+    const commandId = "checked";
+    if (!(validateCommandId(secret) && validateCommandId(commandId) && validateRunId(secret))) expect.unreachable();
+    const [stopId, resumeId, cancelId] = ["stop", "resume", "cancel"];
+    if (!(validateCommandId(stopId) && validateCommandId(resumeId) && validateCommandId(cancelId)))
+      expect.unreachable();
+    const command = { commandId, expectedRevision: "0" };
+    const target = { variant: "run", runId: secret } as const;
+    for (const [field, send] of [
+      [
+        "receipt commandId",
+        () =>
+          owner.submitIntake({
+            commandId: secret,
+            schemaId: "urn:factory:intake:SubmitIntake:1",
+            payload: { ticketRef: "sample-ticket" },
+          }),
+      ],
+      [
+        "stop runId",
+        () =>
+          owner.stopWork(itemId, {
+            commandId: stopId,
+            schemaId: "urn:factory:work:StopWork:1",
+            payload: { runId: secret },
+          }),
+      ],
+      [
+        "resume target.runId",
+        () =>
+          owner.resumeWork(itemId, {
+            ...command,
+            commandId: resumeId,
+            schemaId: "urn:factory:work:ResumeWork:1",
+            payload: { target },
+          }),
+      ],
+      [
+        "cancel target.runId",
+        () =>
+          owner.cancelWork(itemId, {
+            ...command,
+            commandId: cancelId,
+            schemaId: "urn:factory:work:CancelWork:1",
+            payload: { target },
+          }),
+      ],
+      [
+        "work expectedRevision",
+        () =>
+          owner.cancelWork(itemId, {
+            ...command,
+            schemaId: "urn:factory:work:CancelWork:1",
+            expectedRevision: secret,
+            payload: { target: { variant: "item" } },
+          }),
+      ],
+    ] as const) {
+      await (async () => {
+        await expect(send(), field).rejects.toThrow(
+          expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "quarantined"),
+        );
+      })();
+    }
+    if (
+      (
+        await owner.cancelWork(itemId, {
+          ...command,
+          schemaId: "urn:factory:work:CancelWork:1",
+          payload: { target: { variant: "item" } },
+        })
+      ).disposition !== "accepted"
+    )
+      expect.unreachable();
+  }
+
+  // Why: this login acts while nobody looks. The started service must open the approvals to it, and only while the owner wants that.
+  async function programLogin() {
+    const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+    for (const on of [true, false]) {
+      const subject = await setup((own) => ({
+        FACTORY_APPROVAL_CODE: "false",
+        FACTORY_PASSTHROUGH: on ? own : "false",
+      }));
+      const { factory, grant, asProgram, projectId } = subject;
+      await grant(1);
+      const itemId = "item-of-owner";
+      await subject.seedItem(itemId);
+      // The item is there and the owner reads it, so a refusal below is about the login.
+      expect((await factory("status", itemId)).output).toMatch(/^Item: item-of-owner$/m);
+      const program = await asProgram();
+      const { authorizedChoices } = await program.getCapabilities();
+      if (on) {
+        expect(authorizedChoices).toStrictEqual([projectId]);
+        expect((await program.getInbox({ state: "all", limit: 10 })).entries).toStrictEqual([]);
+      } else {
+        expect(authorizedChoices).toStrictEqual([]);
+        await expect(program.getInbox({ state: "all", limit: 10 })).rejects.toThrow(expect.toSatisfy(denied));
+      }
+      // The scope for approvals must not serve these. A member may read the status, the list and the queue, so for them
+      // nothing else refuses. Spend and resume also ask for the owner.
+      const commandId = "program-resumes";
+      if (!(validateCommandId(commandId) && validateItemId(itemId))) expect.unreachable();
+      const resume = {
+        commandId,
+        schemaId: "urn:factory:work:ResumeWork:1",
+        expectedRevision: "0",
+        payload: { target: { variant: "item" } },
+      } as const;
+      for (const look of [
+        () => program.getWorkStatus(itemId),
+        () => program.listWork(),
+        () => program.getSpend(itemId, "own"),
+        () => program.getTicketQueue(),
+        () => program.resumeWork(itemId, resume),
+      ])
+        await expect(look(), String(look)).rejects.toThrow(expect.toSatisfy(denied));
+    }
+  }
+
+  function startRun(project: Project) {
+    const runId = "watch-run";
+    if (!validateRunId(runId)) throw new Error("Invalid fixture run");
+    const logicalTurn = { projectId: project.projectId, assignmentId: "writer", logicalTurnSeq: 1 };
+    const fence = { runId, generation: 1, attemptId: "attempt-1" };
+    if (!validateLogicalTurn(logicalTurn) || !validateFence(fence)) throw new Error("Invalid run fixture");
+    const row: RunRow = { fence, state: { runId, tag: "requested" } };
+    project.runs.set(runId, row);
+    const setReserved = (reserved: boolean) => {
+      if (reserved) row.reservation = { logicalTurn, fence };
+      else delete row.reservation;
+    };
+    setReserved(true);
+    return {
+      fence,
+      logicalTurn,
+      runId,
+      setReserved,
+      phase(tag: RunRow["state"]["tag"], logicalTurnSeq: number = logicalTurn.logicalTurnSeq) {
+        const turn = { ...logicalTurn, logicalTurnSeq };
+        if (!validateLogicalTurn(turn)) throw new Error("Invalid turn fixture");
+        row.state = {
+          runId,
+          tag,
+          ...(tag === "in_turn" && { turn, attachActive: false }),
+        };
+      },
+      replace() {
+        const next = { runId, generation: 2, attemptId: "attempt-2" };
+        if (!validateFence(next)) throw new Error("Invalid replacement fence");
+        row.fence = next;
+        return row.fence;
+      },
+    };
+  }
+
+  async function watchService(other?: Project) {
+    const project = await setup(
+      (id) => ({
+        FACTORY_RUNNER_PORT: "8081",
+        ...(other
+          ? { FACTORY_PROJECTS: `${id},${other.projectId}` }
+          : { FACTORY_PROJECTS: id, FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: id }),
+      }),
+      other ? [other] : [],
+    );
+    const run = startRun(project);
+    const { fence, logicalTurn } = run;
+    const rows = [
+      { sequence: 1, elapsedMs: 42, phase: "tool", tool: "search", call: 1, callCount: 1, status: "working" } as const,
+    ];
+    const startedAtMs = Date.now();
+    const publish = async () =>
+      expect(
+        await project.observations().activity?.({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows }),
+      ).toBe(true);
+    const say = async (text: string, sequence = 1) =>
+      expect(
+        await project.observations().output?.({
+          logicalTurn,
+          fence,
+          state: "text",
+          message: { sequence, text, at: new Date().toISOString(), cut: false },
+        }),
+      ).toBe(true);
+    return { ...project, ...run, publish, say, rows, startedAtMs };
+  }
+
+  // Each service gets its own project, store and client sessions.
+  describe("started service", () => {
+    afterEach(() => closeFixtures());
+    describe("", () => {
+      let subject: Awaited<ReturnType<typeof setup>>;
+      beforeEach(async () => {
+        subject = await setup();
+      });
+
+      it("the owner starts, sees and cancels work through the terminal program", () => ownerCommands(subject));
+      it("commands with protected values or secret patterns leave no receipt without MCP", () =>
+        protectedValues(subject));
+      it("secret patterns in stored command identifiers are quarantined", () => protectedIdentifiers(subject));
+    });
+    it("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+    it("a chat's login starts and reads for the owner and gives no other command", chatLogin);
+    it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
+    it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
+    it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
+
+    // Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.
+    it("live activity checks the login and owner grant again for each read", async () => {
+      const watched = await watchService();
+      const { owner, asProgram, grant, client, runId, phase, publish, rows, enableDesk, revokeDesk } = watched;
+      const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+      await phase("in_turn");
+      await grant(2);
+      await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      await grant(1);
+      if (!(await owner.getProjectCapabilities()).operations.includes("GetRunActivity")) expect.unreachable();
+      await expect(owner.getRunActivity("missing")).rejects.toThrow(expect.toSatisfy(denied));
+      const other = openMemoryProject();
+      await grant(1, other);
+      startRun(other);
+      const unserved = client(undefined, other.projectId);
+      // The API serves nothing of a project outside FACTORY_PROJECTS, also not the list of its operations.
+      await expect(unserved.getProjectCapabilities()).rejects.toThrow(expect.toSatisfy(denied));
+      await expect(unserved.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      const program = await asProgram();
+      const desk = enableDesk();
+      await publish();
+      await expect(program.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      for (const viewer of [owner, desk]) expect((await viewer.getRunActivity(runId)).rows).toStrictEqual(rows);
+      revokeDesk();
+      await expect(desk.getRunActivity(runId)).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "unauthenticated"),
+      );
+      expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
+      watched.grants.delete(ownerPrincipal.actor.actorId);
+      await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+    });
+
+    // Run IDs are only unique within a project. The window is shared by all projects that this API serves.
+    it("two served projects with the same run ID never share live activity", async () => {
+      const other = openMemoryProject();
+      const { owner, ownerFor, grant, phase, publish, runId, rows } = await watchService(other);
+      const twin = startRun(other);
+      if (twin.runId !== runId) expect.unreachable();
+      twin.phase("in_turn");
+      await phase("in_turn");
+      await grant(1);
+      await publish();
+      const theirs = ownerFor(other.projectId);
+      await expect(theirs.getRunActivity(runId)).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "access_denied"),
+      );
+      await grant(1, other);
+      const seen = await theirs.getRunActivity(runId);
+      expect([seen.projectId, seen.turn, seen.freshness, seen.rows]).toStrictEqual([
+        other.projectId,
+        twin.logicalTurn.logicalTurnSeq,
+        "absent",
+        [],
+      ]);
+      expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
+    });
+
+    // A second scan at the public address protects values known only to the API.
+    it("live output needs the owner's own login and stays with the served project", async () => {
+      const other = openMemoryProject();
+      const { owner, ownerFor, enableChat, client, asProgram, grant, phase, say, runId, replace } =
+        await watchService(other);
+      const twin = startRun(other);
+      twin.phase("in_turn");
+      await phase("in_turn");
+      await grant(1);
+      const text = "I will run the tests.";
+      await say(text);
+      if (!(await owner.getProjectCapabilities()).operations.includes("GetRunOutput")) expect.unreachable();
+      expect((await owner.getRunOutput(runId)).messages.map((m) => m.text)).toStrictEqual([text]);
+      const chat = client(enableChat());
+      const theirs = ownerFor(other.projectId);
+      for (const viewer of [chat, await asProgram(), theirs])
+        await expect(viewer.getRunOutput(runId)).rejects.toThrow(
+          expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "access_denied"),
+        );
+      await grant(1, other);
+      expect((await theirs.getRunOutput(runId)).messages).toStrictEqual([]);
+      await say(runnerKey, 2);
+      await expect(owner.getRunOutput(runId)).rejects.toThrow(
+        expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
+      );
+      await replace();
+      const ended = await owner.getRunOutput(runId);
+      expect([ended.turn, ended.state, ended.messages]).toStrictEqual([null, "none", []]);
+    });
+
+    // A new process has no observations. A turn held by an old attempt must not lend its rows to the new one.
+    it("live activity follows the stored phase and only the current reservation across an API restart", async () => {
+      const service = await watchService();
+      const { owner, grant, projectId, launch } = service;
+      const { phase, runId, logicalTurn, fence, publish, startedAtMs, rows, replace } = service;
+      await grant(1);
+      const early = "early";
+      if (!validateRunId(early)) expect.unreachable();
+      const firstFence = { runId: early, generation: 0, attemptId: "none" };
+      if (!validateFence(firstFence)) expect.unreachable();
+      service.runs.set(early, {
+        fence: firstFence,
+        state: { runId: early, tag: "requested" },
+      });
+      if ((await owner.getRunActivity("early")).attemptId !== null) expect.unreachable();
+      const empty = { role: null, startedAt: null, freshness: "absent", rows: [] };
+      const header = { projectId, ...fence };
+      const read = async (viewer = owner) => {
+        const { asOf, ...snapshot } = await viewer.getRunActivity(runId);
+        if (!(Date.parse(asOf) >= startedAtMs)) expect.unreachable();
+        return snapshot;
+      };
+      await phase("provisioning");
+      expect<unknown>(await read()).toStrictEqual({ ...header, phase: "provisioning", turn: null, ...empty });
+      await phase("in_turn");
+      const current = { ...header, phase: "in_turn", turn: logicalTurn.logicalTurnSeq };
+      await publish();
+      expect(await read()).toStrictEqual({
+        ...current,
+        role: "writer",
+        startedAt: new Date(startedAtMs).toISOString(),
+        freshness: "running",
+        rows,
+      });
+      const restarted = await launch();
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...current, ...empty });
+      await publish();
+      expect((await read(restarted.owner)).rows).toStrictEqual(rows);
+      // The turn can commit before the workflow leaves in_turn.
+      const { setReserved } = service;
+      await setReserved(false);
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
+      await setReserved(true);
+      await phase("in_turn", 99);
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
+      await phase("idle");
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "idle", turn: null, ...empty });
+      await phase("in_turn");
+      const next = await replace();
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({
+        projectId,
+        ...next,
+        phase: "in_turn",
+        turn: null,
+        ...empty,
+      });
+      await phase("completed");
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({
+        projectId,
+        ...next,
+        phase: "completed",
+        turn: null,
+        ...empty,
+      });
+    });
+  });
+}

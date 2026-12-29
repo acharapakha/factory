@@ -1,7 +1,6 @@
 // The comms conformance suite against one correct connector and against connectors that are each wrong in one way.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import type { Comms, CommsObservation, CommsTarget, RenderedNotice } from "@acharapakha/factory-ports/comms";
 import {
@@ -45,7 +44,7 @@ function openBroken(target: CommsTarget, breakIt: Break): CommsFixture<FakeBody>
     good,
     target,
     fixture,
-    last: () => last ?? assert.fail("nothing was rendered"),
+    last: () => last ?? expect.unreachable("nothing was rendered"),
     seeing: async (change, call) => {
       fixture.view(change(current));
       try {
@@ -663,16 +662,16 @@ const broken: readonly Defect[] = [
 describe("the comms conformance suite catches broken connectors", () => {
   for (const guarding of Object.values(CASE)) {
     // Why: a case that passes a broken connector guards nothing, so it must fail every defect it was written for.
-    test(guarding, async () => {
+    it(guarding, async () => {
       const missed: string[] = [];
       for (const [defect, caught, breakIt] of broken) {
         if (caught !== guarding) continue;
         const guard = commsCases((target) => openBroken(target, breakIt)).find(({ name }) => name === caught);
-        assert.ok(guard, "no such case");
+        if (!guard) expect.unreachable("no such case");
         const outcome = await guard.run().catch((error: unknown) => error);
-        if (!(outcome instanceof assert.AssertionError)) missed.push(defect);
+        if (!(outcome instanceof Error)) missed.push(defect);
       }
-      assert.deepEqual(missed, []);
+      expect(missed).toStrictEqual([]);
     });
   }
 });

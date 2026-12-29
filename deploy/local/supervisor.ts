@@ -1,9 +1,10 @@
 // Starts programs in stages, keeps them running and stops them in the opposite order.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { type ChildProcess, spawn } from "node:child_process";
-import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { type EventEmitter, once } from "node:events";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 
 export interface Program {
   readonly name: string;
@@ -113,7 +114,7 @@ export interface Supervision {
 
 interface Running {
   readonly program: Program;
-  readonly child: ChildProcess;
+  readonly child: ProcessHandle;
   readonly ended: Promise<string>;
 }
 type Ready = StartupProgress["ready"][number];
@@ -133,7 +134,7 @@ const DRAIN_MS = 2_000;
 const NOT_THE_MESSAGE = /^(\s|[}\]]|$|Node\.js v|\(node:|\(Use `node)/;
 
 /** Signals the program and what it started. A group that is gone is what we want. */
-function send(child: ChildProcess, signal: NodeJS.Signals): void {
+function signalGroup(child: ProcessHandle, signal: NodeJS.Signals): void {
   try {
     if (child.pid !== undefined) process.kill(-child.pid, signal);
   } catch {
@@ -141,22 +142,50 @@ function send(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
+function deadline(ms: number): { readonly done: Promise<"late">; clear(): void } {
   const { promise, resolve } = Promise.withResolvers<"late">();
   const handle = setTimeout(() => resolve("late"), ms);
   return { done: promise, clear: () => clearTimeout(handle) };
 }
 
+interface ProcessHandle extends EventEmitter {
+  readonly pid?: number | undefined;
+  readonly exitCode: number | null;
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+}
+
+function startHeld(program: Program) {
+  const { cwd, env } = program;
+  // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
+  return spawn(HELD[0], [...HELD.slice(1), ...program.command], {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+export interface SupervisorSystem {
+  start(program: Program): ProcessHandle;
+  send: typeof signalGroup;
+  timer: typeof deadline;
+}
+
+const host: SupervisorSystem = { start: startHeld, send: signalGroup, timer: deadline };
+
 /**
  * Runs until `signal` is aborted, and then resolves. When a program fails or ends by itself, everything stops too and
  * the promise rejects with that program's name, unless it is one that the others don't need. Either way nothing it started is left when it settles.
  */
-export async function supervise(options: Supervision): Promise<void> {
+export async function supervise(options: Supervision, system: SupervisorSystem = host): Promise<void> {
+  const { send, timer } = system;
   const { programs, signal, report, againAfterMs = [5_000, 30_000, 120_000] } = options;
   const { undoWithinMs = 120_000 } = options;
   // A program leaves active when teardown takes charge of it, but stays in the PID record until it exits.
   const active = new Set<Running>();
-  const inventory = new Map<ChildProcess, { name: string; pid: number }>();
+  const inventory = new Map<ProcessHandle, { name: string; pid: number }>();
   const undo: Program[] = [];
   /** Independent programs and the partners of failed programs still stopping. */
   const background: Promise<void>[] = [];
@@ -176,14 +205,7 @@ export async function supervise(options: Supervision): Promise<void> {
   signal.addEventListener("abort", stop, { once: true });
 
   const start = (program: Program): Running & { readonly ready: Promise<Pick<Ready, "line">>; letGo(): void } => {
-    const { cwd, env } = program;
-    // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
-    const child = spawn(HELD[0], [...HELD.slice(1), ...program.command], {
-      cwd,
-      env,
-      detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = system.start(program);
     // It can end before it is let go.
     child.stdin.on("error", () => {});
     if (child.pid !== undefined) inventory.set(child, { name: program.name, pid: child.pid });

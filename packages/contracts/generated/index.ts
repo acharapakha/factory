@@ -572,6 +572,7 @@ export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { SuggestionList } from "./types/work/SuggestionList.ts";
+export type { SuggestionWorkList } from "./types/work/SuggestionWorkList.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
@@ -1217,6 +1218,7 @@ export {
   validateSubmitDirection,
   validateSubmitSteer,
   validateSuggestionList,
+  validateSuggestionWorkList,
   validateTaskStatus,
   validateWorkDefinition,
   validateWorkList,

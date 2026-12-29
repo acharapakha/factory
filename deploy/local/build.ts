@@ -151,18 +151,18 @@ function release(root: string, file: string) {
 }
 
 /** Git can find a parent checkout, so select the release before asking Git anything. */
-export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY) {
+export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY, run: typeof ask = ask) {
   const manifestPath = join(repository, "build.json");
   const own = stat(join(repository, ".git"));
   if (!own && stat(manifestPath)) return release(repository, manifestPath);
 
   // A broken .git of its own must not lead to the repository above it.
   const settings = { ...pick(env, PLAIN), ...(own && { GIT_CEILING_DIRECTORIES: dirname(repository) }) };
-  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], settings);
+  const git = (...args: string[]) => run("git", ["-C", repository, ...args], settings);
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
   // A name can begin with a space.
   const list = ["-C", repository, "ls-files", "--others", "--exclude-standard", "-z"];
-  const added = await ask("git", list, settings, true);
+  const added = await run("git", list, settings, true);
   if (head === undefined || changes === undefined || added === undefined) return undefined;
   const hash = createHash("sha256").update(changes);
   for (const name of added.split("\0").filter(Boolean)) {
@@ -179,9 +179,10 @@ export async function sameBuild(
   env: NodeJS.ProcessEnv,
   expected: { readonly commit: string; readonly build: string },
   repository = REPOSITORY,
+  run: typeof ask = ask,
 ) {
   try {
-    const now = await readBuild(env, repository);
+    const now = await readBuild(env, repository, run);
     return now?.commit === expected.commit && now.build === expected.build;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

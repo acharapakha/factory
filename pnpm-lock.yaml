@@ -188,15 +188,24 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:packages/testkit-processes
       '@biomejs/biome':
         specifier: ^2.6.12
         version: 2.6.12
+      '@types/bun':
+        specifier: ^1.5.0
+        version: 1.5.0
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
       ajv:
         specifier: 8.20.0
         version: 8.20.0
+      bun:
+        specifier: ^1.5.0
+        version: 1.5.0
       turbo:
         specifier: ^2.11.17
         version: 2.11.17
@@ -234,6 +243,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -247,6 +259,9 @@ importers:
         specifier: 2.6.0
         version: 2.6.0
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       '@modelcontextprotocol/client':
         specifier: 2.6.0
         version: 2.6.0
@@ -291,6 +306,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
 
   apps/viewer:
     dependencies:
@@ -328,6 +346,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       '@temporalio/testing':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
@@ -353,6 +374,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
@@ -366,6 +390,9 @@ importers:
         specifier: 5.1.0
         version: 5.1.0
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@asyncapi/specs':
         specifier: 6.11.1
         version: 6.11.1
@@ -378,6 +405,9 @@ importers:
       '@readme/openapi-schemas':
         specifier: 5.0.0
         version: 5.0.0
+      '@typescript/typescript-wasip1-wasm':
+        specifier: 7.1.2
+        version: 7.1.2
       acorn:
         specifier: 8.19.2
         version: 8.19.2
@@ -390,6 +420,9 @@ importers:
       openapi-fetch:
         specifier: 0.17.0
         version: 0.17.0
+      prettier:
+        specifier: 3.10.3
+        version: 3.10.3
       rolldown:
         specifier: 1.6.0
         version: 1.6.0
@@ -439,6 +472,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@modelcontextprotocol/client':
         specifier: 2.6.0
         version: 2.6.0
@@ -514,6 +550,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@temporalio/workflow':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
@@ -559,6 +598,24 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+    devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
+      '@temporalio/activity':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      '@temporalio/client':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      '@temporalio/workflow':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
+  packages/testkit-processes: {}
 
   packages/tooling:
     dependencies:
@@ -593,6 +650,9 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
     devDependencies:
+      '@typescript/typescript-wasip1-wasm':
+        specifier: 7.1.2
+        version: 7.1.2
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -941,6 +1001,70 @@ packages:
     resolution: {integrity: sha512-aOP45mbcOKbQVvFWfQmgoOPT8R2iwbbbgl83k4CujGV9BrJhFr3qG55MFpwFs4YLabpuW3HhzUY9eQxPlDqaZw==}
     engines: {node: '>=14'}
 
+  '@oven/bun-darwin-aarch64@1.5.0':
+    resolution: {integrity: sha512-4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@oven/bun-darwin-x64@1.5.0':
+    resolution: {integrity: sha512-89GflEv5byPV6J6z+Zxu0l6HOxoNp69bY1gDezNp9Cxjb1Oy+ZHf8+9XrOfEdPxgAItKGsQBzaJTGtHdFYEJRg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@oven/bun-freebsd-aarch64@1.5.0':
+    resolution: {integrity: sha512-ic5i+b1s1pyokBEPNf1YhywJVpRI+guyG1RB38dSNug7qYiOrkoBqu8BUPtKSy87kRr5r3/3450e5gStkO9+MQ==}
+    cpu: [arm64]
+    os: [freebsd]
+
+  '@oven/bun-freebsd-x64@1.5.0':
+    resolution: {integrity: sha512-DsjsiTu4jz3x/34+p95PE/KvK9+QA92aCna0ojzSzhFAudkFT1gGkUyAiL/WuZqLwOnT/CEZq3YHd18w01g0Mw==}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@oven/bun-linux-aarch64-android@1.5.0':
+    resolution: {integrity: sha512-tnhkoNPprz7dD40k/1fr9r1Q0M22TxVM6dAveeiGUjN+BSPCAWz3rIpgxjKTdR2LOWWOfo7lght/jlIsj8THYg==}
+    cpu: [arm64]
+    os: [android]
+
+  '@oven/bun-linux-aarch64-musl@1.5.0':
+    resolution: {integrity: sha512-uHMFw7IYa4SdOzGx2VOspHzhfnokhjDzijTBIXmLDLMlhruztINa8fPrglLXcO+NW72EczF1u/Uh6mFKs+tizQ==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@oven/bun-linux-aarch64@1.5.0':
+    resolution: {integrity: sha512-2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@oven/bun-linux-x64-android@1.5.0':
+    resolution: {integrity: sha512-VY/6IIbeheSF+aGDB+8w/MOpnftmtOfKUKQUBmB87U6hK1YG5Cl9YGuAQIvEJlKy2i05rG8B8b3vDrfaf7Txiw==}
+    cpu: [x64]
+    os: [android]
+
+  '@oven/bun-linux-x64-musl@1.5.0':
+    resolution: {integrity: sha512-GMoAjsyAqgmE/8oOvyzs836TnfCbdzm3lH1ydY8W3SfttCw8WyfgrN/NSGep9umWH9wNYsjxHNv/IBXpDgTarA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@oven/bun-linux-x64@1.5.0':
+    resolution: {integrity: sha512-D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@oven/bun-windows-aarch64@1.5.0':
+    resolution: {integrity: sha512-ggpDqzEelHMQ3oEQXE+oRcOozstKZdDe9UJVZMsvCzZSIVQXSHAfv36xOZfIk9tj2y2nm0wBaiJfCQxgInEQeg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@oven/bun-windows-x64@1.5.0':
+    resolution: {integrity: sha512-9iCXtcNoh0fpbjttB6ee1m2nAJ2RNQSWbL4gW9DYW5NQfn61Twx/y3E3Ht5vlyD5eN3DKd5DaNJjkhy/IZ3+Fg==}
+    cpu: [x64]
+    os: [win32]
+
   '@oxc-project/types@0.164.0':
     resolution: {integrity: sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g==}
 
@@ -1262,6 +1386,9 @@ packages:
     cpu: [arm64]
     os: [win32]
 
+  '@types/bun@1.5.0':
+    resolution: {integrity: sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ==}
+
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
 
@@ -1387,6 +1514,9 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [sunos]
+
+  '@typescript/typescript-wasip1-wasm@7.1.2':
+    resolution: {integrity: sha512-FtNhzKDjYLAqHqgNfJhHuCwZCEyvJPBJMBkP+DsYc6O9dOU1NNj6iiqSAPp3bef9cCU63y5ePGb2np4FBI22pg==}
 
   '@typescript/typescript-win32-arm64@7.1.2':
     resolution: {integrity: sha512-rX04yghyJ/j+MHeTZ4tF+UEGxJd5ou3vN8/MhEP1HyiGwxDx+di6AWv7jfQppBW5L31d9eIraIgkI64SDwYiFA==}
@@ -1522,6 +1652,15 @@ packages:
 
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
+
+  bun-types@1.5.0:
+    resolution: {integrity: sha512-HRxf3tNMrtEtkN0nxmBQYyMGxXufB67mFDxuDqxjvBsPsl7w1sdegPZbB7m8I57YhK+wMCNQt3yaKI4NFATr6w==}
+
+  bun@1.5.0:
+    resolution: {integrity: sha512-fnjFwrqqG0tBFZJQAXa1ePCglq28xIWD/3dSw6yQgvmPhdlV5SCGUza6visx92X6PYy+4wiGOtRBlIwYjx3aGQ==}
+    cpu: [arm64, x64]
+    os: [darwin, linux, android, freebsd, win32]
+    hasBin: true
 
   caniuse-lite@1.0.30001835:
     resolution: {integrity: sha512-IG9v1v4TDMba/t3JZ1D1z1N+t2WIkFg3OnHbYwKR0tgbFbDK86BjYKUF1tPV4AzSESzvrSEDCPHvNs6oL5oyww==}
@@ -2494,6 +2633,42 @@ snapshots:
 
   '@opentelemetry/semantic-conventions@1.45.0': {}
 
+  '@oven/bun-darwin-aarch64@1.5.0':
+    optional: true
+
+  '@oven/bun-darwin-x64@1.5.0':
+    optional: true
+
+  '@oven/bun-freebsd-aarch64@1.5.0':
+    optional: true
+
+  '@oven/bun-freebsd-x64@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-aarch64-android@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-aarch64-musl@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-aarch64@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-x64-android@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-x64-musl@1.5.0':
+    optional: true
+
+  '@oven/bun-linux-x64@1.5.0':
+    optional: true
+
+  '@oven/bun-windows-aarch64@1.5.0':
+    optional: true
+
+  '@oven/bun-windows-x64@1.5.0':
+    optional: true
+
   '@oxc-project/types@0.164.0': {}
 
   '@protobufjs/aspromise@1.1.2': {}
@@ -2776,6 +2951,10 @@ snapshots:
   '@turbo/windows-arm64@2.11.17':
     optional: true
 
+  '@types/bun@1.5.0':
+    dependencies:
+      bun-types: 1.5.0
+
   '@types/estree@1.0.11': {}
 
   '@types/json-schema@7.0.15': {}
@@ -2842,6 +3021,8 @@ snapshots:
 
   '@typescript/typescript-sunos-x64@7.1.2':
     optional: true
+
+  '@typescript/typescript-wasip1-wasm@7.1.2': {}
 
   '@typescript/typescript-win32-arm64@7.1.2':
     optional: true
@@ -2986,6 +3167,26 @@ snapshots:
       update-browserslist-db: 1.4.0(browserslist@4.30.0)
 
   buffer-from@1.1.2: {}
+
+  bun-types@1.5.0:
+    dependencies:
+      '@types/node': 26.6.12
+      undici-types: 8.9.0
+
+  bun@1.5.0:
+    optionalDependencies:
+      '@oven/bun-darwin-aarch64': 1.5.0
+      '@oven/bun-darwin-x64': 1.5.0
+      '@oven/bun-freebsd-aarch64': 1.5.0
+      '@oven/bun-freebsd-x64': 1.5.0
+      '@oven/bun-linux-aarch64': 1.5.0
+      '@oven/bun-linux-aarch64-android': 1.5.0
+      '@oven/bun-linux-aarch64-musl': 1.5.0
+      '@oven/bun-linux-x64': 1.5.0
+      '@oven/bun-linux-x64-android': 1.5.0
+      '@oven/bun-linux-x64-musl': 1.5.0
+      '@oven/bun-windows-aarch64': 1.5.0
+      '@oven/bun-windows-x64': 1.5.0
 
   caniuse-lite@1.0.30001835: {}
 

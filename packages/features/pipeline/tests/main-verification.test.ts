@@ -1,15 +1,10 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { MainVerification } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
 import { ACCEPTED, AT, DIGEST, Lab, PROJECT, SHIP } from "./harness.ts";
 
 let lab: Lab;
-before(async () => {
-  lab = await Lab.open();
-});
-after(() => lab.env.teardown());
 
 const stagePlans = { ship: SHIP };
 const verify = "gate.verifyMain.v1";
@@ -20,103 +15,116 @@ const causedHere = { ...red, cause: "caused_here" } as const;
 const refused = { variant: "refused", reason: "ineligible" } as const;
 const noRepair = { "intake.startRepair.v1": async () => refused };
 
-for (const [name, answers, end, reason] of [
-  ["green", [green], "closed", null],
-  ["red without a known cause", [red], "closed", "main_red:unit"],
-  ["single failure followed by green", [{ ...red, cause: "maybe_chance" }, green], "closed", null],
-  ["failure before the merge", [{ ...red, cause: "broken_before" }], "closed", "main_red_before:unit"],
-  ["late", [pending, { variant: "unavailable" }, green], "closed", null],
-] as const) {
-  test(`a ${name} result on the target branch decides delivery`, async () => {
-    let polls = 0;
-    await lab.item({ stagePlans }, { [verify]: async () => answers[polls++] ?? red }, async (item) => {
-      await approve(item, "appr-1");
-      const result = await item.result();
-      assert.deepEqual([result.item.tag, result.lastEscalation], [end, reason]);
-      assert.equal(polls, answers.length);
-      const [accepted] = item.inputs("gate.recordAccepted.v1");
-      assert.ok(accepted && typeof accepted === "object" && "scope" in accepted);
-      assert.deepEqual(
-        item.inputs(verify),
-        answers.map(() => Object.assign({ revisionRef: ACCEPTED.revisionRef }, accepted.scope)),
-      );
-      assert.equal(item.inputs("effect.dispatch.v1").length, 3);
-      assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
-      const delivered = item.inputs("pipeline.recordTransition.v1").find((r) => Object(r).toState === "delivered");
-      assert.equal(Object(delivered).reasonRef, reason ?? undefined);
-    });
+describe("main verification", () => {
+  beforeEach(async () => {
+    lab = await Lab.open();
   });
-}
 
-test("even calls that all fail for good run out of time", async () => {
-  await lab.item(
-    { stagePlans },
-    {
-      [verify]: async () => {
-        throw ApplicationFailure.nonRetryable("offline", "access_denied");
-      },
-    },
-    async (item) => {
-      await approve(item, "appr-1");
-      const result = await item.result();
-      assert.equal(result.item.tag, "closed");
-      assert.equal(result.lastEscalation, "main_unverified");
-      const polls = item.inputs(verify).length;
-      assert.ok(polls > 60 && polls <= 121);
-      assert.equal(item.inputs("effect.dispatch.v1").length, 3);
-    },
-  );
-});
+  afterEach(() => lab.env.teardown());
 
-for (const outcome of [green, causedHere, pending]) {
-  test(`a cancel waits for a merge whose checks are ${outcome.variant}`, async () => {
-    let polls = 0;
-    await lab.item(
-      { stagePlans },
-      { ...noRepair, [verify]: async () => (polls++ === 0 ? pending : outcome) },
-      async (item) => {
+  for (const [name, answers, end, reason] of [
+    ["green", [green], "closed", null],
+    ["red without a known cause", [red], "closed", "main_red:unit"],
+    ["single failure followed by green", [{ ...red, cause: "maybe_chance" }, green], "closed", null],
+    ["failure before the merge", [{ ...red, cause: "broken_before" }], "closed", "main_red_before:unit"],
+    ["late", [pending, { variant: "unavailable" }, green], "closed", null],
+  ] as const) {
+    it(`a ${name} result on the target branch decides delivery`, async () => {
+      let polls = 0;
+      await lab.item({ stagePlans }, { [verify]: async () => answers[polls++] ?? red }, async (item) => {
         await approve(item, "appr-1");
-        await item.called(verify);
-        await item.command({ variant: "cancel" });
-        assert.equal((await item.state()).item.tag, "stopping");
         const result = await item.result();
-        assert.ok(polls >= 2);
-        assert.equal(result.item.tag, "closed");
-        if (outcome === causedHere) assert.equal(result.lastEscalation, "main_red:unit");
-        assert.equal(item.inputs("effect.dispatch.v1").length, 3);
-      },
-    );
-  });
-}
+        expect([result.item.tag, result.lastEscalation]).toStrictEqual([end, reason]);
+        expect(polls).toBe(answers.length);
+        const [accepted] = item.inputs("gate.recordAccepted.v1");
+        if (!(accepted && typeof accepted === "object" && "scope" in accepted)) expect.unreachable();
+        expect(item.inputs(verify)).toStrictEqual(
+          answers.map(() => Object.assign({ revisionRef: ACCEPTED.revisionRef }, accepted.scope)),
+        );
+        if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
+        if (item.inputs("pipeline.assessStage.v1").length !== 1) expect.unreachable();
+        const delivered = item.inputs("pipeline.recordTransition.v1").find((r) => Object(r).toState === "delivered");
+        expect(Object(delivered).reasonRef).toBe(reason ?? undefined);
+      });
+    });
+  }
 
-for (const answer of [green, causedHere]) {
-  test(`a pause and revocation allow checks to finish as ${answer.variant} before resume`, async () => {
-    let polls = 0;
+  it("even calls that all fail for good run out of time", async () => {
     await lab.item(
       { stagePlans },
-      { ...noRepair, [verify]: async (): Promise<MainVerification> => (polls++ === 0 ? pending : answer) },
+      {
+        [verify]: async () => {
+          throw ApplicationFailure.nonRetryable("offline", "access_denied");
+        },
+      },
       async (item) => {
         await approve(item, "appr-1");
-        await item.called(verify);
-        await item.command({ variant: "pause" });
-        await item.signal("pipeline.runtimeRevoked.v1", {
-          revocationId: "revoked",
-          componentDigest: DIGEST,
-          scope: { projectId: PROJECT },
-          effectiveAt: AT,
-          affectedManifestRefs: ["rt-1"],
-        });
-        await item.sleep("2 minutes");
-        const state = await item.until(
-          "checks finished",
-          (s) => s.shipPhase === (answer.variant === "passed" ? "shipped" : "escalated"),
-        );
-        assert.equal(state.item.tag, "paused");
-        await item.command({ variant: "resume" });
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(polls, 2);
-        assert.equal(item.inputs("effect.dispatch.v1").length, 3);
+        const result = await item.result();
+        if (result.item.tag !== "closed") expect.unreachable();
+        if (result.lastEscalation !== "main_unverified") expect.unreachable();
+        const polls = item.inputs(verify).length;
+        if (!(polls > 60 && polls <= 121)) expect.unreachable();
+        if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
       },
     );
   });
-}
+
+  for (const outcome of [green, causedHere, pending]) {
+    it(`a cancel waits for a merge whose checks are ${outcome.variant}`, async () => {
+      let polls = 0;
+      await lab.item(
+        { stagePlans },
+        { ...noRepair, [verify]: async () => (polls++ === 0 ? pending : outcome) },
+        async (item) => {
+          await approve(item, "appr-1");
+          await item.called(verify);
+          await item.command({ variant: "cancel" });
+          if ((await item.state()).item.tag !== "stopping") expect.unreachable();
+          const result = await item.result();
+          if (!(polls >= 2)) expect.unreachable();
+          expect(result.item.tag).toBe("closed");
+          if (outcome === causedHere) {
+            expect(result.lastEscalation).toBe("main_red:unit");
+            const delivered = item
+              .inputs("pipeline.recordTransition.v1")
+              .find((r) => Object(r).toState === "delivered");
+            expect(delivered).toMatchObject({ toState: "delivered", reasonRef: "main_red:unit" });
+          }
+          if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
+        },
+      );
+    });
+  }
+
+  for (const answer of [green, causedHere]) {
+    it(`a pause and revocation allow checks to finish as ${answer.variant} before resume`, async () => {
+      let polls = 0;
+      await lab.item(
+        { stagePlans },
+        { ...noRepair, [verify]: async (): Promise<MainVerification> => (polls++ === 0 ? pending : answer) },
+        async (item) => {
+          await approve(item, "appr-1");
+          await item.called(verify);
+          await item.command({ variant: "pause" });
+          await item.signal("pipeline.runtimeRevoked.v1", {
+            revocationId: "revoked",
+            componentDigest: DIGEST,
+            scope: { projectId: PROJECT },
+            effectiveAt: AT,
+            affectedManifestRefs: ["rt-1"],
+          });
+          await item.sleep("2 minutes");
+          const state = await item.until(
+            "checks finished",
+            (s) => s.shipPhase === (answer.variant === "passed" ? "shipped" : "escalated"),
+          );
+          if (state.item.tag !== "paused") expect.unreachable();
+          await item.command({ variant: "resume" });
+          expect((await item.result()).item.tag).toBe("closed");
+          if (polls !== 2) expect.unreachable();
+          if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
+        },
+      );
+    });
+  }
+});

@@ -291,7 +291,7 @@ export function seedCanaryCache(entries: readonly (readonly [string, readonly st
 }
 
 /** The canary lines the root config leaves unflagged, as `<rule> (<file>:<line>)`. Empty when the rules are on. */
-function unwired(root: string): string[] {
+function unwired(root: string, runLint: typeof lint): string[] {
   if (!existsSync(join(root, "biome.json"))) return ["every rule (no biome.json)"];
   const generated = dirname(PURITY_CONFIG);
   const inputs = [
@@ -316,7 +316,7 @@ function unwired(root: string): string[] {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), `${lines.map(([source]) => source).join("\n")}\n`);
     }
-    const run = lint(dir, Object.keys(CANARIES));
+    const run = runLint(dir, Object.keys(CANARIES));
     const seen = new Set(
       run.diagnostics.flatMap((d) => {
         const rule = ruleOf(d);
@@ -736,9 +736,9 @@ function zoneFiles(root: string, dir: string): string[] {
  * it cannot parse, a symlink, an unknown file type, a suppression comment, a computed use of
  * Math, a global object, `.constructor` or a non-literal dynamic import is a finding.
  */
-export function checkPurity(root: string, units: readonly Unit[]): Finding[] {
+export function checkPurity(root: string, units: readonly Unit[], runLint = lint): Finding[] {
   const findings: Finding[] = [];
-  const missing = unwired(root);
+  const missing = unwired(root, runLint);
   if (missing.length > 0) {
     findings.push({
       check: "C4",

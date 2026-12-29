@@ -1,17 +1,17 @@
 // The stand-in that works through the tools, started by the connector itself on two small tool servers.
 
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { text } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
 import type { ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
-import type { Work } from "./acting-claude.ts";
-import { type Installed, input, install, TOKEN } from "./fake.ts";
+import { act, type Work } from "./act.ts";
+import { input, install, TOKEN } from "./fake.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 type Input = Record<string, string>;
 type Tools = Record<string, (input: Input) => string>;
@@ -28,11 +28,22 @@ const work: Work = {
 };
 
 /** A tool server that answers as an event stream or as JSON, and refuses a caller without the run's token. */
-async function serve(t: TestContext, tools: Tools, stream: boolean): Promise<string> {
-  const server = createServer(async (request, response) => {
-    const { id, method, params } = JSON.parse(await text(request));
-    if (request.headers.authorization !== `Bearer ${TOKEN}`) return response.writeHead(401).end();
-    if (id === undefined) return response.writeHead(202).end();
+function toolsFixture() {
+  const servers = new Map<string, { tools: Tools; stream: boolean }>();
+  const request = async (url: string, init: RequestInit) => {
+    const { tools, stream } = servers.get(url) ?? expect.unreachable(url);
+    const {
+      id,
+      method,
+      params,
+    }: {
+      id?: number;
+      method: string;
+      params: { name: string; arguments: Input; protocolVersion: string };
+    } = JSON.parse(String(init.body));
+    if (new Headers(init.headers).get("authorization") !== `Bearer ${TOKEN}`)
+      return new Response(null, { status: 401 });
+    if (id === undefined) return new Response(null, { status: 202 });
     const listed = Object.keys(tools).map((name) => ({ name, inputSchema: { type: "object" } }));
     const call = () => {
       try {
@@ -47,114 +58,118 @@ async function serve(t: TestContext, tools: Tools, stream: boolean): Promise<str
       "tools/call": call,
     };
     const body = JSON.stringify({ jsonrpc: "2.0", id, result: results[method]?.() });
-    response.setHeader("content-type", stream ? "text/event-stream" : "application/json");
-    return response.end(stream ? `event: message\ndata: ${body}\n\n` : `  ${body}`);
-  });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => server.close());
-  const { port }: AddressInfo = Object(server.address());
-  return `http://127.0.0.1:${port}/mcp`;
+    return new Response(stream ? `event: message\ndata: ${body}\n\n` : `  ${body}`, {
+      headers: { "content-type": stream ? "text/event-stream" : "application/json" },
+    });
+  };
+  const installed = install({ act: (file, args, input, stdout) => act(file, args, input, stdout, request) });
+  registerTestCleanup(() => installed.dispose());
+  writeFileSync(join(installed.root, "control.json"), JSON.stringify({ ...installed.control, work }));
+  return {
+    installed,
+    serve: (tools: Tools, stream: boolean) => {
+      const url = `http://127.0.0.1:${4000 + servers.size}/mcp`;
+      servers.set(url, { tools, stream });
+      return url;
+    },
+  };
 }
 
-/** The program of `installed` becomes the one that works. */
-function acts(installed: Installed): void {
-  const [program, control] = [join(installed.root, "claude"), join(installed.root, "control.json")];
-  const acting = join(import.meta.dirname, "acting-claude.ts");
-  writeFileSync(program, `#!/bin/sh\nexec '${process.execPath}' '${acting}' '${control}' "$@"\n`);
-  chmodSync(program, 0o700);
-  writeFileSync(control, JSON.stringify({ ...installed.control, work }));
-}
+describe("acting", () => {
+  // Why: the path from a ticket to a merge is only proved when the change comes from the tools of a session that the
+  // connector itself started. A second turn after a crash must not make a second commit.
+  it("a session reads its item, edits, commits and records evidence through its tools", async () => {
+    const { installed, serve } = toolsFixture();
+    const workspace = join(installed.root, "workspace");
+    mkdirSync(workspace);
+    const file = join(workspace, work.path);
+    writeFileSync(file, "Hello\n");
+    const commits = [{ text: "Hello\n", message: "Start" }];
+    const run = (command: string) => {
+      expect(command).toBe(`git diff --quiet HEAD || git commit --quiet --all --message '${work.message}'`);
+      const text = readFileSync(file, "utf8");
+      if (text !== commits.at(-1)?.text) commits.push({ text, message: work.message });
+      return "";
+    };
 
-// Why: the path from a ticket to a merge is only proved when the change comes from the tools of a session that the
-// connector itself started. A second turn after a crash must not make a second commit.
-test("a session reads its item, edits, commits and records evidence through its tools", async (t) => {
-  const installed = install();
-  t.after(() => installed.dispose());
-  acts(installed);
-  const workspace = join(installed.root, "workspace");
-  mkdirSync(workspace);
-  const env = {
-    PATH: process.env.PATH,
-    HOME: workspace,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "Test",
-    GIT_AUTHOR_EMAIL: "test@example.test",
-    GIT_COMMITTER_NAME: "Test",
-    GIT_COMMITTER_EMAIL: "test@example.test",
-  };
-  const shell = (command = "") =>
-    execFileSync("/bin/bash", ["-c", command], { cwd: workspace, env, encoding: "utf8" }).trim();
-  const file = join(workspace, work.path);
-  writeFileSync(file, "Hello\n");
-  shell("git init --quiet && git add --all && git commit --quiet --message Start");
+    const used: string[] = [];
+    const noted = (name: string, run: (input: Input) => string) => (given: Input) => {
+      used.push(name);
+      return run(given);
+    };
+    const gatewayUrl = serve(
+      {
+        get_work_context: noted("get_work_context", ({ itemId }) => `context of ${itemId}`),
+        record_evidence: noted("record_evidence", () => "recorded"),
+      },
+      true,
+    );
+    const workspaceToolsUrl = serve(
+      {
+        read_file: noted("read_file", () => readFileSync(file, "utf8")),
+        edit_file: noted("edit_file", ({ old_text = "", new_text = "" }) => {
+          writeFileSync(file, readFileSync(file, "utf8").replace(old_text, new_text));
+          return "Written.";
+        }),
+        run: noted("run", ({ command }) => run(command ?? expect.unreachable("missing command"))),
+      },
+      false,
+    );
+    const runtime = installed.open({
+      tools: Object.entries(names).flatMap(([server, tools]) => tools.map((tool) => `mcp__${server}__${tool}`)),
+    });
+    const spec = { ...installed.spec, gatewayUrl, workspaceToolsUrl };
+    const turn = async () => {
+      const events: RuntimeEvent<ClaudeValues>[] = [];
+      const objective = { ref: "objective-1", text: `Work on ${item}.` };
+      for await (const event of (await runtime.start(spec)).turn({ ...input, objective })) events.push(event);
+      return events.at(-1);
+    };
 
-  const used: string[] = [];
-  const noted = (name: string, run: (input: Input) => string) => (given: Input) => {
-    used.push(name);
-    return run(given);
-  };
-  const gatewayUrl = await serve(
-    t,
-    {
-      get_work_context: noted("get_work_context", ({ itemId }) => `context of ${itemId}`),
-      record_evidence: noted("record_evidence", () => "recorded"),
-    },
-    true,
-  );
-  const workspaceToolsUrl = await serve(
-    t,
-    {
-      read_file: noted("read_file", () => readFileSync(file, "utf8")),
-      edit_file: noted("edit_file", ({ old_text = "", new_text = "" }) => {
-        writeFileSync(file, readFileSync(file, "utf8").replace(old_text, new_text));
-        return "Written.";
-      }),
-      run: noted("run", ({ command }) => shell(command)),
-    },
-    false,
-  );
-  const runtime = installed.open({
-    tools: Object.entries(names).flatMap(([server, tools]) => tools.map((tool) => `mcp__${server}__${tool}`)),
+    const end = await turn();
+    expect(end?.type === "turn.completed" && end.stopReason === "end", JSON.stringify(end)).toBeTruthy();
+    expect(used).toStrictEqual(["get_work_context", "read_file", "edit_file", "run", "record_evidence"]);
+    expect(commits).toStrictEqual([
+      { text: "Hello\n", message: "Start" },
+      { text: "Hello, reader\n", message: work.message },
+    ]);
+    expect(readFileSync(file, "utf8")).toBe("Hello, reader\n");
+
+    expect((await turn())?.type).toBe("turn.completed");
+    expect(commits).toHaveLength(2);
+    expect(used.slice(5)).toStrictEqual(["get_work_context", "read_file", "run", "record_evidence"]);
   });
-  const spec = { ...installed.spec, gatewayUrl, workspaceToolsUrl };
-  const turn = async () => {
+
+  // The live review must survive a refused write before it reads the assigned diff.
+  it("the stand-in reviewer checks the refusal and then reads the exact diff", async () => {
+    const { installed, serve } = toolsFixture();
+    const diff = `git diff ${"a".repeat(40)} ${"b".repeat(40)}`;
+    const commands: string[] = [];
+    const run = ({ command = "" }: Input) => {
+      commands.push(command);
+      if (command !== diff) throw new Error("only the assigned diff is allowed");
+      return `+${work.new_text}`;
+    };
+    const gatewayUrl = serve({}, true);
+    const workspaceToolsUrl = serve({ run }, false);
+    const runtime = installed.open({ tools: ["mcp__sandbox__run"] });
+    const prompt = `Review this change.\n${diff}\n${diff} -- PATH\n{"answer":"approve"}`;
+    const session = await runtime.start({ ...installed.spec, gatewayUrl, workspaceToolsUrl, prompt });
     const events: RuntimeEvent<ClaudeValues>[] = [];
-    const objective = { ref: "objective-1", text: `Work on ${item}.` };
-    for await (const event of (await runtime.start(spec)).turn({ ...input, objective })) events.push(event);
-    return events.at(-1);
-  };
-
-  const end = await turn();
-  assert.ok(end?.type === "turn.completed" && end.stopReason === "end", JSON.stringify(end));
-  assert.deepEqual(used, ["get_work_context", "read_file", "edit_file", "run", "record_evidence"]);
-  assert.equal(
-    shell("git show HEAD:README.md; git log --format=%s; git status --short"),
-    `Hello, reader\n${work.message}\nStart`,
-  );
-
-  assert.equal((await turn())?.type, "turn.completed");
-  assert.equal(shell("git rev-list --count HEAD"), "2");
+    for await (const event of session.turn(input)) events.push(event);
+    expect(commands).toStrictEqual(["touch new-file", diff]);
+    expect(events.at(-1)?.type).toBe("turn.completed");
+  });
 });
 
-// The live review must survive a refused write before it reads the assigned diff.
-test("the stand-in reviewer checks the refusal and then reads the exact diff", async (t) => {
-  const installed = install();
-  t.after(() => installed.dispose());
-  acts(installed);
-  const diff = `git diff ${"a".repeat(40)} ${"b".repeat(40)}`;
-  const commands: string[] = [];
-  const run = ({ command = "" }: Input) => {
-    commands.push(command);
-    if (command !== diff) throw new Error("only the assigned diff is allowed");
-    return `+${work.new_text}`;
-  };
-  const gatewayUrl = await serve(t, {}, true);
-  const workspaceToolsUrl = await serve(t, { run }, false);
-  const runtime = installed.open({ tools: ["mcp__sandbox__run"] });
-  const prompt = `Review this change.\n${diff}\n${diff} -- PATH\n{"answer":"approve"}`;
-  const session = await runtime.start({ ...installed.spec, gatewayUrl, workspaceToolsUrl, prompt });
-  const events: RuntimeEvent<ClaudeValues>[] = [];
-  for await (const event of session.turn(input)) events.push(event);
-  assert.deepEqual(commands, ["touch new-file", diff]);
-  assert.equal(events.at(-1)?.type, "turn.completed");
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

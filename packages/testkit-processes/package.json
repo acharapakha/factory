@@ -1,0 +1,15 @@
+{
+  "name": "@acharapakha/factory-testkit-processes",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test support: in-memory stand-ins for every program that a test would start.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test --parallel .test.ts"
+  }
+}

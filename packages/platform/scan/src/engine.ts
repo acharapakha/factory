@@ -1,9 +1,10 @@
 // Runs an executable with bytes on stdin and reads its stdout, under a time and output limit.
 // The scanner runs gitleaks through it; it is its own entry so its failure handling can be
-// tested with a stand-in executable. Every way the exchange can go wrong fails the run:
+// tested with in-memory streams. Every way the exchange can go wrong fails the run:
 // a timeout, too much output, a spawn error, a non-zero exit, or stdin not fully written.
 
 import { spawn } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 
 export interface EngineRun {
@@ -26,16 +27,26 @@ export type EngineError =
   | { readonly kind: "stdin-failed"; readonly code: string }
   | { readonly kind: "engine-failed"; readonly exitCode: number | null; readonly signal: string | null };
 
+interface EngineProcess {
+  stdin: Writable;
+  stdout: Readable;
+  kill(signal: "SIGKILL"): void;
+  on(event: "error", handler: (error: Error) => void): void;
+  on(event: "close", handler: (code: number | null, signal: string | null) => void): void;
+}
+type Start = (run: EngineRun) => EngineProcess;
+const startEngine: Start = (run) =>
+  spawn(run.executable, [...run.args], {
+    cwd: run.cwd,
+    env: { ...run.env },
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+  });
 /** Resolves with stdout once the process has exited and stdin is settled. stderr is discarded. */
-export function runEngine(run: EngineRun): Promise<Result<Buffer, EngineError>> {
+export function runEngine(run: EngineRun, start: Start = startEngine): Promise<Result<Buffer, EngineError>> {
   return new Promise((resolve) => {
     if (run.signal?.aborted) return resolve(err({ kind: "aborted" }));
-    const child = spawn(run.executable, [...run.args], {
-      cwd: run.cwd,
-      env: { ...run.env },
-      stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true,
-    });
+    const child = start(run);
     const chunks: Buffer[] = [];
     let size = 0;
     let failure: EngineError | undefined;

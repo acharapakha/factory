@@ -21,7 +21,9 @@ Tells a project's services that something committed, so they read it sooner. A l
 
 ## Interface
 
-- `.`: `connectBus({ servers, credentials, identity })` opens the bus of one project. It refuses a credential whose signed account or user differs from the provisioned `identity`, and a broker that does not confirm the account.
+- `.`: `connectBus({ servers, credentials, identity }, open?)` opens the bus of one project.
+  It refuses a credential whose signed account or user differs from the provisioned `identity`, and a broker that does not confirm the account.
+  The optional connection function defaults to the NATS client.
   - `publishWake(topic, eventId?)` resolves once the broker has processed the wake. It rejects while offline or for a topic outside the signed credential.
   - `subscribeWake(topic, onWake)` calls `onWake` without content and returns an unsubscribe function. Malformed wakes, foreign projects, reply subjects, status headers and any headers other than one valid `traceparent` are dropped and marked on the telemetry span.
   - A reconnect serves wakes only after the broker confirms the same account, and closes the bus otherwise. `closed` resolves when the bus stops for good. Call `drain()` on shutdown, suspension or rotation.

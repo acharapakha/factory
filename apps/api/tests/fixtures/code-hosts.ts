@@ -1,3 +1,5 @@
+import type { CodeHostEntry } from "../../src/bindings/code-hosts.ts";
+
 interface Repo {
   readonly owner: string;
   readonly name: string;
@@ -12,9 +14,9 @@ interface Place {
 export const calls: unknown[][] = [];
 
 /** A code host beside GitHub, with a place and links of its own. */
-export const second = {
+export const second: CodeHostEntry = {
   id: "connector-second",
-  place({ codeHostInstanceId, externalRepoId }: Record<string, string>): Place | undefined {
+  place({ codeHostInstanceId, externalRepoId }: Parameters<CodeHostEntry["place"]>[0]): Place | undefined {
     const [, account] = /^second:([^:]+)$/.exec(codeHostInstanceId ?? "") ?? [];
     const [, owner, name] = /^([^:]+):([^:]+)$/.exec(externalRepoId ?? "") ?? [];
     return account && owner && name ? { account, repo: { owner, name } } : undefined;

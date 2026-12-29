@@ -17,13 +17,17 @@ const VERSION = /^(\d+\.\d+\.\d+) \(Claude Code\)\s*$/;
 
 export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, fileDigest, signal);
 
-export const programReader = (launcher: string, timeoutMs: number): ((signal?: AbortSignal) => Promise<Program>) =>
+export const programReader = (
+  launcher: string,
+  timeoutMs: number,
+  run = runBriefly,
+): ((signal?: AbortSignal) => Promise<Program>) =>
   readerOf(launcher, {
     files: async (path) => [path],
     digest: fileDigest,
     version: async (path, signal) => {
       const env = sessionEnvironment(process.env, tmpdir());
-      const said = await runBriefly({ path, args: ["--version"], env, cwd: "/", input: "" }, timeoutMs, signal);
+      const said = await run({ path, args: ["--version"], env, cwd: "/", input: "" }, timeoutMs, signal);
       return versionOf(said, VERSION);
     },
     complete: async (program) => Object.freeze(program),

@@ -20,10 +20,11 @@ interface Options extends Pick<ShippingOptions, "files" | "service" | "repositor
 export function ciReturns(
   { context, files, host, service, repository }: Options,
   writer: ReturnType<typeof shipping>["writer"],
+  dependencies = { readTogether, readFailedMerge },
 ): CiReturns {
   // Read once before contacting the host and again on the desk's locked operation.
   async function denied(read: Reads, body: unknown, request: AutomaticReturnRequest) {
-    const proof = readFailedMerge(body, request);
+    const proof = dependencies.readFailedMerge(body, request);
     const { repo } = repository.place;
     if (
       !proof ||
@@ -51,7 +52,7 @@ export function ciReturns(
     prior: (request) => readAutomaticReturn(context, request),
     decline: (request, reason) => declineAutomaticReturn(context, request, reason),
     async prepare(request) {
-      const source = await readTogether(context, async (read) =>
+      const source = await dependencies.readTogether(context, async (read) =>
         denied(read, (await read.effect(request.operationId))?.body, request),
       );
       if (typeof source === "string") return source;
@@ -62,7 +63,7 @@ export function ciReturns(
         checks,
         async readLog() {
           const { headSha } = checks;
-          // A merge queue tested its own commit, on top of whatever was before it in the queue.
+          // The merge queue tested its own commit on top of the previous entry.
           const baseSha = headSha === headRevision ? baseRevision : await host.firstParent?.(repo, headSha);
           if (!baseSha) throw new Error("The commit before the tested one can't be read now");
           return readCheckLog(host, { repo, checks, baseSha, headSha, publicVisibility, provenanceId });

@@ -9,8 +9,18 @@ const KNOWN_WITHIN_MS = 60_000;
 /** The server doesn't know the worker yet: not found, failed precondition. */
 const UNKNOWN_YET: readonly number[] = [5, 9];
 
+interface BuildClock {
+  timeout(ms: number): AbortSignal;
+  retry(signal: AbortSignal): Promise<void>;
+}
+
+const buildClock: BuildClock = {
+  timeout: (ms) => AbortSignal.timeout(ms),
+  retry: (signal) => delay(500, undefined, { signal }),
+};
+
 /** A connection of its own for the client of one project. */
-export async function connectProject(address: string, projectId: ProjectId) {
+export async function connectProject(address: string, projectId: ProjectId, clock: BuildClock = buildClock) {
   const connection = await Connection.connect({ address, connectTimeout: "10s" });
   const client = clientFor(connection, projectId);
   // The SDK's own retry can't be stopped: it goes on after a limit and fails when the connection is closed.
@@ -28,7 +38,7 @@ export async function connectProject(address: string, projectId: ProjectId) {
     async serveBuild(buildId: string, signal: AbortSignal, withinMs = KNOWN_WITHIN_MS): Promise<void> {
       signal.throwIfAborted();
       const began = Date.now();
-      const limit = AbortSignal.timeout(withinMs);
+      const limit = clock.timeout(withinMs);
       const over = AbortSignal.any([signal, limit]);
       const register = () =>
         once.workflowService.setWorkerDeploymentCurrentVersion({
@@ -45,7 +55,7 @@ export async function connectProject(address: string, projectId: ProjectId) {
           return;
         } catch (error) {
           const again = isGrpcServiceError(error) && (UNKNOWN_YET.includes(error.code) || isRetryableError(error));
-          if (again) await delay(500, undefined, { signal: over }).catch(() => {});
+          if (again) await clock.retry(over).catch(() => {});
           signal.throwIfAborted();
           if (limit.aborted) {
             const seconds = Math.round((Date.now() - began) / 1000);
