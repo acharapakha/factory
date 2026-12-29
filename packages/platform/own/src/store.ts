@@ -251,23 +251,27 @@ async function revParse(root: string, rev: string): Promise<string | undefined> 
   return code === 0 ? stdout.trim() : undefined;
 }
 
-async function hasStagedChanges(root: string): Promise<boolean> {
+async function hasStagedChanges(root: string, paths: readonly string[] = []): Promise<boolean> {
   const head = await revParse(root, "HEAD");
-  if (!head) return (await git(root, ["ls-files", "-z"])).length > 0;
-  const { code } = await runGit(root, ["diff", "--cached", "--quiet"]);
+  if (!head) return (await git(root, ["ls-files", "-z", "--", ...paths])).length > 0;
+  const { code } = await runGit(root, ["diff", "--cached", "--quiet", "--", ...paths]);
   if (code === 0) return false;
   if (code === 1) return true;
   throw new Error("Git failed on the own folder.");
 }
 
-async function commitStaged(root: string, why: string): Promise<string> {
-  await git(root, ["commit", "--quiet", "--cleanup=whitespace", "-F", "-"], Buffer.from(why, "utf8"));
+async function commitStaged(root: string, why: string, paths: readonly string[] = []): Promise<string> {
+  await git(root, ["commit", "--quiet", "--cleanup=whitespace", "-F", "-", "--", ...paths], Buffer.from(why, "utf8"));
   const commit = await revParse(root, "HEAD");
   if (!commit) throw new Error("Git failed on the own folder.");
   return commit;
 }
 
-async function resetIndex(root: string): Promise<void> {
+async function resetIndex(root: string, paths: readonly string[] = []): Promise<void> {
+  if (paths.length) {
+    await runGit(root, ["reset", "--quiet", "--", ...paths]).catch(() => {});
+    return;
+  }
   const head = await revParse(root, "HEAD").catch(() => undefined);
   if (head) {
     await runGit(root, ["read-tree", "--reset", head]).catch(() => {});
@@ -276,13 +280,15 @@ async function resetIndex(root: string): Promise<void> {
   }
 }
 
-async function inspectWorktree(root: string): Promise<number> {
+async function inspectWorktree(root: string, paths?: readonly string[]): Promise<number> {
   let files = 0;
   async function walk(dir: string, atRoot: boolean): Promise<void> {
-    for (const name of await readdir(dir)) {
+    const selected = atRoot ? paths : undefined;
+    for (const name of selected ?? (await readdir(dir))) {
       if (atRoot && name === ".git") continue;
       const full = join(dir, name);
-      const st = await lstat(full);
+      const st = selected ? await lstatOrUndefined(full) : await lstat(full);
+      if (!st) continue;
       if (st.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
       if (name.toLowerCase() === ".git") {
         throw new Error("Nested Git repositories are not allowed in the own folder.");
@@ -322,11 +328,16 @@ function openRepoLock(lockPath: string): DatabaseSync {
   }
 }
 
+interface LockOptions {
+  waitForLock?: boolean;
+  paths?: readonly string[];
+}
+
 async function withRepoLock<T>(
   root: string,
   createRoot: boolean,
   fn: () => Promise<T>,
-  waitForLock = false,
+  { waitForLock, paths: scope }: LockOptions = {},
 ): Promise<T | undefined> {
   const rootStat = await lstatOrUndefined(root);
   if (!rootStat) {
@@ -342,8 +353,9 @@ async function withRepoLock<T>(
   const gitStat = await lstatOrUndefined(gitDir);
   if (gitStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
   if (gitStat && !gitStat.isDirectory()) throw new Error("The own Git folder is damaged.");
-  if (!gitStat && !createRoot && (await readdir(root)).length === 0) {
-    return undefined;
+  if (!gitStat && !createRoot) {
+    const found = scope ? await inspectWorktree(root, scope) : (await readdir(root)).length;
+    if (found === 0) return undefined;
   }
 
   const hadGit = Boolean(gitStat);
@@ -377,23 +389,31 @@ async function withRepoLock<T>(
 
   try {
     await chmod(lockPath, 0o600);
-    const diskFiles = await inspectWorktree(root);
+    const diskFiles = await inspectWorktree(root, scope);
     if (!(await lstatOrUndefined(join(gitDir, "HEAD")))) {
       if (!createRoot && diskFiles === 0) return undefined;
       await git(root, ["init", "--quiet", "--template=", "--initial-branch=main"]);
     }
 
-    await git(root, ["add", "-f", "-A"]);
-    const staged = (await git(root, ["ls-files", "--stage", "-z"])).split("\0").filter(Boolean);
+    let paths: readonly string[] = [];
+    if (scope) {
+      // Git add refuses absent paths. Include tracked paths even when deleted by hand.
+      const files = await git(root, ["ls-files", "--cached", "--others", "-z", "--", ...scope]);
+      const present = new Set(files.split("\0").map((file) => file.split("/")[0]));
+      paths = scope.filter((path) => present.has(path));
+      if (!paths.length) return await fn();
+    }
+    await git(root, ["add", "-f", "-A", "--", ...paths]);
+    const staged = (await git(root, ["ls-files", "--stage", "-z", "--", ...paths])).split("\0").filter(Boolean);
     if (staged.length !== diskFiles || staged.some((line) => !/^(?:100644|100755) /.test(line))) {
-      await resetIndex(root);
+      await resetIndex(root, paths);
       throw new Error("A file in the own folder cannot be tracked by Git.");
     }
-    if (await hasStagedChanges(root)) {
+    if (await hasStagedChanges(root, paths)) {
       try {
-        await commitStaged(root, "Changed by hand");
+        await commitStaged(root, "Changed by hand", paths);
       } catch (error) {
-        await resetIndex(root);
+        await resetIndex(root, paths);
         throw error;
       }
     }
@@ -408,10 +428,14 @@ async function withRepoLock<T>(
   }
 }
 
-export async function withOwnLock<T>(root: string, fn: () => Promise<T>, waitForLock = false): Promise<T | undefined> {
+export async function withOwnLock<T>(
+  root: string,
+  fn: () => Promise<T>,
+  options?: LockOptions,
+): Promise<T | undefined> {
   checkRootArg(root);
   try {
-    return await withRepoLock(root, false, fn, waitForLock);
+    return await withRepoLock(root, false, fn, options);
   } catch (error) {
     cleanError(error);
   }
@@ -606,11 +630,12 @@ export async function listOwn(root: string): Promise<ListedOwn[]> {
 export async function withOwnListing<T>(
   root: string,
   fn: (entries: ListedOwn[]) => Promise<T>,
-  waitForLock = false,
+  scope: "all" | "tools" = "all",
 ): Promise<T | undefined> {
+  const kinds: readonly OwnKind[] = scope === "tools" ? ["tool"] : OWN_KINDS;
   const list = async () => {
     const entries: ListedOwn[] = [];
-    for (const kind of OWN_KINDS) {
+    for (const kind of kinds) {
       const { folder, extension } = PLACES[kind];
       const categoryDir = join(root, folder);
       const categoryStat = await lstatOrUndefined(categoryDir);
@@ -642,7 +667,9 @@ export async function withOwnListing<T>(
     }
     return fn(entries);
   };
-  return withOwnLock(root, list, waitForLock);
+  if (scope === "all") return withOwnLock(root, list);
+  const paths = ["accepted.yaml", ...kinds.map((kind) => PLACES[kind].folder)];
+  return withOwnLock(root, list, { waitForLock: true, paths });
 }
 
 /**

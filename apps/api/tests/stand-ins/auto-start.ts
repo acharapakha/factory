@@ -2,9 +2,11 @@
 import { readFileSync } from "node:fs";
 import { mock } from "node:test";
 import { setTimeout as pause, setImmediate as settle } from "node:timers/promises";
+import * as artifacts from "@acharapakha/factory-connectors/artifacts-fs";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
 import { validateCommandId } from "@acharapakha/factory-contracts";
+import { canonicalJson, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import * as scan from "@acharapakha/factory-platform/scan";
@@ -56,7 +58,81 @@ const past = {
   },
 };
 let retroStarted = mode === "retro-existing" || mode === "retro-no-new-end";
-const width = mode === "four" ? 4 : 2;
+const retryMode = mode === "retro-retry";
+let olderStarted = false;
+const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
+const measurementMode = mode === "retro-measurement";
+const day = 24 * 3_600_000;
+const deliveredAt = new Date(Date.now() - 7 * day);
+const suggestion = {
+  title: "Shorten checks",
+  happened: ["EX-0"],
+  cost: "Two runs",
+  change: "Reuse checks",
+  expect: "One run",
+  number: "returns",
+  kind: "change",
+};
+const labels = { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] };
+const reports = ["newer", "older"].map((itemId, index) => {
+  const change = mode === "retro-suggestion" || retryMode;
+  const suggestions = measurementMode
+    ? [suggestion, suggestion, { ...suggestion, number: "tokens" }]
+    : change
+      ? [suggestion]
+      : index === 0
+        ? [suggestion, suggestion]
+        : [
+            { ...suggestion, kind: "setting" },
+            { ...suggestion, kind: "factory" },
+          ];
+  const runId = "run-1";
+  const traversalId = "visit";
+  const findings = ["```json", JSON.stringify({ version: 1, suggestions }), "```"].join("\n");
+  const file = Buffer.from(
+    canonicalJson({
+      itemId,
+      projectId: first,
+      kind: "report",
+      runId,
+      traversalId,
+      sourceRevision: "a".repeat(40),
+      body: {
+        findings,
+        references: [{ path: "app.ts", line: 2 }],
+        unverified: "No measurements",
+        recommendations: "Measure",
+        followUps: "Time checks",
+      },
+    }),
+  );
+  const resultDigest = digestBytes(file);
+  const answer = (number: number, choice: string) => ({
+    number,
+    choice,
+    resultDigest,
+    answeredAt: Date.now() - (2 - index) * 1000,
+  });
+  const answers = measurementMode
+    ? [answer(1, "accept"), answer(2, "accept"), answer(3, "accept")]
+    : change
+      ? [answer(1, "accept")]
+      : index === 0
+        ? [answer(2, "decline")]
+        : [answer(1, "accept"), answer(2, "accept")];
+  return { itemId, file, stored: { resultDigest, labels, runId, traversalId }, answers };
+});
+mock.module("@acharapakha/factory-connectors/artifacts-fs", {
+  exports: {
+    ...artifacts,
+    fsArtifactStore: () => ({
+      get: async (_: string, digest: string) => {
+        const report = reports.find(({ stored }) => stored.resultDigest === digest);
+        return report && { ok: true, value: report.file };
+      },
+    }),
+  },
+});
 if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
 if (mode === "clashed") tickets = [queued("EX-3", 1), queued("EX-2", 3), { ...queued("EX-1", 3), createdAtMs: 9 }];
@@ -88,7 +164,7 @@ tickets = tickets.map((ticket) => ({
 const admission = {
   mode: "auto" as "auto" | "manual",
   draining: false,
-  maxOpen: planned ? 3 : Math.max(2, tickets.length),
+  maxOpen: width === 3 || planned ? 3 : Math.max(2, tickets.length),
   revision: 1,
 };
 // In one mode a ticket is at work already, although the tracker still lists it as not started.
@@ -110,7 +186,7 @@ interface Claim {
   readonly source: {
     readonly connectorInstanceId: string;
     readonly sourceObjectId: string;
-    readonly ticket: { readonly identifier: string; readonly tracker?: unknown };
+    readonly ticket: { readonly identifier: string; readonly tracker?: unknown; readonly objective: unknown };
     readonly setupDigest: string;
     readonly releaseId: string;
     readonly workType: string;
@@ -145,7 +221,27 @@ mock.module("@acharapakha/factory-platform-db", {
           admission.mode === "manual" || admission.draining
             ? 0
             : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+        retroReports: async () =>
+          mode === "retro-suggestion" || mode === "retro-ineligible" || measurementMode || retryMode ? reports : [],
+        suggestionTry: async (id: string) => {
+          if (retryMode) {
+            if (id === "newer.1") return { itemId: "first-try", status: "failed", failed: true, retryable: true };
+            if (olderStarted) return { itemId: "suggestion-item", status: null, failed: false, retryable: false };
+          }
+          if (!measurementMode) return null;
+          const number = id.at(-1);
+          const status =
+            number === "1" ? null : number === "2" ? "failed" : id.startsWith("newer") ? "closed" : "delivered";
+          return { itemId: `work-${id}`, status, failed: status === "failed", retryable: false };
+        },
+        deliveredAt: async () => deliveredAt,
+        work: async () => ({ movedAt: new Date(deliveredAt.getTime() + day) }),
         startedWork: async () => {
+          if (measurementMode)
+            return [
+              { ...past, work: { ...past.work, movedAt: new Date(deliveredAt.getTime() - day) } },
+              { ...past, itemId: "after", work: { ...past.work, movedAt: new Date(deliveredAt.getTime() + day) } },
+            ];
           if (retroMode) record("retro history");
           if (mode === "retro-empty" || !retroMode) return [];
           if (!retroStarted) return [past];
@@ -171,7 +267,10 @@ mock.module("@acharapakha/factory-platform-db", {
           ];
         },
         itemTiming: async () => ({ intervals: [], turns: [] }),
-        itemAttemptUsage: async () => [],
+        itemAttemptUsage: async (id: string) =>
+          measurementMode && id === "after"
+            ? [{ counts: { newInputTokens: 3, cachedInputTokens: 0, outputTokens: 0 } }]
+            : [],
         returns: async () => [],
         shipRecords: async () => [],
         ticketsAtWork: async () => new Map(atWork.get(projectId)),
@@ -241,6 +340,22 @@ mock.module("@acharapakha/factory-platform-db", {
       const { identifier } = ticket;
       submitted.resolve();
       record(planned || labeled || refusedLabel ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
+      if (source.connectorInstanceId === "factory-suggestion") {
+        if (identifier === "older.1") olderStarted = true;
+        const start = build(retryMode && identifier === "newer.1" ? 2 : 1);
+        if (!start.ok && start.error !== "profile_missing:profile")
+          throw new Error(`Invalid suggestion start plan: ${String(start.error)}`);
+        record(
+          JSON.stringify({
+            connector: source.connectorInstanceId,
+            id: sourceObjectId,
+            type: source.workType,
+            tracker: ticket.tracker ?? null,
+            objective: ticket.objective,
+          }),
+        );
+        return { variant: "applied", resultingRef: { id: "suggestion-item" } };
+      }
       if (source.connectorInstanceId === "factory-retro") {
         // Without a runner in this stand-in, a valid retro plan stops only at checkStart's check or profile lookup.
         const start = build(1);
@@ -418,6 +533,12 @@ async function play(baseUrl: string) {
     agents = 1;
     await minutes(1);
     agents = 0;
+    await minutes(1);
+  } else if (measurementMode) {
+    const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
+    for (const { id, state, itemId, measurement } of (await client.listSuggestionWork()).suggestions)
+      record(JSON.stringify({ id, state, itemId, measurement }));
+  } else if (mode === "retro-suggestion" || mode === "retro-ineligible") {
     await minutes(1);
   } else if (retroMode) {
     await minutes(1);

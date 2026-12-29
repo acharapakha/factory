@@ -541,6 +541,7 @@ function programs(
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
         FACTORY_MCP_URL: `http://${LOOPBACK}:${own.tools}/mcp/v1`,
+        FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
         FACTORY_PROXY_SETTINGS: join(proxy, settings(project.projectId)),
         FACTORY_RUNNER_KEY_FILE: join(runner, "key"),

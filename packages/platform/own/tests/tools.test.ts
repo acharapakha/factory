@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -52,6 +52,43 @@ test("only an accepted tool receives validated input with its files and a minima
   assert.deepEqual(await call({}, "../wiki"), { ok: false, error: "unaccepted" });
   assert.deepEqual(await call({ page: true }), { ok: false, error: "wrong_input" });
   assert.deepEqual(await call({ page: "page.txt" }), { ok: true, value: { text: '["A page",["HOME","PATH"]]' } });
+});
+
+test("a linked skill folder leaves accepted tool text available", async (t) => {
+  const { root, accept } = await tool(t, ["wiki"]);
+  assert.ok(await accept());
+  const skill = join(root, "skills", "notes");
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), "Take notes.");
+  await symlink(skill, join(root, "skills", "linked"));
+  assert.match((await readOwnToolText(root)) ?? "", /"name":"wiki"/);
+});
+
+test("a skill with more than 64 files leaves accepted tool text available", async (t) => {
+  const { root, accept } = await tool(t, ["wiki"]);
+  assert.ok(await accept());
+  const skill = join(root, "skills", "notes");
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), "Take notes.");
+  for (let i = 0; i < 64; i++) await writeFile(join(skill, `${i}.txt`), "");
+  assert.match((await readOwnToolText(root)) ?? "", /"name":"wiki"/);
+});
+
+// Why: sessions start side by side, and each once made and removed the Git folder under the other's lock.
+test("sessions that start together in an own folder with only skills don't refuse each other", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "own-skills-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "skills", "notes"), { recursive: true });
+  await writeFile(join(root, "skills", "notes", "SKILL.md"), "Take notes.");
+  for (const text of await Promise.all(Array.from({ length: 8 }, () => readOwnToolText(root)))) assert.ok(!text);
+  assert.equal(existsSync(join(root, ".git")), false);
+});
+
+test("reading accepted tool text refuses a link inside tools", async (t) => {
+  const { root, accept } = await tool(t, ["wiki"]);
+  assert.ok(await accept());
+  await symlink("wiki", join(root, "tools", "linked"));
+  await assert.rejects(readOwnToolText(root), /Symbolic links/);
 });
 
 // Why: runs start side by side and call tools meanwhile, and a start that is refused ends its run for good.

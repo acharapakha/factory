@@ -1,7 +1,7 @@
 ---
 kind: platform
 name: skills
-purpose: Ship the factory's skills and read skill folders, with one digest per skill.
+purpose: Ship the factory's skills and read skill folders, also the user's own, with one digest per skill.
 imports: [contracts]
 external: []
 ---
@@ -12,14 +12,26 @@ One way to read skill folders, so that a skill has one digest wherever it is rea
 
 ## Boundary
 
-- **Owns:** which skills ship (`shipped/<name>/`, each with a `SKILL.md`), reading skill folders, finding a skill by name and digest.
-- **Does not own:** the digest calculation (`skillDigest` in `contracts`), which skills a release lists or a run gets.
+- **Owns:** which skills ship (`shipped/<name>/`, each with a `SKILL.md`), reading skill folders, which skill folder can be used, finding a skill by name and digest.
+- **Does not own:** the digest calculation (`skillDigest` in `contracts`), where the user's own folder is, which skills a release lists or a run gets.
 - **May import:** `contracts`. It only reads files.
 
 ## Interface
 
-- `listSkills(roots?)` returns each skill's `name`, `files` (`path`, `bytes`, `executable`) and `digest`, in name order. A root is a folder URL with one folder per skill; the default is the shipped one. A name that stands in two roots is refused.
-- `readSkill(name, digest, roots?)` returns the files of that skill. An unknown name or digest is an error that names the skill.
+- `listSkills(roots?)` returns each skill's `name`, `files` (`path`, `bytes`, `executable`) and `digest`, in name order.
+  A root is a folder URL with one folder per skill; the default is the shipped one.
+  A name that stands in two roots is refused.
+- `listOwnSkills(root, denied)` returns the same for the user's own root alone, which may be missing.
+  A skill whose name is `denied` isn't read and has only its `name`.
+  Any other name that the factory ships is refused.
+- `readSkill(name, digest, roots?)` returns the files of that skill and reads no other one.
+  Pass a single URL for the user's own root to look there after the shipped ones, so a name that is taken there later doesn't matter.
+  Pass a list of roots to require unique names across those roots.
+  An unknown name or digest is an error that names the skill.
+- A skill needs a `SKILL.md` and a name that a component can have.
+  Its folder may be a link, and links in it may lead to files and folders inside it.
+  A link that leads out of the folder or to a folder around it, and anything that is neither a file nor a folder, is refused.
+  The error is one sentence that names the skill and no path.
 
 ## Sources
 

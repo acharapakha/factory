@@ -79,6 +79,17 @@ describe("apps/runner process isolation and startup", () => {
     }
   });
 
+  // Why: the launcher always gives the user's own folder, so a runner that refuses it never starts.
+  test("accepts the user's own folder", () => {
+    const out = runRunner({
+      FACTORY_HOST_ID: "mac-1",
+      FACTORY_PROJECTS: P1,
+      FACTORY_SANDBOX_IMAGE: `sandbox@sha256:${"a".repeat(64)}`,
+      FACTORY_OWN_ROOT: "/home/x/.factory/own",
+    });
+    assert.equal(out.stderr, "Runner stopped: Set FACTORY_DATA_ROOT\n");
+  });
+
   // Why: with a shared list, a sandbox of one project reaches the hosts that were meant for another.
   test("refuses one list of hosts for several projects", () => {
     const both = `${P1},22222222-aaaa-4222-8222-222222222222`;

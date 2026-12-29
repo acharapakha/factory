@@ -3401,6 +3401,7 @@ const schema69 = {
     "SubmitApprovalDecision",
     "SubmitAttachInstruction",
     "SubmitDirection",
+    "ListSuggestionWork",
     "ListSuggestions",
     "AnswerSuggestion",
     "SubmitIntake",

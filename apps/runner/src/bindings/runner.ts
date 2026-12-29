@@ -34,6 +34,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_OTLP_TRACES_URL",
+  "FACTORY_OWN_ROOT",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
   "FACTORY_PROJECTS",
@@ -83,6 +84,8 @@ export interface HostSettings {
   readonly scanner: string;
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
+  /** The user's own folder, with the own skills of a run. */
+  readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
   readonly agyProgram?: string;
@@ -176,6 +179,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     helpers: env.FACTORY_HELPERS === "on",
+    ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,
     ...(needs("claude") && { claudeProgram: claudeProgram(env) }),
     ...(needs("codex") && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
