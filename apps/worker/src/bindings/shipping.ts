@@ -6,10 +6,13 @@ import {
   type ActorRef,
   type AssignmentId,
   type ChangeSummary,
+  checkRules,
+  type LaunchContent,
   type ProjectId,
   type RoleDefinition,
   validateAssignmentId,
   validateDigest,
+  validateLabels,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -35,6 +38,7 @@ import {
   joinLabels,
   joinsOf,
   lastJoin,
+  reviewFinding,
   type ShipResolver,
   shipKey,
 } from "@acharapakha/factory-features/ship/activities";
@@ -87,6 +91,18 @@ export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
   "decode-depth-exceeded",
   "decode-budget-exceeded",
 ]);
+export async function cleanFinding(
+  bytes: Buffer,
+  accounts: ShippingOptions["accountEmails"],
+  scanner: ShippingOptions["scanner"],
+) {
+  const values = (await accounts()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
+  const exact = scanExact(bytes, values);
+  if (!exact.ok || exact.value.length) return false;
+  const secrets = await scanner.scan(bytes);
+  if (!secrets.ok && !CONTENT_LIMITS.has(secrets.error.kind)) throw new Error("Review finding scan failed");
+  return secrets.ok && secrets.value.length === 0;
+}
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -104,8 +120,8 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** The stored change of the ticket's try before, if only a clash with the target branch ended it. */
-  clashed(itemId: string, read: Reads): Promise<Pick<ChangeSummary, "diffDigest" | "labels"> | undefined>;
+  /** The stored change of the ticket's try before, after a clash with the target branch or an objection to the join. */
+  clashed(itemId: string, read: Reads): Promise<NonNullable<LaunchContent["workspace"]>["earlier"]>;
   /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
@@ -513,9 +529,10 @@ export function shipping({
     },
     async clashed(itemId, read) {
       const [now, before] = [await read.intake(itemId), await read.tryBefore(itemId)];
+      const reason = before?.endReason?.split(":")[0];
       if (
         before?.status !== "failed" ||
-        before.endReason?.split(":")[0] !== "base_clash" ||
+        (reason !== "base_clash" && reason !== "review_objected") ||
         // Bug work starts from the original clone.
         now?.workType === "bug" ||
         now?.workType !== before.workType ||
@@ -527,7 +544,44 @@ export function shipping({
       // A run may not go on with private sources that it never read itself.
       if (!change?.summary || change.summary.truncated || change.summary.labels.sensitive) return undefined;
       const { diffDigest, labels } = change.summary;
-      return { diffDigest, labels };
+      if (reason === "base_clash") return { diffDigest, labels };
+      const review = await read.review(before.itemId, true);
+      const reviewPass = item?.route.at(-2);
+      if (
+        !change.joined ||
+        reviewPass?.stageId !== "review" ||
+        review?.phase !== "completed" ||
+        review.traversalId !== reviewPass.traversalId ||
+        review.headRevision !== change.headRevision
+      )
+        return undefined;
+      let known = labels;
+      // The objection of a big change holds the words of both reviewers.
+      for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
+        const reviewLabels = await read.reviewLabels(runId);
+        if (
+          !reviewLabels ||
+          !validateLabels(reviewLabels) ||
+          checkRules(reviewLabels).length > 0 ||
+          reviewLabels.sensitive
+        )
+          return undefined;
+        known = joinLabels(known, reviewLabels);
+      }
+      const objection = reviewFinding(review.answer, change.summary);
+      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
+        return undefined;
+      const provenanceId = digest(["review", before.itemId, review.traversalId, review.runId]);
+      return {
+        diffDigest,
+        labels: joinLabels(known, {
+          untrusted: true,
+          sensitive: false,
+          uSources: [provenanceId],
+          sSources: [],
+        }),
+        objection,
+      };
     },
     async join({ itemId, traversalId, pushed }, read) {
       const finished = await finishedChange(itemId, traversalId, read);

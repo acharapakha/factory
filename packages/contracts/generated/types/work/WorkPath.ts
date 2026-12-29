@@ -13,7 +13,7 @@ export interface WorkPath {
   projectId: ProjectId;
   itemId: ItemId;
   /**
-   * This try was started with the finished change of the one before, which clashed with the target branch. If the change could not be applied, the try began from the target branch alone.
+   * This try was started with the finished change of the one before, after a clash with the target branch or an objection to the joined commit. If the change could not be applied, the try began from the target branch alone.
    */
   earlierChange?: true;
   passes: {

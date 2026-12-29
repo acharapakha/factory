@@ -2297,7 +2297,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:7359e9620028b8ca11ba796367911272b0c005c8130930dd5b9ba81f8daba0f9"
+      "digest": "sha256:bf6abcce2b38a67483e10029129ebeabb73b9db88699d4a4bc595ce1b7bef24a"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3389,7 +3389,7 @@
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:0026516d844ea441b4a61e48ae12d142c6272597eb774794c32c2d36a5943b69"
+      "digest": "sha256:ad38fda0d4f57c74e722a17776402e1f5752e252e557cdff24a34a6c7f453a89"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -7620,7 +7620,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:0026516d844ea441b4a61e48ae12d142c6272597eb774794c32c2d36a5943b69"
+      "outputDigest": "sha256:ad38fda0d4f57c74e722a17776402e1f5752e252e557cdff24a34a6c7f453a89"
     },
     {
       "operationId": "GetWorkProgress",

@@ -261,7 +261,7 @@ function main() {
       cwd,
       "--test",
       "--test-concurrency=4",
-      "--test-timeout=600000",
+      "--test-timeout=300000",
       "--test-force-exit",
       ...tests.map(({ file }) => relative(cwd, file)),
     );

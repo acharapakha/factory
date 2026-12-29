@@ -20,11 +20,15 @@ export interface LaunchContent {
       journalId: string;
     };
     /**
-     * The stored diff of the ticket's try before, which clashed with the target branch. The host lays it over the clone. The run takes over its labels.
+     * The stored diff of the ticket's try before, after a clash with the target branch or an objection to the joined commit. The host lays it over the clone and gives the first turn any objection. The run takes over its labels.
      */
     earlier?: {
       diffDigest: Digest;
       labels: Labels;
+      /**
+       * Quoted JSON finding from the reviewer's objection to the joined commit.
+       */
+      objection?: string;
     };
     /**
      * A sealed change of this run. Keep start as the earlier pass for comparison.

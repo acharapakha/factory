@@ -1,9 +1,11 @@
 import {
   type DeliveryOrder,
+  type Labels,
   validateId,
   validateItemId,
   validateSettingsSnapshotResult,
 } from "@acharapakha/factory-contracts";
+import { sortSet } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval, newestOfItem } from "../statements/approvals.ts";
@@ -28,7 +30,7 @@ import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
-import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
+import { itemAttemptUsage, itemTurns, itemUsage, reviewLabels, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spend.ts";
@@ -210,6 +212,19 @@ export function reads(tx: Tx, projectId: string) {
         return bothReviews(found, there && others.length === 1 && others[0]?.headRevision === first.headRevision);
       const { revoked: _, launched: __, focus: ___, ...review } = first;
       return there ? review : null;
+    },
+    /** The effective labels of the review run's committed turns, or null if none can be verified. */
+    async reviewLabels(runId: string): Promise<Labels | null> {
+      const rows = await tx.query(reviewLabels, known(runId));
+      if (!rows.some((r) => r.reviewed)) return null;
+      const all: Labels[] = [];
+      for (const { labels } of rows) {
+        if (!labels) return null;
+        all.push(labels);
+      }
+      const uSources = sortSet([...new Set(all.flatMap((l) => l.uSources))]);
+      const sSources = sortSet([...new Set(all.flatMap((l) => l.sSources))]);
+      return { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
     },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,

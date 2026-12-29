@@ -89,6 +89,7 @@ const check = {
 async function session(t: TestContext, history: string[]) {
   const writes: unknown[] = [];
   const locks: string[] = [];
+  let turns: unknown[] = [];
   const assessment = structuredClone(assessed);
   const item = {
     status: "running",
@@ -137,6 +138,7 @@ async function session(t: TestContext, history: string[]) {
     if (sql.includes("from public.approvals")) return [];
     // No second reviewer.
     if (sql.includes("visible_launch_content")) return [];
+    if (sql.includes("from public.turns where run_id=$1")) return turns;
     if (sql.includes("public.run_labels")) return [{ value: { ...labels, sensitive: true, sSources: ["private"] } }];
     if (sql.includes("public.item_evidence")) return [{ evidence: { artifacts: [check], entries: [] } }];
     if (sql.includes("insert into public.ship_records")) {
@@ -178,7 +180,7 @@ async function session(t: TestContext, history: string[]) {
       approvalPolicy,
       ({ area }) => area.reviewReturn(input, "finding", 2, evidence, verify, testRunRules.joinLabels),
     );
-  return { ctx, writes, locks, item, assessment, save };
+  return { ctx, writes, locks, item, assessment, save, setTurns: (rows: unknown[]) => (turns = rows) };
 }
 
 test("history includes review returns in ordinal order without a program citation", async (t) => {
@@ -241,4 +243,27 @@ test("a review replaced during scanning closes the request without spending a re
   const { save, writes } = await session(t, []);
   assert.equal(await save(request, finding, async () => null), "stale_revision");
   assert.deepEqual(writes, []);
+});
+
+test("reviewLabels joins verified turn labels and drops incomplete reviews", async (t) => {
+  const { ctx, setTurns } = await session(t, []);
+  const readLabels = () => readTogether(ctx, (read) => read.reviewLabels(runId));
+  assert.equal(await readLabels(), null);
+  setTurns([{ labels, reviewed: false }]);
+  assert.equal(await readLabels(), null);
+  setTurns([
+    { labels, reviewed: false },
+    { labels: null, reviewed: true },
+  ]);
+  assert.equal(await readLabels(), null);
+  setTurns([
+    { labels: { ...labels, uSources: ["ticket"] }, reviewed: false },
+    { labels: { ...labels, sensitive: true, uSources: ["note"], sSources: ["secret"] }, reviewed: true },
+  ]);
+  assert.deepEqual(await readLabels(), {
+    untrusted: true,
+    sensitive: true,
+    uSources: ["note", "ticket"],
+    sSources: ["secret"],
+  });
 });
