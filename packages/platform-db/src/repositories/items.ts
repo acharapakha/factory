@@ -121,8 +121,8 @@ export async function endDeliveryWait(
 }
 
 /**
- * Claims follow queue order. Pools govern parallel agent runs, but a delivery is exclusive until the host has queued its
- * merge. A repair waits for no other.
+ * Claims follow queue order. Pools govern parallel agent runs, but a delivery is exclusive until its merge was sent to the
+ * host's queue. A repair waits for no other.
  */
 export async function takeStageTurn(
   ctx: ProjectContext,

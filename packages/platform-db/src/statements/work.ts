@@ -17,8 +17,8 @@ export const shipments = `select ${operation} from public.operations o where (${
   or exists(select from public.steps s where (s.project_id,s.operation_id)=(o.project_id,o.operation_id) and (${pending}))`;
 
 /**
- * Shipments whose merge waits in the host's queue. The broker marks them in its record. The host's queue orders these
- * merges and tests each on top of those before it. Once it has taken a change out, the operation ends.
+ * Shipments whose merge the broker has sent to the host's queue. They never merge past it, and it tests each on top of
+ * those before it. So no order among them is needed here, also when an answer was lost or the change was taken out.
  */
 export const queuedMerges = `select ${operation} from public.operations o
   where ${unfinished} and body->>'queued'='true'`;

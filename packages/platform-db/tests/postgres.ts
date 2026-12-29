@@ -7337,7 +7337,7 @@ test("a repair takes its delivery turn beside the holder once it is approved", a
 });
 
 // Why: a change can wait in the host's merge queue for half an hour. The queue orders the merges, so the next needn't wait.
-test("a delivery waits for the holder only until the host has queued the holder's merge", async (t) => {
+test("a delivery waits for the holder only until the holder's merge was sent to the host's queue", async (t) => {
   const { a, b, ctx, owner } = await deliveryPair(t, "queued-turn");
   await (await b.ask("holder"))();
   assert.equal(await b.claim("holder"), "granted");
@@ -7349,7 +7349,7 @@ test("a delivery waits for the holder only until the host has queued the holder'
     [ctx.projectId],
   );
   assert.equal(await a.claim("next"), "waiting");
-  // The host took the change out again: the mark stays in the record, and the holder still has its claim.
+  // The operation has ended without the merge: the mark stays in the record, and the holder still has its claim.
   await owner.query(`update public.operations set state='refused',body='{"queued":true}'`);
   assert.equal(await a.claim("next"), "waiting");
   await owner.query("update public.operations set state='needs_owner'");
