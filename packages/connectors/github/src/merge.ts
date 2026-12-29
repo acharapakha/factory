@@ -65,60 +65,37 @@ export function assessMerge(req: EnqueuePrRequest, baseSha?: string) {
       expectedBaseRef: baseRef,
       expectedPrRepresentationDigest: representationDigest,
     } = req;
-    const initial = await readPr(s, repo, prNumber);
-    if (!initial.ok) return unreadable();
-    const { headRef } = initial.value.pr;
-    const validatePr = ({ pr, marker }: typeof initial.value) => {
-      if (pr.headRef.startsWith("poc/")) return violation("poc_merge_forbidden");
-      if (pr.state !== "open" || pr.draft || pr.merged) return precondition(PR_NOT_OPEN);
-      if (
-        marker !== originalMarker ||
-        pr.headRef !== headRef ||
-        differences(pr, headSha, baseRef, representationDigest).length
-      )
-        return precondition(PR_CHANGED);
-    };
-    originalMarker ??= initial.value.marker;
-    const refusal = validatePr(initial.value);
-    if (refusal) return refusal;
-    const target = {
-      repo,
-      branch: headRef,
-      headSha,
-      baseBranch: baseRef,
-      effectClass: "merge" as const,
-      prNumber,
-      requiredChecks: req.requiredChecksOnHead,
-    };
+    const target = { repo, headSha, effectClass: "merge" as const, requiredChecks: req.requiredChecksOnHead };
     const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
     if (visibility.status !== "known") return unreadable();
-    for (let pass = 0; pass < 2; pass++) {
-      if (baseSha !== undefined) {
-        const live = await lookupBranchRef(s, baseRef);
-        if (live.state !== "present") return unreadable();
-        if (live.sha !== baseSha) return precondition(BASE_SHA_MOVED);
-        const ancestry = await fetchHeadIncludesBase(s, target, baseRef, live);
-        if (ancestry.status !== "known") return unreadable();
-        if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
-          return precondition("ancestry_unverified");
-      }
-      const ids: (number | null)[] = [];
-      const checks = await fetchChecksOnHead(s, target, ids);
-      if (checks.status !== "known") return unreadable();
-      if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha)
-        return precondition(CHECKS_NOT_GREEN, { checks: checks.checks });
-      const current = JSON.stringify([ids, checks.checks.entries]);
-      if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
-      previous = current;
-      const drift =
-        (await moved(s, headRef, headSha, HEAD_SHA_MOVED)) ??
-        (baseSha === undefined ? undefined : await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
-      if (drift) return drift;
-      const latest = await readPr(s, repo, prNumber);
-      if (!latest.ok) return unreadable();
-      const refusal = validatePr(latest.value);
-      if (refusal) return refusal;
+    const ids: (number | null)[] = [];
+    const checks = await fetchChecksOnHead(s, target, ids);
+    if (checks.status !== "known") return unreadable();
+    if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha)
+      return precondition(CHECKS_NOT_GREEN, { checks: checks.checks });
+    const current = JSON.stringify([ids, checks.checks.entries]);
+    if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
+    previous = current;
+
+    const latest = await readPr(s, repo, prNumber);
+    if (!latest.ok) return unreadable();
+    const { pr, marker } = latest.value;
+    if (pr.headRef.startsWith("poc/")) return violation("poc_merge_forbidden");
+    if (pr.state !== "open" || pr.draft || pr.merged) return precondition(PR_NOT_OPEN);
+    originalMarker ??= marker;
+    if (marker !== originalMarker || differences(pr, headSha, baseRef, representationDigest).length)
+      return precondition(PR_CHANGED);
+    if (baseSha !== undefined) {
+      const live = await lookupBranchRef(s, baseRef);
+      if (live.state !== "present") return unreadable();
+      if (live.sha !== baseSha) return precondition(BASE_SHA_MOVED);
+      const ancestry = await fetchHeadIncludesBase(s, { ...target, branch: pr.headRef }, baseRef, live);
+      if (ancestry.status !== "known") return unreadable();
+      if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
+        return precondition("ancestry_unverified");
     }
+    const drift = await moved(s, pr.headRef, headSha, HEAD_SHA_MOVED);
+    if (drift) return drift;
     if (s.invalidated()) return precondition("session_invalidated");
     return ok(originalMarker);
   };

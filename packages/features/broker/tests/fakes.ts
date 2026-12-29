@@ -277,6 +277,27 @@ export function fixture(existing = false, branch = defaultBranch) {
   const noQueue = async (): Promise<never> => {
     throw new Error("No merge queue");
   };
+  const checksOfHead = (): CodeHostLiveFacts["checks_on_head"] =>
+    remote.facts.checks_on_head ?? {
+      status: "known",
+      checks: {
+        headSha: remote.checksHead,
+        overall: remote.ci,
+        ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
+        ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
+        entries:
+          remote.ci === "none"
+            ? []
+            : [
+                {
+                  name: "test",
+                  kind: "check_run",
+                  status: "completed",
+                  conclusion: remote.ci === "failed" ? "failure" : "success",
+                },
+              ],
+      },
+    };
   const host: BrokerHost = {
     manifest: () =>
       CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
@@ -291,8 +312,12 @@ export function fixture(existing = false, branch = defaultBranch) {
         probe: probes[effectClass],
       })),
     getChecks: async (_repo, sha) => {
-      assert.equal(sha, base);
-      return remote.baseChecks;
+      if (sha === base) return remote.baseChecks;
+      assert.equal(sha, head);
+      const fact = checksOfHead();
+      return fact.status === "known"
+        ? { ok: true, value: fact.checks }
+        : { ok: false, error: { kind: "unavailable", statusCode: null, retryable: true, reason: "offline" } };
     },
     liveFacts: async (input) => {
       reads.push(input);
@@ -307,26 +332,7 @@ export function fixture(existing = false, branch = defaultBranch) {
           base_ref: { status: "known", state: "present", sha: base },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
-          checks_on_head: {
-            status: "known",
-            checks: {
-              headSha: remote.checksHead,
-              overall: remote.ci,
-              ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
-              ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
-              entries:
-                remote.ci === "none"
-                  ? []
-                  : [
-                      {
-                        name: "test",
-                        kind: "check_run",
-                        status: "completed",
-                        conclusion: remote.ci === "failed" ? "failure" : "success",
-                      },
-                    ],
-            },
-          },
+          checks_on_head: checksOfHead(),
           pr_state: input.prNumber
             ? {
                 status: "known",

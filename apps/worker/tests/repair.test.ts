@@ -92,8 +92,8 @@ test("the scanned repair finding must explain this merge against its first paren
       assert.deepEqual([place, sha], [repo, headSha]);
       return baseSha;
     },
-    async getChecks(place, sha, branch) {
-      assert.deepEqual([place, sha, branch], [repo, headSha, "main"]);
+    async getChecks(place, sha) {
+      assert.deepEqual([place, sha], [repo, headSha]);
       return { ok: true, value: checks };
     },
     async readCheckEvidence(input, observe) {

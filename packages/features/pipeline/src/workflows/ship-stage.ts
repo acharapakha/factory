@@ -287,7 +287,12 @@ export async function ship(
         const approval = state.approval;
         const acceptance = mergeStepId ? { scope, operationKey, approvalId, mergeStepId } : null;
         let outsideMerged = false;
-        const checksOutside = acceptance && proposal.steps.length === 1 && patched("wait-for-outside-review");
+        // Replay recorded waits, including the release and return of the delivery turn.
+        const checksOutside =
+          acceptance &&
+          proposal.steps.length === 1 &&
+          !patched("dispatch-without-outside-review") &&
+          patched("wait-for-outside-review");
         if (checksOutside) {
           const outside = await waitForOutsideReview(run, acceptance, place);
           if (outside === "expired") {
@@ -351,7 +356,7 @@ export async function ship(
   }
 }
 
-/** Polls before any merge dispatch. The delivery gives up its place for the whole host wait. */
+/** Only histories that already entered this wait can reach it. */
 async function waitForOutsideReview(
   run: ItemRun,
   input: RecordAcceptedInput & { scope: StageScope },

@@ -7,7 +7,6 @@ import { accept } from "./accept.ts";
 import { assess } from "./assess.ts";
 import { bindInputs, type GateHost } from "./bind.ts";
 import { markOf } from "./mark.ts";
-import { outsideReview } from "./outside-review.ts";
 import { planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import { type ReviewReturns, returnReview } from "./return-review.ts";
@@ -80,7 +79,8 @@ export function shipActivities(
     }),
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
-    implementActivity("gate.outsideReview.v1", (input) => outsideReview(store, host, input)),
+    // Older workflows can still have this activity scheduled.
+    implementActivity("gate.outsideReview.v1", async () => "go_on" as const),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, host, input)),
     implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
     implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),

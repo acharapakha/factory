@@ -162,7 +162,7 @@ export async function verifyMain(
   if (!host) return { variant: "unavailable" };
   let result: Awaited<ReturnType<MainHost["getChecks"]>>;
   try {
-    result = await host.getChecks(parsed.repo, target.revision, parsed.branch);
+    result = await host.getChecks(parsed.repo, target.revision);
   } catch {
     return { variant: "unavailable" };
   }

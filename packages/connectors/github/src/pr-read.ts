@@ -109,10 +109,32 @@ export function timestamp(t: unknown): t is string {
   );
 }
 
+export function checkReader(open: OpenReadSession): CodeHost["getChecks"] {
+  const read = readWith(open);
+  return async function getChecks(repo, headSha, requiredChecks = []) {
+    if (!sha(headSha)) return invalid("headSha");
+    if (
+      !Array.isArray(requiredChecks) ||
+      !Array.from(requiredChecks).every((name) => typeof name === "string" && name.trim())
+    )
+      return invalid("requiredChecks");
+    const required = [...requiredChecks];
+    return read(repo, async (s, target) => {
+      const result = await fetchChecksOnHead(s, {
+        repo: target,
+        effectClass: "merge",
+        headSha,
+        requiredChecks: required,
+      });
+      return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
+    });
+  };
+}
+
 export function provenance(
   open: OpenReadSession,
   connectorInstanceId: string,
-): Pick<CodeHost, "getChecks" | "getPr" | "listPrComments" | "listPrReviews"> {
+): Pick<CodeHost, "getPr" | "listPrComments" | "listPrReviews"> {
   const read = readWith(open);
   async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>) {
     return read(repo, async (s, target) => {
@@ -154,20 +176,6 @@ export function provenance(
     return ok(values);
   }
   return {
-    async getChecks(repo, headSha, baseBranch) {
-      if (!sha(headSha)) return invalid("headSha");
-      if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
-      const onBranch = { rulesSeen: false };
-      return paged(repo, async (s, target) => {
-        const result = await fetchChecksOnHead(s, {
-          repo: target,
-          effectClass: "merge",
-          headSha,
-          ...(baseBranch === undefined ? {} : { baseBranch, onBranch }),
-        });
-        return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
-      });
-    },
     async getPr(target, n) {
       if (!isPositiveInt(n)) return invalid("prNumber");
       return read(target, async (s, repo) => {

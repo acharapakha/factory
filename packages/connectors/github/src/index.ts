@@ -50,7 +50,7 @@ import {
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository } from "./mirror.ts";
-import { readWith, sha } from "./pr-read.ts";
+import { checkReader, readWith, sha } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { commitParents } from "./probes.ts";
 import { pullOperations } from "./pulls.ts";
@@ -487,7 +487,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
 
   async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
     if (!base.ok) return base;
-    const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
+    const initial = shared ? ok(shared) : await access({ owner, name }, "read", !!gh);
     if (!initial.ok) return initial;
     const entry = initial.value;
     const get = (url: string) => entry.send(url, "GET");
@@ -505,12 +505,13 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       binding: gh ? "gh" : "installation",
       canQuery: (name) =>
         gh
-          ? entry.grantedPermissions.pull === "read" &&
-            ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
+          ? name === "checks" ||
+            name === "statuses" ||
+            (entry.grantedPermissions.pull === "read" && ["contents", "pull_requests", "actions"].includes(name))
           : Object.hasOwn(entry.grantedPermissions, name),
       graphql: (body) => entry.send(graphql(base.value), "POST", body),
       get,
-      getPages: (url, onPage) => pages(url, maxPages, get, aliases, onPage),
+      getPages: (url) => pages(url, maxPages, get, aliases),
     });
   }
 
@@ -544,6 +545,11 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       supportsSha256Repos: true,
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
+    }),
+    // The checks endpoints enforce read access. Keep the repository allowlist and login identity check.
+    getChecks: checkReader(async (repo) => {
+      const login = await access(repo, "read", false);
+      return login.ok ? openReadSession(repo, login.value) : login;
     }),
     ...queueOperations(openReadSession, openWriter, now),
     ...pullOperations(openReadSession, openWriter, instanceId, now),

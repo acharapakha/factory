@@ -32,9 +32,9 @@ function fixture(summary: Partial<ChecksSummary>, object = target.object) {
   };
   const host: MainHost = {
     system: "host",
-    async getChecks(repo, sha, branch) {
+    async getChecks(repo, sha) {
       reads++;
-      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "release/main"]);
+      assert.deepEqual([repo, sha], [{ owner: "org", name: "repo" }, merged]);
       return { ok: true, value: { headSha: merged, overall: "failed", entries: [], ...summary } };
     },
   };

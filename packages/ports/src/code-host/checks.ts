@@ -11,18 +11,10 @@ export interface CheckSuite {
   readonly mayNeverStart: boolean;
 }
 
-export interface RequiredCheck {
-  readonly name: string;
-  /** Only a check run of this app counts. */
-  readonly appId?: number;
-  /** Skipped or neutral isn't enough. The project's own rule asks for this, a host's rule doesn't. */
-  readonly mustSucceed: boolean;
-}
-
 export interface ChecksRead {
   readonly entries: readonly CheckEntry[];
   readonly suites: readonly CheckSuite[];
-  readonly required: readonly RequiredCheck[];
+  readonly required: readonly string[];
   /** False if the suites changed while the entries were read: there may be entries nobody has seen. */
   readonly settled: boolean;
 }
@@ -65,10 +57,6 @@ export const finished = ({ status, conclusion }: CheckEntry) =>
 export const hasFailed = (entry: CheckEntry) => finished(entry) && isFailedConclusion(entry.conclusion);
 export const hasSucceeded = ({ status, conclusion }: CheckEntry) => status === "completed" && conclusion === "success";
 
-function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
-  return entry.name === name && (appId === undefined || (entry.kind === "check_run" && entry.appId === appId));
-}
-
 /** The name comes from outside, and a reason has to be a plain identifier. */
 export const missingCheck = (name: string) =>
   `ci_check_missing:${name.replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
@@ -91,16 +79,13 @@ function failedChecks(entries: readonly CheckEntry[]) {
 export function judgeChecks({ entries, suites, required, settled }: ChecksRead): ChecksJudgement {
   if (!settled || suites.some((suite) => !over(suite) && !neverStarted(suite))) return { overall: "pending" };
   const refused = (entry: CheckEntry) =>
-    hasFailed(entry) ||
-    (finished(entry) &&
-      entry.conclusion !== "success" &&
-      required.some((check) => check.mustSucceed && satisfies(entry, check)));
+    hasFailed(entry) || (finished(entry) && entry.conclusion !== "success" && required.includes(entry.name));
   if (entries.some(refused) || suites.some(({ conclusion }) => isFailedConclusion(conclusion)))
     return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };
   if (entries.length === 0) return { overall: "none", awaited: "ci_never_started" };
-  const missing = required.find((check) => !entries.some((entry) => satisfies(entry, check)));
-  if (missing) return { overall: "pending", awaited: missingCheck(missing.name) };
+  const missing = required.find((name) => !entries.some((entry) => entry.name === name));
+  if (missing) return { overall: "pending", awaited: missingCheck(missing) };
   if (!entries.some(({ conclusion }) => conclusion === "success"))
     return { overall: "pending", awaited: "ci_only_skipped" };
   return { overall: "green" };

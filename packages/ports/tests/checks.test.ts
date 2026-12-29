@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  type CheckEntry,
-  type CheckSuite,
-  type ChecksRead,
-  judgeChecks,
-  type RequiredCheck,
-} from "@acharapakha/factory-ports/code-host";
+import { type CheckEntry, type CheckSuite, type ChecksRead, judgeChecks } from "@acharapakha/factory-ports/code-host";
 
 const run = (name: string, conclusion: CheckEntry["conclusion"] = "success", more: Partial<CheckEntry> = {}) =>
   ({ name, kind: "check_run", status: conclusion ? "completed" : "in_progress", conclusion, ...more }) as const;
@@ -22,13 +16,6 @@ const suite = (
   runs,
 });
 const done = suite("completed", 1, "success");
-const byProject = (name: string): RequiredCheck => ({ name, mustSucceed: true });
-const byHost = (name: string, appId?: number): RequiredCheck => ({
-  name,
-  mustSucceed: false,
-  ...(appId === undefined ? {} : { appId }),
-});
-
 // Why: this table is the whole rule for a merge. Too much "green" merges untested code, too much "failed" ends work for
 // good, and a wait without a name leaves the owner guessing.
 const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
@@ -91,36 +78,23 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ],
   [
     "a skipped check of the project",
-    { entries: [run("a"), run("b", "skipped")], required: [byProject("b")] },
+    { entries: [run("a"), run("b", "skipped")], required: ["b"] },
     "failed ci_failed:b",
   ],
   [
     "a skipped check of the project while another is missing",
-    { entries: [run("a", "skipped")], required: [byProject("late"), byProject("a")] },
+    { entries: [run("a", "skipped")], required: ["late", "a"] },
     "failed ci_failed:a",
   ],
   [
     "one of two checks with the project's name",
-    { entries: [run("a"), run("a", "neutral")], required: [byProject("a")] },
+    { entries: [run("a"), run("a", "neutral")], required: ["a"] },
     "failed ci_failed:a",
   ],
 
-  ["a missing check of the project", { required: [byProject("ci-ok")] }, "pending ci_check_missing:ci-ok"],
-  ["a missing check of the host", { required: [byHost("ci-ok")] }, "pending ci_check_missing:ci-ok"],
-  ["a missing check while others run", { entries: [run("a", null)], required: [byHost("ci-ok")] }, "pending"],
-  ["a name that is no identifier", { required: [byHost("Build / Größe")] }, "pending ci_check_missing:Build_Gr_e"],
-  ["a skipped check of the host", { entries: [run("a"), run("b", "skipped")], required: [byHost("b")] }, "green"],
-  ["the right app", { entries: [run("a", "success", { appId: 7 })], required: [byHost("a", 7)] }, "green"],
-  [
-    "another app",
-    { entries: [run("a", "success", { appId: 8 })], required: [byHost("a", 7)] },
-    "pending ci_check_missing:a",
-  ],
-  [
-    "a status with an app's name",
-    { entries: [run("a", "success", { kind: "commit_status", appId: 7 })], required: [byHost("a", 7)] },
-    "pending ci_check_missing:a",
-  ],
+  ["a missing check of the project", { required: ["ci-ok"] }, "pending ci_check_missing:ci-ok"],
+  ["a missing check while others run", { entries: [run("a", null)], required: ["ci-ok"] }, "pending"],
+  ["a name that is no identifier", { required: ["Build / Größe"] }, "pending ci_check_missing:Build_Gr_e"],
   ["only skipped checks", { entries: [run("a", "skipped"), run("b", "neutral")] }, "pending ci_only_skipped"],
 ];
 for (const [name, read, expected] of CASES) {
@@ -138,7 +112,7 @@ for (const [name, read, expected] of CASES) {
 
 test("a long name still gives an identifier", () => {
   const long = "x".repeat(300);
-  for (const read of [{ required: [byHost(long)] }, { entries: [run(long, "failure")] }]) {
+  for (const read of [{ required: [long] }, { entries: [run(long, "failure")] }]) {
     const { awaited } = judgeChecks({ entries: [run("a")], suites: [], required: [], settled: true, ...read });
     assert.equal(awaited?.length, 128);
   }

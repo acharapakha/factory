@@ -248,14 +248,18 @@ const notPassedSince = ({ failedChecks = [] }: BrokerOperation, entries: readonl
 export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, awaited, entries } = fact.checks;
+  return waitingFor(op, fact.checks, facts.observedAt);
+}
+
+export function waitingFor(op: BrokerOperation, checks: ChecksSummary, at: string): string | null {
+  const { overall, awaited, entries } = checks;
   if (overall === "green") {
     const open = notPassedSince(op, entries);
     return open ? missingCheck(open.name) : null;
   }
   if (overall === "failed") {
-    const until = redUntil(op, fact);
-    return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
+    const until = redUntil(op, { status: "known", checks });
+    return until !== undefined && Date.parse(at) < until ? (awaited ?? CI_FAILED) : null;
   }
   return awaited ?? CI_PENDING;
 }

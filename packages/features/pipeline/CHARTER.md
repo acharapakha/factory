@@ -140,7 +140,6 @@ workflow:
 | `ship-stage.ts` | plan, propose, gate, join, approval, dispatch, wait for CI, probe, acceptance  |
 | `decisions.ts`  | every choice that is not a domain machine's, pure and tested without Temporal  |
 | `io.ts`         | the declared activities with their contract types and retry policy             |
-| `pr-watch.ts`   | the next step for an open pull request, pure; nothing calls it yet             |
 
 `machines/ship_stage.machine.json` is the ship stage's machine. A workflow may not import the table generated from it, so `decisions.ts` holds the same table and a test compares the two for every state and event.
 
@@ -149,7 +148,7 @@ workflow:
 The pipeline owns `work_intervals`, which holds workflow timing by item and traversal. The intervals are observations
 with fixed kinds and carry no turn content or decision evidence.
 
-- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` and `prWatch` for tests.
+- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes?, workTypes?, joinLabels? })` for one project's control worker.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping. A published delegation requires a final, even after refusal. For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
 - `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
@@ -181,9 +180,8 @@ with fixed kinds and carry no turn content or decision evidence.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **Before admission**, a missing GitHub login or read permission holds the ticket without a task. One child checks access. Its success lets the same intake fetch once more. Cancellation withdraws the waiter and waits for the child to end.
 - **An admission has 30 minutes**, because it updates the copy of the repository first. Its heartbeat tells of a killed worker within a minute.
-- **Outside review can hold a merge before dispatch.** The delivery gives up its place for a published pull request and checks it every 30 minutes for up to 30 days.
-  A cancel or a withdrawn approval interrupts the wait.
-  Before going on the delivery asks for its place back, and a merge that already landed goes to acceptance and target verification.
+- A merge goes to dispatch without waiting for a review on the code host.
+  Earlier histories replay the recorded wait and reclaim any place they released.
 - **A step waits under its approval.** While the broker answers `proposed`, the step is asked for again every minute with a new attempt ID, for at most two hours. A merge waits for CI this way, also for a while after a failed check, because the broker says so, and any step for a host that cannot be read. The proposal and the gate are asked again in the same way. That limit is checked before every dispatch, also after a pause and after a call that never left. The broker reads the same end from the stored item, because an ask can lie in the queue; past it the item ends with what the broker said it waited for, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`. A void or a cancel ends the wait at once, a void also while the item is paused.
 - **A killed worker is noticed within 30 seconds in a join**, because the owner may wait for it. The ship gate sends a heartbeat every ten seconds, so no step of a join may hold up the worker for long.
 - **A target branch that moved before anything was sent is joined with the change.** A push that was proved absent can still land late, so it rules out a join. The gate or the broker finds it, `gate.joinBase.v1` makes the joined commit, and the next pass plans, assesses and asks the owner as for any new change. No approval carries over, but the gate is always told the newest one, so an earlier no still counts, also after a revoked runtime started the stage again or the branch went back. A move is no fault of the change. So an item is joined up to 25 times over all its passes, which only keeps the history of its run within what the server takes, even if the checks of every joined commit take two hours. After its first join since the writer finished, a change is joined again only if the branch has new commits. The count goes with each request as the join's number. A stop during a join holds the item until the resume. A revoked runtime waits for the end of a join, so that the next pass ships what the join made. A join that failed ends the item with `join_failed`, also after a revocation, because its worker could still be at it. A stopped item ends only after its resume, and a no of the owner goes first. Storage refuses the join of an ended item. Then, and when the branch hasn't moved after all, the item ends with `base_moved` or `head_moved`. A clash ends it with `base_clash:<files>`. The next try is started with the finished change if the ticket's text is the same. A move while the owner decides is found only after the answer.

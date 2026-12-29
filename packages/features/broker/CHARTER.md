@@ -89,9 +89,12 @@ or its approval voided by then, the branch with the approved commit stays on the
 On the item's own branch, an exact read of the approved old revision after the settle time also proves the push's effect absent.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
-What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
-awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryRef` says what it waits for, unless a
-check simply still runs, so the end of the wait can be explained.
+The code-host port judges the checks of the approved commit with `judgeChecks`.
+During the wait the broker reads only those checks, including any that the project requires.
+It records the answer as `proposed` without reserving a write.
+The reason in `recoveryRef` tells the workflow what the merge awaits unless a check simply still runs.
+The broker checks the pull request and base when the checks pass or a persistent failure needs diagnosis.
+Recovery of an uncertain write and observation of an existing queue entry can still find a completed merge.
 The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
 has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
@@ -111,7 +114,7 @@ for it, and a probe proves it.
 
 A fact that can't be read says nothing about the target.
 The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
-A known change of the target voids it at once, whatever else can't be read.
+When the broker reads the target, a known change voids the approval even if another fact is unavailable.
 
 The approval covers the repository even if its readers, integrations or upstream workflows change.
 The broker does not list them or predict which jobs will run.

@@ -12,7 +12,7 @@ import { checkDeclaration, confidentialityCell, decide, integrityCell } from "@a
 import { GIT_BRANCH_NAME, GIT_OBJECT_ID, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { isOperation, matchesPlan } from "../stored-operation.ts";
 import { Refusal, required } from "./records.ts";
-import type { BrokerDependencies, BrokerOperation, DispatchSnapshot, ShipSource, Snapshot } from "./types.ts";
+import type { Attempt, BrokerDependencies, BrokerOperation, DispatchSnapshot, ShipSource, Snapshot } from "./types.ts";
 
 function json(value: unknown): value is JsonValue {
   return (
@@ -153,6 +153,7 @@ export async function inspect(
   prNumber = source.openPr,
   /** Called instead of going on without facts that may be there a moment later. */
   onHiccup?: () => never,
+  failure?: Attempt["waiting"],
 ): Promise<Snapshot> {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
@@ -184,7 +185,8 @@ export async function inspect(
     })
     .catch(() => null);
   if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
-  const live = read?.ok ? read.value : null;
+  // Once the rerun window has ended, keep the exact failure that led to this diagnosis.
+  const live = read?.ok ? { ...read.value, ...failure } : null;
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
   const reach = "outside";
