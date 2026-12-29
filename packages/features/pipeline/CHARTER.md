@@ -183,6 +183,7 @@ with fixed kinds and carry no turn content or decision evidence.
   The item gets no acknowledgement of that phase change, so waiting for signal delivery would leave the same gap.
   A resumed run that gets no sandbox ends the round with `run_not_resumed:<why>`.
   A key runs once, also for concurrent Updates.
+  Even when a command throws, its Update gets an answer and the workflow checks storage for a move whose receipt was lost.
   The workflow refuses `approve` because only the desk can signal an approval.
   It also refuses `steer`, `extend`, `confirm_type` and `resolve_operation`.
 - Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required, check-in due, successor requested.
@@ -213,7 +214,11 @@ with fixed kinds and carry no turn content or decision evidence.
   A required merge queue can test the approved head against a newer target, so target advancement alone does not require a join.
   An incomplete publication or a refused merge can end the round.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
-- **Before admission**, a missing GitHub login or read permission holds the ticket without a task. One child checks access. Its success lets the same intake fetch once more. Cancellation withdraws the waiter and waits for the child to end.
+- **Before admission**, a missing GitHub login or read permission holds the ticket without a task.
+  One child checks access.
+  Its success lets the same intake fetch once more.
+  A refused step or another loss of access starts the next round with the same intake.
+  Cancellation withdraws the waiter and waits for the child to end.
 - **An admission has 30 minutes**, because it updates the copy of the repository first. Its heartbeat tells of a killed worker within a minute.
 - A merge goes to dispatch without waiting for a review on the code host.
   Earlier histories replay the recorded wait and reclaim any place they released.
@@ -249,7 +254,14 @@ with fixed kinds and carry no turn content or decision evidence.
   Only a stored answer from `gate.returnCi.v1` starts another pass.
   A refusal ends the round with its reason, a spent allowance with `ci_returns_exhausted`, and a missing answer with `ci_return_unconfirmed`.
   The return is possible for a joined commit too.
-- **A correction of a pushed change is joined before it is planned**, because the agent's own commit lacks what a join added to the pushed one. The answer `unmoved` lets the pass go on. It counts as one of the 25 joins. Later moves are joined as for any other change. This needs the proof of the last push, from an automatic return or from the join after a push. A push tried since then without a proof rules every join out, and the item ends with `base_moved_after_push`. A push that was proved absent and then verified by a retry counts as proved after a return: each push names the commit it expects on the branch, and the host compares it in the same step, so the late first attempt is refused, unless somebody sets the branch back.
+- **A correction of a pushed change is joined before it is planned**, because the agent's own commit lacks what a join added to the pushed one.
+  The answer `unmoved` lets the pass go on.
+  It counts as one of the 25 joins.
+  Later moves are joined as for any other change.
+  Within a round an unproved push prevents another join.
+  The next round joins first even after an unproved push, using the last push storage can prove.
+  A push that was proved absent and then verified by a retry counts as proved after a return.
+  Each push names the commit it expects on the branch and the host compares it in the same step, so the late first attempt is refused unless somebody sets the branch back.
 - **An approval taken back before the first step** is asked for again, also when the broker saw it before the signal came (`approval_withdrawn`). Then storage tells who took it back, because only the owner's own withdrawals are free.
 - **A step held for its approval has no deadline.** After `approval_held` the item isn't in the wait for CI any more. The stage asks again under the same attempt ID, every hour of the first day and then once a day, and at once when a paused item goes on. So neither the operation nor the history grows much, and the hold needs no new run of the workflow. The two hours for CI begin anew after it. They also begin anew when a check failed for good during the hold, so that the finding can go back to the agent. Only the approval itself, a void, a denial for another reason or a cancel ends it.
 - A stored denial or a declined direction cancels the item.
@@ -326,9 +338,12 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow closes outstanding work, reads storage and continues as new on the same item.
   The next stage is `implement` once reached and the initial stage otherwise.
   Entry refreshes the target and pins the last finished change, base and reason together.
-  Repeating the reason without a new head waits one minute, doubling up to an hour.
+  Without a new head the wait grows from one minute to an hour by doubling, even when the reason changes.
   The owner can cancel during the wait.
-  A workflow exception takes the same path and only an unreadable stored state permits failure.
+  A workflow exception takes the same path.
+  An error reading the item or carrying out the restart gets the same growing wait before another read.
+  Only a successful read showing that a stored record was lost or damaged permits failure.
+  Before the first transition the item has no stored revision yet.
   Histories before `same-item-rounds` replay the old terminal path.
 - **Never terminate the workflow of an item by hand.** It would store no end. The item then keeps its last status, and every other start of the project is refused with `open_item` until the owner cancels the item. The relay stores that end once the workflow and its runs are confirmed as gone. What was sent is not proved any more. If the workflow of a run was terminated, too, the runner still holds its session and refuses the next run with `host_busy` until it is restarted. Use `cancel` first.
 - A cancel that leaves a ship operation behind has that as its reason.

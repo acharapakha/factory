@@ -101,7 +101,8 @@ test("a later writer and review use the round base and compare with the previous
     const item=await read.item();
     item.route[0].round={traversalId:"w",baseRevision:moved,headRevision:joined,reason:"workflow_failed"};
     read.item=async()=>item;
-    read.reviews=async()=>[{answer:{headRevision:joined}}];
+    const approved = {phase:"completed", headRevision:joined, answer:{answer:"approve",headRevision:joined,diffDigest:joinedDiff}};
+    read.review=async()=>approved;
     read.itemAttemptUsage=async()=>[];
     read.changeJournal=async(_item,rev)=>rev===joined?"previous":null;
     const change=await writer({itemId:"first",traversalId:"s2"},read);
@@ -112,6 +113,13 @@ test("a later writer and review use the round base and compare with the previous
     assert.equal(review.review.baseRevision,joined);
     assert.equal(review.review.previousMirror,"previous");
     assert.equal(review.review.diffDigest,diff);
+    for (const prior of [null, {...approved,answer:null}, {...approved,phase:"running"},
+      {...approved,answer:{...approved.answer,answer:"ask_owner",reasons:[{paths:["a.ts"]}]}}]) {
+      read.review=async()=>prior;
+      const full=await reviewed("first","r2",read);
+      assert.equal(full.review.baseRevision,moved);
+      assert.equal(full.review.previousMirror,undefined);
+    }
     item.route[0].round.baseRevision=base;
     assert.equal(await writer({itemId:"first",traversalId:"s2"},read),null);
   `);

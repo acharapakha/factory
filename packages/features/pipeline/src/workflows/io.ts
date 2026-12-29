@@ -149,7 +149,12 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("releases.checkMigration.v1", CONTROL, i)) as Activity<"releases.checkMigration.v1">),
     snapshotSettings: counted(((i) =>
       callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
-    readRound: counted(((i) => callActivity("pipeline.readRound.v1", CONTROL, i)) as Activity<"pipeline.readRound.v1">),
+    readRound: counted(((i) =>
+      callActivity(
+        "pipeline.readRound.v1",
+        { ...CONTROL, retry: { maximumAttempts: 1 } },
+        i,
+      )) as Activity<"pipeline.readRound.v1">),
     recordTransition: sequenced(((i) =>
       callActivity(
         "pipeline.recordTransition.v1",

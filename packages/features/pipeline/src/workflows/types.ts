@@ -188,7 +188,7 @@ export interface WorkItemState extends ItemConfig {
   stoppedRuns: readonly RunId[];
   lastRefusal: HumanStepRefusal | null;
   /** Why the last stage escalated or the item stopped. */
-  lastEscalation: string | null;
+  lastEscalation: EndReason | null;
   /** Why no run can finish the stage any more, once that is known; the item then ends with this reason. */
   unfinishable: EndReason | null;
   /** The check-ins runs reported as due. Nobody looked at any of them: each was released for the run to go on. */

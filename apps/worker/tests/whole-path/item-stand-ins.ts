@@ -10,6 +10,7 @@ import {
   type EffectProposal,
   type StepDisposition,
   validateCommandId,
+  validateItemState,
 } from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
@@ -81,8 +82,25 @@ export const recordTransition: StandIn<"pipeline.recordTransition.v1"> = (world:
       `item ${input.itemId} is delivered without its last assessment and accepted revision`,
     );
   }
-  return { itemId: input.itemId, revision: world.record(row, input), recordedAt: AT };
+  const revision = world.record(row, input);
+  if (input.enteredStage && input.reasonRef) world.roundStarted.push(input.reasonRef);
+  return { itemId: input.itemId, revision, recordedAt: AT };
 };
+
+export const readRound: StandIn<"pipeline.readRound.v1"> =
+  (world) =>
+  async ({ itemId }) => {
+    const { state, transitions, itemId: id } = world.item(itemId);
+    if (!validateItemState(state)) return world.refuse("invalid stored item");
+    const headRevision = world.head(id);
+    return {
+      status: state,
+      revision: transitions.size,
+      implemented: !!world.lastTraversal(id),
+      denied: [...world.approvals.values()].at(-1)?.state === "denied",
+      ...(headRevision && { headRevision }),
+    };
+  };
 
 export const takeTurn: StandIn<"pipeline.takeTurn.v1"> = (world: World) => async (input) => {
   world.traversal(input);

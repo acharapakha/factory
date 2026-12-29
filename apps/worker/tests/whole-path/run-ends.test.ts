@@ -337,7 +337,7 @@ const STOPPED: readonly Row[] = [
 ];
 
 // Why: the item goes on without a review that was ended, so a protected value that it met, or an agent that still works,
-// would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the item.
+// would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the round.
 // The server skips no time any more once a turn outlived its workflow, so the rows that need that have their own.
 for (const [title, rows] of [
   ["the end of a review's run", ROWS],
@@ -400,10 +400,11 @@ for (const [title, rows] of [
               const { item: ended, edgeCounters } = await ticket.end();
               assert.deepEqual([ended.tag, edgeCounters[end]], ["closed", 1]);
             } else {
-              const { item: ended, lastEscalation } = await ticket.end();
-              assert.deepEqual([ended.tag, lastEscalation], ["failed", end]);
+              assert.equal(await ticket.skipping(ticket.world.roundStarted.next()), end);
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
               if (name.endsWith(" failing")) assert.equal(ticket.world.count("context.recordSummary.v1"), 1);
+              await ticket.command("cancel");
+              assert.equal((await ticket.end()).item.tag, "cancelled");
             }
             if (named.has("session.meterTurn.v1"))
               assert.equal(ticket.world.count("session.runTurn.v1"), ticket.world.runs.size - 1);

@@ -70,6 +70,7 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   let denial: string | undefined;
   let readable = false;
   let broken = false;
+  let restoreOnRestart = false;
   let copies = 0;
   let waiting = Promise.withResolvers<string>();
   const guide = githubReadGuide(
@@ -112,6 +113,7 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
     producer: actor,
     servingBuild: "test",
     closeApprovals: async () => {},
+    refresh: async () => ({ repository: "repo-1", baseRevision: base }),
   });
   const bound: ImplementedActivity[] = [
     // Shorten the poll on this real-time server. Every observation still uses a fresh GitHub reader.
@@ -125,7 +127,10 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
       return result;
     }),
     ...steps,
-    implementActivity("intake.dismissAdmission.v1", intake["intake.dismissAdmission.v1"]),
+    implementActivity("pipeline.readRound.v1", async (input) => {
+      if (restoreOnRestart) denial = undefined;
+      return pipeline["pipeline.readRound.v1"](input);
+    }),
     implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
     implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),
     implementActivity("pipeline.takeTurn.v1", pipeline["pipeline.takeTurn.v1"]),
@@ -258,18 +263,28 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   assert.equal((await readItemIntake(context, held))?.record.disposition, "admitted");
 
   denial = "auth_failed";
+  restoreOnRestart = true;
+  working = Promise.withResolvers<void>();
   const again = await next("again");
+  await working.promise;
+  assert.equal((await readItemIntake(context, again))?.record.disposition, "admitted");
+  assert.equal(copies, 7);
+  await relay();
+  await cancel("end-again", again);
   await result(again);
-  assert.equal((await readItemIntake(context, again))?.record.rejectionRef, "access_lost_again");
-  assert.equal(copies, 6);
-  await relay(); // Closing signal to the already finished item.
 
   broken = true;
+  denial = "auth_failed";
+  working = Promise.withResolvers<void>();
   const failed = await next("broken");
-  await assert.rejects(result(failed));
-  assert.equal((await readItemIntake(context, failed))?.record.disposition, "dismissed");
+  await working.promise;
+  assert.equal((await readItemIntake(context, failed))?.record.disposition, "admitted");
+  await cancel("end-broken", failed);
+  await result(failed);
   assert.deepEqual(await step(failed), [{ state: "cancelled", waiter: "cancelled" }]);
 
+  restoreOnRestart = false;
+  denial = "auth_failed";
   broken = false;
   readable = false;
   waiting = Promise.withResolvers<string>();

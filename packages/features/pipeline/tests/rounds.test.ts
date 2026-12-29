@@ -88,14 +88,14 @@ test("a confirmed merge stays delivered when recording acceptance fails", async 
   );
 });
 
-test("only the same reason on the same head waits, doubling to one hour", () => {
+test("the same head waits even when the reason changes, doubling to one hour", () => {
   let round = nextRound(undefined, "host_unreadable", "one");
   for (const minutes of [0, 1, 2, 4, 8, 16, 32, 60, 60]) {
     assert.equal(round.delayMs, minutes * 60_000);
     round = nextRound(round, "host_unreadable", "one");
   }
   assert.equal(nextRound(round, "host_unreadable", "two").delayMs, 0);
-  assert.equal(nextRound(round, "workflow_failed", "one").delayMs, 0);
+  assert.equal(nextRound(round, "workflow_failed", "one").delayMs, 3_600_000);
 });
 
 test("cancel interrupts the repeat wait", async () => {
@@ -159,17 +159,123 @@ test("an interrupted admission resumes with the same intake signal", async () =>
   );
 });
 
-test("a failed workflow can only fail the item if storage cannot be read", async () => {
-  const lost = async () => {
-    throw ApplicationFailure.nonRetryable("lost", "invalid_request");
-  };
+test("the store can be away for several reads and the same ticket goes on", async () => {
+  const factory = healthy();
+  const read = factory["pipeline.readRound.v1"];
+  const assess = factory["pipeline.assessStage.v1"];
+  assert.ok(read && assess);
+  let reads = 0;
   await lab.item(
     { stagePlans: { implement: writer } },
     {
-      "pipeline.assessStage.v1": lost,
-      "pipeline.readRound.v1": lost,
+      ...factory,
+      "pipeline.assessStage.v1": async (input) => {
+        if (!reads) throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+        return assess(input);
+      },
+      "pipeline.readRound.v1": async (input) => {
+        if (++reads < 3) throw ApplicationFailure.nonRetryable("offline", "invalid_request");
+        return read(input);
+      },
+    },
+    async (item) => {
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(reads, 3);
+      assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+    },
+  );
+});
+
+test("the store reports no record for an item that already had a revision", async () => {
+  const before = healthy();
+  const empty = healthy();
+  const record = before["pipeline.recordTransition.v1"];
+  const after = empty["pipeline.recordTransition.v1"];
+  assert.ok(record && after);
+  await lab.item(
+    { stagePlans: { implement: writer } },
+    {
+      ...empty,
+      "pipeline.recordTransition.v1": (request) => (request.toState === "failed" ? after(request) : record(request)),
+      "pipeline.assessStage.v1": async () => {
+        throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+      },
     },
     async (item) => assert.equal((await item.result()).item.tag, "failed"),
+  );
+});
+
+test("a refused access step retries the same admission", async () => {
+  let blocked = true;
+  await lab.item(
+    { stagePlans: { implement: writer } },
+    {
+      "intake.prepareAdmission.v1": async () => {
+        if (!blocked) return { variant: "admit" };
+        blocked = false;
+        return { variant: "held", reasonRef: "repository_read" };
+      },
+    },
+    async (item) => {
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("intake.dismissAdmission.v1").length, 0);
+      assert.equal(item.inputs("intake.prepareAdmission.v1").length, 2);
+    },
+  );
+});
+
+test("a cancel with a lost receipt answers the owner and retries its refused finish", async () => {
+  const factory = healthy();
+  const record = factory["pipeline.recordTransition.v1"];
+  assert.ok(record);
+  let finishes = 0;
+  await lab.item(
+    { stagePlans: { ship: SHIP } },
+    {
+      ...factory,
+      "pipeline.recordTransition.v1": async (input) => {
+        if (input.toState === "cancelled" && !finishes++)
+          throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+        const receipt = await record(input);
+        if (input.toState === "stopping") throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+        return receipt;
+      },
+    },
+    async (item) => {
+      await item.until("approval", approvalPending);
+      await item.command({ variant: "cancel" });
+      assert.equal((await item.result()).item.tag, "cancelled");
+      assert.equal(finishes, 2);
+    },
+  );
+});
+
+test("an unproved push still calls for a join before planning the next round", async () => {
+  let first = true;
+  const dispatch = healthy()["effect.dispatch.v1"];
+  assert.ok(dispatch);
+  await lab.item(
+    { stagePlans: { ship: SHIP } },
+    {
+      "effect.dispatch.v1": async (input) => {
+        if (first) {
+          first = false;
+          throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+        }
+        return dispatch(input);
+      },
+    },
+    async (item) => {
+      await approve(item, "appr-1");
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(
+        item.calls
+          .map((c) => c.name)
+          .filter((name) => name === "gate.joinBase.v1" || name === "gate.planPublication.v1"),
+        ["gate.planPublication.v1", "gate.joinBase.v1", "gate.planPublication.v1"],
+      );
+    },
   );
 });
 

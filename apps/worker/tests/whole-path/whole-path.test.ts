@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
-import { mergeOf, takeTurn } from "./item-stand-ins.ts";
+import { mergeOf, readRound, takeTurn } from "./item-stand-ins.ts";
 import { Lab, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { standIn, TABLE } from "./table.ts";
@@ -164,17 +164,18 @@ describe("the whole path", () => {
     );
   });
 
-  for (const [state, escalation] of [
-    ["denied", "rejected"],
-    ["expired", "approval_expired"],
-  ] as const) {
-    // Why: without a yes from the owner nothing may leave the machine, and the item must end instead of waiting on.
+  for (const state of ["denied", "expired"] as const) {
     test(`an approval that is ${state} ships nothing`, async () => {
       await lab.ticket(TABLE, async (ticket) => {
         await ticket.start();
-        await ticket.resolve(await ticket.asked(), state);
-        const { item, lastEscalation } = await ticket.end();
-        assert.deepEqual([item.tag, lastEscalation], ["failed", escalation]);
+        const first = await ticket.asked();
+        await ticket.resolve(first, state);
+        if (state === "expired") {
+          const next = await ticket.asked();
+          assert.notEqual(next.scope.approvalId, first.scope.approvalId);
+          await ticket.resolve(next, "denied");
+        }
+        assert.equal((await ticket.end()).item.tag, "cancelled");
         nothingShipped(ticket);
         clean(ticket);
       });
@@ -234,18 +235,31 @@ describe("the whole path", () => {
     });
   });
 
-  // Why: a host that is lost each time must end the item with nothing shipped and nothing held.
-  test("a run that is lost each time ends the item", async () => {
-    await lab.ticket(TABLE, async (ticket) => {
-      const { world } = ticket;
-      world.losses = Number.POSITIVE_INFINITY;
-      await ticket.start();
-      const { item, lastEscalation } = await ticket.end();
-      assert.deepEqual([item.tag, lastEscalation], ["failed", "task_failed_after_retries"]);
-      nothingShipped(ticket);
-      clean(ticket);
+  for (const reason of ["task_failed_after_retries", "run_needs_another_provider"] as const) {
+    test(`${reason} starts another round on the same ticket`, async () => {
+      const recover = standIn("pipeline.readRound.v1", (world) => async (input) => {
+        world.losses = 0;
+        world.providerGone = false;
+        return readRound(world)(input);
+      });
+      await lab.ticket(
+        TABLE.map((line) => (line.name === recover.name ? recover : line)),
+        async (ticket) => {
+          const { world } = ticket;
+          world.losses = Number.POSITIVE_INFINITY;
+          world.providerGone = reason === "run_needs_another_provider";
+          await ticket.start();
+          const approval = await ticket.asked();
+          nothingShipped(ticket);
+          assert.equal(world.count("pipeline.readRound.v1"), 1);
+          assert.equal(await world.roundStarted.next(), reason);
+          await ticket.resolve(approval, "approved");
+          assert.equal((await ticket.end()).item.tag, "closed");
+          clean(ticket);
+        },
+      );
     });
-  });
+  }
 
   // Why: a run waits for an answer to a due check-in before it goes on. Nobody looks at one yet, so the item has to let
   // the run go on, or both wait for ever.
@@ -260,21 +274,6 @@ describe("the whole path", () => {
       const { item } = await ticket.end();
       assert.equal(item.tag, "closed");
       assert.equal(world.count("session.runTurn.v1"), 2);
-      clean(ticket);
-    });
-  });
-
-  // Why: a run that has to leave its provider ends without a result. No other run is started for it, so the item must
-  // end and say why.
-  test("a run that needs another provider ends the item with that reason", async () => {
-    await lab.ticket(TABLE, async (ticket) => {
-      const { world } = ticket;
-      world.losses = 1;
-      world.providerGone = true;
-      await ticket.start();
-      const { item, lastEscalation } = await ticket.end();
-      assert.deepEqual([item.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
-      nothingShipped(ticket);
       clean(ticket);
     });
   });
@@ -315,9 +314,10 @@ describe("the whole path", () => {
       TABLE.filter(({ name }) => name !== missing),
       async (ticket) => {
         await ticket.start();
-        // The item fails on the refused call, or handles it: the world has noted it either way.
-        await Promise.allSettled([ticket.end()]);
+        assert.equal(await ticket.world.roundStarted.next(), "workflow_failed");
         assert.deepEqual(ticket.world.problems, [`${missing} was called, but has no line`]);
+        await ticket.command("cancel");
+        await ticket.end();
       },
     );
   });

@@ -259,7 +259,7 @@ export const ACCEPTED = {
 export const ANOTHER_RUNTIME: Fakes = { "releases.resolveRuntime.v1": async () => resolved("rt-1") };
 
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
-export function healthy(): Fakes {
+export function healthy(denied = () => false): Fakes {
   let implemented = false;
   const stored: { state: WorkItemSnapshot["item"]["tag"]; revision: number } = { state: "received", revision: 0 };
   return {
@@ -294,7 +294,7 @@ export function healthy(): Fakes {
     "pipeline.readRound.v1": async () => ({
       status: stored.state,
       revision: stored.revision,
-      denied: false,
+      denied: denied(),
       implemented,
     }),
     "pipeline.recordTransition.v1": async ({ itemId, fromState, toState, expectedRevision, enteredStage }) => {
@@ -461,13 +461,17 @@ export class Lab {
     const itemId = `item-${this.#count}` as ItemId;
     const calls: Call[] = [];
     const answers = new Map<string, PipelineApprovalResolved>();
+    const factory = healthy(() => {
+      const answer = [...answers.values()].at(-1);
+      return answer?.state === "denied" && !answer.sentBack;
+    });
     const desk: Fakes = {
       "approval.readAnswer.v1": async ({ approvalId }) => {
         const answer = answers.get(approvalId);
         return answer ? { variant: "resolved", resolved: answer } : { variant: "none" };
       },
     };
-    const all = Object.entries({ ...healthy(), ...desk, ...fakes }).map(([name, fake]) => [
+    const all = Object.entries({ ...factory, ...desk, ...fakes }).map(([name, fake]) => [
       name,
       (input: never) => {
         calls.push({ name: name as ActivityName, input });

@@ -107,6 +107,7 @@ export class ItemRun {
   outsideMerged = false;
   /** A lost receipt may have committed the move. Adopt it only if storage confirms it. */
   pendingMove?: ItemState;
+  #cancelCause?: Cause;
   merged?: { operationId: string; evidence: StageEvidence };
   /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
   reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
@@ -251,6 +252,7 @@ export class ItemRun {
         : event.type === "cancel_finished" && cause && "commandKey" in cause
           ? cause.reason
           : note;
+    if (event.type === "human_cancel" && cause && !("operationId" in cause)) this.#cancelCause = cause;
     await this.#record(next, {
       // The stored command holds its own causation.
       ...(cause && "commandKey" in cause
@@ -330,14 +332,12 @@ export class ItemRun {
 
   /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
   async finishCancel(left: EndReason | null): Promise<void> {
-    for (const { command, answer } of Object.values(this.state.commands)) {
-      if (command.variant !== "cancel" || command.runId !== undefined || answer?.variant !== "applied") continue;
-      const reason = left ?? command.reasonRef;
-      if (left !== null) this.state.lastEscalation = left;
-      const { commandKey } = command;
-      return this.item({ type: "cancel_finished" }, { commandKey, ...(reason === undefined ? {} : { reason }) });
-    }
-    throw ApplicationFailure.nonRetryable("no command cancelled the item", "invalid_transition");
+    const cause = this.#cancelCause;
+    if (!cause) throw ApplicationFailure.nonRetryable("no cancellation cause", "invalid_transition");
+    if (left !== null) this.state.lastEscalation = left;
+    if ("causeRef" in cause)
+      return this.item({ type: "cancel_finished" }, cause, undefined, this.state.lastEscalation ?? undefined);
+    return this.item({ type: "cancel_finished" }, left ? { ...cause, reason: left } : cause);
   }
 
   async stage(event: StageEvent): Promise<StageState> {
@@ -890,7 +890,15 @@ export class ItemRun {
     if (commands[key] === undefined) {
       commands[key] = { command, answer: null };
       this.post("first", async () => {
-        commands[key] = { command, answer: await this.#execute(command) };
+        try {
+          commands[key] = { command, answer: await this.#execute(command) };
+        } catch (error) {
+          commands[key] = {
+            command,
+            answer: { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } },
+          };
+          throw error;
+        }
       });
     }
     await condition(() => commands[key]?.answer != null);

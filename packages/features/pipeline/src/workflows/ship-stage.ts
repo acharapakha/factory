@@ -99,6 +99,11 @@ export interface DeliveryPlace {
   takeTurn(approval: Approval): Promise<boolean>;
 }
 
+function legacyReviewAvailable(def: ValidWorkType, counters: Record<string, number>) {
+  const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+  return again?.cap !== undefined && (counters[again.edgeId] ?? 0) < again.cap;
+}
+
 export async function ship(
   run: ItemRun,
   def: ValidWorkType,
@@ -201,15 +206,13 @@ export async function ship(
 
     if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
       // A vote on the parent cannot authorize the joined commit.
-      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
-      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
+      if (roundsEnabled() || legacyReviewAvailable(def, state.edgeCounters)) {
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
         state.reviewingJoin = true;
         const findingId = verdict.assessmentRef;
         return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
-      if (roundsEnabled()) return run.stop("review_after_join");
     }
 
     // The writer never saw the joined commit, so a new round on today's target branch is the way on.

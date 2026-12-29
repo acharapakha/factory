@@ -619,12 +619,14 @@ export function shipping({
       const stage = item?.route.find((step) => step.traversalId === traversalId);
       if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
       const pushed = await lastPush(itemId, read);
-      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      const round = item && itemRound(item);
       const second = item && secondWriter(item);
+      // A new implementation supersedes the second writer's pass from the preceding round.
+      const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
-      if (item && second && stage?.stageId === second && !pass && !pushed) {
+      if (item && second && stage?.stageId === second && (round ? pass === round.traversalId : !pass && !pushed)) {
         const [first, next] = item.route;
-        if (first?.stageId !== "implement" || next !== stage || (await read.returns(itemId)).length)
+        if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
         const prior = await changeIn(itemId, item, [first.traversalId], read);
         if (!prior || prior.assignmentId === assignmentId)
@@ -640,7 +642,7 @@ export function shipping({
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
-      const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
+      const moved = !round && pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
@@ -770,15 +772,19 @@ export function shipping({
       const second = traversalId.startsWith(SECOND_LOOK);
       const quoted = second && (await objections(change, traversalId.slice(SECOND_LOOK.length), read));
       if (second && !quoted) return undefined;
-      // The comparison can span unrelated histories. The answer still names the current full diff and head.
-      const prior = !second && itemRound(change.item) && (await read.reviews(itemId)).at(-1)?.answer.headRevision;
+      // Use the gate's combined, unrevoked verdict. Individual answers cannot establish approval.
+      const previous = !second && itemRound(change.item) ? await read.review(itemId) : null;
+      const prior =
+        previous?.phase === "completed" &&
+        previous.answer?.answer === "approve" &&
+        previous.answer.headRevision === previous.headRevision &&
+        previous.headRevision;
       let comparison: { baseRevision: string; previousMirror: string } | undefined;
-      if (prior && prior !== headRevision) {
+      if (prior && prior !== headRevision && (await read.changeSummary(itemId, prior))?.baseRevision === baseRevision) {
         const previousMirror =
           (await joinsOf(read, itemId)).find((j) => j.headRevision === prior)?.mirror ??
           (await read.changeJournal(itemId, prior));
-        if (!previousMirror) return undefined;
-        comparison = { baseRevision: prior, previousMirror };
+        if (previousMirror) comparison = { baseRevision: prior, previousMirror };
       }
       return {
         writers,

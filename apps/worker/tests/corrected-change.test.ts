@@ -181,6 +181,10 @@ for (const [name, script] of [
   read.item = async () => item;
   read.changeJournal = async (_, id) => "of-" + id;
   Object.assign(summaries.get(head), {repository:"repo", baseRevision:main});
+  history.push({kind:"review_return",number:1,recordId:"review"});
+  read.earlierPass = async () => writerVisit;
+  assert.deepEqual(await resolver.earlier({...ids,traversalId:"return"},read),
+    {headRevision:head,journalId:"of-"+head});
   const correction = await joined();
   updates(correction,first);
   assert.equal(correction.branch,first.branch);

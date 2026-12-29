@@ -170,6 +170,11 @@ test("a second writer goes on from the first one's commit, and the review knows 
     const again = await reviewed(itemId, "t2", read);
     assert.deepEqual(again.writers.providers.sort(), ["first", "former", "second"]);
     await assert.rejects(earlier(document, read), /no matching earlier pass/);
+    const round = {traversalId:"t0",baseRevision:base,headRevision:"${built}",reason:"workflow_failed"};
+    assert.deepEqual(await earlier(document, {
+      ...read, item:async()=>({workType,route:[{...route[0],round},route[1]]}),
+      earlierPass:async(_,assignment)=>assignment === null ? "t0" : "old-docs",
+    }), {headRevision:"${replaced}",journalId:journal("t0-0")});
     read.earlierPass = async () => "t1";
     assert.deepEqual(await earlier({...document, traversalId: "again"}, {
       ...read, item: async () => ({workType, route: [route[0], {stageId: "document", traversalId: "again"}]}),
@@ -365,6 +370,40 @@ function mirrorOf(t: TestContext) {
   const base = make("Base");
   return { root, journal, base, make, treeOf, mirror, run };
 }
+
+test("after an objection to a.ts the reviewer still sees it when only b.ts changed", (t) => {
+  const { base, make, run } = mirrorOf(t);
+  const blob = run("problem", "hash-object", "-w", "--stdin");
+  const a = `100644 blob ${blob}\ta.ts\n`;
+  const prior = make("First", base, run(a, "mktree"));
+  const head = make("Later", prior, run(`${a}100644 blob ${blob}\tb.ts\n`, "mktree"));
+  assert.equal(run("", "diff", "--name-only", prior, head), "b.ts");
+  const stages = [
+    { stageId: "implement", runs: [ended("completed", head)] },
+    { stageId: "review", runs: [] },
+  ];
+  const script =
+    SETUP +
+    `
+    const item = await read.item();
+    item.route[0].round = {traversalId:"t0", baseRevision:base, headRevision:"${prior}", reason:"review_objected"};
+    read.item = async () => item;
+    read.itemAttemptUsage = async () => [];
+    read.changeSummary = async (_, headRevision) => ({repository:"repo",headRevision,baseRevision:base,files:[]});
+    const answer = {answer:"ask_owner",headRevision:"${prior}",reasons:[{paths:["a.ts"]}]};
+    read.review = async () => ({phase:"completed",headRevision:answer.headRevision,answer});
+    read.reviews = async () => [{answer}];
+    read.changeJournal = async () => "old";
+    console.log(JSON.stringify(await reviewed("item-1","t1",read)));
+  `;
+  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify({ workType: "ticket_with_review", base, stages }),
+    encoding: "utf8",
+  });
+  const { review, workspace } = JSON.parse(result);
+  assert.equal(run("", "diff", "--name-only", review.baseRevision, workspace.baseRevision), "a.ts\nb.ts");
+});
 
 // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
 // the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.

@@ -29,7 +29,7 @@ import {
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
-import type { EndReason } from "./reasons.ts";
+import { type EndReason, reported } from "./reasons.ts";
 import { roundsEnabled } from "./round-patch.ts";
 import { traverse } from "./traversal.ts";
 import {
@@ -176,7 +176,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       }
     }
   }
-  if (state.item.tag === "stopping" || state.item.tag === "delivered") {
+  while (state.item.tag === "stopping" || state.item.tag === "delivered") {
     goesOn = false;
     try {
       if (state.item.tag === "stopping") await finishCancel(run);
@@ -186,11 +186,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       }
     } catch (error) {
       if (!roundsEnabled()) return legacyFailure(run, error);
-      // A lost close receipt must never send a delivered or cancelled item back to work.
-      const stored = await recover(run);
-      if (!stored) throw error;
-      goesOn = stored.status === "delivered" || stored.status === "stopping";
-      if (goesOn) await waitForRound(run, "workflow_failed", stored.headRevision);
+      await restart(run, state.lastEscalation ?? "workflow_failed", true);
     }
   }
   if (goesOn) {
@@ -204,33 +200,46 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
 }
 
-/** Adopt the stored transition when the call made it but its receipt did not. */
-async function recover(run: ItemRun) {
+/** A refusal here has the same consequence as one in the stage. Never abandon a merge or a cancellation. */
+async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<boolean> {
   const { state } = run;
-  const { projectId, itemId } = state;
-  const stored = await run.call.readRound({ projectId, itemId }).catch(() => null);
-  if (stored) {
-    state.revision = stored.revision;
-    if (run.pendingMove?.tag === stored.status) state.item = run.pendingMove;
-    if (stored.status === "delivered" || stored.status === "closed" || stored.status === "cancelled") {
-      state.item = { tag: stored.status, itemId };
+  for (;;) {
+    try {
+      if (retry) {
+        state.round ??= { reason, delayMs: 0 };
+        await waitForRound(run, reason, state.round.headRevision);
+      }
+      return await resumeStored(run, reason, retry);
+    } catch {
+      retry = true;
     }
   }
-  return stored;
 }
 
 /** No task, setup request or command handler can cross the round boundary. */
-async function restart(run: ItemRun, reason: EndReason): Promise<boolean> {
+async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): Promise<boolean> {
   const { state } = run;
-  const { itemId } = state;
+  const { projectId, itemId } = state;
   await run.cancelTasks("workflow_failed").catch(() => run.tellRuns("workflow_failed"));
   await run.runsClosed();
   await run.settle(() => !run.openRuns().length && !run.asksForSetup() && allHandlersFinished());
+  const stored = await run.call.readRound({ projectId, itemId });
+  // Before the first transition there is legitimately no projection. A recorded revision cannot disappear.
+  const lost = stored.revision < (state.revision ?? 0);
+  state.revision = stored.revision;
+  if (run.pendingMove?.tag === stored.status) state.item = run.pendingMove;
+  if (stored.status === "delivered" || stored.status === "closed" || stored.status === "cancelled")
+    state.item = { tag: stored.status, itemId };
+  if (stored.status === "failed") state.item = { tag: "failed", itemId, reasonRef: "workflow_failed" };
   if (hasEnded(state.item)) return false;
   reason = run.shown() ?? reason;
   state.lastEscalation = reason;
-  const stored = await recover(run);
-  if (hasEnded(state.item)) return false;
+  if (lost) {
+    if (stored.status === "received" && "waiters" in state.item)
+      state.item = { tag: "received", itemId, waiters: state.item.waiters };
+    await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
+    return false;
+  }
   if (run.merged) {
     await run.runningAfterMerge();
     await run.item(
@@ -242,14 +251,8 @@ async function restart(run: ItemRun, reason: EndReason): Promise<boolean> {
     return false;
   }
   if (state.item.tag === "stopping") return false;
-  if (!stored) {
-    await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
-    return false;
-  }
-  if (stored.denied || state.usedApprovals.some(({ answer }) => answer?.state === "denied" && !answer.sentBack)) {
-    const cause = { causeRef: itemId };
-    await run.item({ type: "human_cancel", openTasks: [] }, cause);
-    await run.item({ type: "cancel_finished" }, cause, undefined, reason);
+  if (stored.denied) {
+    await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
@@ -269,12 +272,14 @@ async function restart(run: ItemRun, reason: EndReason): Promise<boolean> {
   state.shipPhase = null;
   delete state.reviewingJoin;
   delete state.secondLookAt;
-  delete state.joinFirst;
+  if (state.pushTried || state.pushProved !== undefined) Object.assign(state, { pushTried: false, joinFirst: true });
   state.edgeCounters = {};
   state.joinsBeforeRound = state.joins;
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
-  await waitForRound(run, reason, stored.headRevision);
+  if (!waited || stored.headRevision !== state.round?.headRevision)
+    await waitForRound(run, reason, stored.headRevision);
+  else await run.settle(allHandlersFinished);
   return true;
 }
 
@@ -391,6 +396,7 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
         if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
         if (assessment.variant === "held") {
           const reason = outcome === "done" ? "access_lost_again" : outcome;
+          if (roundsEnabled()) await run.stop(reported(reason));
           assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
         }
       }
