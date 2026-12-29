@@ -56,6 +56,31 @@ test("the connector's name decides which tracker reads a project's tickets", () 
   });
 });
 
+// Why: the API waits for its database. A check at the start must not end it before that.
+test("a project that can't be read at the start doesn't stop the start, and a missing tracker is named", () => {
+  const lines = answers(`
+    import { mock } from "node:test";
+    import * as database from "@acharapakha/factory-platform-db";
+    ${list}
+    mock.module("@acharapakha/factory-platform-db", { exports: { ...database, readProjectSetup: async () => ({
+      setup: { configuration: { connectors: [{ port: "work-source", connector: "connector-other" }] } },
+    }) } });
+    const { checkTrackers } = await import("./src/bindings/trackers.ts");
+    const lines = [];
+    process.stderr.write = (line) => lines.push(line);
+    const resolveScope = async (_caller, projectId) => {
+      if (projectId === "down") throw new Error("connection refused");
+      return { ok: true, value: {} };
+    };
+    await checkTrackers(list, { resolveScope }, { FACTORY_INSTANCE_ID: "local" }, ["down", "other"]);
+    console.log(JSON.stringify(lines));
+  `);
+  assert.deepEqual(lines, [
+    "The tracker of down could not be checked at the start.\n",
+    "No tickets for other. The factory has no ticket tracker with the name connector-other.\n",
+  ]);
+});
+
 test("a project file may name each connector of the list, and another name is refused with it", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "trackers-"));
   t.after(() => rmSync(folder, { recursive: true }));

@@ -43,7 +43,7 @@ export const noTracker = (name: string) => `The factory has no ticket tracker wi
 
 /**
  * At the start, before anybody asks for tickets: names each project whose tracker is missing. A tracker that is set up
- * wrongly stops the start.
+ * wrongly stops the start. A project that can't be read yet doesn't: the API waits for its database.
  */
 export async function checkTrackers(
   list: readonly TrackerEntry[],
@@ -52,10 +52,15 @@ export async function checkTrackers(
   projects: readonly ProjectId[],
 ) {
   const principal = gateway(env);
-  for (const projectId of projects) {
+  const nameOf = async (projectId: ProjectId) => {
     const scope = await db.resolveScope(principal, projectId);
     const stored = scope.ok ? await readProjectSetup(scope.value) : undefined;
-    const name = stored?.setup.configuration.connectors.find(({ port }) => port === "work-source")?.connector;
+    return stored?.setup.configuration.connectors.find(({ port }) => port === "work-source")?.connector;
+  };
+  for (const projectId of projects) {
+    const name = await nameOf(projectId).catch(() => {
+      process.stderr.write(`The tracker of ${projectId} could not be checked at the start.\n`);
+    });
     if (name === undefined) continue;
     const entry = trackerNamed(list, name);
     if (entry) entry.connect();
