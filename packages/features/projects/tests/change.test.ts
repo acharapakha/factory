@@ -192,6 +192,12 @@ const { profiles, bindings } = generatedReviewer("main", "test-model");
 const written = { ...parse(file), workType: "ticket_with_review", profiles };
 const automatic = stringify({ ...written, settings: { ...written.settings, [bindingsKey]: bindings } });
 
+/** The profiles and roles that a file names itself. */
+function choices(text: string) {
+  const { profiles, settings } = parse(text);
+  return [profiles, settings?.[bindingsKey]].filter((value) => value !== undefined);
+}
+
 function setupDigest(project: SetupInput["project"]) {
   const { provider, profileId, workType, allowedTeamIds, configuration, settings, legacy, profiles } = project;
   const setup = { provider, profileId, workType, allowedTeamIds, configuration };
@@ -216,7 +222,7 @@ test("a new project inherits review without inheriting the automatic reviewer", 
   );
   assert.ok(draft);
   assert.equal(read(draft.text).project.workType, "ticket_with_review");
-  assert.equal(parse(draft.text).profiles, undefined);
+  assert.deepEqual(choices(draft.text), []);
   assert.equal(read(draft.text).project.model.model, "another");
 });
 
@@ -224,7 +230,7 @@ test("the primary model and effort can change independently of the generated rev
   const { text } = changed(automatic, { model: "another", effort: "low" });
   assert.equal(generatedModel(read(text).project), "test-model");
   assert.deepEqual(read(text).project.model, { model: "another", effort: "low" });
-  assert.equal(parse(changed(text, { workType: "ticket_without_validation" }).text).profiles, undefined);
+  assert.deepEqual(choices(changed(text, { workType: "ticket_without_validation" }).text), []);
   const own = changed(text, { effort: "high" }, ["main"]);
   assert.equal(own.ownProfile, "p-0f0e0d0c");
   const next = changed(own.text, { model: "new-model" }, ["main"]);
