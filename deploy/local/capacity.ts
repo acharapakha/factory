@@ -10,7 +10,7 @@ export function planCapacity(room: DockerRoom | undefined) {
   if (!room) return { places: 2, message: "Could not read Docker's memory or processors, so 2 agents work at once." };
   const { memory, processors } = room;
   // Keep 2 GiB for the stack, proxy and helpers. With tests running one agent peaked at 2.4 GiB, and ten
-  // together at 2.8 GiB.
+  // together at 4.7 GiB, because their peaks seldom meet.
   const byMemory = Math.max(0, Math.floor((memory - 2 * GiB) / (2 * GiB)));
   // An agent mostly waits for its model. Six busy ones, some of them running tests, used 0.8
   // processors each on average.
