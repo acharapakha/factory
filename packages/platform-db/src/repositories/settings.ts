@@ -106,14 +106,14 @@ export async function machinePointer(tx: Tx, machineId: string) {
   return (await tx.query(sql.machinePointer, machineKey(machineId)))[0];
 }
 
-/** Write a validated layer change in the caller's transaction. Only `setupDenials` may leave the project's denials. */
+/** Write a validated layer change in the caller's transaction. Only `setup` may take back a denial, and only one that a setup added. */
 export async function recordSettingsLayerWithin(
   tx: Tx,
   project: string,
   change: LayerChange,
   writer: C.ActorRef,
   operation?: "allow_questions" | "add_protected_path",
-  setupDenials: readonly string[] = [],
+  setup?: DenySource,
 ) {
   checkLayer(change.layer, change.values);
   await lockSettings(tx, project, change.layer === "machine" ? change.subjectId : undefined);
@@ -122,6 +122,8 @@ export async function recordSettingsLayerWithin(
   if (revision !== change.expectedRevision) throw new Error("STALE_SETTINGS_LAYER");
 
   const { layer, subjectId, values, effectiveFrom } = change;
+  const added = setup?.takenBack ? await tx.query(sql.setupDenials) : [];
+  const takenBack = added.filter((entry) => setup?.takenBack?.includes(entry) && !setup.file.includes(entry));
   for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
     const held = previous?.values[key] ?? [];
     if (operation === "allow_questions" && key === "policy.hard_deny" && layer === "project" && subjectId === project) {
@@ -131,7 +133,7 @@ export async function recordSettingsLayerWithin(
       )
         invalid("Invalid question change");
     } else {
-      const free = key === "policy.hard_deny" ? setupDenials : [];
+      const free = key === "policy.hard_deny" ? takenBack : [];
       if (held.some((entry) => !values[key]?.includes(entry) && !free.includes(entry))) invalid("deny_entry_dropped");
     }
   }
@@ -231,9 +233,7 @@ async function saveSnapshot(
 
 const activity = recordActivityWith((tx, project) => ({
   async recordLayer(change: LayerChange, writer: C.ActorRef, source?: DenySource) {
-    // Only a setup may take back what an earlier setup added.
-    const denials = source ? await tx.query(sql.setupDenials) : [];
-    const revision = await recordSettingsLayerWithin(tx, project, change, writer, undefined, denials);
+    const revision = await recordSettingsLayerWithin(tx, project, change, writer, undefined, source);
     if (source)
       await tx.query(
         sql.recordDenySource,
@@ -248,7 +248,7 @@ const activity = recordActivityWith((tx, project) => ({
   recordSnapshot: recordSnapshotWithin.bind(undefined, tx),
 }));
 
-type DenySource = { file: string[]; added: string[] };
+type DenySource = { file: string[]; added: string[]; takenBack?: string[] };
 export async function recordSettingsLayer(
   ctx: ProjectContext,
   identity: Identity,

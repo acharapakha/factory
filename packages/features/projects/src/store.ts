@@ -207,7 +207,7 @@ async function ensureLayer(
   current: SettingsLayerRevision | undefined,
   values: Values,
   effectiveFrom: string,
-  source?: { file: string[]; added: string[] },
+  source?: { file: string[]; added: string[]; takenBack?: string[] },
 ) {
   const hash = digest(json(values));
   if (current?.hash === hash) {
@@ -309,7 +309,16 @@ async function planSettings(
   const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, skills, effective), takenBack);
   const file = [...(project.settings["policy.hard_deny"] ?? [])].sort();
   const added = next["policy.hard_deny"]?.filter((entry) => !values["policy.hard_deny"]?.includes(entry)) ?? [];
-  return { machine, user, userValues, stored, next, source: { file, added } };
+  const held = stored?.values["policy.hard_deny"] ?? [];
+  const dropped = takenBack.filter((entry) => held.includes(entry) && !file.includes(entry));
+  return {
+    machine,
+    user,
+    userValues,
+    stored,
+    next,
+    source: { file, added, ...(dropped.length > 0 && { takenBack: dropped }) },
+  };
 }
 
 /** Check the source revisions independently of the defaults installed since setup. */
