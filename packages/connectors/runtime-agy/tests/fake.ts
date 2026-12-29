@@ -42,6 +42,8 @@ export interface Control {
   /** Printed to standard error after the lines, with exit code 3. */
   complaint?: string | undefined;
   usage?: unknown;
+  /** What it prints as its list of models. Without it nobody is signed in. */
+  models?: string | undefined;
 }
 
 export interface Launch {

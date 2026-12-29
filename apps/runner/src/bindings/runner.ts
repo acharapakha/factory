@@ -24,8 +24,6 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ACCOUNT_FILE",
   "FACTORY_AGENT_PLACES",
   "FACTORY_ALLOWED_HOSTS",
-  "FACTORY_CLAUDE_EFFORT",
-  "FACTORY_CLAUDE_MODEL",
   "FACTORY_CLAUDE_PROGRAM",
   "FACTORY_CODEX_PROGRAM",
   "FACTORY_AGY_PROGRAM",
@@ -36,7 +34,6 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_OTLP_TRACES_URL",
-  "FACTORY_PROFILE_ID",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
   "FACTORY_PROJECTS",
@@ -86,11 +83,10 @@ export interface HostSettings {
   readonly scanner: string;
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
-  readonly profileId: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
   readonly agyProgram?: string;
-  readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
+  readonly claudeProgram?: string | undefined;
   /** The factory tools of the agents. */
   readonly toolsUrl: string;
   /** Where the API answers this runner, and the file with the key for it. */
@@ -116,7 +112,7 @@ function allowedHosts(list: string): readonly string[] {
 }
 
 /** The installed Claude program. Another one is only for tests, which have to say so. */
-function claudeProgram(env: Readonly<Record<string, string | undefined>>): string {
+function claudeProgram(env: Readonly<Record<string, string | undefined>>) {
   const other = env.FACTORY_CLAUDE_PROGRAM?.trim();
   if (other) {
     if (env.FACTORY_TEST_STAND_INS !== "allowed")
@@ -126,30 +122,25 @@ function claudeProgram(env: Readonly<Record<string, string | undefined>>): strin
   }
   const folders = (env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
   const found = folders.map((folder) => join(folder, "claude")).find((path) => existsSync(path));
-  if (!found) throw new Error("The Claude program is not in PATH. Install it");
   return found;
 }
 
-/** The primary profile is supplied separately and can never be replaced by the additional ones. */
-function workerProfiles(profileId: string, model: string, effort: string, extra?: string) {
+function workerProfiles(text: string) {
   const invalid = new Error("Invalid FACTORY_PROFILES");
-  let profiles: unknown;
+  const key = "user.model_profiles.{id}";
+  let patch: unknown;
   try {
-    profiles = JSON.parse(extra ?? "{}");
+    patch = { [key]: JSON.parse(text) };
   } catch {
     throw invalid;
   }
-  if (!profiles || typeof profiles !== "object" || Array.isArray(profiles) || Object.hasOwn(profiles, profileId))
-    throw invalid;
-  const all = { ...profiles, [profileId]: { provider: "claude", model, effort, modelClass: "coding" } };
-  const key = "user.model_profiles.{id}";
-  const patch: unknown = { [key]: all };
   if (!validateSettingsPatchForUser(patch)) throw invalid;
   const result: HostSettings["profiles"] = {};
   for (const [id, profile] of Object.entries(patch[key] ?? {})) {
-    if (!profile || !["claude", "codex", "agy"].includes(profile.provider) || !validateId(profile.model)) throw invalid;
+    if (!profile || !validateId(profile.model)) throw invalid;
     result[id] = profile;
   }
+  if (!Object.keys(result).length) throw invalid;
   return result;
 }
 
@@ -175,10 +166,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
   const dataRoot = path("FACTORY_DATA_ROOT");
-  const profileId = setting("FACTORY_PROFILE_ID");
-  const model = setting("FACTORY_CLAUDE_MODEL");
-  const effort = setting("FACTORY_CLAUDE_EFFORT");
-  const profiles = workerProfiles(profileId, model, effort, env.FACTORY_PROFILES);
+  const profiles = workerProfiles(setting("FACTORY_PROFILES"));
   const needs = (name: string) => Object.values(profiles).some(({ provider }) => provider === name);
   return {
     dataRoot,
@@ -188,9 +176,8 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     helpers: env.FACTORY_HELPERS === "on",
-    profileId,
     profiles,
-    claude: { program: claudeProgram(env), model, effort },
+    ...(needs("claude") && { claudeProgram: claudeProgram(env) }),
     ...(needs("codex") && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
     ...(needs("agy") && { agyProgram: path("FACTORY_AGY_PROGRAM") }),
     toolsUrl: setting("FACTORY_MCP_URL"),
@@ -217,9 +204,6 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   }
   const invalid = new Error("Invalid FACTORY_PROJECT_HOSTS");
   const shared = [
-    "FACTORY_PROFILE_ID",
-    "FACTORY_CLAUDE_MODEL",
-    "FACTORY_CLAUDE_EFFORT",
     "FACTORY_PROFILES",
     "FACTORY_ALLOWED_HOSTS",
     // One switch for all would give some projects other tools than their release names.
@@ -236,13 +220,10 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   const projects = new Map<ProjectId, HostSettings>();
   for (const id of projectIds) {
     const entry = input[id];
-    if (!formats.uuid(id) || !record(entry) || Object.keys(entry).length !== 5) throw invalid;
-    const { profileId, model, effort, extraProfiles, allowedHosts } = entry;
+    if (!formats.uuid(id) || !record(entry) || Object.keys(entry).length !== 2) throw invalid;
+    const { profiles, allowedHosts } = entry;
     if (
-      typeof profileId !== "string" ||
-      typeof model !== "string" ||
-      typeof effort !== "string" ||
-      !record(extraProfiles) ||
+      !record(profiles) ||
       !Array.isArray(allowedHosts) ||
       !allowedHosts.every((host: unknown) => typeof host === "string" && isHostName(host))
     )
@@ -251,10 +232,7 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
       id,
       parseHostSettings({
         ...env,
-        FACTORY_PROFILE_ID: profileId,
-        FACTORY_CLAUDE_MODEL: model,
-        FACTORY_CLAUDE_EFFORT: effort,
-        FACTORY_PROFILES: JSON.stringify(extraProfiles),
+        FACTORY_PROFILES: JSON.stringify(profiles),
         FACTORY_ALLOWED_HOSTS: allowedHosts.join(","),
       }),
     );

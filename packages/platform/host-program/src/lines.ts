@@ -20,9 +20,6 @@ export interface Usage {
 const UNKNOWN = "unknown_frame";
 export const unknown = () => new OutputProblem("adapter_incompatible", UNKNOWN);
 
-/** Whether a reason says that a line was unknown. Its name follows, when it has one. */
-export const isUnknownFrame = (reason: string): boolean => reason === UNKNOWN || reason.startsWith(`${UNKNOWN}_`);
-
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
 /** The longest reason that a lost turn can carry. */
 const REASON_LENGTH = 64;

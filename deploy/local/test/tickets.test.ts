@@ -51,7 +51,7 @@ function report(): string {
 const EXAMPLE = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
 const projectFile = (teams: readonly string[]) =>
   EXAMPLE.replace("<uuid>", PROJECT)
-    .replace("<a model name that the Claude program knows>", "claude-test")
+    .replace("<a model name that this program knows>", "claude-test")
     .replace("<team ID>", teams.join(", "))
     .replaceAll("<account that gh is logged in with>", "author")
     .replace("<owner>:<repository>", "octo:repo")

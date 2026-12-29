@@ -365,6 +365,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     }
     return {
       calls,
+      pins: host.pins,
       retryUsage: host.retryUsage,
       check,
       ready,

@@ -1,7 +1,7 @@
 // Run with node --test scripts/session-host.live.ts after building sandbox-base:local.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { dockerRuntime } from "../packages/connectors/container-docker/src/index.ts";
@@ -15,7 +15,7 @@ import type { ContainerRuntime } from "../packages/ports/src/container-runtime/i
 
 const NAMED = "node --test tests/new.test.cjs";
 
-// The connector's fake answers the check. For the real turn, call the sandbox before replaying its recording.
+// The connector's fake gives the version. For the real turn, call the sandbox before replaying its recording.
 function fake(root: string, tools: readonly string[]) {
   const folder = resolve(import.meta.dirname, "../packages/connectors/runtime-claude/tests");
   const control = join(root, "control.json");
@@ -32,7 +32,7 @@ function fake(root: string, tools: readonly string[]) {
     `#!${process.execPath}
 import {readFileSync} from "node:fs";
 const args=process.argv.slice(2);
-if(args.includes("--version")||process.env.CLAUDE_CONFIG_DIR||args.includes("--no-session-persistence")){
+if(args.includes("--version")){
  process.argv.splice(1,1,${JSON.stringify(join(folder, "fake-claude.ts"))},${JSON.stringify(control)});
  await import(process.argv[1]);
 }else{
@@ -68,7 +68,6 @@ for (const [name, live, restart] of [
     const f = fixtureHost(t);
     let runtime: ReturnType<typeof claudeRuntime> | undefined;
     f.options.createRuntime = (options) => {
-      t.after(() => rmSync(options.checkFolder, { recursive: true, force: true }));
       runtime = claudeRuntime({ ...options, program: fake(f.root, options.tools) });
       return runtime;
     };
@@ -132,7 +131,7 @@ for (const [name, live, restart] of [
       const inventory = await f.options.containers.listManaged();
       assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
     }
-    const a = await f.open();
+    const a = await f.open(false);
     assert.ok(runtime);
     Object.assign(f.pins, await runtime.pins());
     if (restart === "before") {
@@ -147,7 +146,7 @@ for (const [name, live, restart] of [
       void a.calls["session.provision.v1"](f.receipt);
       await killed.promise;
       renew?.();
-      const b = await f.open();
+      const b = await f.open(false);
       await nothingLeft();
       await b.ready();
       const held = await f.options.containers.listManaged();
@@ -197,7 +196,7 @@ for (const [name, live, restart] of [
             return createSandbox(spec);
           },
         } satisfies Partial<ContainerRuntime>);
-        await f.open();
+        await f.open(false);
         assert.deepEqual(made, restart === "alone" ? ["network", "empty-folders"] : ["empty-folders"]);
         assert.ok(!existsSync(folder));
         await nothingLeft();

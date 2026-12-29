@@ -1,6 +1,9 @@
 // Reference in-memory code-host fake and targeted faulty connectors for conformance self-tests.
 
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { devNull } from "node:os";
 import {
   type CheckEntry,
   type ChecksOverallStatus,
@@ -40,6 +43,14 @@ const SECOND_SHA256 = "222222222222222222222222222222222222222222222222222222222
 const THIRD_SHA256 = "4444444444444444444444444444444444444444444444444444444444444444";
 const MERGED_SHA256 = "3".repeat(64);
 
+/** Only local folders, and nothing of the person's own Git settings. */
+const gitEnv = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ALLOW_PROTOCOL: "file",
+};
+
 const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
 const CANARY_WEBHOOK_SECRET = "canary-webhook-secret-for-conformance-tests";
 const CANARY_KEY_BYTES = Uint8Array.from([
@@ -55,6 +66,7 @@ export const FAULTY_CONNECTOR_NAMES = [
   "push-races-on-shared-lease",
   "merge-checks-cached-base",
   "stale-lease-leaks-secret",
+  "copy-is-never-updated",
   "merge-declares-t2",
   "merge-ignores-head-sha-when-both-green",
   "open-pr-allows-identical-replay-after-merge",
@@ -348,6 +360,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
   const commentsByPr = new Map<number, PrComment[]>();
   const checksBySha = new Map<string, readonly CheckEntry[]>();
   const liveFactsCache = new Map<string, CodeHostLiveFacts>();
+  let served: string | undefined;
   let nextPrNumber = 1;
   let mergeMutationCount = 0;
   let timedOutMerge: number | undefined;
@@ -1168,6 +1181,23 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       return { ok: true, result: { variant: "present_matching", targetId, evidence: proof } };
     },
+    mirrorRepository: async ({ branch, path }) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { env: gitEnv, encoding: "utf8", stdio: "pipe" }).trim();
+      const ref = `refs/heads/${branch}`;
+      try {
+        if (!existsSync(path))
+          git("clone", "--quiet", "--bare", "--single-branch", "--branch", branch, `${served}`, path);
+        else if (fault !== "copy-is-never-updated")
+          git("--git-dir", path, "fetch", "--quiet", `${served}`, `+${ref}:${ref}`);
+        return { ok: true, value: { revision: git("--git-dir", path, "rev-parse", ref) } };
+      } catch {
+        return {
+          ok: false,
+          error: { kind: "unavailable", statusCode: null, retryable: true, reason: "could not copy the repository" },
+        };
+      }
+    },
     getChecks: async (_repo, sha) => {
       if (!GIT_OBJECT_ID.test(sha)) {
         return { ok: false, error: { kind: "invalid_spec", field: "sha", reason: "invalid object ID" } };
@@ -1373,6 +1403,9 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       nextWriteTimeout = target;
     },
     getMergeMutationCount: async () => mergeMutationCount,
+    serveRepository: async (folder) => {
+      served = folder;
+    },
     seedPrDiscussion: async (prNumber) => {
       reviewsByPr.set(prNumber, [
         {

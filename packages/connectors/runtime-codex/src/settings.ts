@@ -21,14 +21,14 @@ import {
 /** Changes when this connector starts or reads the program differently. */
 export const ADAPTER_VERSION = "codex-host-5";
 
-/** The program has two more. One hands work to other agents, the other goes on for a day: neither was checked. */
+/** The program has two more. One hands work to other agents, the other goes on for a day: neither is supported. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** A command may run for an hour and may wait for another one first. The program gives up after a minute by itself. */
 const TOOL_CALL_SECONDS = 2 * 60 * 60 + 60;
 const SERVER_START_SECONDS = 30;
 
 /** The only way the program takes a token for a tool server without having it in its arguments. */
-export const TOKEN_VARIABLE = "FACTORY_RUN_TOKEN";
+const TOKEN_VARIABLE = "FACTORY_RUN_TOKEN";
 
 /** What the program does beside a turn: a server that stays, updates of itself, reports and a record. No start has it. */
 const BACKGROUND_FEATURES = ["daemon_auto_start", "daemon_updates"] as const;
@@ -37,7 +37,7 @@ const BACKGROUND_SETTINGS = [
   "check_for_update_on_startup=false",
   'history.persistence="none"',
 ] as const;
-export const NO_BACKGROUND: readonly string[] = [
+const NO_BACKGROUND: readonly string[] = [
   ...BACKGROUND_FEATURES.flatMap((name) => ["--disable", name]),
   ...BACKGROUND_SETTINGS.flatMap((line) => ["-c", line]),
 ];
@@ -114,7 +114,7 @@ export const sessionEnvironment = (parent: NodeJS.ProcessEnv, tmp: string, token
 });
 
 /** A setting on the command line. A JSON string is also a TOML string. */
-export const setting = (name: string, value: string): readonly string[] => ["-c", `${name}=${value}`];
+const setting = (name: string, value: string): readonly string[] => ["-c", `${name}=${value}`];
 
 function serverSetting(name: ServerName, url: string, tools: readonly string[]): readonly string[] {
   const prefix = `mcp__${name}__`;
@@ -136,13 +136,12 @@ interface Files {
   readonly instructions: string;
 }
 
-/** `extra` is what the check adds. The last argument says that the task comes on standard input. */
+/** The last argument says that the task comes on standard input. */
 export function programArguments(
   profile: Profile,
   files: Files,
   urls: ServerUrls,
   tools: readonly string[],
-  extra: readonly string[] = [],
 ): readonly string[] {
   return [
     ...["exec", "--json", "--strict-config", "--ignore-user-config", "--ignore-rules"],
@@ -154,12 +153,11 @@ export function programArguments(
     ...setting("model_catalog_json", JSON.stringify(files.catalogue)),
     ...setting("model_instructions_file", JSON.stringify(files.instructions)),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
-    ...extra,
     "-",
   ];
 }
 
-/** What a passed check is bound to: every start setting that is not chosen per run. */
+/** Every start setting that is not chosen per run. */
 export function settingsDigest({ profile, tools }: Settings, catalogue: Digest): Digest {
   const sorted = [...tools].sort();
   const files = { catalogue: "<catalogue>", instructions: "<instructions>" };

@@ -1,8 +1,7 @@
-// The installed program: which files it is, its version, its digest and what it says about the model. A pass of
-// the check holds for exactly these.
+// The installed program: which files it is, its version, its digest and what it says about the model.
 
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readdir, stat } from "node:fs/promises";
+import { mkdtemp, readdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Digest } from "@acharapakha/factory-contracts";
@@ -116,6 +115,7 @@ function bundledReader<P extends InstalledProgram>(
   });
 }
 
+/** The program with its own list of models, as text. */
 export function reviewerProgram(launcher: string, timeoutMs: number, signal: AbortSignal) {
   // Discovery can select a program from PATH without an explicit choice of the owner.
   const trusted = async (path: string) => {
@@ -156,6 +156,27 @@ export function reviewModel(text: string, recorded?: string) {
   return best?.model;
 }
 
+/** The family's first model in the program's own order that it shows and that can run closed. */
+export function newestOf(text: string, family: string, effort: string) {
+  const list: unknown = JSON.parse(text);
+  if (!isFields(list) || !Array.isArray(list.models))
+    throw new HostProblem("adapter_incompatible", "model_list_unknown");
+  const offered = list.models.flatMap((entry: unknown) => {
+    if (!isFields(entry) || entry.visibility !== "list") return [];
+    const { slug, priority, description } = entry;
+    if (typeof slug !== "string" || typeof priority !== "number" || typeof description !== "string") return [];
+    if (!/^[a-z][a-z0-9.-]{0,63}$/.test(slug) || !slug.endsWith(`-${family}`)) return [];
+    try {
+      closeCatalogue(text, slug, effort);
+    } catch {
+      return [];
+    }
+    return [{ model: slug, priority, description }];
+  });
+  const [first] = offered.sort((a, b) => a.priority - b.priority);
+  return first && { model: first.model, description: first.description };
+}
+
 /** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
 export function programReader(
   launcher: string,
@@ -170,18 +191,6 @@ export function programReader(
 }
 
 const userHome = () => join(process.env.HOME ?? homedir(), ".codex");
-
-/** No setting keeps these files out of the model's instructions. Check only names. */
-export async function checkUserRules(): Promise<void> {
-  const home = userHome();
-  for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
-    const missing = await lstat(join(home, name)).then(
-      () => false,
-      (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
-    );
-    if (!missing) throw new HostProblem("fatal", "user_rules_present");
-  }
-}
 
 /** A quota read starts no thread. Only the program needs to open files in its home. */
 export async function quotaHome(): Promise<string> {

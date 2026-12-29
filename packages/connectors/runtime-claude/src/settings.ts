@@ -33,14 +33,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TOOL_CALL_MS = 2 * 60 * 60 * 1000 + 60_000;
 
 /** Each switch turns off something the arguments leave on. */
-export const SWITCHES = {
+const SWITCHES = {
   /** Otherwise `@/path` in a ticket text puts that host file into the prompt. */
   CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
   /** Otherwise notes kept from other sessions reach this one. */
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   /** Otherwise the program can go on without the answer of a call that takes longer than two minutes. */
   CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
-  /** Otherwise the program can replace the version that was checked. */
+  /** Otherwise the program can replace the version that was pinned. */
   DISABLE_AUTOUPDATER: "1",
 } as const;
 
@@ -97,6 +97,17 @@ export const questionArguments = (rules: string): readonly string[] => [
   ...["--system-prompt", rules],
 ];
 
+/** A question that the program answers itself, without a model turn. `--disable-slash-commands` would turn it off. */
+export const commandArguments = (command: "/usage" | `/model ${string}`): readonly string[] => [
+  ...["--print", command],
+  ...["--output-format", "json"],
+  ...["--tools", ""],
+  "--strict-mcp-config",
+  ...["--setting-sources", ""],
+  "--no-chrome",
+  "--no-session-persistence",
+];
+
 /** The arguments of a session. An ID that is not a UUID could be read as a switch or a name, so it is refused. */
 export function programArguments(profile: Profile, folder: RunFolder, session: NativeSession): readonly string[] {
   if (!isSessionId(session.id)) throw new HostProblem("fatal", "session_id_invalid");
@@ -105,9 +116,9 @@ export function programArguments(profile: Profile, folder: RunFolder, session: N
 
 export const isSessionId = (id: unknown): id is string => typeof id === "string" && UUID.test(id);
 
-/** The start settings of one runtime. Only `fixSettings` makes them, so what was checked is what starts. */
+/** The start settings of one runtime. Only `fixSettings` makes them, so what was pinned is what starts. */
 export interface Settings extends CommonSettings {
-  /** What a passed check is bound to: every start setting that is not chosen per run. */
+  /** Every start setting that is not chosen per run. */
   readonly digest: Digest;
 }
 
@@ -137,8 +148,6 @@ export interface FolderContent {
   readonly rules: string;
   readonly urls: ServerUrls;
   readonly token: string;
-  /** Tool servers that only the check adds. */
-  readonly extraServers?: Readonly<Record<string, { readonly command: string; readonly args: readonly string[] }>>;
 }
 
 export async function createRunFolder(path: string, content: FolderContent): Promise<RunFolder> {
@@ -149,7 +158,7 @@ export async function createRunFolder(path: string, content: FolderContent): Pro
     name,
     { type: "http", url: new URL(content.urls[name]).href, headers, timeout: TOOL_CALL_MS },
   ]);
-  const mcpServers = { ...Object.fromEntries(http), ...content.extraServers };
+  const mcpServers = Object.fromEntries(http);
   const files = { "servers.json": JSON.stringify({ mcpServers }), "rules.txt": content.rules };
   const folder = await createFolder(path, files, "servers.json");
   return { ...folder, servers: join(folder.root, "servers.json"), rules: join(folder.root, "rules.txt") };

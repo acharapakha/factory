@@ -128,7 +128,6 @@ test("startup names unusable scan settings without printing their values", (t) =
     FACTORY_ACCOUNT_FILE: join(root, "account"),
   };
   const key = join(root, "runner/key");
-  writeFileSync(env.FACTORY_ACCOUNT_FILE, "a@b.co\n", { mode: 0o600 });
   const items = {
     FACTORY_MCP_PORT: undefined,
     FACTORY_PROJECTS: "11111111-aaaa-4111-8111-000000000012",
@@ -146,14 +145,11 @@ test("startup names unusable scan settings without printing their values", (t) =
     [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
     [{ FACTORY_ACCOUNT_FILE: "account" }, /FACTORY_ACCOUNT_FILE/],
     [{ FACTORY_SECRETS_ROOT: "relative" }, /FACTORY_SECRETS_ROOT/],
-    [{}, /FACTORY_ACCOUNT_FILE.*at least 8 bytes/],
   ] as const) {
     const [status, out, said] = start({ ...env, ...change });
     assert.deepEqual([status, out], [1, ""]);
     assert.match(String(said), why);
-    assert.doesNotMatch(String(said), /a@b.co/);
   }
-  writeFileSync(env.FACTORY_ACCOUNT_FILE, "owner@example.invalid");
   writeFileSync(join(root, "postgres/factory_app"), "tiny");
   assert.match(String(start(env)[2]), /postgres\/factory_app.*at least 8 bytes/);
   writeFileSync(join(root, "postgres/factory_app"), "password");
@@ -170,14 +166,13 @@ test("startup names unusable scan settings without printing their values", (t) =
   }
 });
 
-// Why: one short address in a longer file would cause every tool call to fail its exact scan.
-test("the tool server checks each provider address before opening the database", (t) => {
+// Why: one short address would cause every tool call to fail its exact scan, and an unknown one must not stop a start.
+test("the tool server starts without a usable account address", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
   t.after(() => rmSync(root, { recursive: true }));
   for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const file = join(root, "runner/account");
-  writeFileSync(file, "claude: one@example.invalid\ncodex: two@example.invalid\n", { mode: 0o600 });
   writeFileSync(join(root, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
   const env = {
     FACTORY_SECRETS_ROOT: root,
@@ -191,10 +186,10 @@ test("the tool server checks each provider address before opening the database",
     }).trim(),
   };
   assert.match(String(start(env)[2]), /The database .*not ready/);
-  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
+  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co", { mode: 0o600 });
   const [status, out, said] = start(env);
   assert.deepEqual([status, out], [1, ""]);
-  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.match(String(said), /The database .*not ready/);
   assert.doesNotMatch(String(said), /@/);
 });
 
