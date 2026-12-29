@@ -16,6 +16,7 @@ import {
   type CodeHostResult,
   type CodeHostUnknownFact,
   type CodeHostUnknownFactReason,
+  finished,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
   type HeadIncludesBaseFact,
@@ -789,7 +790,6 @@ async function fetchChecksOnHead(
   target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "requiredChecks"> & {
     readonly checkBranch?: CheckBranch;
   },
-  evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
     return target.effectClass === "merge" || target.effectClass === "git_push"
@@ -833,7 +833,6 @@ async function fetchChecksOnHead(
         return unknownFact("upstream_error");
       }
       runIds.add(run.id);
-      evidenceIds?.push(run.id);
       entries.push({
         name: run.name,
         kind: "check_run",
@@ -896,7 +895,6 @@ async function fetchChecksOnHead(
         return unknownFact("upstream_error");
       }
       contexts.add(item.context);
-      evidenceIds?.push(isPositiveInt(item.id) ? item.id : null);
       entries.push({ name: item.context, kind: "commit_status", status, conclusion });
     }
   }
@@ -906,7 +904,10 @@ async function fetchChecksOnHead(
     );
   }
 
-  const guard = target.checkBranch;
+  // While a job runs the branch cannot change the verdict. Paginated rules can use the repository ID.
+  const guard = entries.every(finished) ? target.checkBranch : undefined;
+  if (guard && (await fetchRepoVisibility(session, owner, name)).status !== "known")
+    return unknownFact("upstream_error");
   const branchChecks = guard ? requiredChecksFor(await fetchBranchRules(session, guard.branch, guard)) : [];
   if ("reason" in branchChecks) return branchChecks;
   const after = await fetchSuites(session, sha);

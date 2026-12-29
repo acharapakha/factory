@@ -2,16 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { EffectProposal, ProposalReceipt } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { planOperation } from "@acharapakha/factory-domain/effects";
-import { host_unreadable } from "@acharapakha/factory-ports/code-host";
 import { operationKind } from "../stored-operation.ts";
 import { bindingOf, inspect, sourceProblem } from "./facts.ts";
 import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies } from "./types.ts";
-
-/** Unknown facts would stand in the approval, and void it as soon as they are known. */
-function notNow(): never {
-  throw new host_unreadable("The code host can't be read now");
-}
 
 export async function propose(deps: BrokerDependencies, input: EffectProposal): Promise<ProposalReceipt> {
   const { operationKey, scope, commandId, ...intent } = input;
@@ -41,9 +35,7 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
     const { mirror, ...source } = resolved;
     if (kind === "merge" && (source.openPr === null || source.expectedOldRevision !== source.headRevision))
       throw new Refusal("invalid_target");
-    const steps = await Promise.all(
-      proposal.steps.map((s) => inspect(deps, proposal, s, resolved, source.openPr, notNow)),
-    );
+    const steps = await Promise.all(proposal.steps.map((s) => inspect(deps, proposal, s, resolved)));
     if (source.openPr !== null) {
       for (const { live } of steps) {
         const state = live?.pr_state;

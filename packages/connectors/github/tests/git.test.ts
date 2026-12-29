@@ -70,7 +70,7 @@ function open(gitExec?: github.GitExec, scope = page, init: github.GitExec = asy
           expires_at: new Date(now + 3600000).toISOString(),
           permissions: body.permissions,
           repository_selection: "selected",
-          repositories: page.repositories,
+          repositories: scope.repositories,
         },
         { status: 201 },
       );
@@ -135,7 +135,7 @@ test("a push that would start more than two minutes after its call is not sent",
   }
 });
 
-// Why: even a correctly minted token cannot authorize Git after a repository scope mismatch.
+// Why: a grant naming another repository cannot authorize Git.
 test("blocks both operations when the installation cannot prove repository access", async () => {
   let calls = 0;
   const { host } = open(
@@ -145,9 +145,9 @@ test("blocks both operations when the installation cannot prove repository acces
     },
     { ...page, repositories: [{ full_name: "octo/other" }] },
   );
-  assert.equal(failure(await host.pushBranch(push)).kind, "permission_denied");
+  assert.equal(failure(await host.pushBranch(push)).kind, "auth_failed");
   const result = await host.probeRef(probe);
-  assert.ok(!result.ok && result.failure.code === "permission_denied");
+  assert.ok(!result.ok && result.failure.code === "auth_failed");
   assert.equal(calls, 0);
 });
 
@@ -186,6 +186,16 @@ test("isolates credentials and requests separate write and read grants", async (
       args.includes("--force-with-lease=refs/heads/poc/test-1:"),
   );
   assert.ok(args.includes(`${headSha}:refs/heads/poc/test-1`));
+});
+
+test("a remote refusal leaves its diagnostics behind", async () => {
+  const { host } = open(async () => ({
+    code: 1,
+    stdout: `!\t${headSha}:${ref}\t[remote rejected] (${secrets.join(" ")})\n`,
+  }));
+  const error = failure(await host.pushBranch(push));
+  assert.ok(error.kind === "precondition_failed" && error.reason === "remote_rejected");
+  assert.ok(!secrets.some((secret) => JSON.stringify(error).includes(secret)));
 });
 
 // Why: a broken connection may follow a committed write. Diagnostics cannot prove rejection or escape to callers.

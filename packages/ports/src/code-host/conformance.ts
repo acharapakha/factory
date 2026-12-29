@@ -24,7 +24,6 @@ import {
   GIT_OBJECT_ID,
   type GitObjectId,
   HEAD_SHA_MOVED,
-  type MergeReceipt,
   PR_NOT_OPEN,
   type ProposerLabels,
   SHA256_DIGEST,
@@ -127,28 +126,15 @@ function probeObservation(outcome: CodeHostProbeOutcome): CodeHostProbeObservati
   return outcome.result;
 }
 
-function assertMergeProof(proof: Pick<MergeReceipt, "mergeCommitSha" | "firstParentSha">, baseSha: GitObjectId): void {
-  assert.match(proof.mergeCommitSha, GIT_OBJECT_ID, "merge proof requires a valid commit SHA");
-  assert.equal(proof.firstParentSha, baseSha, "merge commit must have the approved first parent");
-}
-
 function matchingMerge(outcome: CodeHostProbeOutcome, baseSha: GitObjectId): GitObjectId {
   const observation = probeObservation(outcome);
   assert.equal(observation.variant, "present_matching");
   const { evidence } = observation;
   assert.equal(evidence.probe, "pr_merged_at_sha");
   assert.equal(evidence.merged, true);
-  assertMergeProof(evidence, baseSha);
+  assert.match(evidence.mergeCommitSha, GIT_OBJECT_ID);
+  assert.equal(evidence.firstParentSha, baseSha);
   return evidence.mergeCommitSha;
-}
-
-function assertMergeReplay(result: CodeHostResult<MergeReceipt>, baseSha: GitObjectId, commitSha: GitObjectId): void {
-  if (result.ok) {
-    assertMergeProof(result.value, baseSha);
-    assert.equal(result.value.mergeCommitSha, commitSha);
-  } else {
-    assert.ok(result.error.kind === "precondition_failed" || result.error.kind === "conflict");
-  }
 }
 
 /** A class without a settle time must never claim that its absence is final. One with it must, or the time is useless. */
@@ -748,9 +734,9 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       }
     });
 
-    // Why: PR creation and re-ship updates bind to rendered digests, head revisions, previous remote digests and stable operation IDs, reject replay creation after merge and ambiguous historical matches, and flag out-of-band drift via probePr.
-    test("openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays", async () => {
-      const { host, repo, mirrorPath, baseSha, nextSha, secondSha, setChecksOnSha, mutateRemotePr } = await fresh();
+    // Why: PR creation and re-ship updates bind to rendered digests, head revisions, previous remote digests and stable operation IDs, reject ambiguous historical matches, and flag out-of-band drift via probePr.
+    test("openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject ambiguous history", async () => {
+      const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr } = await fresh();
       const base = repo.defaultBranch ?? "main";
       const head = "feat/pr-lifecycle";
 
@@ -807,23 +793,6 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.ok(wrongDigest.kind === "precondition_failed" || wrongDigest.kind === "invalid_spec");
 
-      const wrongOpenHead = errValue(
-        await host.openPr({
-          repo,
-          operationId: "op-lifecycle-1",
-          head,
-          expectedHeadSha: secondSha,
-          base,
-          title: renderedV1.title,
-          body: renderedV1.body,
-          expectedRepresentationDigest: renderedV1.digest,
-        }),
-      );
-      assert.ok(
-        wrongOpenHead.kind === "precondition_failed" || wrongOpenHead.kind === "conflict",
-        `openPr with stale expectedHeadSha must fail, got ${wrongOpenHead.kind}`,
-      );
-
       const opened = okValue(
         await host.openPr({
           repo,
@@ -840,24 +809,6 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.equal(opened.headSha, nextSha);
       assert.equal(opened.base, base);
       assert.equal(opened.representationDigest, renderedV1.digest);
-
-      const duplicate = errValue(
-        await host.openPr({
-          repo,
-          operationId: "op-lifecycle-1",
-          head,
-          expectedHeadSha: nextSha,
-          base,
-          title: renderedV1.title,
-          body: renderedV1.body,
-          expectedRepresentationDigest: renderedV1.digest,
-        }),
-      );
-      assert.equal(
-        duplicate.kind,
-        "ambiguous",
-        "existing PR on openPr must return ambiguous for probePr reconciliation",
-      );
 
       const reconciled = probeObservation(
         await host.probePr({
@@ -1003,35 +954,9 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           repo,
           prNumber: opened.prNumber,
           expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: renderedV2.digest,
+          headRef: head,
           mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
         }),
-      );
-
-      const replayedAfterMerge = errValue(
-        await host.openPr({
-          repo,
-          operationId: "op-lifecycle-1",
-          head,
-          expectedHeadSha: secondSha,
-          base,
-          title: renderedV2.title,
-          body: renderedV2.body,
-          expectedRepresentationDigest: renderedV2.digest,
-        }),
-      );
-      assert.equal(
-        replayedAfterMerge.kind,
-        "ambiguous",
-        "replaying openPr with the same operationId after merge must not create a second PR",
-      );
-      assert.equal(
-        errValue(await host.getPr(repo, opened.prNumber + 1)).kind,
-        "not_found",
-        "replayed openPr after merge must not have created a duplicate PR",
       );
 
       const secondOpenReq = {
@@ -1113,31 +1038,6 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         );
       }
 
-      const secondDetails = okValue(await host.getPr(repo, secondOpened.prNumber));
-      okValue(
-        await host.mergePr({
-          repo,
-          prNumber: secondOpened.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: secondDetails.baseSha,
-          expectedPrRepresentationDigest: renderedV2.digest,
-          mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
-        }),
-      );
-
-      const identicalReplayAfterMerge = errValue(await host.openPr(secondOpenReq));
-      assert.equal(
-        identicalReplayAfterMerge.kind,
-        "ambiguous",
-        "replaying the exact original openPr request after merge must not create a duplicate PR",
-      );
-      assert.equal(
-        errValue(await host.getPr(repo, secondOpened.prNumber + 1)).kind,
-        "not_found",
-        "identical openPr replay after merge must not have created a duplicate PR",
-      );
       const stillSingleByOp = probeObservation(
         await host.probePr({
           repo,
@@ -1210,8 +1110,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       }
     });
 
-    // Why: merging is a shipping effect; any co-author trailer, exploratory policy flag, non-green head check, moved head ref, or pre-merge PR body/base drift must block dispatch, replay must not perform a second merge, and post-merge TOCTOU drift must surface as present_conflicting.
-    test("mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift", async () => {
+    test("mergePr pins the head and rejects co-authors and exploratory work, and probeMerge proves the result", async () => {
       const {
         host,
         repo,
@@ -1262,23 +1161,24 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         expectedPrRepresentationDigest: rendered.digest,
         mergeMethod: "merge",
       } as const;
-      const request = { ...approval, requiredChecksOnHead: ["ci-ok"] };
-      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
+      const request = {
+        repo,
+        prNumber: pr.prNumber,
+        expectedHeadSha: secondSha,
+        headRef: head,
+        mergeMethod: approval.mergeMethod,
+      };
+      assert.ok(["conflict", "precondition_failed"].includes(errValue(await host.mergePr(request)).kind));
 
       okValue(await host.pushBranch({ repo, mirrorPath, branch: head, headSha: secondSha, expectedOldSha: nextSha }));
       const staleHead = { ...approval, expectedHeadSha: nextSha };
-      const staleHeadMerge = errValue(await host.mergePr({ ...request, ...staleHead }));
+      const staleHeadMerge = errValue(await host.mergePr({ ...request, expectedHeadSha: nextSha }));
       assert.ok(
         staleHeadMerge.kind === "precondition_failed" || staleHeadMerge.kind === "conflict",
         `mergePr with stale head after push must fail, got ${staleHeadMerge.kind}`,
       );
       assert.notEqual(probeObservation(await host.probeMerge(staleHead)).variant, "present_matching");
 
-      assert.equal(
-        errValue(await host.mergePr({ ...request, requiredChecksOnHead: ["ci-ok", "required-guard"] })).kind,
-        "precondition_failed",
-        "mergePr must reject when a required check is absent even if present checks are overall green",
-      );
       assert.equal(
         errValue(
           await host.mergePr({ ...request, commitMessage: "Ship feature\n\nCo-authored-by: Bot <bot@example.com>" }),
@@ -1287,33 +1187,16 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.equal(errValue(await host.mergePr({ ...request, pocRefDetected: true })).kind, "policy_violation");
 
-      await setChecksOnSha(secondSha, [
-        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "failure" },
-      ]);
-      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
-
-      await setChecksOnSha(secondSha, [
-        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
-      ]);
       await mutateRemotePr(pr.prNumber, { body: "Mutated right before merge" });
-      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
       assert.notEqual(probeObservation(await host.probeMerge(approval)).variant, "present_matching");
 
       await mutateRemotePr(pr.prNumber, { body: rendered.body });
-      assert.equal(errValue(await host.mergePr({ ...request, expectedBaseSha: nextSha })).kind, "precondition_failed");
-      // Advance the ref independently of the PR snapshot, then retry the original approval.
       okValue(await host.pushBranch({ repo, mirrorPath, branch: base, headSha: nextSha, expectedOldSha: baseSha }));
-      const staleBase = await host.mergePr(request);
-      assert.equal(staleBase.ok, false, "advancing the base must invalidate the original approval");
-      assert.equal(staleBase.error.kind, "precondition_failed");
       assert.equal(await getMergeMutationCount(), 0, "refused merges must leave the remote untouched");
 
       const renewed = { ...approval, expectedBaseSha: nextSha };
-      const merge = { ...renewed, requiredChecksOnHead: request.requiredChecksOnHead };
-      const merged = okValue(await host.mergePr(merge));
+      const merged = okValue(await host.mergePr(request));
       assert.equal(merged.merged, true);
-      assert.equal(merged.headSha, secondSha);
-      assertMergeProof(merged, nextSha);
       assert.equal(await getMergeMutationCount(), 1);
       assert.equal(matchingMerge(await host.probeMerge(renewed), nextSha), merged.mergeCommitSha);
 
@@ -1326,10 +1209,6 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         assert.ok(conflict.difference.mismatches.some((m) => m.field === field));
       }
 
-      assertMergeReplay(await host.mergePr(merge), nextSha, merged.mergeCommitSha);
-      assert.equal(await getMergeMutationCount(), 1, "replay must not execute a second merge");
-      assert.equal(matchingMerge(await host.probeMerge(renewed), nextSha), merged.mergeCommitSha);
-
       for (const missing of ["mergeCommitSha", "firstParentSha"] as const) {
         await mutateRemotePr(pr.prNumber, { [missing]: null });
         const outcome = await host.probeMerge(renewed);
@@ -1337,7 +1216,9 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           !outcome.ok || outcome.result.variant !== "present_matching",
           `missing ${missing} cannot prove a merge`,
         );
-        await mutateRemotePr(pr.prNumber, { [missing]: merged[missing] });
+        await mutateRemotePr(pr.prNumber, {
+          [missing]: missing === "firstParentSha" ? nextSha : merged.mergeCommitSha,
+        });
       }
       await mutateRemotePr(pr.prNumber, { firstParentSha: thirdSha });
       const conflict = probeObservation(await host.probeMerge(renewed));
@@ -1518,7 +1399,13 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.equal(failedMergeProbe.ok, false, "timeout on probeMerge must return failure, never absent");
       assert.equal(failedMergeProbe.failure.code, "timeout");
 
-      const request = { ...approval, requiredChecksOnHead: ["ci-ok"] };
+      const request = {
+        repo,
+        prNumber: approval.prNumber,
+        expectedHeadSha: nextSha,
+        headRef: branch,
+        mergeMethod: approval.mergeMethod,
+      };
       await injectNextWriteTimeout("merge_pr");
       const uncertainMerge = errValue(await host.mergePr(request));
       assert.ok(
@@ -1527,9 +1414,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           uncertainMerge.kind === "rate_limited",
         `post-dispatch mergePr timeout must return an uncertain error, got ${uncertainMerge.kind}`,
       );
-      const commit = matchingMerge(await host.probeMerge(approval), baseSha);
-      assertMergeReplay(await host.mergePr(request), baseSha, commit);
-      assert.equal(await getMergeMutationCount(), 1, "retry after a lost response must not merge twice");
+      matchingMerge(await host.probeMerge(approval), baseSha);
+      assert.equal(await getMergeMutationCount(), 1, "a lost response needs only one merge and its proof");
     });
 
     // Why: final checks require uncached live facts reflecting fresh ref/check/PR state, and unproven edit authorship must stay unknown so untrusted text is never promoted to owner-authored.
@@ -1974,11 +1860,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             repo,
             prNumber: 99999,
             expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: renderedV2.digest,
+            headRef: "feat/canary",
             mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
           }),
         );
         seen.push(
@@ -1986,11 +1869,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             repo,
             prNumber: opened.prNumber,
             expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: renderedV2.digest,
+            headRef: "feat/canary",
             mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
             commitMessage: "Bad\n\nCo-authored-by: Bot <bot@example.com>",
           }),
         );
@@ -2009,23 +1889,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             repo,
             prNumber: opened.prNumber,
             expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: renderedV2.digest,
+            headRef: "feat/canary",
             mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-          }),
-        );
-        seen.push(
-          await host.mergePr({
-            repo,
-            prNumber: opened.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: renderedV2.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
           }),
         );
         seen.push(
@@ -2150,7 +2015,6 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         assert.equal(updateTimeout.ok, false);
         seen.push(updateTimeout);
 
-        const timeoutPrDetails = okValue(await host.getPr(repo, timeoutPrNumber));
         await setChecksOnSha(nextSha, [
           { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
         ]);
@@ -2159,11 +2023,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           repo,
           prNumber: timeoutPrNumber,
           expectedHeadSha: nextSha,
-          expectedBaseRef: base,
-          expectedBaseSha: timeoutPrDetails.baseSha,
-          expectedPrRepresentationDigest: timeoutRenderedV2.digest,
+          headRef: timeoutBranch,
           mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
         });
         assert.equal(mergeTimeout.ok, false);
         seen.push(mergeTimeout);

@@ -92,27 +92,8 @@ test("a new attempt under a refused approval cannot replace a released row", asy
   assert.equal(f.sends.length, 0);
 });
 
-async function beforeThirdMerge() {
+test("a permission denial is replayed as a host refusal", async () => {
   const f = await beforeMerge();
-  const { mergePr } = f.host;
-  f.host.mergePr = async () => {
-    f.remote.ci = "pending";
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "pending" },
-    };
-  };
-  for (let i = 0; i < 2; i++) {
-    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
-    f.remote.ci = "green";
-  }
-  f.host.mergePr = mergePr;
-  return f;
-}
-
-// The last call can fail for a different reason than the first two.
-test("a permission denial on the third merge is replayed as a host refusal", async () => {
-  const f = await beforeThirdMerge();
   let calls = 0;
   f.host.mergePr = async () => {
     calls++;
@@ -121,25 +102,10 @@ test("a permission denial on the third merge is replayed as a host refusal", asy
   const req = f.request("merge");
   const answer = await f.dispatch(req);
   assert.equal(answer.receiptState, "denied");
-  assert.equal(answer.recoveryRef, undefined);
+  assert.equal(answer.recoveryRef, "operation_refused:permission_denied");
   assert.equal(f.store.op.attempts.at(-1)?.reason, "permission_denied");
   assert.deepEqual(await f.dispatch(req), answer);
   assert.equal(calls, 1);
-});
-
-// A failed read can justify another try, but cannot attribute the last refusal to checks.
-test("an unreadable host after the third merge refusal leaves the cause unknown", async () => {
-  const f = await beforeThirdMerge();
-  f.host.mergePr = async () => {
-    f.remote.facts.checks_on_head = { status: "unknown", reason: "upstream_error" };
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "unknown" },
-    };
-  };
-  const answer = await f.dispatch(f.request("merge"));
-  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", undefined]);
-  assert.equal(f.store.op.attempts.at(-1)?.reason, "precondition_failed");
 });
 
 async function voidApproval(f: ReturnType<typeof fixture>) {
@@ -161,18 +127,6 @@ test("void before the last approval read prevents merge", async () => {
   assert.equal(answer.receiptState, "denied");
   assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
   assert.deepEqual(await f.dispatch(req), answer);
-});
-
-// The last check comes before the call. A withdrawal that wins must leave nothing to call back.
-test("a void after reservation leaves the third merge attempt unspent", async () => {
-  const f = await beforeThirdMerge();
-  f.store.afterCommit = () => voidApproval(f);
-  const answer = await f.dispatch(f.request("merge"));
-  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "approval_outdated"]);
-  assert.partialDeepStrictEqual(f.store.op.plan.steps.at(-1)?.receipt, { tag: "proposed", attempts: 2 });
-  assert.equal(f.store.op.attempts.at(-1)?.reason, "approval_not_usable");
-  assert.equal(f.sends.length, 2);
-  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
 });
 
 // Withdrawal cannot erase the evidence for a request already in flight.

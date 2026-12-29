@@ -408,6 +408,7 @@ describe("the ship stage", () => {
     for (const [reason, end, again] of [
       ["access_withdrawn", "access_withdrawn", async () => nothing],
       ["policy_changed", "policy_changed", async () => nothing],
+      ["operation_refused:host_refused_merge", "operation_refused:host_refused_merge", laterRed],
       ["ci_dispatch_exhausted", "ci_dispatch_exhausted", async () => nothing],
       // A failure that appeared after a refusal cannot explain it.
       [undefined, "merge_refused", laterRed],
@@ -436,7 +437,8 @@ describe("the ship stage", () => {
         await lab.item(given, denying, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, end);
-          if (reason === "ci_dispatch_exhausted") assert.equal(item.inputs("gate.assess.v1").length, 1);
+          if (reason === "ci_dispatch_exhausted" || reason?.startsWith("operation_refused:"))
+            assert.equal(item.inputs("gate.assess.v1").length, 1);
           assert.deepEqual(host.sent, PREPARED);
         });
       });

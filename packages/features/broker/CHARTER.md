@@ -42,15 +42,17 @@ It returns the four validated activity handlers.
 storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
 A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
 `publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
-`readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended
-the operation for a failed check. After a refused call the broker keeps the new reading beside the one that
-allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
-`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer
-waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
+
+`readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended the operation for a failed check.
+A failed queue group keeps its own tested commit and checks beside the approved head.
+A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
+`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for, after a failed check also until when.
+It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
-  When a required queue will test the pushed head, the broker accepts a newer target that contains the approved base and still checks the branch lease and pull request identity.
+  A push uses the approved lease and a new pull request uses the approved text and operation ID without a preliminary host read.
+  An update checks the previous text on the named pull request.
   A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
@@ -107,10 +109,10 @@ workflow's own limit does. While the target's checks still run, it waits for the
 changes nothing else here: a check that was green on the old target goes back to the writer all the same. A change that repairs the target (`repairsTarget`)
 waits for neither: its failure counts as its own, unless the queue's target has moved on. A rerun that turns the same target commit green doesn't
 help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
-Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
-use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
-adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent
-for it, and a probe proves it.
+
+Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent.
+The broker checks that deadline after reservation just before the call, releases the use and leaves the step `proposed` if time ran out.
+A merge that already landed can still be adopted by a matching probe without another write.
 
 A fact that can't be read says nothing about the target.
 The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
@@ -124,12 +126,15 @@ It can settle an earlier write but sends nothing new under that approval.
 Before the first reservation it returns `approval_withdrawn` so the gate can ask again.
 After shipping has begun it returns `approval_outdated` for a new write.
 
-A missing target branch voids the approval with `base_moved`.
-A different target commit does the same at a push or a direct merge unless a required queue permits the push.
-Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
-An update may also show the target commit read in the same look.
+Before a direct merge or queue entry the broker requires green checks on the approved head, including those required by the target branch.
+One query gives the pull request identity, branches, head, normalized text digest, current target tip and queue information.
+A missing target or a moved direct target voids the approval with `base_moved`.
+For a direct merge the approved head must contain the approved base in the mirror.
+A queue can advance its target.
+The host compares the approved head at the write.
+The text, base or checks can still change after the observation.
 Publication proof keeps the approved base.
-If the operation includes a merge, its refusal with `base_moved` lets `closeForJoin` record the base the live pull request shows.
+After `base_moved`, `closeForJoin` can record the base the live pull request shows.
 
 When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
 to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
@@ -148,18 +153,14 @@ That holds also while the code host can't be read. What rules the change out com
 setting voids the approval, and checks that failed for good deny the merge, as without the hold. A held attempt can be asked
 about again under its own ID. It is then looked at anew, keeps one snapshot and never sends. Once the hold is over it answers
 `proposed` without `approval_held`, and a new attempt can send.
-Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
-may no longer act, `policy_changed` if the project's settings changed after the approval, and `approval_outdated` if the
-change, its pull request or the approval is no longer as approved. A denial without a reason is the code host's.
-A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
-asks again.
-After a refusal for unreadable facts, checks or the host's merge rules, the broker reads the target again.
-If the target still matches, the broker waits when that read explains the refusal or the refusal identifies a missing branch check on the approved commit.
-Each call the host refused costs one of the step's three attempts, one that never left costs none.
-Any other refusal is final.
-A call may leave within one minute of its record,
-so a sender that was held up cannot act after the settle time. If the settle time ends before the next
-probe is due, the probe activity asks for a retry at that moment.
+
+The broker reports loss of access as `access_withdrawn`, changed settings as `policy_changed` and a stale approval as `approval_outdated` in `recoveryRef`.
+A proposal missing temporary evidence ends with `host_unreadable` and the workflow asks again.
+A definite host refusal ends the step without another assessment.
+The attempt keeps a bounded diagnostic and `recoveryRef` carries it with the `operation_refused:` prefix.
+A conflict that could be an earlier unanswered write still requires a probe.
+A call may leave within one minute of its record, so a delayed sender cannot act after the settle time.
+If the settle time ends before the next probe is due, the probe activity asks for a retry at that moment.
 
 This holds for one worker on one machine with one clock, and for operations stored by this version. More than
 one worker first needs a shared clock and a fence at the send itself. The proof also trusts the people with

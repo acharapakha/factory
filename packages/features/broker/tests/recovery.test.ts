@@ -356,9 +356,9 @@ test("an already-current branch satisfies the push dependency under the PR updat
     return read(input);
   };
   assert.equal((await f.dispatch(f.request())).receiptState, "observed");
-  assert.deepEqual(probes, [{ repo: f.store.source.repo, branch: f.store.source.branch, expectedSha: head }]);
   assert.deepEqual(f.sends, []);
   await f.probe();
+  assert.deepEqual(probes, [{ repo: f.store.source.repo, branch: f.store.source.branch, expectedSha: head }]);
   await f.send("pr");
   assert.equal(f.sends.length, 1);
   assert.partialDeepStrictEqual(f.sends[0], { prNumber: 7 });
@@ -369,9 +369,10 @@ test("a matching SHA on a different ref cannot satisfy an already-current push",
   f.store.source.expectedOldRevision = f.remote.ref = head;
   await f.ready();
   f.remote.target = "refs/heads/other";
-  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
-  assert.equal(f.store.op.plan.steps[0]?.receipt.attempts, 0);
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
+  await f.probe();
+  assert.notEqual(receiptOf(f, "push"), "verified");
+  await assert.rejects(f.dispatch(f.request("pr")), /dependencies_not_verified/);
   assert.deepEqual(f.sends, []);
 });
 
@@ -519,7 +520,7 @@ for (const when of ["the first call", "a call before the second check", "a call 
     }
     f.host.mergePr = async () => {
       if (!early) mergeLands(f);
-      const reason = early ? "pr_not_open" : "base_sha_moved";
+      const reason = "host_refused_merge";
       return { ok: false, error: { kind: "precondition_failed", reason, expected: "a", actual: "b" } };
     };
     const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
@@ -555,7 +556,7 @@ test("a first push does not take over a branch that already has the commit", asy
   await f.ready();
   f.remote.ref = head;
   assert.equal((await f.dispatch(f.request("push"))).receiptState, "denied");
-  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.equal(f.store.op.attempts.at(-1)?.answer?.recoveryRef, "operation_refused:stale_lease");
 });
 
 // On a branch that others use, a push that lands late would be more than a leftover.
@@ -644,7 +645,7 @@ test("after the proof the new attempt passes the whole check again", async () =>
     assert.ok(f.store.grant);
     const { scope } = f.store.grant.state;
     if (change === "void") f.store.grant.state = { tag: "voided", scope, cause: "revoked" };
-    else f.remote.ref = old;
+    else f.store.source.headRevision = old;
     assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
     assert.equal(f.sends.length, sent);
   }

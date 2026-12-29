@@ -14,7 +14,7 @@ import {
   validateEffectDeclaration,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import type { CheckEntry, CodeHostResult, MergePrRequest } from "@acharapakha/factory-ports/code-host";
+import type { CheckEntry, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import {
   type ConformanceCodeHost,
   type ConformanceProbeFaultKind,
@@ -571,7 +571,7 @@ const expectedRepresentationDigest = value(
   }),
 ).digest;
 const create = { repo, ...text, operationId: "operation", expectedHeadSha: nextSha, expectedRepresentationDigest };
-const merge: MergePrRequest = {
+const merge = {
   repo,
   prNumber: 1,
   expectedHeadSha: nextSha,
@@ -579,8 +579,8 @@ const merge: MergePrRequest = {
   expectedBaseSha: baseSha,
   expectedPrRepresentationDigest: expectedRepresentationDigest,
   mergeMethod: "merge",
-  requiredChecksOnHead: ["build"],
-};
+  headRef: text.head,
+} as const;
 const put = "PUT /pulls/1/merge";
 function seeded(gh?: typeof login) {
   const h = open(gh);
@@ -687,14 +687,8 @@ test("an update waits when only the pull request still names the previous commit
     expectedRepresentationDigest,
     expectedPreviousRepresentationDigest: expectedRepresentationDigest,
   };
-  for (const [sha, reason] of [
-    [secondSha, "host_unreadable"],
-    [thirdSha, "head_sha_moved"],
-  ] as const) {
-    h.refs.set("topic", sha);
-    assert.partialDeepStrictEqual(await h.host.updatePr(update), { ok: false, error: { reason } });
-    assert.ok(!h.calls.includes("PATCH /pulls/1"));
-  }
+  assert.partialDeepStrictEqual(await h.host.updatePr(update), { error: { reason: "host_unreadable", notSent: true } });
+  assert.ok(!h.calls.includes("PATCH /pulls/1"));
 });
 
 // The owner can turn the pull request into a draft after the broker's last read.
@@ -713,72 +707,13 @@ test("a draft stops the update before the PATCH", async () => {
   assert.ok(!h.calls.includes("PATCH /pulls/1"));
 });
 
-// Why: a stale PR snapshot, a changed ref or a partial CI response must never authorize the PUT.
-test("refuses unknown ancestry, stale snapshots and changes during assessment", async () => {
-  for (const fault of [
-    "ancestry",
-    "base",
-    "head",
-    "draft",
-    "body",
-    "ci",
-    "truncated",
-    "skipped",
-    "pending",
-    "status",
-    "empty",
-  ]) {
-    const h = seeded();
-    if (fault === "ancestry") h.overrides.set(`GET /compare/${baseSha}...${nextSha}`, missing);
-    if (fault === "draft") h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), draft: true }));
-    if (fault === "status")
-      h.checks.set(nextSha, [success, { ...success, kind: "commit_status", conclusion: "failure" }]);
-    if (fault === "empty") h.checks.set(nextSha, []);
-    if (fault === "pending") h.checks.set(nextSha, [{ ...success, status: "in_progress", conclusion: null }]);
-    if (fault === "skipped") h.checks.set(nextSha, [{ ...success, conclusion: "skipped" }]);
-    h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => {
-      if (fault === "base" || fault === "head") {
-        const earlier = h.pull(1);
-        h.refs.set(fault === "base" ? "main" : "topic", thirdSha);
-        h.overrides.set("GET /pulls/1", () => json(earlier));
-      }
-      if (fault === "body") h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), body: "edited" }));
-      if (fault === "ci") return json({}, 503);
-      if (fault === "truncated") return json({ total_count: 1, check_runs: [] });
-      return undefined;
-    });
-    const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === "precondition_failed", fault);
-    assert.ok(!h.calls.includes(put), fault);
-  }
-});
-
-test("the merge guard reads the rules, base, head and pull request once before the write", async (t) => {
-  const h = seeded(login);
-  value(await h.host.mergePr(merge));
-  const before = h.calls.slice(0, h.calls.indexOf(put));
-  t.diagnostic(`The gh login made ${before.length} requests before PUT /merge.`);
-  for (const path of [
-    "/rules/branches/main",
-    "/branches/main",
-    "/git/ref/heads/main",
-    "/git/ref/heads/topic",
-    "/pulls/1",
-  ]) {
-    assert.equal(before.filter((call) => call === `GET ${path}`).length, 1, path);
-  }
-});
-
 test("a merge waits for the app named by the branch even when another app passed", async () => {
   const h = seeded(login);
   Object.assign(h.protection, { requiredCheckOnDefaultBranch: "build" });
-  const request = { ...merge, requiredChecksOnHead: [] };
-  assert.partialDeepStrictEqual(await h.host.mergePr(request), {
-    error: { reason: "ci_not_green_on_head", checks: { overall: "pending", awaited: "ci_check_missing:build" } },
-  });
-  assert.ok(!h.calls.includes(put));
+  const read = async () => value(await h.host.getChecks(repo, nextSha, [], "main"));
+  assert.partialDeepStrictEqual(await read(), { overall: "pending", awaited: "ci_check_missing:build" });
   h.checks.set(nextSha, [success, { ...success, appId: h.protection.integration, conclusion: "skipped" }]);
-  value(await h.host.mergePr(request));
+  assert.equal((await read()).overall, "green");
 });
 
 test("main waits for a classic required check before any runs and after a fast pass", async () => {
@@ -800,23 +735,9 @@ test("unreadable rules on a protected branch block both merge and verification",
   const h = seeded();
   h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true }));
   h.overrides.set("GET /rules/branches/main", () => json({}, 403));
-  assert.partialDeepStrictEqual(await h.host.mergePr(merge), { error: { reason: "host_unreadable" } });
-  assert.ok(!h.calls.includes(put));
   assert.partialDeepStrictEqual(await h.host.getChecks(repo, nextSha, [], "main"), { error: { kind: "unavailable" } });
   h.overrides.delete("GET /branches/main");
   assert.equal(value(await h.host.getChecks(repo, nextSha, [], "main")).overall, "green");
-});
-
-// Why: CI skips jobs a change does not affect, so only a skipped required check may block a merge.
-test("merges past a skipped optional check but never without a success", async () => {
-  const optional: CheckEntry = { ...success, name: "optional", conclusion: "skipped" };
-  const h = seeded();
-  h.checks.set(nextSha, [success, optional]);
-  value(await h.host.mergePr(merge));
-  const none = seeded();
-  none.checks.set(nextSha, [optional]);
-  const result = await none.host.mergePr({ ...merge, requiredChecksOnHead: [] });
-  assert.ok(!result.ok && result.error.kind === "precondition_failed");
 });
 
 // Why: a job that needs others gets its run only when they are done. Between two jobs everything known is a success.
@@ -851,7 +772,6 @@ for (const [name, login_] of [
         ],
       });
     });
-    const request = { ...merge, requiredChecksOnHead: [] };
     for (const entries of [
       first,
       [...first, ...rest.map((e) => ({ ...e, status: "in_progress" as const, conclusion: null }))],
@@ -867,59 +787,13 @@ for (const [name, login_] of [
       );
       assert.equal(checks.overall, "pending");
       assert.equal(checks.awaited, undefined);
-      const refused = await h.host.mergePr(request);
-      assert.ok(!refused.ok && refused.error.kind === "precondition_failed");
-      assert.ok(!h.calls.includes(put));
     }
     h.checks.set(nextSha, [...first, ...rest, last]);
     runs = 73;
     status = "completed";
     assert.equal(value(await h.host.getChecks(repo, nextSha)).overall, "green");
-    value(await h.host.mergePr(request));
   });
 }
-
-// Why: a hiccup of the host before the write says nothing about the change. As a changed target it would end the work.
-test("a write that can't check its target first says so and sends nothing", async () => {
-  for (const path of [
-    "/pulls/1",
-    "",
-    "/git/ref/heads/main",
-    "/git/ref/heads/topic",
-    `/compare/${baseSha}...${nextSha}`,
-    `/commits/${nextSha}/check-runs`,
-    `/commits/${nextSha}/check-suites`,
-  ]) {
-    const h = seeded();
-    h.overrides.set(`GET ${path}`, () => json({}, 502));
-    const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === "precondition_failed", path);
-    assert.equal(result.error.reason, "host_unreadable", path);
-    assert.ok(!h.calls.includes(put));
-  }
-  for (const path of ["/pulls", "/git/ref/heads/topic"]) {
-    const h = open();
-    h.overrides.set(`GET ${path}`, () => json({}, 502));
-    const result = await h.host.openPr(create);
-    assert.ok(!result.ok && result.error.kind === "precondition_failed", path);
-    assert.equal(result.error.reason, "host_unreadable", path);
-    assert.ok(!h.calls.includes("POST /pulls"));
-  }
-});
-
-// Why: a check can be run again a moment later. Whoever asked for the merge has to learn of the failure all the same.
-test("a merge refused for a failed check says what the checks were", async () => {
-  const h = seeded();
-  const failed = { ...success, conclusion: "failure" } as const;
-  h.checks.set(nextSha, [failed]);
-  const result = await h.host.mergePr(merge);
-  assert.ok(!result.ok && result.error.kind === "precondition_failed");
-  assert.partialDeepStrictEqual(result.error, {
-    reason: "ci_not_green_on_head",
-    checks: { headSha: nextSha, overall: "failed", entries: [{ name: failed.name, conclusion: "failure" }] },
-  });
-  assert.ok(!h.calls.includes(put));
-});
 
 // Why: only a refusal of the merge itself can come from a check that isn't there yet.
 test("the host's own refusal of a merge is told apart from other refused writes", async () => {
@@ -937,48 +811,25 @@ test("the host's own refusal of a merge is told apart from other refused writes"
   }
 });
 
-// Why: authentication renewal creates a new dispatch window, while a refusal is definitive.
-test("rechecks the PR after a rejected token and bounds retries", async () => {
-  for (const status of [401, 405, 409, "changed"] as const) {
-    const h = seeded();
-    h.overrides.set(put, () => {
-      if (status === "changed") {
-        h.overrides.delete(put);
-        h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), title: "edited" }));
-      }
-      return json({ message: token }, status === "changed" ? 401 : status);
-    });
-    const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok);
-    assert.equal(
-      result.error.kind,
-      status === 401 ? "auth_failed" : status === 409 ? "conflict" : "precondition_failed",
-    );
-    assert.equal(h.calls.filter((c) => c === put).length, status === 401 ? 2 : 1);
-    assert.ok(!JSON.stringify(result).includes(token));
-  }
+test("a rejected merge is sent once without leaking the response", async () => {
+  const h = seeded();
+  h.overrides.set(put, () => json({ message: token }, 401));
+  const result = await h.host.mergePr(merge);
+  assert.ok(!result.ok && result.error.kind === "auth_failed");
+  assert.equal(h.calls.filter((c) => c === put).length, 1);
+  assert.ok(!JSON.stringify(result).includes(token));
 });
-
 // Why: neither a success status nor a matching branch tip proves which commit was merged.
-test("uncertain replies, post-merge drift and missing or contradictory proof stay ambiguous", async () => {
-  for (const fault of ["server", "malformed", "false", "moved", "sha", "parent", "missing"]) {
+test("only an explicit refusal settles a negative merge reply", async () => {
+  for (const fault of ["server", "malformed", "false"]) {
     const h = seeded();
     h.overrides.set(put, () => {
       if (fault === "server") return json({}, 502);
       if (fault === "malformed") return new Response("{");
-      if (fault === "false") return json({ merged: false, sha: mergedSha });
-      if (fault === "moved" || fault === "sha")
-        h.overrides.set("GET /pulls/1", () =>
-          json({ ...h.pull(1), ...(fault === "moved" ? { body: "edited" } : { merge_commit_sha: thirdSha }) }),
-        );
-      if (fault === "parent" || fault === "missing")
-        h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
-          json({ sha: mergedSha, parents: fault === "missing" ? [] : [{ sha: thirdSha }] }),
-        );
-      return undefined;
+      return json({ merged: false, sha: mergedSha });
     });
     const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === "ambiguous", fault);
+    assert.ok(!result.ok && result.error.kind === (fault === "false" ? "precondition_failed" : "ambiguous"), fault);
     assert.equal(h.calls.filter((c) => c === put).length, 1);
   }
 });
@@ -999,7 +850,7 @@ test("pins the head and supplies explicit trailer-free commit text", async () =>
     assert.match(JSON.stringify(await sent), new RegExp(`"${field}":"[^"]+"`));
 });
 
-// Why: duplicate creation is reconciled, ordinary validation failures are definitive.
+// Both refusals are final unless a previous attempt is still in doubt.
 test("distinguishes existing PR errors from invalid 422 requests without leaking messages", async () => {
   for (const duplicate of [true, false]) {
     const h = open();
@@ -1020,7 +871,7 @@ test("distinguishes existing PR errors from invalid 422 requests without leaking
     );
     const result = await h.host.openPr(create);
     assert.ok(!result.ok);
-    assert.equal(result.error.kind, duplicate ? "ambiguous" : "precondition_failed");
+    assert.equal(result.error.kind, duplicate ? "conflict" : "precondition_failed");
     assert.ok(!JSON.stringify(result).includes(token));
   }
 });
@@ -1032,8 +883,7 @@ test("blocks exploratory work even under a normal branch name", async () => {
     const result = await h.host.openPr({ ...create, ...patch, repo: { ...repo, defaultBranch: "other" } });
     assert.ok(!result.ok && result.error.kind === "policy_violation");
   }
-  h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), head: { ...h.pull(1).head, ref: "poc/try" } }));
-  const result = await h.host.mergePr(merge);
+  const result = await h.host.mergePr({ ...merge, headRef: "poc/try" });
   assert.ok(!result.ok && result.error.kind === "policy_violation");
   assert.ok(!h.calls.includes(put));
 });
@@ -1314,36 +1164,24 @@ test("reports numeric identities, submission time and both comment kinds without
   assert.ok(!(await h.host.listPrReviews(repo, 1)).ok);
 });
 
-for (const fault of ["contradictory status", "cached response"]) {
-  test(`merge refuses ${fault} before dispatch`, async () => {
-    const h = seeded();
-    if (fault === "contradictory status")
-      h.overrides.set(`GET /commits/${nextSha}/status`, () =>
-        json({
-          repository,
-          sha: nextSha,
-          state: "failure",
-          total_count: 1,
-          statuses: [{ context: "lint", state: "success" }],
-        }),
-      );
-    if (fault === "cached response")
-      h.overrides.set("GET /pulls/1", () => Response.json(h.pull(1), { headers: { age: "120" } }));
-    const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === "precondition_failed");
-    assert.ok(!h.calls.includes(put));
-  });
-}
-
+test("contradictory status cannot prove green checks", async () => {
+  const h = seeded();
+  h.overrides.set(`GET /commits/${nextSha}/status`, () =>
+    json({
+      repository,
+      sha: nextSha,
+      state: "failure",
+      total_count: 1,
+      statuses: [{ context: "lint", state: "success" }],
+    }),
+  );
+  assert.equal((await h.host.getChecks(repo, nextSha)).ok, false);
+});
 // Why: invalid Unicode cannot be hashed and must not escape the result union after a mutation.
 test("malformed text fails closed on input and remains ambiguous on read-back", async () => {
   const h = seeded();
-  h.overrides.set(put, () => {
-    h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), body: "\ud800" }));
-    return undefined;
-  });
-  const result = await h.host.mergePr(merge);
-  assert.ok(!result.ok && result.error.kind === "ambiguous");
+  h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), body: "\ud800" }));
+  assert.equal((await h.host.probeMerge(merge)).ok, false);
   assert.ok(!(await h.host.openPr({ ...create, title: "\ud800" })).ok);
 });
 
@@ -1374,26 +1212,9 @@ test("reconciles by operation across branch renames without creating a second PR
   assert.ok(stored);
   stored.head = "renamed";
   h.refs.set("renamed", nextSha);
-  const replay = await h.host.openPr(create);
-  assert.ok(!replay.ok && replay.error.kind === "ambiguous");
   const probe = await h.host.probePr(create);
   assert.ok(probe.ok && probe.result.variant === "present_conflicting");
   assert.equal(h.pulls.size, 1);
-});
-
-// Why: a successful refresh cannot turn a changed assessment into the original approval.
-test("a replacement check during write-token renewal voids the dispatch", async () => {
-  const h = seeded();
-  h.overrides.set(put, () => {
-    h.overrides.delete(put);
-    h.overrides.set(`GET /commits/${nextSha}/check-runs`, () =>
-      json({ total_count: 1, check_runs: [{ ...success, id: 2, head_sha: nextSha, url: `${root}/check-runs/2` }] }),
-    );
-    return json({}, 401);
-  });
-  const result = await h.host.mergePr(merge);
-  assert.ok(!result.ok && result.error.kind === "precondition_failed");
-  assert.equal(h.calls.filter((c) => c === put).length, 1);
 });
 
 // Why: a denied or unreadable installation must never produce a positive CI result or an untyped retry.
@@ -1404,30 +1225,12 @@ test("exhausted read credentials are reported as authentication failures", async
   assert.ok(!result.ok && result.error.kind === "auth_failed");
 });
 
-// Why: the PR can report an existing merge timestamp before its other fields catch up.
-test("contradictory PR state blocks dispatch and cannot prove success afterward", async () => {
-  for (const after of [false, true]) {
-    const h = seeded();
-    const contradict = () =>
-      h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), merged_at: after ? null : instant }));
-    if (after)
-      h.overrides.set(put, () => {
-        contradict();
-        return undefined;
-      });
-    else contradict();
-    const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === (after ? "ambiguous" : "precondition_failed"));
-    assert.equal(h.calls.includes(put), after);
-  }
-});
-
 // Why: a duplicate can be identified by the validation code without an English message.
-test("a structured duplicate refusal requests reconciliation", async () => {
+test("a structured duplicate refusal identifies the conflict", async () => {
   const h = open();
   h.overrides.set("POST /pulls", () => json({ errors: [{ resource: "PullRequest", code: "already_exists" }] }, 422));
   const result = await h.host.openPr(create);
-  assert.ok(!result.ok && result.error.kind === "ambiguous" && result.error.reason === "pr_already_exists_reconcile");
+  assert.ok(!result.ok && result.error.kind === "conflict" && result.error.reason === "pr_already_exists");
 });
 
 test("the first parent comes from the requested commit, even after the branch moves", async () => {
@@ -1456,7 +1259,7 @@ test("uses the live base before dispatch and the merged parents even after main 
   const before = await h.host.probeMerge(approved);
   assert.ok(before.ok && before.result.variant === "absent");
   assert.equal(before.result.evidence.baseSha, nextSha);
-  assert.equal(value(await h.host.mergePr(approved)).firstParentSha, nextSha);
+  value(await h.host.mergePr(approved));
   assert.equal(h.refs.get("main"), mergedSha);
   h.refs.set("main", thirdSha);
   const proof = await h.host.probeMerge(approved);
@@ -1477,8 +1280,9 @@ for (const [mergeMethod, parents] of [
     h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
       json({ sha: mergedSha, parents: parents.map((sha) => ({ sha })) }),
     );
-    const result = await h.host.mergePr({ ...merge, mergeMethod });
-    assert.ok(!result.ok && result.error.kind === "ambiguous");
+    value(await h.host.mergePr({ ...merge, mergeMethod }));
+    const result = await h.host.probeMerge({ ...merge, mergeMethod });
+    assert.ok(!result.ok || result.result.variant !== "present_matching");
   });
 }
 
@@ -1539,8 +1343,8 @@ test("locates a moved marker without accepting the edited representation", async
   assert.ok(probe.result.difference.mismatches.some((m) => m.field === "representationDigest"));
   stored.head = "renamed";
   h.refs.set(stored.head, nextSha);
-  const replay = await h.host.openPr(create);
-  assert.ok(!replay.ok && replay.error.kind === "ambiguous");
+  const moved = await h.host.probePr(create);
+  assert.ok(moved.ok && moved.result.variant === "present_conflicting");
   assert.equal(h.pulls.size, 1);
 });
 
@@ -1607,13 +1411,13 @@ test("a write that would leave more than two minutes after its start is not sent
   ] as const) {
     const h = seeded();
     let waited = false;
-    h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => {
+    h.overrides.set("GET /pulls/1", () => {
       if (!waited) h.advance(late);
       waited = true;
       return undefined;
     });
-    const result = await h.host.mergePr(merge);
-    assert.equal(h.calls.includes(put), sent);
+    const result = await h.host.closePr(close);
+    assert.equal(h.calls.includes("PATCH /pulls/1"), sent);
     assert.ok(sent ? result.ok : !result.ok && result.error.kind === "ambiguous", JSON.stringify(result));
   }
   // One request must not outlast the rest of the settle time either.
@@ -1799,9 +1603,6 @@ test("gh requires a matching live repository and affirmative rights for each ope
   h.overrides.set("GET ", () => json({ ...repository, permissions: { pull: true, push: false, admin: true } }));
   for (const permission of ["push", "merge", "pr_write"] as const)
     assert.deepEqual(await h.host.checkAccess(repo, permission), denied);
-  assert.deepEqual(await h.host.openPr(create), denied);
-  assert.deepEqual(await h.host.mergePr(merge), denied);
-  assert.ok(!h.calls.some((c) => c.includes("/pulls")));
   for (const response of [
     json({ ...repository, permissions: { pull: "true" } }),
     json(repository),
@@ -1851,7 +1652,7 @@ test("gh keeps unproven administration and hooks unknown and reports account pro
   assert.equal(pr.authorId, "github:user:123");
 });
 
-for (const path of ["GET /user", "GET ", "GET /pulls/1", "POST /pulls"]) {
+for (const path of ["GET /user", "GET /pulls/1"]) {
   test(`gh renews once on 401 at ${path} and checks the new login`, async () => {
     const h = open(login);
     const headers: (string | null)[] = [];
@@ -1860,10 +1661,8 @@ for (const path of ["GET /user", "GET ", "GET /pulls/1", "POST /pulls"]) {
       if (headers.length === 1) return json({ message: token }, 401);
       return undefined;
     });
-    if (path !== "POST /pulls")
-      h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-    if (path === "POST /pulls") value(await h.host.openPr(create));
-    else value(await h.host.getPr(repo, 1));
+    h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
+    value(await h.host.getPr(repo, 1));
     assert.deepEqual(headers.slice(0, 2), [`Bearer ${token}1`, `Bearer ${token}2`]);
     assert.equal(h.commands.length, 2);
     assert.equal(h.calls.filter((c) => c === "GET /user").length, 2);
@@ -1886,7 +1685,7 @@ for (const path of ["GET /user", "GET /rules/branches/main"]) {
   });
 }
 
-test("gh stops after two rejected credentials and never retries a forbidden write", async () => {
+test("gh never retries a rejected write", async () => {
   for (const status of [401, 403]) {
     const h = open(login);
     h.overrides.set("POST /pulls", () => json({ message: token }, status));
@@ -1895,7 +1694,7 @@ test("gh stops after two rejected credentials and never retries a forbidden writ
       error:
         status === 401 ? { kind: "auth_failed", reason: signIn } : { kind: "permission_denied", reason: grantAccess },
     });
-    assert.equal(h.commands.length, status === 401 ? 2 : 1);
+    assert.equal(h.commands.length, 1);
     assert.equal(h.calls.filter((c) => c === "POST /pulls").length, h.commands.length);
   }
 });
@@ -1906,16 +1705,16 @@ test("gh refuses to replay a write with the same rejected credential", async () 
   h.overrides.set("POST /pulls", () => json({}, 401));
   const rejected = { ok: false, error: { kind: "auth_failed", reason: signIn } };
   assert.deepEqual(await h.host.openPr(create), rejected);
-  assert.equal(h.commands.length, 2);
+  assert.equal(h.commands.length, 1);
   assert.equal(h.calls.filter((c) => c === "POST /pulls").length, 1);
   h.advance(61000);
   assert.deepEqual(await h.host.openPr(create), rejected);
-  assert.equal(h.commands.length, 3);
+  assert.equal(h.commands.length, 2);
   assert.equal(h.calls.filter((c) => c === "POST /pulls").length, 1);
   credential = `${token}-new`;
   h.overrides.delete("POST /pulls");
   value(await h.host.openPr(create));
-  assert.equal(h.commands.length, 4);
+  assert.equal(h.commands.length, 3);
 });
 
 test("gh binds REST and isolated Git to the configured enterprise hostname", async () => {
@@ -1945,7 +1744,7 @@ test("gh binds REST and isolated Git to the configured enterprise hostname", asy
     },
   });
   assert.ok((await host.probeRef({ repo, branch: "topic", expectedSha: nextSha })).ok);
-  assert.deepEqual(urls, ["https://git.example.org/api/v3/user", "https://git.example.org/api/v3/repos/octo/widget"]);
+  assert.deepEqual(urls, ["https://git.example.org/api/v3/user"]);
 });
 
 test("gh cannot switch the repository while authentication is pending", async () => {
@@ -1973,23 +1772,8 @@ test("gh cannot switch the repository while authentication is pending", async ()
       assert.equal(value(await h.host.listPrReviews(target, 1)).length, 1);
       assert.equal(h.commands.length, 2);
     }
-    assert.ok(h.calls.includes("GET "));
+    assert.ok(h.calls.includes(operation === "getPr" ? "GET /pulls/1" : "GET "));
   }
-});
-
-test("gh counts repository and write rejections against one renewal", async () => {
-  const h = open(login);
-  let first = true;
-  h.overrides.set("GET ", () => {
-    if (first) {
-      first = false;
-      return json({}, 401);
-    }
-    return undefined;
-  });
-  h.overrides.set("POST /pulls", () => json({}, 401));
-  assert.deepEqual(await h.host.openPr(create), { ok: false, error: { kind: "auth_failed", reason: signIn } });
-  assert.equal(h.commands.length, 2);
 });
 
 test("gh does not return a credential echoed in a successful response", async () => {
@@ -2030,17 +1814,6 @@ test("gh treats a second rejection during facts as an authentication failure", a
     error: { kind: "auth_failed", reason: signIn },
   });
   assert.equal(h.commands.length, 2);
-});
-
-test("gh refuses a write when the latest repository answer lost push access", async () => {
-  const h = open(login);
-  let queries = 0;
-  h.overrides.set("GET ", () => json({ ...repository, permissions: { pull: true, push: ++queries === 1 } }));
-  assert.deepEqual(await h.host.openPr(create), {
-    ok: false,
-    error: { kind: "permission_denied", reason: grantAccess },
-  });
-  assert.equal(h.calls.includes("POST /pulls"), false);
 });
 
 test("gh disposal cancels a pending login before it can call GitHub", async () => {
