@@ -92,6 +92,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "packages/ports",
     "packages/platform/temporal/src/routes.ts",
     "packages/platform/host-program/src/find.ts",
+    "packages/platform/own",
     "packages/platform/packs",
     "packages/platform/scan/src/pin.ts",
   ])

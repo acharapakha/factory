@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const ROLES = ["lead", "validator", "researcher"] as const;
 export const STAGES = ["implement", "review", "investigate"] as const;
@@ -87,7 +88,7 @@ interface NormalizedFile {
   readonly executable: boolean;
 }
 
-function filesDigest(files: readonly NormalizedFile[]): string {
+export function filesDigest(files: readonly NormalizedFile[]): string {
   const lines = [...files]
     .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
     .map((file) => {
@@ -320,7 +321,12 @@ function openRepoLock(lockPath: string): DatabaseSync {
   }
 }
 
-async function withRepoLock<T>(root: string, createRoot: boolean, fn: () => Promise<T>): Promise<T | undefined> {
+async function withRepoLock<T>(
+  root: string,
+  createRoot: boolean,
+  fn: () => Promise<T>,
+  waitForLock = false,
+): Promise<T | undefined> {
   const rootStat = await lstatOrUndefined(root);
   if (!rootStat) {
     if (!createRoot) return undefined;
@@ -354,7 +360,19 @@ async function withRepoLock<T>(root: string, createRoot: boolean, fn: () => Prom
   if (lockStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
   if (lockStat && !lockStat.isFile()) throw new Error("The own lock file (.git/own.lock) could not be used.");
 
-  const lock = openRepoLock(lockPath);
+  const deadline = Date.now() + 5000;
+  let lock: DatabaseSync;
+  for (;;) {
+    try {
+      lock = openRepoLock(lockPath);
+      break;
+    } catch (error) {
+      if (!waitForLock || Date.now() >= deadline || !(error instanceof Error) || error.message !== "Try again.") {
+        throw error;
+      }
+      await delay(25);
+    }
+  }
 
   try {
     await chmod(lockPath, 0o600);
@@ -389,6 +407,15 @@ async function withRepoLock<T>(root: string, createRoot: boolean, fn: () => Prom
   }
 }
 
+export async function withOwnLock<T>(root: string, fn: () => Promise<T>, waitForLock = false): Promise<T | undefined> {
+  checkRootArg(root);
+  try {
+    return await withRepoLock(root, false, fn, waitForLock);
+  } catch (error) {
+    cleanError(error);
+  }
+}
+
 async function readDiskDigest(root: string, kind: OwnKind, name: string, strict: boolean): Promise<string | undefined> {
   const { folder, extension } = PLACES[kind];
   if (extension !== undefined) {
@@ -408,7 +435,19 @@ async function readDiskDigest(root: string, kind: OwnKind, name: string, strict:
     return filesDigest([{ path: fileName, bytes: await readFile(target), executable: (st.mode & 0o100) !== 0 }]);
   }
 
-  const base = join(root, folder, name);
+  const files = await readDiskFiles(join(root, folder, name), strict);
+  return files && filesDigest(files);
+}
+
+export async function readConnectorDigest(root: string, name: string): Promise<string | undefined> {
+  if (!NAME.test(name)) return undefined;
+  return readDiskDigest(root, "connector", name, false).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+}
+
+export async function readDiskFiles(base: string, strict: boolean): Promise<NormalizedFile[] | undefined> {
   const st = await lstatOrUndefined(base);
   if (!st) return undefined;
   if (st.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
@@ -455,7 +494,7 @@ async function readDiskDigest(root: string, kind: OwnKind, name: string, strict:
 
   await collect(base);
   if (exceeded || collected.length === 0) return undefined;
-  return filesDigest(collected);
+  return collected;
 }
 
 /**
@@ -556,46 +595,47 @@ async function lastChange(
  * changed by hand first so every entry on disk has a recorded commit.
  */
 export async function listOwn(root: string): Promise<ListedOwn[]> {
-  checkRootArg(root);
-  try {
-    const listed = await withRepoLock(root, false, async () => {
-      const entries: ListedOwn[] = [];
-      for (const kind of OWN_KINDS) {
-        const { folder, extension } = PLACES[kind];
-        const categoryDir = join(root, folder);
-        const categoryStat = await lstatOrUndefined(categoryDir);
-        if (!categoryStat) continue;
-        if (!categoryStat.isDirectory()) throw new Error("A file stands where the own folder expects a folder.");
+  return (await withOwnListing(root, async (entries) => entries)) ?? [];
+}
 
-        const names: string[] = [];
-        for (const itemName of await readdir(categoryDir)) {
-          const itemStat = await lstat(join(categoryDir, itemName));
-          if (extension !== undefined) {
-            if (!itemStat.isFile() || !itemName.endsWith(extension)) continue;
-            const name = itemName.slice(0, -extension.length);
-            if (!NAME.test(name)) continue;
-            if (kind === "instruction" && !INSTRUCTION_NAMES.includes(name)) continue;
-            names.push(name);
-          } else {
-            if (!itemStat.isDirectory() || !NAME.test(itemName)) continue;
-            names.push(itemName);
-          }
-        }
+export async function withOwnListing<T>(
+  root: string,
+  fn: (entries: ListedOwn[]) => Promise<T>,
+): Promise<T | undefined> {
+  return withOwnLock(root, async () => {
+    const entries: ListedOwn[] = [];
+    for (const kind of OWN_KINDS) {
+      const { folder, extension } = PLACES[kind];
+      const categoryDir = join(root, folder);
+      const categoryStat = await lstatOrUndefined(categoryDir);
+      if (!categoryStat) continue;
+      if (!categoryStat.isDirectory()) throw new Error("A file stands where the own folder expects a folder.");
 
-        for (const name of names.sort()) {
-          const digest = await readDiskDigest(root, kind, name, true);
-          if (!digest) continue;
-          const relPath = extension === undefined ? `${folder}/${name}` : `${folder}/${name}${extension}`;
-          const change = await lastChange(root, relPath);
-          entries.push({ kind, name, digest, ...change });
+      const names: string[] = [];
+      for (const itemName of await readdir(categoryDir)) {
+        const itemStat = await lstat(join(categoryDir, itemName));
+        if (extension !== undefined) {
+          if (!itemStat.isFile() || !itemName.endsWith(extension)) continue;
+          const name = itemName.slice(0, -extension.length);
+          if (!NAME.test(name)) continue;
+          if (kind === "instruction" && !INSTRUCTION_NAMES.includes(name)) continue;
+          names.push(name);
+        } else {
+          if (!itemStat.isDirectory() || !NAME.test(itemName)) continue;
+          names.push(itemName);
         }
       }
-      return entries;
-    });
-    return listed ?? [];
-  } catch (error) {
-    cleanError(error);
-  }
+
+      for (const name of names.sort()) {
+        const digest = await readDiskDigest(root, kind, name, true);
+        if (!digest) continue;
+        const relPath = extension === undefined ? `${folder}/${name}` : `${folder}/${name}${extension}`;
+        const change = await lastChange(root, relPath);
+        entries.push({ kind, name, digest, ...change });
+      }
+    }
+    return fn(entries);
+  });
 }
 
 /**
