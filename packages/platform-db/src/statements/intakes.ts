@@ -370,9 +370,21 @@ interface TrackerFacts {
 }
 const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
 
+// Match accepted records once for all tickets, by name only.
+// Matching them per ticket made the time grow with the square of the ticket count.
 export const trackerFacts = declare<[string | null], TrackerFacts>(
   "callback",
-  `select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
+  `with proofs as materialized (
+    select a.body#>>'{assessment,scope,itemId}' item_id,
+      a.body#>>'{assessment,scope,traversalId}' traversal_id,
+      r.record_id accepted_id,a.record_id assessment_id
+    from public.ship_records a join public.ship_records r on r.kind='accepted'
+      and r.body->>'integrityDecisionRef'=a.subject_id and r.subject_id=r.body->>'revisionRef'
+      and r.record_id=r.body->>'revisionDigest'
+    where a.kind='assessment' and a.subject_id=a.body#>>'{assessment,approvalId}'
+      and a.body#>>'{assessment,gateKind}'='ship' and a.body#>>'{assessment,scope,projectId}'=a.project_id::text
+  )
+  select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
     coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
@@ -383,7 +395,12 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       and o.state in ('complete','needs_owner','in_progress','compensating')
       and step->>'actionContract'='merge' and ${MAY_HAVE_APPLIED}) unsettled_merge
   from public.intakes i left join public.items_projection p using(project_id,item_id)
-  left join lateral (select r.body revision,a.body->'assessment' assessment from ${acceptance} limit 1) proof on true
+  left join lateral (select r.body revision,a.body->'assessment' assessment from proofs
+    join public.ship_records r on r.kind='accepted' and r.record_id=proofs.accepted_id
+    join public.ship_records a on a.kind='assessment' and a.record_id=proofs.assessment_id
+    where proofs.item_id=p.item_id
+    and exists(select from jsonb_array_elements(p.route) e where e->>'traversalId'=proofs.traversal_id)
+    limit 1) proof on true
   left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
   left join lateral (select desired,target_state_id from public.tracker_updates
     where item_id=i.item_id and state='confirmed' order by confirmation desc limit 1) c on true
