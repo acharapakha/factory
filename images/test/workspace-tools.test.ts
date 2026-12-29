@@ -278,7 +278,7 @@ test("a run's token opens only its own workspace, and the container holds no sec
   for (const path of [homedir(), one.folders.home, source]) assert.ok(!told.includes(path), path);
   assert.equal(
     await one.inside("env | cut -d= -f1 | sort | tr '\\n' ' '"),
-    "HOME HOSTNAME LANG NODE_VERSION PATH PWD SHLVL _",
+    "HOME HOSTNAME LANG NODE_COMPILE_CACHE NODE_VERSION PATH PWD SHLVL _",
   );
   assert.equal(await one.inside("ls -A /home/sandbox"), "");
 });
