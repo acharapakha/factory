@@ -1861,6 +1861,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "now",
   "number",
   "object",
+  "objection",
   "objective",
   "objectiveRef",
   "objectiveStripped",

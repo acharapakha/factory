@@ -451,7 +451,7 @@ function readStatus(
       const path = operations.includes("GetWorkPath") ? await client.getWorkPath(id, call).catch(() => null) : null;
       return [
         ...(path?.earlierChange
-          ? ["Earlier try: It clashed with the target branch. This one goes on with its change if that can be applied."]
+          ? ["Earlier try: Its finished change could not be merged. This one goes on with it if that can be applied."]
           : []),
         ...(report ? statusCosts(report, id) : ["Cost unavailable."]),
       ];

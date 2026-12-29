@@ -3,7 +3,7 @@
 ## 1.2.0
 
 - The `provider` of a model profile in the settings is any valid ID now. It was one of `claude`, `codex` and `agy`. Show a name that you don’t know as it is.
-- The draft `getWorkPath(id)` can say `earlierChange: true`: this try was started with the finished change of the one before, which clashed with the target branch. It says nothing about whether the change could be applied.
+- The draft `getWorkPath(id)` can say `earlierChange: true`: this try was started with the finished change of the one before, after a clash with the target branch or an objection to the joined commit. It says nothing about whether the change could be applied.
 - A program with approval enabled can pass `checked` on `submitApprovalDecision` to name every distinct check rule on the current digest. The card identifies decisions reserved for the owner. The shared words treat “Nothing here needs you” as ordinary text. Omitting the list still requires a clear mark for programs.
 - `getWorkProgress` can say `waitsFor.kind: "approval"`: an approval given without the owner no longer counts after a step under it was begun, so the merge is held. There may be no pull request yet. The shared words explain it. `getWorkReason` has no `ciWaitUntil` then.
 - The refusals `open_item` and `work_type_mismatch` say that a ticket is still open. It can be waiting without being at work.

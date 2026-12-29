@@ -257,7 +257,7 @@ test("status links the pull request, or says what is unknown about it", async (t
   const again = await (await setup(t, "slot-wait")).run("status", "item-1");
   assert.match(
     again.stdout,
-    /\nEarlier try: It clashed with the target branch\. This one goes on with its change if that can be applied\.\n/,
+    /\nEarlier try: Its finished change could not be merged\. This one goes on with it if that can be applied\.\n/,
   );
   // An older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
   const { stdout } = await (await setup(t, "before-progress")).run("status", "item-1");

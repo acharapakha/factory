@@ -7,21 +7,11 @@ import {
   recordReviewReturn,
 } from "@acharapakha/factory-features/human-desk/activities";
 import { lastJoin, type ReviewReturns } from "@acharapakha/factory-features/ship/activities";
-import { scanExact } from "@acharapakha/factory-platform/scan";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
-import { CONTENT_LIMITS, type ShippingOptions, type shipping } from "./shipping.ts";
+import { cleanFinding, type ShippingOptions, type shipping } from "./shipping.ts";
 
 interface Options extends Pick<ShippingOptions, "files" | "service" | "scanner" | "accountEmails"> {
   context: ProjectContext;
-}
-
-async function cleanFinding(bytes: Buffer, accounts: Options["accountEmails"], scanner: Options["scanner"]) {
-  const values = (await accounts()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
-  const exact = scanExact(bytes, values);
-  if (!exact.ok || exact.value.length) return false;
-  const secrets = await scanner.scan(bytes);
-  if (!secrets.ok && !CONTENT_LIMITS.has(secrets.error.kind)) throw new Error("Review finding scan failed");
-  return secrets.ok && secrets.value.length === 0;
 }
 
 function answer(saved: Awaited<ReturnType<typeof recordReviewReturn>>): ReviewReturn {
