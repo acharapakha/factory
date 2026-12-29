@@ -57,6 +57,7 @@ export type BrokerHost = Pick<
   | "pushBranch"
   | "openPr"
   | "updatePr"
+  | "closePr"
   | "mergePr"
   | "probeRef"
   | "probePr"

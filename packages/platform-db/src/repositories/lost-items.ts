@@ -18,6 +18,7 @@ import * as approvals from "../statements/approvals.ts";
 import { ofItem } from "../statements/human-steps.ts";
 import {
   activeTurns,
+  endedPublications,
   mergedAtWork,
   pendingShipment,
   releaseStageTurn,
@@ -266,6 +267,7 @@ export async function recoverStageTurns(
   const reports = { reported: progress.reported, report: options.report };
   const check = { canAbandon: options.canAbandon, signal: options.signal, reports };
   const inspect: Inspect = (target) => options.inspect(target, Date.now() + 30_000);
+  const probed = new Set<string>();
   for (const turn of await run((tx) => tx.query(activeTurns))) {
     if (options.signal.aborted) break;
     const { itemId, traversalId } = turn;
@@ -284,6 +286,7 @@ export async function recoverStageTurns(
       }
       for (const id of await run((tx) => tx.query(pendingShipment, itemId))) {
         if (options.signal.aborted) return;
+        probed.add(id);
         await options.probe(id);
       }
       if (options.signal.aborted) return;
@@ -306,6 +309,17 @@ export async function recoverStageTurns(
     } catch (error) {
       rethrowInterruption(error, options.signal);
       options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
+    }
+  }
+  if (options.signal.aborted) return;
+  for (const id of await run((tx) => tx.query(endedPublications, null))) {
+    if (options.signal.aborted) return;
+    if (probed.has(id)) continue;
+    try {
+      await options.probe(id);
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Publication cleanup failed for operation ${id}. Will retry.`);
     }
   }
   // A merged item has no turn left to give back, but its lost workflow must still be reported.

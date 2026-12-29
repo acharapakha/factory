@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import type { ClosePrRequest } from "@acharapakha/factory-ports/code-host";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
@@ -56,6 +57,100 @@ async function finishPublication(f: ReturnType<typeof fixture>) {
   assert.equal(f.store.op.plan.tag, "complete");
   assert.equal(broker.readPublication(f.store.op)?.baseRevision, base);
 }
+
+test("the ended-item sweep closes a completed publication once and keeps its branch", async () => {
+  const f = publication();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  let closed = 0;
+  let unreadable = true;
+  const comment = "The factory closed this pull request after the work item ended without merging the change.";
+  const host: typeof f.host = {
+    ...f.host,
+    async liveFacts(target) {
+      if (unreadable) throw new Error("offline");
+      const read = await f.host.liveFacts(target);
+      if (!closed || !read.ok || read.value.pr_state.status !== "known") return read;
+      const pr = { ...read.value.pr_state.pr, state: "closed" as const };
+      return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
+    },
+    async closePr(request: ClosePrRequest) {
+      assert.deepEqual(request, {
+        repo: f.store.op.source.repo,
+        prNumber: 7,
+        expectedHeadSha: head,
+        comment,
+      });
+      closed++;
+      return { ok: true, value: undefined } as const;
+    },
+  };
+  const recover = () => broker.recoverShipment({ ...f.deps, host, endedItems: f.store }, f.store.op.operationId);
+  assert.equal(await recover(), "settled");
+  assert.equal(closed, 0);
+  unreadable = false;
+  assert.equal(await recover(), "settled");
+  assert.equal(await recover(), "settled");
+  assert.equal(closed, 1);
+  assert.equal(f.remote.ref, head);
+});
+
+test("the sweep leaves delivered, running and uncertain shipments alone", async () => {
+  for (const status of ["delivered", "running", "uncertain"] as const) {
+    const f = status === "running" ? publication() : fixture();
+    await f.ready();
+    await f.send("push");
+    await f.send("pr");
+    const close = mock.fn(f.host.closePr);
+    f.host.closePr = close;
+    if (status === "uncertain") {
+      f.host.mergePr = async () => {
+        throw new Error("disconnected");
+      };
+      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+      f.hide();
+    } else if (status === "delivered") {
+      await f.send("merge");
+    }
+    const endedItems =
+      status === "running"
+        ? {
+            async transaction() {
+              throw new Error("item_not_ended");
+            },
+          }
+        : f.store;
+    const recover = () => broker.recoverShipment({ ...f.deps, endedItems }, f.store.op.operationId);
+    if (status === "running") await assert.rejects(recover(), /item_not_ended/);
+    else assert.equal(await recover(), status === "uncertain" ? "pending" : "settled");
+    assert.equal(close.mock.callCount(), 0, status);
+  }
+});
+
+test("cleanup skips existing pull requests and changed or already merged heads", async () => {
+  for (const status of ["existing", "moved", "merged"] as const) {
+    const f = publication(status === "existing");
+    await f.ready();
+    if (status === "existing") f.remote.ref = old;
+    await f.send("push");
+    await f.send("pr");
+    if (status === "moved") f.remote.ref = old;
+    if (status === "merged") {
+      const { liveFacts } = f.host;
+      f.host.liveFacts = async (target) => {
+        const read = await liveFacts(target);
+        if (!read.ok || read.value.pr_state.status !== "known") return read;
+        const pr = { ...read.value.pr_state.pr, merged: true };
+        return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
+      };
+    }
+    const close = mock.fn(f.host.closePr);
+    f.host.closePr = close;
+    assert.equal(await broker.recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId), "settled");
+    assert.equal(close.mock.callCount(), 0, status);
+  }
+});
 
 // Why: the push needs the approved base, but once verified it must be possible to publish that exact head.
 test("a moved target stops the publication push but lets a verified push open its pull request", async () => {

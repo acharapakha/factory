@@ -312,6 +312,16 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       });
     },
 
+    async closePr({ prNumber, expectedHeadSha }) {
+      const pull = await livePull(prNumber);
+      if (pull?.state !== "open" || pull.merged) return unmet("open", "closed");
+      if (pull.headSha !== expectedHeadSha) return unmet(expectedHeadSha, pull.headSha);
+      return change((remote) => {
+        remote.pulls = remote.pulls.map((old) => (old.prNumber === prNumber ? { ...old, state: "closed" } : old));
+        return { ok: true, value: undefined };
+      });
+    },
+
     async probePr({ operationId, prNumber, head, base, expectedHeadSha, expectedRepresentationDigest }) {
       const probe = operationId === undefined ? "pr_matches_digest" : "pr_exists_matching";
       const found = read().pulls.find((pull) =>
