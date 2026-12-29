@@ -488,6 +488,7 @@ function programs(
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
+        FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },

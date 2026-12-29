@@ -26,6 +26,7 @@ imports:
   - kernel
   - platform-bus
   - platform-db
+  - platform-own
   - platform-packs
   - platform-temporal
   - ports/artifact-store
@@ -57,6 +58,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
+| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder, whose instructions are added to the rules of a run. The launcher sets it to `own` in its home      |
 | `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
 | `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing      |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |

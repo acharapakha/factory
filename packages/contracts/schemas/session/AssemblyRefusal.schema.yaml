@@ -54,6 +54,11 @@ properties:
             variant: { const: auth_isolation_unsupported }
         - type: object
           additionalProperties: false
+          required: [variant]
+          properties:
+            variant: { const: own_text_unusable }
+        - type: object
+          additionalProperties: false
           required: [variant, kind, name]
           properties:
             variant: { const: missing_component }

@@ -13,6 +13,7 @@
     "./host-program": "./host-program/src/index.ts",
     "./host-program/check": "./host-program/src/check.ts",
     "./otel": "./otel/src/index.ts",
+    "./own": "./own/src/index.ts",
     "./packs": "./packs/src/index.ts",
     "./scan": "./scan/src/index.ts",
     "./scan/engine": "./scan/src/engine.ts",

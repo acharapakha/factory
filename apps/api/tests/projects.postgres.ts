@@ -56,6 +56,7 @@ import { promotionActivities } from "@acharapakha/factory-features/promotion/act
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
 import { takeSnapshot } from "@acharapakha/factory-features/settings/activities";
+import { readOwnText } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   bindRunToken,
@@ -1801,10 +1802,16 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   const slot = { projectId, runId, assignmentId, fence, requestId: "slot", profileId: choice.profileId };
   assert.equal((await scheduling["scheduling.admit.v1"](slot)).variant, "granted");
 
+  const own = mkdtempSync(join(tmpdir(), "own-"));
+  t.after(() => rmSync(own, { recursive: true, force: true }));
+  mkdirSync(join(own, "instructions"), { recursive: true });
+  writeFileSync(join(own, "instructions", "implement.md"), "Write in plain, short sentences.\n");
+
   const files = new Map<string, unknown>();
   const host: AssemblyHost = {
     context,
     packs: { common, roles, workTypes, digests },
+    ownText: (scope) => readOwnText(own, scope),
     catalogue,
     servedTools: SERVED_TOOLS,
     snapshot,
@@ -1839,6 +1846,7 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   assert.deepEqual(tools.toSorted(), SERVED_TOOLS);
   assert.deepEqual([content.model, content.effort, content.skills], ["claude-test-1", "high", []]);
   assert.equal(content.sandboxImageDigest, `sha256:${"b".repeat(64)}`);
+  assert.match(content.rules, /can't lift them\.\nWrite in plain, short sentences\.$/);
   const { values } = await snapshot(
     { workflowId: "denies", effectSeq: 0 },
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
