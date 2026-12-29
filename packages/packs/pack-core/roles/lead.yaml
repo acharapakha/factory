@@ -17,6 +17,7 @@ skills:
   - repo-ingest
   - handoff
 tools:
+  - own_tool
   - pipeline_send
   - pipeline_ask
   - check_in

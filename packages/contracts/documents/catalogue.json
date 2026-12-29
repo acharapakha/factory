@@ -3019,6 +3019,18 @@
       "major": 1,
       "digest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
     },
+    "urn:factory:tools:OwnToolInput:1": {
+      "family": "tools",
+      "name": "OwnToolInput",
+      "major": 1,
+      "digest": "sha256:339085939d231d041eb305b5823d78d0b837a7935b6b458b94100c5f639a441b"
+    },
+    "urn:factory:tools:OwnToolResult:1": {
+      "family": "tools",
+      "name": "OwnToolResult",
+      "major": 1,
+      "digest": "sha256:7be64490450d507ffec0c668560be28b38f4fc00d1dfa67b037398013a7165cb"
+    },
     "urn:factory:tools:PipelineAskInput:1": {
       "family": "tools",
       "name": "PipelineAskInput",
@@ -6474,6 +6486,16 @@
       "inputDigest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
       "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
+      "outageSafe": false
+    },
+    {
+      "name": "own_tool",
+      "version": "1.0.0",
+      "owner": "own",
+      "inputSchemaId": "urn:factory:tools:OwnToolInput:1",
+      "inputDigest": "sha256:339085939d231d041eb305b5823d78d0b837a7935b6b458b94100c5f639a441b",
+      "outputSchemaId": "urn:factory:tools:OwnToolResult:1",
+      "outputDigest": "sha256:7be64490450d507ffec0c668560be28b38f4fc00d1dfa67b037398013a7165cb",
       "outageSafe": false
     },
     {

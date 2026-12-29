@@ -46,6 +46,7 @@ import { RETRO_RULES } from "./retro-rules.ts";
 interface OwnScope {
   readonly roleId: string;
   readonly stageId: string;
+  readonly ownTools: boolean;
 }
 
 export interface AssemblyHost {
@@ -548,7 +549,11 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             ? reviewRules(role, reviewed)
             : rulesFor(itemId, role, workType, workspace, canAsk, launchDelegation),
   };
-  const own = await ownText(host, request, { roleId: role.roleId, stageId });
+  const own = await ownText(host, request, {
+    roleId: role.roleId,
+    stageId,
+    ownTools: assembly.resolvedComponents.some(({ kind, family }) => kind === "tool" && family === "own_tool"),
+  });
   if (own === false) return refusal([{ rejected: "own_text_unusable" }]);
   if (own) content.rules += `\n${OWN_HEADING}\n${own}`;
   return once(context, request, { assembly, content, snapshotId: snapshotRef.id });

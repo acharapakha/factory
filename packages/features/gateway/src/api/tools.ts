@@ -12,6 +12,8 @@ import {
   type GetWorkContextInput,
   HTTP_STATUS,
   type LogicalTurn,
+  type OwnToolInput,
+  type OwnToolResult,
   type PipelineAskInput,
   type PipelineReadInput,
   problemType,
@@ -25,6 +27,7 @@ import {
   validateDelegateInput,
   validateEvidenceReadInput,
   validateGetWorkContextInput,
+  validateOwnToolInput,
   validatePipelineAskInput,
   validatePipelineReadInput,
   validateRecordEvidenceInput,
@@ -60,7 +63,16 @@ type Refusal =
   | "stale_revision"
   | "cursor_expired"
   | "quarantined";
-type Handler<I, O> = (run: Admission, input: I, signal: AbortSignal) => Promise<Result<O, Refusal>>;
+type Handler<I, O, E = Refusal> = (run: Admission, input: I, signal: AbortSignal) => Promise<Result<O, E>>;
+
+const ownToolFailures = {
+  unaccepted: ["access_denied", "The own tool is unknown or waiting for approval."],
+  wrong_input: ["invalid_request", "The input does not match the own tool's schema."],
+  command_failed: ["invalid_request", "The own tool command failed."],
+  output_limit: ["quarantined", "The own tool printed more than 256 KiB."],
+  deadline: ["tool_timeout", "The own tool exceeded its time limit."],
+} as const;
+type OwnToolFailure = keyof typeof ownToolFailures;
 
 export interface GatewayOptions {
   /** Check the token's binding against the live fence and return the current policy on every request. */
@@ -83,6 +95,7 @@ export interface GatewayOptions {
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
     readonly evidence_read?: Handler<EvidenceReadInput, EvidenceView>;
+    readonly own_tool?: Handler<OwnToolInput, OwnToolResult, OwnToolFailure>;
     readonly pipeline_read?: Handler<PipelineReadInput, DeliveryPage>;
   };
   discovered?(fence: Fence): void;
@@ -116,8 +129,8 @@ export function problem(code: keyof typeof statuses) {
   };
 }
 
-function failure(code: Refusal | "tool_timeout" | "scan_timeout"): CallToolResult {
-  const body = problem(code);
+function failure(code: Refusal | "tool_timeout" | "scan_timeout", title?: string): CallToolResult {
+  const body = { ...problem(code), ...(title && { title }) };
   return { isError: true, content: [{ type: "text", text: body.title }], structuredContent: body };
 }
 
@@ -196,6 +209,8 @@ function sensitive(value: unknown): boolean {
 }
 
 const maxOutputBytes = 1024 * 1024;
+// Leave time for the approval and file checks before the command's 60 second limit.
+const ownToolTimeout = 65_000;
 
 async function call(
   run: Admission,
@@ -203,11 +218,13 @@ async function call(
   token: string,
   entry: ToolCatalogueEntry,
   input: unknown,
-  signal: AbortSignal,
+  requestSignal: AbortSignal,
 ): Promise<CallToolResult> {
   const { projectId } = run.assembly;
   const { handlers } = options;
-  if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
+  const ownTool = entry.name === "own_tool";
+  if (!validateContract(entry.inputSchemaId, input, { projectId }).ok)
+    return failure("invalid_request", ownTool ? ownToolFailures.wrong_input[1] : undefined);
   if (entry.name === "checkpoint" && !run.logicalTurn) {
     if (!run.checkpointTurn) return failure("invalid_request");
     const turn = await within(options.timeouts.admission, run.checkpointTurn).catch(() => null);
@@ -215,7 +232,7 @@ async function call(
     if (!turn) return failure("invalid_request");
     run = { ...run, logicalTurn: turn };
   }
-  const checked = await scanJson(input, options, { token, signal });
+  const checked = await scanJson(input, options, { token, signal: requestSignal });
   if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {
@@ -252,6 +269,10 @@ async function call(
         if (handlers.pipeline_read && validatePipelineReadInput(input))
           return handlers.pipeline_read(run, input, signal);
         break;
+      case "own_tool":
+        if (handlers.own_tool && validateOwnToolInput(input))
+          return handlers.own_tool(run, input, AbortSignal.any([signal, requestSignal]));
+        break;
       case "evidence_read":
         if (handlers.evidence_read && validateEvidenceReadInput(input))
           return handlers.evidence_read(run, input, signal);
@@ -260,9 +281,25 @@ async function call(
     return err("access_denied" as const);
   }
 
-  const result = await within(options.timeouts.tool, dispatch).catch(() => err("POLICY_STORE_UNAVAILABLE" as const));
-  if (result === expired) return failure("tool_timeout");
-  if (!result.ok) return failure(result.error);
+  const result = await within(ownTool ? ownToolTimeout : options.timeouts.tool, dispatch).catch(() =>
+    err("POLICY_STORE_UNAVAILABLE" as const),
+  );
+  if (result === expired) return failure("tool_timeout", ownTool ? ownToolFailures.deadline[1] : undefined);
+  if (!result.ok) {
+    const reason = result.error;
+    switch (reason) {
+      case "unaccepted":
+      case "wrong_input":
+      case "command_failed":
+      case "output_limit":
+      case "deadline": {
+        const [code, title] = ownToolFailures[reason];
+        return failure(code, title);
+      }
+      default:
+        return failure(reason);
+    }
+  }
 
   // Freeze the wire value before validation. A handler can still hold and mutate the original during the scan.
   const text = JSON.stringify(result.value);
@@ -271,7 +308,7 @@ async function call(
   if (!isObject(output) || !validateContract(entry.outputSchemaId, output, { projectId }).ok)
     return failure("quarantined");
   if (sensitive(output)) return failure("access_denied");
-  const scan = await scanJson(output, options, { token, signal });
+  const scan = await scanJson(output, options, { token, signal: requestSignal });
   if (scan !== "clean") return failure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }

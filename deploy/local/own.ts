@@ -1,5 +1,5 @@
 // `factory.ts own secret <connector> <name>` stores a login for one of the user's own connectors.
-// `factory.ts own accept <connector>` asks the user whether the factory may run it.
+// `factory.ts own accept <connector>` or `factory.ts own accept tool <name>` asks the user whether the factory may run it.
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
-import { acceptOwn, findOwnConnector } from "../../packages/platform/own/src/index.ts";
+import { acceptOwn, findOwnConnector, findOwnTool } from "../../packages/platform/own/src/index.ts";
 import { SECRET_NAME } from "../../packages/ports/src/secret-store/index.ts";
 
 /** A secret's name, narrower than the store allows. It can't leave its folder. */
@@ -94,7 +94,7 @@ async function failedCases(kind: string, folder: string): Promise<string[]> {
   return (cases.length ? cases : [stderr || "It ended without a result."]).map(plain);
 }
 
-async function accept(
+async function acceptConnector(
   name: string,
   home: string,
   input: Terminal<NodeJS.ReadableStream>,
@@ -138,6 +138,31 @@ async function accept(
   }
 }
 
+async function acceptTool(
+  name: string,
+  home: string,
+  input: Terminal<NodeJS.ReadableStream>,
+  output: Terminal<NodeJS.WritableStream>,
+): Promise<string> {
+  if (!input.isTTY || !output.isTTY) throw new Error("This command needs a terminal, so that only you can say yes.");
+  const root = join(home, "own");
+  const tool = await findOwnTool(root, name);
+  if (!tool) throw new Error("There is no own tool of this name to accept.");
+  const about = [
+    `Tool: ${tool.name}`,
+    `Description: ${visible(tool.description)}`,
+    `Command: ${visible(JSON.stringify(tool.command))}`,
+    "Files:",
+    ...tool.files.map((file) => `  ${visible(file.trim() === file ? file : JSON.stringify(file))}`),
+  ];
+  output.write(`${about.join("\n")}\n`);
+  if ((await askLine("Type yes to accept it: ", input, output, true))?.trim() !== "yes")
+    throw new Error("There was no yes, so nothing was stored.");
+  if (!(await acceptOwn(root, name, tool.digest, "tool")))
+    throw new Error("A file of the tool changed before acceptance, so nothing was stored.");
+  return `Accepted the tool ${name}.`;
+}
+
 export async function ownCommand(
   args: readonly string[],
   home: string,
@@ -145,11 +170,12 @@ export async function ownCommand(
   output: Terminal<NodeJS.WritableStream> = process.stdout,
 ): Promise<string> {
   const [what, connector = "", name = ""] = args;
-  if (what === "accept" && args.length === 2) return accept(connector, home, input, output);
+  if (what === "accept" && args.length === 2) return acceptConnector(connector, home, input, output);
+  if (what === "accept" && connector === "tool" && args.length === 3) return acceptTool(name, home, input, output);
   // No message repeats what was given: somebody may have put the value there.
   if (what !== "secret" || args.length !== 3)
     throw new Error(
-      "Usage: factory.ts own accept <connector>|secret <connector> <name>, and the yes or the value is asked for.",
+      "Usage: factory.ts own accept <connector>|accept tool <name>|secret <connector> <name>, and the yes or the value is asked for.",
     );
   const folder = join(home, "own/connectors", connector);
   // The connector is one part of the secret's name, so it can't leave its folder either.

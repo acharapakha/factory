@@ -22,6 +22,7 @@ imports:
   - feature-projects
   - feature-session
   - platform-db
+  - platform-own
   - platform-packs
   - platform-scan
   - platform-skills
@@ -93,6 +94,9 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
 - `runner/key` in `FACTORY_SECRETS_ROOT` can be read. This value and the database password in `postgres/factory_app` must each hold 8 to 4,096 bytes. No tool call, answer or item command may contain one of them or an address in `FACTORY_ACCOUNT_FILE`. That file may be missing.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
+
+With `FACTORY_OWN_ROOT` set to the absolute path of the user's own folder, the API can run an approved own tool for a run that holds `own_tool`.
+The local launcher supplies the same folder to the API and worker.
 
 While the database is down every tool call is refused. The service connects again by itself.
 

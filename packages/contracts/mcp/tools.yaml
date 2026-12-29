@@ -130,6 +130,19 @@ tools:
         POLICY_STORE_UNAVAILABLE,
         cursor_expired,
       ]
+  - name: own_tool
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:OwnToolInput:1
+    outputSchemaId: urn:factory:tools:OwnToolResult:1
+    owner: own
+    requiredScope: own.tool.run
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [D]
+    reach: [local, outside]
+    effects: []
+    failures: [invalid_request, access_denied, attempt_superseded, quarantined, POLICY_STORE_UNAVAILABLE]
   - name: record_evidence
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RecordEvidenceInput:1

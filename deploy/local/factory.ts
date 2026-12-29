@@ -427,6 +427,7 @@ function programs(
           ...(projects.length &&
             !recoveryOnly && {
               FACTORY_MCP_PORT: String(own.tools),
+              FACTORY_OWN_ROOT: join(at.home, "own"),
               FACTORY_RUNNER_PORT: String(own.runner),
               // An empty list switches off outstanding updates. Recovery omits the setting.
               FACTORY_TRACKER_STATUS: JSON.stringify(permissions),

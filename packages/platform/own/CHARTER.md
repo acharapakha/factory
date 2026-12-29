@@ -1,8 +1,11 @@
 ---
 kind: platform
 name: own
-purpose: Store, list, undo and read the user's own entries, with a Git history, and know which connectors the user accepted.
+purpose: Store, list, undo and read the user's own entries, with a Git history, and run the tools the user accepted.
 imports: []
+external:
+  - { name: yaml, verdict: direct, reason: Parse own tool manifests }
+  - { name: ajv, verdict: direct, reason: Check calls against the approved tool's JSON Schema }
 ---
 
 # platform-own (platform)
@@ -11,9 +14,10 @@ One place to read and change what the user of this factory keeps in the own fold
 
 ## Boundary
 
-- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, and which connectors the user accepted.
-- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types, tools and connectors are loaded by their units.
-- **May import:** nothing besides Node's built-in modules. It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
+- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, which connectors and tools the user accepted, and execution of approved tools.
+- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types and connectors are loaded by their units.
+- **May import:** Node's built-in modules, YAML for tool manifests and Ajv for their input schemas.
+  It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
 ## Interface
 
@@ -23,19 +27,28 @@ One place to read and change what the user of this factory keeps in the own fold
 - `listOwn(root)` returns each entry with its `kind`, `name`, `digest` (SHA-256 over `<sha256> <x|-> <path>\n` in byte order of paths) and last change (`commit`, `time`, `why`), or `[]` when `root` has no entries.
 - `undoOwn(root, commit)` reverts one commit with a new commit and returns the new commit ID, or changes nothing and throws one sentence when later changes stand in the way.
 - `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, as `listOwn` gives them, and `waiting`, only their names.
+  With kind `tool`, it returns accepted own tools and the names of tools waiting for approval.
   It reads the files' digests, connector kinds and stored approvals under the own repository lock.
   A connector is accepted only while its digest is the one in `accepted.yaml`, so any change of its files makes it wait again.
   A connector without a known kind is in neither list.
   Everything that runs own code with the user's logins takes it only from `accepted`.
 - `findOwnConnector(root, name, copyTo?)` returns one connector as `listOwn` gives it, with its `connectorKind`, for the question to the user.
   When given a destination inside the launcher's private temporary folder, it copies the connector there and measures the digest and kind from that copy.
-- `acceptOwn(root, name, digest)` stores the user's yes in `accepted.yaml`, or returns `false` and stores nothing when the files have another digest.
+- `acceptOwn(root, name, digest, kind?)` stores the user's yes in `accepted.yaml`, or returns `false` and stores nothing when the files have another digest.
   Only `factory.ts own accept` calls it, after the user's yes in a terminal.
   It waits briefly for the own repository lock, then reads the stored approvals, checks the live digest and replaces `accepted.yaml` atomically under that lock.
   It makes no commit; the next call that lists or changes entries commits the file as `Changed by hand`.
+- `findOwnTool(root, name)` gives the description, command and file names that match the digest shown for approval.
+- `readOwnToolText(root)` gives the name, description and input schema of each currently approved tool for the run's rules.
+- `runOwnTool(root, { name, input }, signal?)` checks the current approval on every call.
+  An own tool's `tool.yaml` contains its description, command as an array of program and arguments, and input JSON Schema.
+  The command runs without a shell in a private copy of the approved folder, with only `PATH` and `HOME` in its environment.
+  It reads validated JSON on standard input and returns standard output as text.
+  More than 256 KiB across standard output and error, 60 seconds elapsed, or cancellation stops the process group.
+  The caller scans arguments and results before dispatch and delivery.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
 
 ## State
 
 A private folder (mode `0700`) with a Git repository on disk at `root`.
-Its file `accepted.yaml` has one line `<name>: <digest>` for each connector that the user accepted.
+Its file `accepted.yaml` has one line `<name>: <digest>` for each connector that the user accepted, or `tool/<name>: <digest>` for each tool.

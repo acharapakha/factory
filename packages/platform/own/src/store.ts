@@ -439,9 +439,13 @@ async function readDiskDigest(root: string, kind: OwnKind, name: string, strict:
   return files && filesDigest(files);
 }
 
-export async function readConnectorDigest(root: string, name: string): Promise<string | undefined> {
+export async function readOwnDigest(
+  root: string,
+  kind: "connector" | "tool",
+  name: string,
+): Promise<string | undefined> {
   if (!NAME.test(name)) return undefined;
-  return readDiskDigest(root, "connector", name, false).catch((error: NodeJS.ErrnoException) => {
+  return readDiskDigest(root, kind, name, false).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });

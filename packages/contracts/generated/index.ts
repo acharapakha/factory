@@ -501,6 +501,8 @@ export type { LeaseReleaseInput } from "./types/tools/LeaseReleaseInput.ts";
 export type { LeaseRenewInput } from "./types/tools/LeaseRenewInput.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
 export type { LeaseStatus } from "./types/tools/LeaseStatus.ts";
+export type { OwnToolInput } from "./types/tools/OwnToolInput.ts";
+export type { OwnToolResult } from "./types/tools/OwnToolResult.ts";
 export type { PipelineAskInput } from "./types/tools/PipelineAskInput.ts";
 export type { PipelineReadInput } from "./types/tools/PipelineReadInput.ts";
 export type { PipelineSendInput } from "./types/tools/PipelineSendInput.ts";
@@ -1132,6 +1134,8 @@ export {
   validateLeaseRenewInput,
   validateLeaseRequest,
   validateLeaseStatus,
+  validateOwnToolInput,
+  validateOwnToolResult,
   validatePipelineAskInput,
   validatePipelineReadInput,
   validatePipelineSendInput,

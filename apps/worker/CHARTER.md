@@ -49,21 +49,21 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 
-| Setting                                                                  | Meaning                                                                                                                             |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                            |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                      |
-| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                            |
-| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                             |
-| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
-| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
-| `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
-| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder, whose instructions are added to the rules of a run. The launcher sets it to `own` in its home      |
-| `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
-| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing      |
-| `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
-| `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                         |
-| `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                           |
+| Setting                                                                  | Meaning                                                                                                                                  |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                                 |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                           |
+| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                                 |
+| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                                  |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                             |
+| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                     |
+| `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file       |
+| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder. The worker adds instructions and, for writers with `own_tool`, approved tool descriptions to run rules. |
+| `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                                    |
+| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing           |
+| `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent      |
+| `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                              |
+| `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                                |
 
 - `src/bindings/code-hosts.ts` is the one list of code hosts. The `code-host` connector that the repository names picks the entry by its name. A repository without one, a name that the list doesn't have, or repository IDs that the entry can't read, stop the worker.
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
