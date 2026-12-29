@@ -527,6 +527,13 @@ export interface UpdatePrRequest {
   readonly mergePolicy?: PrMergePolicy;
 }
 
+export interface ClosePrRequest {
+  readonly repo: CodeHostRepo;
+  readonly prNumber: number;
+  readonly expectedHeadSha: GitObjectId;
+  readonly comment: string;
+}
+
 export interface PrReceipt {
   readonly prNumber: number;
   readonly url: string;
@@ -917,6 +924,11 @@ export interface CodeHost {
   probeRef(req: ProbeRefRequest): Promise<CodeHostProbeOutcome>;
   openPr(req: OpenPrRequest): Promise<CodeHostResult<PrReceipt>>;
   updatePr(req: UpdatePrRequest): Promise<CodeHostResult<PrReceipt>>;
+  /**
+   * Checks that the pull request is open and unmerged and the branch is at the expected head before closing.
+   * Keeps the branch and attempts the comment once after a confirmed close. A failed comment still returns success.
+   */
+  closePr(req: ClosePrRequest): Promise<CodeHostResult<void>>;
   probePr(req: ProbePrRequest): Promise<CodeHostProbeOutcome>;
   mergePr(req: MergePrRequest): Promise<CodeHostResult<MergeReceipt>>;
   probeMerge(req: ProbeMergeRequest): Promise<CodeHostProbeOutcome>;
