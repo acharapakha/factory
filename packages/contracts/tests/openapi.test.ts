@@ -96,7 +96,7 @@ async function generated(
     for (const [path, content] of built.documents) writeFileSync(join(dir, path), content);
     const manifest = join(dir, "package.json");
     cpSync(join(PACKAGE, "package.json"), manifest);
-    sdkVariants.set(specifier, Bun.resolveSync("@acharapakha/factory-contracts/sdk", dir));
+    sdkVariants.set(specifier, join(dir, "src/sdk.ts"));
     const sdk = await load();
     return await exerciseClient(dir, sdk.createClient, exercise);
   } finally {
