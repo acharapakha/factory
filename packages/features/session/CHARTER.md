@@ -252,6 +252,12 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 
 `./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner or a chat of theirs. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
 
+### Retro numbers
+
+`./api` exports `readRetroNumbers(context, from, to)` and the pure `retroNumbers(items, from, to)` that it uses, with `shippedSummary`, which says whose added lines a try counts: those of its last join, or else of the commit that shipping would take from its last writing pass. Times are epoch milliseconds, and `to` is outside the period. The read takes one snapshot and, unlike project spend and item time, answers a service too: it gives only counts and reason codes.
+
+Each try of a ticket that ended in the period counts, with all its facts, also those from before the period. `tickets` counts each ticket once. A delivered item that was closed since counts as delivered, at the time of its delivery. A sum or median covers only the tries that recorded the value, says how many those are, and is null if none did. A try's tokens are unknown if one of its attempts never reported. Added lines count delivered changes whose stored file list is whole, a joined change as its joined commit adds them to the target branch. **Limit:** a start that never got an item, or whose end has no stored time, is in no period.
+
 ### Answers for the host
 
 A session host has no database. `./api` exports `hostStore({ db, principal, projectId })`, which reads the answers from PostgreSQL, and `serveHostQuestions(stores, key, port)`, which takes a map from project ID to store or a function returning the current map once per question. It serves the stores at `http://127.0.0.1:<port>/host/v1/projects/<projectId>/<question>`. `liveAnswers({ url, key, projectId })` of `./activities/host` asks there. The older address `/host/v1/<question>` works only with one project or a single store supplied directly.

@@ -27,6 +27,7 @@ import type { outputBuffer } from "./output.ts";
 export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readRunOutput } from "./output.ts";
+export { type RetroItem, type RetroNumbers, readRetroNumbers, retroNumbers, shippedSummary } from "./retro.ts";
 export { projectSpend } from "./spend.ts";
 export { divideTiming, type TimedItem, workTiming } from "./timing.ts";
 
