@@ -60,7 +60,7 @@ const projectFile = (teams: readonly string[]) =>
 async function home(t: TestContext, teams: readonly string[] = [TEAM]) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-tickets-")));
   t.after(() => rmSync(user, { recursive: true, force: true }));
-  const at = places(join(user, ".factory"));
+  const at = places(join(user, "trial"));
   for (const folder of [at.home, at.logins]) {
     mkdirSync(folder, { mode: 0o700 });
     chmodSync(folder, 0o700);
@@ -71,6 +71,7 @@ async function home(t: TestContext, teams: readonly string[] = [TEAM]) {
   const logins = deviceLogins(at.logins, fileSecretStore);
   const env = {
     HOME: user,
+    FACTORY_HOME: at.home,
     PATH: join(user, "bin"),
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "9100",
@@ -143,6 +144,7 @@ test("the list is shown, and only its digest creates it", async (t) => {
   assert.deepEqual(reads[0]?.slice(0, 2), [PROJECT, ITEM]);
   assert.deepEqual(reads[0]?.[2], {
     HOME: env.HOME,
+    FACTORY_HOME: env.FACTORY_HOME,
     PATH: env.PATH,
     FACTORY_TOKEN: env.FACTORY_TOKEN,
     FACTORY_API_URL: "http://127.0.0.1:9100",

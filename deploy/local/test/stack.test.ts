@@ -80,6 +80,7 @@ esac
     { mode: 0o755 },
   );
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}`, FIXTURE: dir };
+  delete env.FACTORY_HOME;
   delete env.COMPOSE_PROJECT_NAME;
   delete env.COMPOSE_FILE;
   delete env.COMPOSE_ENV_FILES;

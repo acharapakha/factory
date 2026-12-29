@@ -217,7 +217,8 @@ export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout:
     return "The project file was changed, so no ticket starts by itself.";
   }
   const command = automaticStarts(projectId);
-  const done = await ask(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], pick(env, PLAIN));
+  const settings = pick(env, [...PLAIN, "FACTORY_HOME"]);
+  const done = await ask(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], settings);
   if (done === undefined) return `Ready tickets don't start by themselves yet. Run: factory ${command.join(" ")}`;
   rmSync(startsLater(at), { force: true });
 }
