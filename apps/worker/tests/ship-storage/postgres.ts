@@ -3328,18 +3328,12 @@ describe("ship storage", () => {
         const approved = f.tip.head;
         const previousBase = f.tip.base;
         const live = f.host.liveFacts;
-        f.host.liveFacts = async (request) => {
-          const facts = await live(request);
-          if (facts.ok)
-            return {
-              ok: true,
-              value: { ...facts.value, base_ref: { status: "known", state: "present", sha: target } },
-            };
-          return facts;
-        };
+        const { probeRef } = f.host;
+        // The target branch moves before the push.
+        f.host.probeRef = async (asked) => (asked.branch === "main" ? targetAt(target) : probeRef(asked));
         if (name !== "denied" && name !== "used")
           assert.equal((await f.dispatch("push", pass.verdict, pass.operationId)).recoveryRef, "base_moved");
-        f.host.liveFacts = live;
+        f.host.probeRef = probeRef;
         if (name === "used") {
           assert.equal((await f.dispatch("push", pass.verdict, pass.operationId)).receiptState, "observed");
           await f.probe("push", "observed", pass.operationId);
