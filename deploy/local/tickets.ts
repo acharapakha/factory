@@ -18,6 +18,7 @@ import { fileSecretStore } from "../../packages/connectors/secrets-file/src/inde
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
+import { pick } from "./command.ts";
 import { addresses, folderProblem, type Places, places, writePrivate } from "./factory.ts";
 import { readProjects } from "./projects.ts";
 
@@ -113,7 +114,7 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
   const { projects } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS);
   const home = env.HOME ?? homedir();
   const asked = {
-    ...(env.PATH !== undefined && { PATH: env.PATH }),
+    ...pick(env, ["PATH", "FACTORY_HOME"]),
     HOME: home,
     FACTORY_TOKEN: token,
     FACTORY_API_URL: `http://127.0.0.1:${addresses(env).api}`,
@@ -174,7 +175,7 @@ export async function ticketsCommand(argv: readonly string[], io: TicketsIo = {}
     open = openLinear,
   } = io;
   try {
-    return await run(argv, { env, places: io.places ?? places(), print, readResult, open });
+    return await run(argv, { env, places: io.places ?? places(undefined, env), print, readResult, open });
   } catch (error) {
     print(error instanceof Error ? error.message : String(error));
     return 1;

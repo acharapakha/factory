@@ -64,6 +64,7 @@ export class StepUpSetupError extends Error {
   }
 }
 
+const shellHome = process.env.FACTORY_HOME === undefined ? "$HOME/.factory" : "$FACTORY_HOME";
 const errorMessages: Record<StepUpSetupErrorCode, string> = {
   tty: "Approval code setup requires an interactive terminal.",
   store: "Secrets store is unavailable, insecure, or damaged. Set FACTORY_SECRETS_ROOT to a 0700 folder.",
@@ -71,8 +72,7 @@ const errorMessages: Record<StepUpSetupErrorCode, string> = {
   invalid_code: "Invalid approval code. Nothing was changed.",
   cancelled: "Approval code setup cancelled. Nothing was changed.",
   not_enrolled: "Approval code is not set up.",
-  invalid_command:
-    'Invalid step-up command. Use: FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll',
+  invalid_command: `Invalid step-up command. Use: FACTORY_LOGIN_ROOT="${shellHome}/logins" FACTORY_SECRETS_ROOT="${shellHome}/secrets" node apps/api/src/main.ts stepup enroll`,
 };
 
 const REPLACES = `Your approval code is already set up. Going on replaces it:

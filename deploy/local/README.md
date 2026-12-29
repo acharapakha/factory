@@ -6,6 +6,10 @@ Sign in to your programs, then run it. That is all: the first start finds your r
 
 With a symbolic link named `factory` on your `PATH` pointing to `deploy/local/installed.ts`, you can run `factory up` from your project's folder and use the same `factory` command for ticket work, such as `factory status`. Run `factory help` to see the local launcher and ticket commands. For a shared name such as `resume`, put `--project <id>` first to reach the ticket command.
 
+To keep this factory elsewhere, export `FACTORY_HOME` with an absolute path in every terminal that starts or uses it, for example `export FACTORY_HOME="$HOME/trial"`.
+Leave `HOME` alone so Codex and `gh` can find their logins.
+In the instructions and commands below, replace `~/.factory` and `$HOME/.factory` with `$FACTORY_HOME` when you set it.
+
 ## 1. Sign in
 
 You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.
