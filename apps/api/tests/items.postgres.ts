@@ -1288,6 +1288,11 @@ test("only the verified owner can read a matching research artifact on the activ
       runId,
       JSON.stringify({ tag }),
     ]);
+  const route = (stageId: string, traversalId: string) =>
+    asOwner("update public.items_projection set route=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify([{ stageId, traversalId }]),
+    ]);
   await finish("completed");
   await checkpoint(digest("different"));
   // A sealed bug result is private to the bug route, even when its file is unavailable.
@@ -1297,6 +1302,7 @@ test("only the verified owner can read a matching research artifact on the activ
   assert.deepEqual(await read(), { variant: "none" });
   assert.deepEqual((await owner.getResearchResult(itemId)).result, { variant: "none" });
   await workType("research");
+  await route("brief", "traversal-brief");
   assert.deepEqual(await read(), { variant: "unavailable" });
   for (const summary of withheld) {
     await checkpoint(digest(briefOf(projectId, summary)));
@@ -1321,13 +1327,11 @@ test("only the verified owner can read a matching research artifact on the activ
     assert.deepEqual(await read(), { variant: "none" });
   }
   await finish("completed");
-  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
-    projectId,
-    itemId,
-    JSON.stringify([{ stageId: "build", traversalId: "next" }]),
-  ]);
+  await route("brief", "next");
   assert.deepEqual(await read(), { variant: "none" });
   await startRun(project, "replacement", { item: "brief", traversal: "brief" });
+  // Starting a run puts its item on a build stage.
+  await route("brief", "traversal-brief");
   assert.deepEqual(await read(), { variant: "none" });
 });
 
@@ -3085,6 +3089,35 @@ test("research direction is bound once and the report replaces the brief", async
     ),
     [{ payload: { projectId, itemId, traversalId: submit.payload.traversalId } }],
   );
+});
+
+// Why: a kind added later must not deliver a report that nobody can read.
+test("a report is read by the item's route, whatever its kind is called", async (t) => {
+  const project = await setup(t, { scan: true });
+  const { projectId, asOwner, owner } = project;
+  const { itemId, runId } = await startRun(project, "report", { item: "brief" });
+  const report = reportOf(projectId);
+  const resultDigest = digest(report);
+  const labels = { ...clean, untrusted: true, uSources: [runId] };
+  await asOwner(
+    "update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4 where project_id=$1 and run_id=$2",
+    [projectId, runId, Buffer.alloc(32), JSON.stringify({ resultDigest, disposition: { labels } })],
+  );
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    runId,
+  ]);
+  const read = async (workType: string, stageId: string) => {
+    await asOwner("update public.items_projection set work_type=$2,route=$3 where project_id=$1", [
+      projectId,
+      workType,
+      JSON.stringify([{ stageId, traversalId: report.traversalId }]),
+    ]);
+    return (await owner.getResearchResult(itemId)).result;
+  };
+  assert.deepEqual(await read("survey", "investigate"), { variant: "report", report, labels, resultDigest });
+  // A stage that changes the repository stores a result too.
+  assert.deepEqual(await read("ticket_with_review", "implement"), { variant: "none" });
 });
 
 // A foreign or stale screen cannot select anything. A retry of the command that won must keep its receipt.
