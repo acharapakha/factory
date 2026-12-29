@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Control } from "./fake.ts";
 
@@ -77,6 +77,18 @@ async function live(): Promise<number> {
     control.lines ?? read(join(import.meta.dirname, "recordings", `${control.scenario}.jsonl`)).split("\n");
   const lines = recorded.filter((line) => line !== "" && typeof line === "string");
   if (lines.length > 0) {
+    if (control.scenario === "question" && args.includes("--agent")) {
+      if (home !== join(dirname(controlFile), "home")) return 1;
+      const data = join(after("--gemini-dir") || join(home, ".gemini"), "antigravity-cli");
+      const { message } = JSON.parse(readFileSync(0, "utf8"));
+      mkdirSync(data, { recursive: true });
+      writeFileSync(join(data, "history.jsonl"), JSON.stringify(message));
+      const agent = read(join(".agents", "agents", `${after("--agent")}.md`));
+      if (!agent.includes("tools: []") || !agent.includes("excludeDefaultComponents: true")) return 1;
+      const rules = agent.split("\n---\n")[1]?.trim();
+      const servers = json(join(".agents", "mcp_config.json")).mcpServers ?? {};
+      writeFileSync(`${controlFile}.question`, JSON.stringify({ input: message.content, rules, servers }));
+    }
     // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
     const { result } = JSON.parse(lines.at(-1) ?? "{}");
     const output = Buffer.from(`${lines.join("\n")}\n`, control.latin ? "latin1" : "utf8");

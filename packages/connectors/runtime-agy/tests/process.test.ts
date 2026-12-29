@@ -248,6 +248,46 @@ describe("a success that is none", () => {
     assert.deepEqual(events.at(-1), completed);
   });
 
+  test("a broken answer is dropped and the next answer completes the turn", async () => {
+    const name = "mcp_factory_record_evidence";
+    const begun = step(10, "agent_response", "ACTIVE", { text_delta: "Partly" });
+    const broken = step(10, "agent_response", "INTERRUPTED", {
+      text_delta: " discarded.",
+      usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
+    });
+    const next = step(11, "agent_response", "DONE", { text_delta: "Recovered." });
+    const heard: string[] = [];
+    const events = await play(
+      { lines: [init, answer, tool(1, name, "ACTIVE"), tool(1, name, "DONE"), begun, broken, next, end()] },
+      {
+        heard: (from, text) => {
+          if (from === "model") heard.push(text);
+        },
+      },
+    );
+    assert.deepEqual(
+      events.filter(({ type }) => type === "assistant.text"),
+      [
+        { type: "assistant.text", text: "Done." },
+        { type: "assistant.text", text: "Recovered." },
+      ],
+    );
+    assert.deepEqual(events.slice(-2), [usage(1), completed]);
+    assert.deepEqual(heard, ["Done.\n", "Partly", " discarded.", "Recovered."]);
+  });
+
+  test("a failed result decides how a turn with a broken answer ends", async () => {
+    const broken = step(10, "agent_response", "CANCELLED", { text_delta: "Discarded." });
+    const events = await play({
+      lines: [init, answer, broken, end({ status: "ERROR", error: "Error 503, Message: said" })],
+    });
+    assert.deepEqual(events.at(-1), error("transient", "provider_unavailable"));
+    assert.deepEqual(
+      events.filter(({ type }) => type === "assistant.text"),
+      [],
+    );
+  });
+
   // Why: the host joins all words since the last call it was told of. A review with older words before it can't be read.
   for (const [what, between] of [
     ["the model was asked again", [step(10, "error_message", "DONE")]],
@@ -311,9 +351,10 @@ describe("a success that is none", () => {
     assert.deepEqual(await used("said: Error 429, Message: said"), [usage(0)]);
     const retry = step(1, "error_message", "DONE");
     assert.deepEqual(await used("said: Error 429, Message: said", retry), [usage(0)]);
+    const broken = step(1, "agent_response", "CANCELED");
     const shortened = step(1, "checkpoint", "DONE");
     const unread = step(1, "something_new", "DONE");
-    for (const begun of [[answering], call, [reader], [shortened], [unread], [retry, retry]])
+    for (const begun of [[answering], [broken], call, [reader], [shortened], [unread], [retry, retry]])
       assert.deepEqual(await used("said: Error 429, Message: said", ...begun), []);
     assert.deepEqual(await used("said: Error 503, Message: said"), []);
     assert.deepEqual(await used("interrupted"), []);
@@ -379,7 +420,13 @@ describe("the program did something it must not", () => {
 
   // Why: the name shows which line ended the ticket. It is stored, so only names that are known here may be in it.
   for (const [given, detail] of [
-    [step(1, "new_thing", "DONE", { text: "secret" }), "unknown_frame_step_update"],
+    [
+      step(1, "agent_response", "ERROR", { text_delta: { text: "secret" } }),
+      "unknown_frame_step_update_agent_response_error",
+    ],
+    [step(1, "new_thing", "DONE", { text: "secret" }), "unknown_frame_step_update_other_done"],
+    [step(1, "agent_response", "private_state", { text_delta: 1 }), "unknown_frame_step_update_agent_response_other"],
+    [tool(1, "mcp_factory_record_evidence", "PENDING"), "unknown_frame_step_update_tool_pending"],
     [line("someone_private", {}), "unknown_frame"],
     [line("a secret/../path", {}), "unknown_frame"],
     [tool(1, "mcp_factory_record_evidence", "DONE"), "answer_without_call"],

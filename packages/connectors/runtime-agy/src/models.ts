@@ -12,20 +12,26 @@ const FAMILIES: Readonly<Record<string, Pick<PoolModel, "tier" | "effort" | "str
 const TIMEOUT_MS = 20_000;
 
 export const readModels: ProviderConnector["models"] = (path, signal) =>
-  faultsOf(RuntimeFault).outward(async () => {
-    // Before it may touch the user's login. An old one could delete that.
-    if (!(await readVersion(path, TIMEOUT_MS, signal))) throw new HostProblem("transient", "no_answer");
-    const home = userHome();
-    // Even this question starts the tool servers of the user.
-    await checkUserPrograms({ path }, home, TIMEOUT_MS, signal);
-    const said = await ask(path, ["models"], TIMEOUT_MS, signal, home);
-    const rows = (said ?? "").split("\n").map((row) => row.split("\t"));
-    const models = Object.entries(FAMILIES).flatMap(([family, facts]) => {
-      const name = new RegExp(`^gemini-(?:[\\d.]+-)?${family}-${facts.effort}$`);
-      const [model, description] = rows.find(([id = ""]) => name.test(id)) ?? [];
-      return model && description ? [{ model, description, ...facts, beyondPlan: false }] : [];
-    });
-    // Without a login the program lists nothing.
-    if (models.length === 0) throw new HostProblem("auth", "login_missing");
-    return models;
+  faultsOf(RuntimeFault).outward(() => checkedModels(path, TIMEOUT_MS, signal));
+
+export async function checkedModels(
+  path: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<readonly PoolModel[]> {
+  // Before it may touch the user's login. An old one could delete that.
+  if (!(await readVersion(path, timeoutMs, signal))) throw new HostProblem("transient", "no_answer");
+  const home = userHome();
+  // Even the model list can start the tool servers of the user.
+  await checkUserPrograms({ path }, home, timeoutMs, signal);
+  const said = await ask(path, ["models"], timeoutMs, signal, home);
+  const rows = (said ?? "").split("\n").map((row) => row.split("\t"));
+  const models = Object.entries(FAMILIES).flatMap(([family, facts]) => {
+    const name = new RegExp(`^gemini-(?:[\\d.]+-)?${family}-${facts.effort}$`);
+    const [model, description] = rows.find(([id = ""]) => name.test(id)) ?? [];
+    return model && description ? [{ model, description, ...facts, beyondPlan: false }] : [];
   });
+  // Without a login the program lists nothing.
+  if (models.length === 0) throw new HostProblem("auth", "login_missing");
+  return models;
+}
