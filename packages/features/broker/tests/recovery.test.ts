@@ -186,15 +186,22 @@ describe("recovery", () => {
     expect(f.store.grant?.state).toMatchObject({ tag: "voided", cause: "item_cancelled" });
   });
 
-  it("closes a merge using the authoritative absence already recorded by the ordinary probe", async () => {
+  it("closes a merge only on a fresh reading, never on an absence stored before", async () => {
     const f = fixture();
     await dies(f, "merge");
     f.time.value += 6 * MINUTE;
-    const proof = await f.probe("merge", "reconciling");
-    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
+    expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
     expect(uses(f)).toBe("released");
-    f.host.probeMerge = async () => expect.unreachable("the absence is already stored");
-    expect(await roundProbe(f, "merge")).toStrictEqual(proof);
+    const { probeMerge } = f.host;
+    const before = structuredClone([f.store.op, f.store.grant]);
+    f.host.probeMerge = async () => {
+      throw new Error("The host can't be reached");
+    };
+    expect(await roundProbe(f, "merge")).toMatchObject({ code: "probe_unavailable", retryable: true });
+    expect([f.store.op, f.store.grant]).toStrictEqual(before);
+    f.host.probeMerge = probeMerge;
+    const proof = await roundProbe(f, "merge");
+    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
     expect(f.store.op.plan).toMatchObject({
       tag: "abandoned",
       decisionRef: "evidenceRef" in proof ? proof.evidenceRef : expect.unreachable(),

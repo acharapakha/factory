@@ -390,15 +390,9 @@ async function checkRound(
   const released =
     (saved.tag === "denied" || (saved.tag === "needs_owner" && saved.invocation === "released")) &&
     saved.applied === "not_applied";
-  const savedAbsence =
-    !queuedMerge &&
-    !op.queued &&
-    previousType === "probe_absent_authoritative" &&
-    (saved.tag === "proposed" || released);
-  if (!savedAbsence && saved.lastDispatchAt === undefined)
-    return { result: { code: "step_not_dispatched", retryable: true } };
+  if (saved.lastDispatchAt === undefined) return { result: { code: "step_not_dispatched", retryable: true } };
   const { observation, type } =
-    previous && (previousType === "probe_present_matching" || savedAbsence)
+    previous && previousType === "probe_present_matching"
       ? { observation: previous, type: previousType }
       : await observeStep(deps, op, stepId, saved, startedAt);
 
