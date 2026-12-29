@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, test } from "bun:test";
 import type { QueueTicket } from "@acharapakha/factory-ports/work-source";
 import { readQueue } from "../src/api/index.ts";
 
@@ -29,19 +28,16 @@ test("tickets are ordered by priority, those without one last, then by age and k
     ticket("EX-5", { priority: 1, createdAtMs: 1 }),
     ticket("EX-4", { priority: 1, createdAtMs: 1 }),
   );
-  assert(queue.ok);
-  assert.deepEqual(
-    queue.value.list.tickets.map(({ key, priority }) => [key, priority]),
-    [
-      ["EX-4", "urgent"],
-      ["EX-5", "urgent"],
-      ["EX-3", "urgent"],
-      ["EX-7", "high"],
-      ["EX-6", "medium"],
-      ["EX-2", "low"],
-      ["EX-1", "none"],
-    ],
-  );
+  if (!queue.ok) expect.unreachable();
+  expect(queue.value.list.tickets.map(({ key, priority }) => [key, priority])).toStrictEqual([
+    ["EX-4", "urgent"],
+    ["EX-5", "urgent"],
+    ["EX-3", "urgent"],
+    ["EX-7", "high"],
+    ["EX-6", "medium"],
+    ["EX-2", "low"],
+    ["EX-1", "none"],
+  ]);
 });
 
 // Why: work that starts before what it needs is done has to be thrown away.
@@ -55,25 +51,22 @@ test("a ticket is ready only when everything it waits for is known to be closed"
     ticket("EX-4", { dependsOn: after("unknown") }),
     ticket("EX-5", { dependsOn: after("closed", "cancelled") }),
   );
-  assert(queue.ok);
-  assert.deepEqual(
-    queue.value.list.tickets.map(({ ready }) => ready),
-    [true, true, false, false, false],
-  );
+  if (!queue.ok) expect.unreachable();
+  expect(queue.value.list.tickets.map(({ ready }) => ready)).toStrictEqual([true, true, false, false, false]);
 });
 
 // Why: the text comes from outside and goes to every client, so what does not fit is not passed on.
 test("a long title is cut, and an answer in another shape is refused as a whole", async () => {
   const long = await read(ticket("EX-1", { title: "x".repeat(5000) }));
-  assert(long.ok);
-  assert.equal(long.value.list.tickets[0]?.title, `${"x".repeat(499)}…`);
+  if (!long.ok) expect.unreachable();
+  expect(long.value.list.tickets[0]?.title).toBe(`${"x".repeat(499)}…`);
   for (const wrong of [
     { url: "http://tracker.example/EX-2" },
     { key: "EX 2\n" },
     { priority: 9 },
     { createdAtMs: Number.NaN },
   ])
-    assert.deepEqual(await read(ticket("EX-1"), ticket("EX-2", wrong)), { ok: false, error: "malformed_payload" });
+    expect(await read(ticket("EX-1"), ticket("EX-2", wrong))).toStrictEqual({ ok: false, error: "malformed_payload" });
   // Two tickets under one key: nobody could say which of them waits.
-  assert.deepEqual(await read(ticket("EX-1"), ticket("EX-1")), { ok: false, error: "malformed_payload" });
+  expect(await read(ticket("EX-1"), ticket("EX-1"))).toStrictEqual({ ok: false, error: "malformed_payload" });
 });

@@ -387,13 +387,21 @@ interface SourceContext {
 }
 
 /** C3's source-level findings. Starts the TypeScript compiler process once and closes it. */
-export function checkSources(context: SourceContext): Finding[] {
+export interface Compiler {
+  createSourceFile(path: string, source: string): { sourceFile: SourceFile; dispose(): void };
+  parseConfigFile(path: string): { options: { paths?: unknown } };
+  close(): void;
+}
+export function checkSources(
+  context: SourceContext,
+  compiler: (root: string) => Compiler = (cwd) => new API({ cwd }),
+): Finding[] {
   const { root, units, charters, files, imported } = context;
   const findings: Finding[] = [];
   const add = (rule: Finding["rule"], file: string, detail: string): void => {
     findings.push({ check: "C3", rule, file, detail });
   };
-  const api = new API({ cwd: root });
+  const api = compiler(root);
   try {
     // Kept: the helper walk reads files again, and the generated ones are large.
     const parsed = new Map<string, SourceFile>();

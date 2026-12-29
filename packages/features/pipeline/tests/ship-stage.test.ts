@@ -1,8 +1,6 @@
-// The ship stage of WorkItemWorkflow, from its plan to the recorded merge. In a file and so a process of its own: the
-// SDK keeps memory for every worker, and one process has not enough for all tests of the workflow.
+// The ship stage of WorkItemWorkflow, from its plan to the recorded merge.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -38,10 +36,10 @@ const revocation: ReleaseRevoked = {
 
 describe("the ship stage", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const stagePlans = { build: stage(task("t1")), ship: SHIP };
 
@@ -52,18 +50,18 @@ describe("the ship stage", () => {
       await item.until("approval pending", approvalPending);
       await item.resolveApproval("approved", { approvalId: "appr-other" });
       await item.resolveApproval("approved", { scopeDigest: OTHER_DIGEST });
-      await assert.rejects(item.command({ variant: "approve", approvalId: "appr-1" }));
+      await expect(item.command({ variant: "approve", approvalId: "appr-1" })).rejects.toThrow();
       await item.sleep("2 days");
       const waiting = await item.state();
-      assert.equal(waiting.approval?.state, "pending");
-      assert.equal(waiting.heldTurnSlots, 0);
-      assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+      if (waiting.approval?.state !== "pending") expect.unreachable();
+      if (waiting.heldTurnSlots !== 0) expect.unreachable();
+      if (item.inputs("effect.dispatch.v1").length !== 0) expect.unreachable();
       await item.resolveApproval("approved");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
       const effects = item.calls
         .map(({ name }) => name)
         .filter((name) => /^(effect|gate|approval\.request)\./.test(name));
-      assert.deepEqual(effects, [
+      expect(effects).toStrictEqual([
         "gate.planPublication.v1",
         "gate.planShip.v1",
         "effect.propose.v1",
@@ -80,10 +78,7 @@ describe("the ship stage", () => {
       ]);
       const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
       const digests = ["push", "pr", "merge"].map((stepId) => stepDigest(stepId));
-      assert.deepEqual(
-        approvals,
-        digests.map((stepScopeDigest) => ({ approvalId: "appr-1", stepScopeDigest })),
-      );
+      expect(approvals).toStrictEqual(digests.map((stepScopeDigest) => ({ approvalId: "appr-1", stepScopeDigest })));
     });
   });
 
@@ -94,9 +89,9 @@ describe("the ship stage", () => {
       await item.resolveApproval("voided", { voidCause: "target_changed" });
       await item.until("next approval", ({ approval }) => approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved");
-      assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+      if (item.inputs("effect.dispatch.v1").length !== 0) expect.unreachable();
       await item.resolveApproval("approved", { approvalId: "appr-1-next" });
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -117,8 +112,8 @@ describe("the ship stage", () => {
       await item.resolveApproval("voided", { voidCause: "revoked" });
       await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved", { approvalId: "appr-1-next" });
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(refusals, 1);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (refusals !== 1) expect.unreachable();
     });
   });
 
@@ -129,11 +124,11 @@ describe("the ship stage", () => {
       await item.until("approval pending", approvalPending);
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
-      assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
+      if (item.inputs("releases.resolveRuntime.v1").length !== 2) expect.unreachable();
       await item.resolveApproval("approved");
-      assert.equal((await item.state()).approval?.state, "pending");
+      if ((await item.state()).approval?.state !== "pending") expect.unreachable();
       await item.resolveApproval("approved", { approvalId: "appr-1-next" });
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -152,7 +147,7 @@ describe("the ship stage", () => {
         await item.until("pending", ({ approval }) => approval?.approvalId === approvalId);
         await item.resolveApproval("voided", { approvalId, voidCause: "target_changed" });
       }
-      assert.equal((await item.result()).lastEscalation, "approval_reused");
+      if ((await item.result()).lastEscalation !== "approval_reused") expect.unreachable();
     });
   });
 
@@ -166,13 +161,13 @@ describe("the ship stage", () => {
     const { host, fakes } = codeHost(["pending", "green"], { push: 1, merge: 2 });
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
       const asks = item.inputs("effect.dispatch.v1") as { stepId: string; dispatchAttemptId: string }[];
       const attempts = (stepId: string) =>
         asks.filter((ask) => ask.stepId === stepId).map(({ dispatchAttemptId }) => dispatchAttemptId);
-      assert.deepEqual([attempts("push").length, new Set(attempts("push")).size], [2, 1]);
-      assert.deepEqual([attempts("merge").length, new Set(attempts("merge")).size], [4, 2]);
+      expect([attempts("push").length, new Set(attempts("push")).size]).toStrictEqual([2, 1]);
+      expect([attempts("merge").length, new Set(attempts("merge")).size]).toStrictEqual([4, 2]);
     });
   });
 
@@ -181,8 +176,8 @@ describe("the ship stage", () => {
     const { host, fakes } = codeHost(["green"], { merge: 60 });
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
     });
   });
 
@@ -191,7 +186,7 @@ describe("the ship stage", () => {
   test("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-    assert.ok(dispatch && probe);
+    if (!(dispatch && probe)) expect.unreachable();
     let probed = 0;
     const unclear: Fakes = {
       ...fakes,
@@ -209,12 +204,12 @@ describe("the ship stage", () => {
     };
     await lab.item({ stagePlans }, unclear, async (item) => {
       await approve(item, "appr-1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
       const evidence = (item.inputs("effect.reconcile.v1") as { probeEvidenceRef: string }[]).map(
         ({ probeEvidenceRef }) => probeEvidenceRef,
       );
-      assert.deepEqual(evidence, ["ev-8"]);
+      expect(evidence).toStrictEqual(["ev-8"]);
     });
   });
 
@@ -226,16 +221,16 @@ describe("the ship stage", () => {
       await approve(item, "appr-1");
       const { ciWaitUntil } = await item.until("waiting for CI", awaitingCi);
       const now = await item.now();
-      assert.ok(ciWaitUntil !== null && ciWaitUntil > now && ciWaitUntil <= now + 2 * 60 * 60_000);
+      if (!(ciWaitUntil !== null && ciWaitUntil > now && ciWaitUntil <= now + 2 * 60 * 60_000)) expect.unreachable();
       await item.resolveApproval("approved");
       await item.resolveApproval("approved");
       await item.resolveApproval("denied");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
       const asks = item.inputs("effect.dispatch.v1") as { dispatchAttemptId: string }[];
-      assert.equal(new Set(asks.map(({ dispatchAttemptId }) => dispatchAttemptId)).size, 6);
-      assert.equal(item.inputs("approval.request.v1").length, 1);
-      assert.equal((await item.state()).ciWaitUntil, null);
+      if (new Set(asks.map(({ dispatchAttemptId }) => dispatchAttemptId)).size !== 6) expect.unreachable();
+      if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
+      if ((await item.state()).ciWaitUntil !== null) expect.unreachable();
     });
   });
 
@@ -244,7 +239,7 @@ describe("the ship stage", () => {
   test("a merge that is held for its approval outlasts the wait for CI and then goes on", async () => {
     const { host, fakes } = codeHost(["pending", "green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     const DAY = 24 * 60 * 60_000;
     const asked: { readonly id: string; readonly at: number }[] = [];
     let clock = async () => 0;
@@ -268,14 +263,14 @@ describe("the ship stage", () => {
       await item.until("waiting for CI", (s) => awaitingCi(s) && s.ciWaitUntil !== null);
       await item.sleep("1 minute");
       await item.until("held", (s) => awaitingCi(s) && s.ciWaitUntil === null);
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
       // It is one attempt, asked about every hour of the first day and then once a day, so that nothing piles up.
-      assert.equal(asked.length, 30);
-      assert.equal(new Set(asked.map(({ id }) => id)).size, 1);
+      if (asked.length !== 30) expect.unreachable();
+      if (new Set(asked.map(({ id }) => id)).size !== 1) expect.unreachable();
       const days = ((asked.at(-1)?.at ?? 0) - (asked[0]?.at ?? 0)) / DAY;
-      assert.equal(Math.round(days * 10) / 10, 6);
-      assert.deepEqual(host.sent, MERGED);
-      assert.equal(item.inputs("approval.request.v1").length, 1);
+      if (Math.round(days * 10) / 10 !== 6) expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
+      if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
     });
   });
 
@@ -295,17 +290,14 @@ describe("the ship stage", () => {
       await item.finishRun("t1");
       await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved");
-      assert.deepEqual(host.sent, PREPARED);
+      expect(host.sent).toStrictEqual(PREPARED);
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, [...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual([...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
       // Each pass is stored as an entry of its own, so whoever counts them sees the return.
       const entries = records(item).flatMap(({ enteredStage }) => enteredStage ?? []);
-      assert.deepEqual(
-        entries.map(({ stageId }) => stageId),
-        ["build", "ship", "build", "ship"],
-      );
-      assert.equal(new Set(entries.map(({ traversalId }) => traversalId)).size, 4);
+      expect(entries.map(({ stageId }) => stageId)).toStrictEqual(["build", "ship", "build", "ship"]);
+      if (new Set(entries.map(({ traversalId }) => traversalId)).size !== 4) expect.unreachable();
     });
   });
 
@@ -318,10 +310,10 @@ describe("the ship stage", () => {
       await item.resolveApproval("voided", { voidCause: "target_changed" });
       await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved");
-      assert.deepEqual(host.sent, []);
+      expect(host.sent).toStrictEqual([]);
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
     });
   });
 
@@ -332,22 +324,22 @@ describe("the ship stage", () => {
     const given = { stagePlans, workDefinition: entry.definition };
     const endsWith = async (item: Item, reason: string) => {
       const { item: end, lastEscalation } = await item.result();
-      assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: reason });
-      assert.equal(lastEscalation, reason);
+      expect(end).toMatchObject({ tag: "failed", reasonRef: reason });
+      if (lastEscalation !== reason) expect.unreachable();
       // The owner reads the stored end, not the workflow.
-      assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: reason });
-      assert.equal((await item.runStarts()).length, 1);
+      expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: reason });
+      if ((await item.runStarts()).length !== 1) expect.unreachable();
     };
 
     test("ships after approval and green CI", async () => {
       const { host, fakes } = codeHost(["pending", "green"]);
       await lab.item(given, fakes, async (item) => {
         await approve(item, "appr-1");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(host.sent, MERGED);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        expect(host.sent).toStrictEqual(MERGED);
         // The wait is stored when it begins and gone once the merge was sent, not only at the end.
         const waits = records(item).map(({ toState, ciWaitUntil }) => [toState, ciWaitUntil !== undefined]);
-        assert.deepEqual(waits.slice(-4), [
+        expect(waits.slice(-4)).toStrictEqual([
           ["running", true],
           ["running", false],
           ["delivered", false],
@@ -369,10 +361,11 @@ describe("the ship stage", () => {
         await lab.item(given, gate, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, reason);
-          assert.deepEqual(host.sent, PREPARED);
+          expect(host.sent).toStrictEqual(PREPARED);
           // Two steps, then the merge asked for at once and every minute, but not at the limit itself.
-          if (reason === "ci_wait_exhausted") assert.equal(item.inputs("effect.dispatch.v1").length, 122);
-          assert.equal(records(item).filter(({ ciWaitUntil }) => ciWaitUntil !== undefined).length, 1);
+          if (reason === "ci_wait_exhausted")
+            if (item.inputs("effect.dispatch.v1").length !== 122) expect.unreachable();
+          if (records(item).filter(({ ciWaitUntil }) => ciWaitUntil !== undefined).length !== 1) expect.unreachable();
         });
       });
     }
@@ -381,7 +374,7 @@ describe("the ship stage", () => {
     test("a named failed check uses the denied attempt even if the check has since changed", async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch } = fakes;
-      assert.ok(dispatch);
+      if (!dispatch) expect.unreachable();
       const denying: Fakes = {
         ...fakes,
         "effect.dispatch.v1": async (request) => {
@@ -395,8 +388,8 @@ describe("the ship stage", () => {
       await lab.item(given, denying, async (item) => {
         await approve(item, "appr-1");
         await endsWith(item, "ci_evidence_changed");
-        assert.equal(item.inputs("gate.assess.v1").length, 1);
-        assert.deepEqual(host.sent, PREPARED);
+        if (item.inputs("gate.assess.v1").length !== 1) expect.unreachable();
+        expect(host.sent).toStrictEqual(PREPARED);
       });
     });
 
@@ -423,7 +416,7 @@ describe("the ship stage", () => {
       test(`a merge denied with ${reason ?? "no reason"} and ${gate} ends it as ${end}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
-        assert.ok(dispatch && assess);
+        if (!(dispatch && assess)) expect.unreachable();
         const denying: Fakes = {
           ...fakes,
           "effect.dispatch.v1": async (request) => {
@@ -438,14 +431,14 @@ describe("the ship stage", () => {
           await approve(item, "appr-1");
           await endsWith(item, end);
           if (reason === "ci_dispatch_exhausted" || reason?.startsWith("operation_refused:"))
-            assert.equal(item.inputs("gate.assess.v1").length, 1);
-          assert.deepEqual(host.sent, PREPARED);
+            if (item.inputs("gate.assess.v1").length !== 1) expect.unreachable();
+          expect(host.sent).toStrictEqual(PREPARED);
         });
       });
     }
 
     // A busy host says nothing about the change. The step goes out as soon as the host answers again.
-    for (const [step, before] of [
+    for (const [step, beforeAll] of [
       ["push", 0],
       ["pr", 1],
       ["merge", 2],
@@ -454,7 +447,7 @@ describe("the ship stage", () => {
         test(`a host that can't be read before ${step} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
           const { host, fakes } = codeHost(["green"]);
           const { "effect.dispatch.v1": dispatch } = fakes;
-          assert.ok(dispatch);
+          if (!dispatch) expect.unreachable();
           let asked = 0;
           const busy: Fakes = {
             ...fakes,
@@ -468,11 +461,11 @@ describe("the ship stage", () => {
           await lab.item(given, busy, async (item) => {
             await approve(item, "appr-1");
             if (back) {
-              assert.equal((await item.result()).item.tag, "closed");
-              assert.equal(asked, 4);
-              assert.equal(item.inputs("approval.request.v1").length, 1);
+              if ((await item.result()).item.tag !== "closed") expect.unreachable();
+              if (asked !== 4) expect.unreachable();
+              if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
             } else await endsWith(item, "host_unreadable");
-            assert.equal(host.sent.length, back ? 3 : before);
+            expect(host.sent.length).toBe(back ? 3 : beforeAll);
           });
         });
       }
@@ -496,7 +489,7 @@ describe("the ship stage", () => {
             throw ApplicationFailure.nonRetryable("not now", "host_unreadable");
           };
           const { "gate.planShip.v1": plan, "gate.assess.v1": assess } = fakes;
-          assert.ok(plan && assess);
+          if (!(plan && assess)) expect.unreachable();
           const busy: Fakes = {
             ...fakes,
             "gate.planShip.v1": async (request) => {
@@ -518,13 +511,13 @@ describe("the ship stage", () => {
             if (back || ci === "refused") await approve(item, "appr-1");
             if (!back) await endsWith(item, "host_unreadable");
             else if (ci === "refused") await endsWith(item, "merge_refused");
-            else assert.equal((await item.result()).item.tag, "closed");
-            assert.equal(item.inputs("approval.request.v1").length, back || ci === "refused" ? 1 : 0);
-            if (back) assert.equal(late, 7);
+            else if ((await item.result()).item.tag !== "closed") expect.unreachable();
+            expect(item.inputs("approval.request.v1").length).toBe(back || ci === "refused" ? 1 : 0);
+            if (back) if (late !== 7) expect.unreachable();
             if (name === "gate.planShip.v1") {
               const plans = item.inputs(name);
-              assert.equal(plans.length, back ? 8 : 121);
-              for (const request of plans) assert.deepEqual(request, plans[0]);
+              expect(plans.length).toBe(back ? 8 : 121);
+              for (const request of plans) expect(request).toStrictEqual(plans[0]);
             }
           });
         });
@@ -536,7 +529,7 @@ describe("the ship stage", () => {
       test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
         const { host, fakes } = codeHost(["pending"]);
         const { "effect.dispatch.v1": dispatch } = fakes;
-        assert.ok(dispatch);
+        if (!dispatch) expect.unreachable();
         let asked = 0;
         const silent: Fakes = {
           ...fakes,
@@ -550,8 +543,8 @@ describe("the ship stage", () => {
         await lab.item(given, silent, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, appears ? "ci_wait_exhausted" : "ci_never_started");
-          assert.equal(asked, 120);
-          assert.deepEqual(host.sent, PREPARED);
+          if (asked !== 120) expect.unreachable();
+          expect(host.sent).toStrictEqual(PREPARED);
         });
       });
     }
@@ -569,13 +562,13 @@ describe("the ship stage", () => {
             await item.until("over", (s) => s.item.tag === "failed");
           }
           await endsWith(item, "head_moved");
-          assert.deepEqual(host.sent, PREPARED);
+          expect(host.sent).toStrictEqual(PREPARED);
         });
       });
     }
 
     // Why: neither a wait nor another approval can help then, and "a step was refused" would tell the owner nothing.
-    for (const [step, before, reason] of [
+    for (const [step, beforeAll, reason] of [
       ["push", 0, "base_moved"],
       ["pr", 1, "base_moved"],
       ["merge", 2, "base_moved_after_push"],
@@ -583,7 +576,7 @@ describe("the ship stage", () => {
       test(`a base_moved refusal at ${step} ends the item with ${reason}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch } = fakes;
-        assert.ok(dispatch);
+        if (!dispatch) expect.unreachable();
         const moved: Fakes = {
           ...fakes,
           "effect.dispatch.v1": async (request) => {
@@ -595,8 +588,8 @@ describe("the ship stage", () => {
         await lab.item(given, moved, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, reason);
-          assert.equal(host.sent.length, before);
-          assert.equal(item.inputs("approval.request.v1").length, 1);
+          if (host.sent.length !== beforeAll) expect.unreachable();
+          if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
         });
       });
     }
@@ -612,8 +605,8 @@ describe("the ship stage", () => {
         const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request", reason));
         await lab.item(given, { [name]: refused }, async (item) => {
           await endsWith(item, reason);
-          assert.equal(item.inputs(name).length, 1);
-          assert.equal(item.inputs("approval.request.v1").length, 0);
+          if (item.inputs(name).length !== 1) expect.unreachable();
+          if (item.inputs("approval.request.v1").length !== 0) expect.unreachable();
         });
       });
     }
@@ -622,8 +615,8 @@ describe("the ship stage", () => {
       const none = () => Promise.reject(ApplicationFailure.create({ message: "no head", type: "stale_revision" }));
       await lab.item(given, { "gate.planShip.v1": none }, async (item) => {
         await endsWith(item, "nothing_to_ship");
-        assert.equal(item.inputs("gate.planShip.v1").length, 1);
-        assert.equal(item.inputs("approval.request.v1").length, 0);
+        if (item.inputs("gate.planShip.v1").length !== 1) expect.unreachable();
+        if (item.inputs("approval.request.v1").length !== 0) expect.unreachable();
       });
     });
   });
@@ -632,7 +625,7 @@ describe("the ship stage", () => {
   test("a cancel that makes the broker deny the merge still ends as cancelled", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     const [asked, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const denying: Fakes = {
       ...fakes,
@@ -658,8 +651,8 @@ describe("the ship stage", () => {
       await item.until("cancel accepted", ({ commands }) => Object.hasOwn(commands, key));
       answered.resolve();
       await cancelled;
-      assert.equal((await item.result()).item.tag, "cancelled");
-      assert.deepEqual(host.sent, PREPARED);
+      if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+      expect(host.sent).toStrictEqual(PREPARED);
     });
   });
 
@@ -675,9 +668,9 @@ describe("the ship stage", () => {
         const over = end === "cancel" ? "cancelled" : "failed";
         await item.until("over", (s) => s.item.tag === over);
         const reason = end === "cancel" ? "cancelled_with_ship_operation_in_progress" : "approval_lost_midway";
-        assert.equal((await item.result()).lastEscalation, reason);
-        assert.partialDeepStrictEqual(records(item).at(-1), { toState: over, reasonRef: reason });
-        assert.deepEqual(host.sent, PREPARED);
+        if ((await item.result()).lastEscalation !== reason) expect.unreachable();
+        expect(records(item).at(-1)).toMatchObject({ toState: over, reasonRef: reason });
+        expect(host.sent).toStrictEqual(PREPARED);
       });
     });
   }
@@ -692,7 +685,7 @@ describe("the ship stage", () => {
     test(`a cancel while the ${stepId} is being sent waits for its proof and ends as ${end}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-      assert.ok(dispatch && probe);
+      if (!(dispatch && probe)) expect.unreachable();
       const sending = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<void>();
       let probes = 0;
@@ -722,14 +715,14 @@ describe("the ship stage", () => {
         answered.resolve();
         await cancelled;
         const { item: last, lastEscalation } = await item.result();
-        assert.deepEqual([last.tag, lastEscalation], [end, reason]);
+        expect([last.tag, lastEscalation]).toStrictEqual([end, reason]);
         const states = records(item).map(({ toState }) => toState);
         const over = end === "closed" ? ["delivered", "closed"] : [end];
-        assert.deepEqual(states.slice(states.indexOf("stopping")), ["stopping", ...over]);
-        assert.equal(records(item).at(-1)?.reasonRef, reason ?? undefined);
-        assert.deepEqual(host.sent, sent);
-        assert.equal(probes, 2);
-        assert.equal(item.inputs("gate.recordAccepted.v1").length, stepId === "merge" ? 1 : 0);
+        expect<unknown>(states.slice(states.indexOf("stopping"))).toStrictEqual(["stopping", ...over]);
+        expect(records(item).at(-1)?.reasonRef).toBe(reason ?? undefined);
+        expect<unknown>(host.sent).toStrictEqual(sent);
+        if (probes !== 2) expect.unreachable();
+        expect(item.inputs("gate.recordAccepted.v1").length).toBe(stepId === "merge" ? 1 : 0);
       });
     });
   }
@@ -737,7 +730,7 @@ describe("the ship stage", () => {
   /** The sender of the pull request dies before the call. As the real broker does, the probe asks for one at 5 minutes. */
   const neverLeft = (host: ReturnType<typeof codeHost>["host"], fakes: Fakes) => {
     const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-    assert.ok(dispatch && probe);
+    if (!(dispatch && probe)) expect.unreachable();
     const asked: number[] = [];
     const waiting = Promise.withResolvers<void>();
     const all: Fakes = {
@@ -768,16 +761,17 @@ describe("the ship stage", () => {
     const { all, asked } = neverLeft(host, fakes);
     await lab.item({ stagePlans }, all, async (item) => {
       await approve(item, "appr-1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
       const [first = 0, second = 0] = asked;
-      assert.equal(asked.length, 2);
-      assert.ok(second - first >= 5 * 60_000 && second - first < 5.5 * 60_000, `sent again after ${second - first} ms`);
+      if (asked.length !== 2) expect.unreachable();
+      if (!(second - first >= 5 * 60_000 && second - first < 5.5 * 60_000))
+        expect.unreachable(`sent again after ${second - first} ms`);
       const tries = (item.inputs("effect.dispatch.v1") as { stepId: string; dispatchAttemptId: string }[])
         .filter(({ stepId }) => stepId === "pr")
         .map(({ dispatchAttemptId }) => dispatchAttemptId);
-      assert.equal(new Set(tries).size, 2);
-      assert.equal(item.inputs("approval.request.v1").length, 1);
+      if (new Set(tries).size !== 2) expect.unreachable();
+      if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
     });
   });
 
@@ -785,7 +779,7 @@ describe("the ship stage", () => {
   test("a step that never left keeps the end of its wait", async () => {
     const { host, fakes } = codeHost(["pending"]);
     const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-    assert.ok(dispatch && probe);
+    if (!(dispatch && probe)) expect.unreachable();
     let asked = 0;
     const stored: unknown[] = [];
     let shipping: Item | undefined;
@@ -807,12 +801,12 @@ describe("the ship stage", () => {
     await lab.item({ stagePlans }, lost, async (item) => {
       shipping = item;
       await approve(item, "appr-1");
-      assert.equal((await item.result()).lastEscalation, "ci_never_started");
-      assert.ok(asked > 60 && asked <= 121, `asked ${asked} times`);
+      if ((await item.result()).lastEscalation !== "ci_never_started") expect.unreachable();
+      if (!(asked > 60 && asked <= 121)) expect.unreachable(`asked ${asked} times`);
       const [first, end, ...later] = stored;
-      assert.deepEqual([first, typeof end], [undefined, "string"]);
-      assert.ok(later.every((at) => at === end));
-      assert.deepEqual(host.sent, PREPARED);
+      expect([first, typeof end]).toStrictEqual([undefined, "string"]);
+      if (!later.every((at) => at === end)) expect.unreachable();
+      expect(host.sent).toStrictEqual(PREPARED);
     });
   });
 
@@ -832,12 +826,12 @@ describe("the ship stage", () => {
         else await item.command({ variant: change });
         if (change === "pause") {
           await item.sleep("10 minutes");
-          assert.deepEqual(host.sent, ["op-key-1 push"]);
+          expect(host.sent).toStrictEqual(["op-key-1 push"]);
           await item.command({ variant: "resume" });
         }
         const { item: last, lastEscalation } = await item.result();
-        assert.deepEqual([last.tag, lastEscalation], [end, reason]);
-        assert.deepEqual(host.sent, sent);
+        expect([last.tag, lastEscalation]).toStrictEqual([end, reason]);
+        expect<unknown>(host.sent).toStrictEqual(sent);
       });
     });
   }
@@ -846,7 +840,7 @@ describe("the ship stage", () => {
   test("a withdrawn approval has a queued change taken out, also while paused", async () => {
     const { fakes } = codeHost(["green"]);
     const dispatch = fakes["effect.dispatch.v1"];
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     let merges = 0;
     const queued: Fakes = {
       ...fakes,
@@ -861,12 +855,12 @@ describe("the ship stage", () => {
       await approve(item, "appr-1");
       await item.until("queued", awaitingCi);
       await item.command({ variant: "pause" });
-      const before = merges;
+      const beforeAll = merges;
       await item.resolveApproval("voided", { voidCause: "revoked" });
-      await item.until("asked once more", () => merges === before + 1);
+      await item.until("asked once more", () => merges === beforeAll + 1);
       await item.command({ variant: "resume" });
-      assert.equal((await item.result()).lastEscalation, "approval_lost_midway");
-      assert.equal(merges, before + 1);
+      if ((await item.result()).lastEscalation !== "approval_lost_midway") expect.unreachable();
+      expect(merges).toBe(beforeAll + 1);
     });
   });
 
@@ -883,10 +877,10 @@ describe("the ship stage", () => {
         await item.until("waiting for CI", awaitingCi);
         await item.command({ variant: "pause" });
         await item.sleep(length);
-        assert.deepEqual(host.sent, PREPARED);
+        expect(host.sent).toStrictEqual(PREPARED);
         await item.command({ variant: "resume" });
-        assert.equal((await item.result()).lastEscalation, end);
-        assert.deepEqual(host.sent, sent);
+        if ((await item.result()).lastEscalation !== end) expect.unreachable();
+        expect(host.sent).toStrictEqual(sent);
       });
     });
   }
@@ -900,10 +894,10 @@ describe("the ship stage", () => {
       await item.command({ variant: "pause" });
       await item.resolveApproval("voided", { voidCause: "revoked" });
       const { item: paused } = await item.until("noticed", ({ shipPhase }) => shipPhase === "escalated");
-      assert.equal(paused.tag, "paused");
+      if (paused.tag !== "paused") expect.unreachable();
       await item.command({ variant: "resume" });
-      assert.equal((await item.result()).lastEscalation, "approval_lost_midway");
-      assert.deepEqual(host.sent, PREPARED);
+      if ((await item.result()).lastEscalation !== "approval_lost_midway") expect.unreachable();
+      expect(host.sent).toStrictEqual(PREPARED);
     });
   });
 
@@ -917,8 +911,8 @@ describe("the ship stage", () => {
         );
         await item.resolveApproval("voided", { approvalId: approval?.approvalId ?? "", voidCause: "revoked" });
       }
-      assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
-      assert.equal(item.inputs("approval.request.v1").length, 20);
+      if ((await item.result()).lastEscalation !== "approvals_exhausted") expect.unreachable();
+      if (item.inputs("approval.request.v1").length !== 20) expect.unreachable();
     });
   });
 
@@ -947,10 +941,10 @@ describe("the ship stage", () => {
         "asked by the second one",
         (s) => approvalPending(s) && s.item.tag === "running",
       );
-      assert.equal(carried.replacements, 0);
+      if (carried.replacements !== 0) expect.unreachable();
       await item.resolveApproval("approved");
-      assert.equal((await shipped.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, MERGED);
+      if ((await shipped.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED);
     });
   });
 });

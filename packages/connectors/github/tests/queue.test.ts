@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
@@ -83,7 +82,7 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
       if (r.method === "POST") {
         const operation: { query: string; variables: unknown } = await r.json();
         if (!operation.query.includes("mutation")) {
-          assert.match(operation.query, /\bmergeable\b/);
+          expect(operation.query).toMatch(/\bmergeable\b/);
           return replies.read();
         }
         writes.push(operation);
@@ -99,16 +98,18 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
 // Why: the queue combines the approved head with a moving main and must never jump ahead.
 test("enqueue sends only the pinned head and pull request", async () => {
   const { host, calls, writes } = fixture();
-  assert.deepEqual(await host.enqueuePr(enqueue), { ok: true, value: receipt });
-  assert.deepEqual(calls, ["https://api.github.com/user", "https://api.github.com/graphql"]);
-  assert.equal(writes.length, 1);
-  assert.match(writes[0]?.query ?? "", /enqueuePullRequest/);
-  assert.deepEqual(writes[0]?.variables, { input: { pullRequestId: "pull", expectedHeadOid: headSha, jump: false } });
+  expect<unknown>(await host.enqueuePr(enqueue)).toStrictEqual({ ok: true, value: receipt });
+  expect(calls).toStrictEqual(["https://api.github.com/user", "https://api.github.com/graphql"]);
+  if (writes.length !== 1) expect.unreachable();
+  expect(writes[0]?.query ?? "").toMatch(/enqueuePullRequest/);
+  expect(writes[0]?.variables).toStrictEqual({
+    input: { pullRequestId: "pull", expectedHeadOid: headSha, jump: false },
+  });
 });
 
 test("one query binds the current tip, pull request text and queue ID", async () => {
   const { host, calls } = fixture({ baseRef: { target: { oid: headSha } } });
-  assert.partialDeepStrictEqual(await host.readQueue(target), {
+  expect(await host.readQueue(target)).toMatchObject({
     ok: true,
     value: {
       pr: { headSha, baseSha: group, representationDigest: digest(text) },
@@ -117,24 +118,24 @@ test("one query binds the current tip, pull request text and queue ID", async ()
       enabled: true,
     },
   });
-  assert.equal(calls.length, 2);
+  if (calls.length !== 2) expect.unreachable();
 });
 
 test("only a confirmed conflict on an open pull request rules out merging", async () => {
   for (const mergeable of ["CONFLICTING", "UNKNOWN", "MERGEABLE"]) {
     const read = await fixture({ mergeable }).host.readQueue(target);
-    assert.ok(read.ok);
-    assert.equal(read.value.pr.conflict, mergeable === "CONFLICTING" ? true : undefined);
+    if (!read.ok) expect.unreachable();
+    expect(read.value.pr.conflict).toBe(mergeable === "CONFLICTING" ? true : undefined);
   }
 });
 // Why: policy must stop exploratory work before contacting the host.
 test("enqueue respects merge policy and exploratory branches", async () => {
   const { host, calls } = fixture();
   for (const policy of [{ pocRefDetected: true }, { mergePolicy: "forbidden" }] as const)
-    assert.partialDeepStrictEqual(await host.enqueuePr({ ...enqueue, ...policy }), {
+    expect(await host.enqueuePr({ ...enqueue, ...policy })).toMatchObject({
       error: { kind: "policy_violation" },
     });
-  assert.deepEqual(calls, []);
+  expect(calls).toStrictEqual([]);
 });
 
 for (const [why, reply, kind] of [
@@ -146,8 +147,8 @@ for (const [why, reply, kind] of [
   test(`enqueue handles a ${why} reply`, async () => {
     const { host, replies, writes } = fixture();
     replies.write = reply;
-    assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), { error: { kind } });
-    assert.equal(writes.length, 1);
+    expect(await host.enqueuePr(enqueue)).toMatchObject({ error: { kind } });
+    if (writes.length !== 1) expect.unreachable();
   });
 }
 
@@ -157,11 +158,11 @@ test("a re-added pull request is waiting", async () => {
   const mergeQueueEntry = { ...queued, state: "MERGEABLE", baseCommit: { oid: headSha }, headCommit: { oid: group } };
   const { host, calls } = fixture({ ...waiting, timelineItems, mergeQueueEntry }, "example.org");
   const entry = { ...receipt, state: "mergeable", groupBaseSha: headSha, groupHeadSha: group };
-  assert.partialDeepStrictEqual(await host.readQueue(target), {
+  expect(await host.readQueue(target)).toMatchObject({
     ok: true,
     value: { current: { ...seen, status: "waiting", entry } },
   });
-  assert.equal(calls.at(-1), "https://example.org/api/graphql");
+  expect(calls.at(-1)).toBe("https://example.org/api/graphql");
 });
 
 const removal = { status: "removed", removedAt: removed.createdAt, reason: removed.reason, groupHeadSha: group };
@@ -178,9 +179,9 @@ for (const [fields, result] of [
   test(`read and dequeue agree on ${result.status}`, async () => {
     const { host, writes } = fixture(fields);
     const expected = { ok: true, value: { ...seen, ...result } };
-    assert.partialDeepStrictEqual(await host.readQueue(target), { ok: true, value: { current: expected.value } });
-    assert.deepEqual(await host.dequeuePr(dequeue), expected);
-    assert.equal(writes.length, 0);
+    expect(await host.readQueue(target)).toMatchObject({ ok: true, value: { current: expected.value } });
+    expect<unknown>(await host.dequeuePr(dequeue)).toStrictEqual(expected);
+    if (writes.length !== 0) expect.unreachable();
   });
 }
 
@@ -190,24 +191,24 @@ test("a merge that the pull request doesn't show yet is neither removed nor clos
   const timelineItems = timeline(added, { ...removed, reason: "merged" });
   for (const state of ["OPEN", "CLOSED"]) {
     const { host, writes } = fixture({ state, timelineItems });
-    assert.partialDeepStrictEqual(await host.readQueue(target), {
+    expect(await host.readQueue(target)).toMatchObject({
       error: { kind: "unavailable", retryable: true, reason: "queue_merge_unconfirmed" },
     });
-    assert.equal((await host.dequeuePr(dequeue)).ok, false);
-    assert.equal(writes.length, 0);
+    if ((await host.dequeuePr(dequeue)).ok !== false) expect.unreachable();
+    if (writes.length !== 0) expect.unreachable();
   }
   // Somebody queued it again, and that attempt failed.
   const later = (event: object) => ({ ...event, createdAt: "2026-01-01T00:02:00Z" });
   const again = timeline(added, { ...removed, reason: "merged" }, later(added), later(removed));
-  assert.equal((await fixture({ timelineItems: again }).host.readQueue(target)).ok, false);
+  if ((await fixture({ timelineItems: again }).host.readQueue(target)).ok !== false) expect.unreachable();
   const merged = fixture({ state: "MERGED", mergeCommit: { oid: group }, timelineItems });
-  assert.partialDeepStrictEqual(await merged.host.readQueue(target), { value: { current: { status: "merged" } } });
+  expect(await merged.host.readQueue(target)).toMatchObject({ value: { current: { status: "merged" } } });
 });
 
 // Why: GitHub's times have whole seconds, and a conflict can throw a pull request out at once.
 test("a removal in the second of its addition counts by its place", async () => {
   const { host } = fixture({ timelineItems: timeline(added, { ...removed, createdAt: added.createdAt }) });
-  assert.partialDeepStrictEqual(await host.readQueue(target), { value: { current: { status: "removed" } } });
+  expect(await host.readQueue(target)).toMatchObject({ value: { current: { status: "removed" } } });
 });
 
 // Why: neither partial data nor an old removal proves absence.
@@ -224,7 +225,7 @@ test("incomplete or contradictory queue reads stay unknown", async () => {
     { isMergeQueueEnabled: null },
     { mergeable: null },
   ])
-    assert.equal((await fixture(fields).host.readQueue(target)).ok, false);
+    if ((await fixture(fields).host.readQueue(target)).ok !== false) expect.unreachable();
 });
 
 // Why: a caller waits and looks again after a passing failure. A lasting refusal would keep it waiting forever.
@@ -236,7 +237,7 @@ test("only a passing failure of a look may be tried again", async () => {
   ] as const) {
     const { host, replies } = fixture();
     replies.read = () => Response.json({ data: null, errors: [{ type }] });
-    assert.partialDeepStrictEqual(await host.readQueue(target), { error });
+    expect(await host.readQueue(target)).toMatchObject({ error });
   }
 });
 
@@ -245,32 +246,32 @@ test("dequeue looks again if the answer names no entry", async () => {
   const { host, replies, writes } = fixture(waiting);
   replies.write = () => Response.json({ data: { dequeuePullRequest: { mergeQueueEntry: null } } });
   replies.next = { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: timeline(added, removed) };
-  assert.deepEqual(await host.dequeuePr(dequeue), { ok: true, value: { ...seen, ...removal } });
-  assert.equal(writes.length, 1);
+  expect<unknown>(await host.dequeuePr(dequeue)).toStrictEqual({ ok: true, value: { ...seen, ...removal } });
+  if (writes.length !== 1) expect.unreachable();
 });
 
 // Why: GitHub accepts only the PR ID, so a replacement entry must be caught before sending.
 test("dequeue leaves another entry alone and reads back a matching removal", async () => {
   const { host, replies, writes } = fixture(waiting);
-  assert.equal((await host.dequeuePr({ ...target, entryId: "old" })).ok, false);
-  assert.equal(writes.length, 0);
+  if ((await host.dequeuePr({ ...target, entryId: "old" })).ok !== false) expect.unreachable();
+  if (writes.length !== 0) expect.unreachable();
   replies.write = dequeued;
   replies.next = { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: timeline(added, removed) };
-  assert.deepEqual(await host.dequeuePr(dequeue), {
+  expect<unknown>(await host.dequeuePr(dequeue)).toStrictEqual({
     ok: true,
     value: { ...seen, ...removal },
   });
-  assert.equal(writes.length, 1);
-  assert.match(writes[0]?.query ?? "", /dequeuePullRequest/);
-  assert.deepEqual(writes[0]?.variables, { input: { id: "pull" } });
+  expect<unknown>(writes.length).toBe(1);
+  expect(writes[0]?.query ?? "").toMatch(/dequeuePullRequest/);
+  expect(writes[0]?.variables).toStrictEqual({ input: { id: "pull" } });
 });
 
 // Why: a successful mutation payload and the same live entry disagree about the outcome.
 test("dequeue stays ambiguous if the entry is still there", async () => {
   const { host, replies, writes } = fixture(waiting);
   replies.write = dequeued;
-  assert.partialDeepStrictEqual(await host.dequeuePr(dequeue), {
+  expect(await host.dequeuePr(dequeue)).toMatchObject({
     error: { kind: "ambiguous" },
   });
-  assert.equal(writes.length, 1);
+  if (writes.length !== 1) expect.unreachable();
 });

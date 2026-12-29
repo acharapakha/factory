@@ -253,7 +253,7 @@ export function openStandIn(
   let entered = Promise.withResolvers<void>();
 
   async function launch(armed: RuntimeScenario, id: string, signal: AbortSignal): Promise<Pipes> {
-    if (lacks("starts_slowly")) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (lacks("starts_slowly")) await Promise.resolve();
     if (signal.aborted) throw new Error("launch cancelled");
     launched += 1;
     running += 1;

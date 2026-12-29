@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { LeaseReleaseActivityInput } from "@acharapakha/factory-contracts";
 import {
   ActivityContractError,
@@ -11,11 +10,11 @@ import { releaseLeases, resourcesActivities } from "@acharapakha/factory-feature
 import { ApplicationFailure } from "@temporalio/activity";
 
 function assignmentId(value: string) {
-  assert.ok(validateAssignmentId(value));
+  if (!validateAssignmentId(value)) expect.unreachable();
   return value;
 }
 function runId(value: string) {
-  assert.ok(validateRunId(value));
+  if (!validateRunId(value)) expect.unreachable();
   return value;
 }
 
@@ -56,42 +55,39 @@ test("lease.release.v1 returns empty disjoint lists for untargeted run, task, an
 
   for (const input of inputs) {
     const answer = await resourcesActivities["lease.release.v1"](input);
-    assert.deepEqual(answer, EMPTY_RELEASE);
-    assert.deepEqual(releaseLeases(input), EMPTY_RELEASE);
-    assert.ok(validateContract("urn:factory:resources:LeaseReleaseDisposition:1", answer).ok);
+    expect(answer).toStrictEqual(EMPTY_RELEASE);
+    expect(releaseLeases(input)).toStrictEqual(EMPTY_RELEASE);
+    if (!validateContract("urn:factory:resources:LeaseReleaseDisposition:1", answer).ok) expect.unreachable();
   }
 });
 
 // Why: targeted releases naming a leaseId cannot honestly verify generation fencing or revocation when no lease store exists.
 test("lease.release.v1 refuses targeted leaseId releases and malformed inputs with non-retryable invalid_request", async () => {
-  await assert.rejects(
-    () =>
+  await expect(
+    (() =>
       resourcesActivities["lease.release.v1"]({
         reason: "holder_released",
         leaseId: "lease-1",
         leaseGeneration: 1,
         stageDeclaresHold: false,
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       resourcesActivities["lease.release.v1"]({
         reason: "run_ended",
         runId: RUN_1,
         leaseId: "lease-1",
         leaseGeneration: 1,
         stageDeclaresHold: false,
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       Promise.resolve(
         Reflect.apply(resourcesActivities["lease.release.v1"], undefined, [
           { reason: "verification_done", stageDeclaresHold: false },
         ]),
-      ),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
+      ))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
 });

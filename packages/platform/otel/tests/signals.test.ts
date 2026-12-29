@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { afterEach, mock, test } from "node:test";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import {
   validateAssignmentId,
   validateAttemptId,
@@ -9,13 +8,24 @@ import {
   validateRunId,
   validateTurnSeq,
 } from "@acharapakha/factory-contracts";
+import {
+  initTelemetry,
+  injectTraceContext,
+  log,
+  metric,
+  withGenAiSpan,
+  withSpan,
+} from "@acharapakha/factory-platform/otel";
 import { logs, SpanStatusCode, trace } from "@opentelemetry/api";
 import { DataPointType } from "@opentelemetry/sdk-metrics";
-import { initTelemetry, injectTraceContext, log, metric, withGenAiSpan, withSpan } from "../src/index.ts";
 import { collect } from "./support/collector.ts";
 import { checked, cleanScanner, PROJECT, start } from "./support/telemetry.ts";
 
-afterEach(() => mock.restoreAll());
+afterEach(() => {
+  mock.restore();
+});
+
+afterEach(() => mock.restore());
 const project = { projectId: PROJECT };
 const build = "build-1.2.3";
 const resource = {
@@ -27,10 +37,10 @@ const resource = {
 const identity = { "factory.project_id": PROJECT, "factory.serving_build": build };
 
 // Every identity must survive the mapping, especially numeric zeroes and false flags.
-test("GenAI usage and factory identities on a child span and correlated log", async (t) => {
+test("GenAI usage and factory identities on a child span and correlated log", async () => {
   const c = collect();
   const h = start();
-  t.after(() => h.shutdown());
+  onTestFinished(() => h.shutdown());
   const digest = checked(validateDigest, `sha256:${"a".repeat(64)}`);
   const attrs = {
     ...project,
@@ -80,13 +90,13 @@ test("GenAI usage and factory identities on a child span and correlated log", as
   });
   await h.shutdown();
   const [child, parent] = c.spans;
-  assert.ok(child && parent);
-  assert.equal(child.parentSpanContext?.spanId, parent.spanContext().spanId);
-  assert.equal(parent.attributes["factory.evidence_outcome"], "committed");
-  assert.equal(child.name, "session.turn");
-  assert.deepEqual(result, { traceparent: `00-${child.spanContext().traceId}-${child.spanContext().spanId}-01` });
-  assert.deepEqual(child.resource.attributes, resource);
-  assert.deepEqual(child.attributes, {
+  if (!(child && parent)) expect.unreachable();
+  expect(child.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
+  if (parent.attributes["factory.evidence_outcome"] !== "committed") expect.unreachable();
+  if (child.name !== "session.turn") expect.unreachable();
+  expect(result).toStrictEqual({ traceparent: `00-${child.spanContext().traceId}-${child.spanContext().spanId}-01` });
+  expect(child.resource.attributes).toStrictEqual(resource);
+  expect(child.attributes).toStrictEqual({
     ...identity,
     "factory.item_id": "item",
     "factory.stage_traversal_id": "stage",
@@ -117,15 +127,15 @@ test("GenAI usage and factory identities on a child span and correlated log", as
     "gen_ai.usage.cache_creation.input_tokens": 2,
     "error.type": "access_denied",
   });
-  assert.equal(c.logs[0]?.spanContext?.spanId, child.spanContext().spanId);
-  assert.deepEqual(c.logs[0]?.attributes, { ...identity, "error.type": "access_denied" });
-  assert.deepEqual(c.logs[0]?.resource.attributes, resource);
+  expect(c.logs[0]?.spanContext?.spanId).toBe(child.spanContext().spanId);
+  expect(c.logs[0]?.attributes).toStrictEqual({ ...identity, "error.type": "access_denied" });
+  expect(c.logs[0]?.resource.attributes).toStrictEqual(resource);
 });
 
-test("spans export only the configured public provider names", async (t) => {
+test("spans export only the configured public provider names", async () => {
   const c = collect();
   const h = start({ traceProviderNames: ["example.ai"] });
-  t.after(() => h.shutdown());
+  onTestFinished(() => h.shutdown());
   for (const providerName of ["example.ai", "private-provider", undefined])
     await withGenAiSpan(
       "session.turn",
@@ -133,10 +143,11 @@ test("spans export only the configured public provider names", async (t) => {
       async () => {},
     );
   await h.shutdown();
-  assert.deepEqual(
-    c.spans.map((span) => span.attributes["gen_ai.provider.name"]),
-    ["example.ai", undefined, undefined],
-  );
+  expect(c.spans.map((span) => span.attributes["gen_ai.provider.name"])).toStrictEqual([
+    "example.ai",
+    undefined,
+    undefined,
+  ]);
 });
 
 // Third-party SDK users can bypass every wrapper and add prose outside attributes.
@@ -171,9 +182,9 @@ test("rebuilds third-party spans and logs from allowed fields only", async () =>
   logs.getLogger(prose).emit({ body: prose, eventName: prose, severityText: prose, attributes: attrs });
   await h.shutdown();
   const [span, other] = c.spans;
-  assert.equal(span?.name, "sanitized.unknown_span");
-  assert.equal(other?.name, "RunActivity:jobs.task");
-  assert.equal(other.attributes["factory.project_id"], "machine");
+  if (span?.name !== "sanitized.unknown_span") expect.unreachable();
+  if (other?.name !== "RunActivity:jobs.task") expect.unreachable();
+  if (other.attributes["factory.project_id"] !== "machine") expect.unreachable();
   const clean = {
     ...identity,
     "factory.run_id": "run",
@@ -181,13 +192,14 @@ test("rebuilds third-party spans and logs from allowed fields only", async () =>
     "temporal.workflow_id": "flow",
     "temporal.activity_id": "task",
   };
-  assert.deepEqual(span.attributes, clean);
-  assert.deepEqual(span.events, []);
-  assert.deepEqual(span.status, { code: SpanStatusCode.ERROR });
-  assert.equal(c.logs[0]?.body, "telemetry.prevented");
-  assert.deepEqual(c.logs[0]?.attributes, clean);
-  assert.doesNotMatch(JSON.stringify([span, c.logs, c.metrics]), /private|unapproved|native|forged/);
-  assert.ok(c.points().some((p) => p.name === "factory.telemetry.prevented" && p.attributes.reason === "event"));
+  expect(span.attributes).toStrictEqual(clean);
+  expect(span.events).toStrictEqual([]);
+  expect(span.status).toStrictEqual({ code: SpanStatusCode.ERROR });
+  if (c.logs[0]?.body !== "telemetry.prevented") expect.unreachable();
+  expect(c.logs[0]?.attributes).toStrictEqual(clean);
+  expect(JSON.stringify([span, c.logs, c.metrics])).not.toMatch(/private|unapproved|native|forged/);
+  if (!c.points().some((p) => p.name === "factory.telemetry.prevented" && p.attributes.reason === "event"))
+    expect.unreachable();
 });
 
 // Exceptions must reach the caller without leaking a stack or causing retries.
@@ -195,17 +207,16 @@ test("ends the failed span and rethrows the original business error", async () =
   const c = collect();
   const h = start();
   const error = new Error("private words");
-  await assert.rejects(
+  await expect(
     withSpan("api.http.request", project, async (s) => {
       s.setErrorCode("invalid_request");
       throw error;
     }),
-    (e) => e === error,
-  );
+  ).rejects.toThrow(expect.toSatisfy((e) => e === error));
   await h.shutdown();
-  assert.equal(c.spans[0]?.attributes["error.type"], "invalid_request");
-  assert.deepEqual(c.spans[0]?.status, { code: SpanStatusCode.ERROR });
-  assert.doesNotMatch(JSON.stringify(c.spans), /private/);
+  if (c.spans[0]?.attributes["error.type"] !== "invalid_request") expect.unreachable();
+  expect(c.spans[0]?.status).toStrictEqual({ code: SpanStatusCode.ERROR });
+  expect(JSON.stringify(c.spans)).not.toMatch(/private/);
 });
 
 // Every instrument has a fixed label set, including machine-scoped gauges.
@@ -234,22 +245,20 @@ test("exports every named instrument with project and build and no execution IDs
   metric("factory.approvals.voided", 1, { ...p, cause: "expired" });
   await h.shutdown();
   const points = c.points();
-  assert.equal(new Set(points.map((p) => p.name)).size, 14);
+  if (new Set(points.map((p) => p.name)).size !== 14) expect.unreachable();
   for (const point of points) {
-    assert.deepEqual(point.resource, resource);
-    assert.equal(
-      point.attributes["factory.project_id"],
-      point.name === "factory.quota.freshness" ? "machine" : PROJECT,
-    );
-    assert.doesNotMatch(JSON.stringify(point), /extra/);
+    expect(point.resource).toStrictEqual(resource);
+    expect(point.attributes["factory.project_id"]).toBe(point.name === "factory.quota.freshness" ? "machine" : PROJECT);
+    expect(JSON.stringify(point)).not.toMatch(/extra/);
   }
-  assert.equal(
-    points.find((p) => p.name === "gen_ai.client.operation.duration")?.attributes["gen_ai.provider.name"],
-    "google.gemini",
-  );
-  assert.equal(points.find((p) => p.name === "factory.quota.freshness")?.kind, DataPointType.GAUGE);
-  assert.equal(points.find((p) => p.name === "factory.journal.depth")?.value, -1);
-  assert.deepEqual(points.find((p) => p.name === "gen_ai.client.token.usage")?.attributes, {
+  if (
+    points.find((p) => p.name === "gen_ai.client.operation.duration")?.attributes["gen_ai.provider.name"] !==
+    "google.gemini"
+  )
+    expect.unreachable();
+  expect(points.find((p) => p.name === "factory.quota.freshness")?.kind).toBe(DataPointType.GAUGE);
+  expect(points.find((p) => p.name === "factory.journal.depth")?.value).toBe(-1);
+  expect(points.find((p) => p.name === "gen_ai.client.token.usage")?.attributes).toStrictEqual({
     "factory.project_id": PROJECT,
     "gen_ai.provider.name": "local",
     "gen_ai.request.model": "model",
@@ -266,17 +275,14 @@ test("drops unknown metrics, invalid labels and nonfinite values", async () => {
   metric("factory.journal.depth", Number.NaN, project);
   metric("factory.labels.items", 1, { ...project, class: "U", cause: "private words" });
   await h.shutdown();
-  assert.deepEqual(
-    c.points().map((p) => [p.name, p.value]),
-    [["factory.telemetry.dropped", 3]],
-  );
+  expect(c.points().map((p) => [p.name, p.value])).toStrictEqual([["factory.telemetry.dropped", 3]]);
 });
 
 // A local install has no collector for metrics or logs.
 test("local defaults export traces and only sanitized JSON on stdout", async () => {
   const c = collect();
   const lines: string[] = [];
-  mock.method(console, "log", (line: string) => lines.push(line));
+  spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
   const h = initTelemetry({
     serviceName: "worker",
     deploymentEnv: "local",
@@ -284,17 +290,17 @@ test("local defaults export traces and only sanitized JSON on stdout", async () 
     captureContent: false,
     scanner: cleanScanner,
   });
-  assert.ok(h.ok);
+  if (!h.ok) expect.unreachable();
   await withSpan("container.op", project, async () => {});
   metric("factory.journal.depth", 1, project);
   // @ts-expect-error runtime input can bypass the event code type
   log("info", "private words", project);
   await h.value.shutdown();
-  assert.equal(c.spans.length, 1);
-  assert.equal(c.metrics.length + c.logs.length, 0);
-  assert.equal(lines.length, 1);
-  assert.equal(JSON.parse(lines[0] ?? "{}").body, "telemetry.prevented");
-  assert.doesNotMatch(lines.join(""), /private/);
+  if (c.spans.length !== 1) expect.unreachable();
+  if (c.metrics.length + c.logs.length !== 0) expect.unreachable();
+  if (lines.length !== 1) expect.unreachable();
+  if (JSON.parse(lines[0] ?? "{}").body !== "telemetry.prevented") expect.unreachable();
+  expect(lines.join("")).not.toMatch(/private/);
 });
 
 // A third-party span can expose its provider's resource to code that adds metadata.
@@ -314,5 +320,5 @@ test("a mutated SDK resource cannot change the export resource", async () => {
   }
   span.end();
   await h.shutdown();
-  assert.deepEqual(c.spans[0]?.resource.attributes, resource);
+  expect(c.spans[0]?.resource.attributes).toStrictEqual(resource);
 });

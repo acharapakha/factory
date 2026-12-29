@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { migrationPlan } from "../src/migrate.ts";
 
 // A dependent table must be able to reference these identities without a cross-project lookup.
@@ -10,7 +9,7 @@ test("citations, items and snapshot policy pairs are referenceable within a proj
     ["policy_revisions", { policy_version: "bigint", policy_hash: "digest" }],
   ] as const) {
     const key = ["project_id", ...Object.keys(columns)];
-    assert.doesNotThrow(() =>
+    expect(() =>
       migrationPlan([
         {
           tables: {
@@ -23,6 +22,6 @@ test("citations, items and snapshot policy pairs are referenceable within a proj
           },
         },
       ]),
-    );
+    ).not.toThrow();
   }
 });

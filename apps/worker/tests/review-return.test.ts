@@ -1,74 +1,161 @@
-import { execFileSync } from "node:child_process";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
+import { type ReviewAnswer, type ReviewReturnRequest, validateItemId } from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import { reviewReturns } from "../src/bindings/review-return.ts";
+import type { cleanFinding } from "../src/bindings/shipping.ts";
+import { ids, service } from "./fixtures.ts";
+import { change, item, itemId, prior, read } from "./shipping-fixture.ts";
 
-// Exercise the binding up to the transaction it requests, including its second read.
-// After a join storage expects the assessed commit in the finding, though the review was of the writer's own.
-test("the worker withholds private review text, retries outages and checks both reads", () => {
-  const script = `
-  import assert from "node:assert/strict";
-  import { mock } from "node:test";
-  import * as db from "@acharapakha/factory-platform-db";
-  import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+type Scan = Awaited<ReturnType<Parameters<typeof cleanFinding>[2]["scan"]>>;
 
-  const request = { projectId: "project", itemId: "item", requestId: "request", stageId: "ship", traversalId: "pass", approvalId: "approval" };
-  const previous = { stageId: "review", traversalId: "before" };
-  const change = { assignmentId: "writer", headRevision: "head", diffDigest: digest("diff") };
-  const review = { runId: "reviewer", phase: "completed", ...previous, headRevision: "head", answer: {} };
-  const clean = { ok: true, value: [] };
-  const no = { variant: "not_needed" };
-  const yes = { variant: "returned", ref: "finding", number: 1 };
-  const shipped = { headRevision: "joined", diffDigest: digest("joined diff") };
-  let bytes, run = review, pass = previous, writer = change, allowed = true;
-  const joins = [];
-  const read = {
-    item: async () => ({ status: "running", route: [pass, request] }),
+test("the worker withholds private review text, retries outages and checks both reads", async () => {
+  if (!validateItemId(itemId)) return expect.unreachable();
+  const request = {
+    projectId: ids.projectId,
+    itemId,
+    requestId: "request",
+    stageId: "ship",
+    traversalId: "ship",
+    approvalId: "approval",
+  } satisfies ReviewReturnRequest;
+  const previous = { stageId: "review", traversalId: "review" };
+  const writer = { ...change, assignmentId: ids.assignmentId };
+  const answer: ReviewAnswer = {
+    schemaVersion: 1,
+    headRevision: change.headRevision,
+    diffDigest: change.diffDigest,
+    answer: "ask_owner",
+    summary: "Review",
+    reasons: [],
+    lookedAt: [],
+  };
+  const review = { runId: ids.runId, phase: "completed", ...previous, headRevision: change.headRevision, answer };
+  const shipped = { ...change, headRevision: "c".repeat(40), diffDigest: digest("joined diff") };
+  const clean: Scan = { ok: true, value: [] };
+  const yes = { variant: "returned", ref: "finding", number: 1 } as const;
+  const no = { variant: "not_needed" } as const;
+  let bytes: Uint8Array | null = null;
+  let run: NonNullable<Awaited<ReturnType<Reads["review"]>>> = review;
+  let pass = previous;
+  let selected = writer;
+  let allowed = true;
+  let joined = false;
+  const db = read({
+    item: async () => ({ ...item, route: [pass, request] }),
     review: async () => run,
     approval: async () => null,
-    changeSummary: async (_, headRevision) => headRevision === "joined" ? shipped : null,
-    shipRecords: async kind => kind === "assessment" ? [{ mayReturn: allowed }] : joins,
-  };
-  mock.module("@acharapakha/factory-platform-db", { exports: { ...db, readTogether: (_, work) => work(read) } });
-  mock.module("@acharapakha/factory-features/human-desk/activities", { exports: {
-    readReviewReturn: assert.fail,
-    declineReviewReturn: assert.fail,
-    recordReviewReturn: async (_, input, finding, verify) => {
-      assert.equal(finding.digest, digestBytes(bytes));
-      const commit = joins.length ? shipped : change;
-      assert.partialDeepStrictEqual(finding, { ...commit, assignmentId: "writer", provenance: { sourceRevision: "head" } });
-      const id = await verify(read, input);
-      if (!id) return { variant: "ineligible", reason: "stale_revision" };
-      assert.equal(id, review.runId);
-      return yes;
-    },
-  } });
-  const { reviewReturns } = await import("./src/bindings/review-return.ts");
-  async function check({ result = clean, during = () => {}, text = "finding" } = {}) {
+    changeSummary: async (_, head) => (head === shipped.headRevision ? shipped : null),
+    shipRecords: async (kind) =>
+      kind === "assessment"
+        ? [{ mayReturn: allowed }]
+        : joined
+          ? [
+              {
+                request: { ...request, number: 1 },
+                result: { variant: "joined" },
+                joined: {
+                  from: change.headRevision,
+                  previousBase: change.baseRevision,
+                  baseRevision: "d".repeat(40),
+                  headRevision: shipped.headRevision,
+                  mirror: "mirror",
+                },
+              },
+            ]
+          : [],
+  });
+  async function check({
+    result = clean,
+    during = () => {},
+    text = "finding",
+  }: {
+    result?: Scan;
+    during?: () => void;
+    text?: string;
+  } = {}) {
     bytes = null;
-    const binding = reviewReturns({
-      context: { projectId: "project" },
-      accountEmails: async () => ["reader@example.org"],
-      scanner: { scan: async input => { assert.equal(input.toString(), text); during(); return result; } },
-      files: { put: async (_, input) => { bytes = input; return { ok: true }; } },
-    }, async () => writer);
+    const binding = reviewReturns(
+      {
+        context: { projectId: ids.projectId },
+        service,
+        accountEmails: async () => ["reader@example.org"],
+        scanner: {
+          scan: async (input) => {
+            expect(input.toString()).toBe(text);
+            during();
+            return result;
+          },
+        },
+        files: {
+          put: async (projectId, input) => {
+            bytes = input;
+            return { ok: true, value: { projectId, digest: digestBytes(input), size: input.length } };
+          },
+        },
+      },
+      async () => selected,
+      {
+        readTogether: <T>(_: unknown, work: (read: Reads) => Promise<T>) => work(db),
+        async recordReviewReturn(_, input, finding, verify) {
+          if (!bytes) return expect.unreachable();
+          const commit = joined ? shipped : change;
+          expect(finding).toMatchObject({
+            digest: digestBytes(bytes),
+            headRevision: commit.headRevision,
+            diffDigest: commit.diffDigest,
+            assignmentId: ids.assignmentId,
+            provenance: { sourceRevision: change.headRevision },
+          });
+          const id = await verify(db, input);
+          if (!id) return { variant: "ineligible", reason: "stale_revision" };
+          expect(id).toBe(review.runId);
+          return yes;
+        },
+      },
+    );
     const prepared = await binding.prepare(request);
-    return prepared && prepared.record(text);
+    return prepared?.record(text) ?? null;
   }
-  async function none(options) {
-    assert.deepEqual([await check(options), bytes], [null, null]);
+  async function none(options?: Parameters<typeof check>[0]) {
+    expect([await check(options), bytes]).toEqual([null, null]);
   }
-  assert.deepEqual(await check(), yes);
-  assert.deepEqual(await check({ during: () => run = { ...review, runId: "replacement" } }), no);
+  expect(await check()).toEqual(yes);
+  expect(
+    await check({
+      during: () => {
+        run = { ...review, runId: prior.runId };
+      },
+    }),
+  ).toEqual(no);
   run = review;
-  assert.deepEqual(await check({ during: () => writer = { ...change, diffDigest: digest("changed") } }), no);
-  writer = change;
+  expect(
+    await check({
+      during: () => {
+        selected = { ...writer, diffDigest: digest("changed") };
+      },
+    }),
+  ).toEqual(no);
+  selected = writer;
   await none({ text: "READER%40example.org" });
-  await none({ result: { ok: true, value: [{ kind: "rule" }] } });
-  for (const kind of ["input-too-large", "report-too-large", "decode-budget-exceeded", "decode-depth-exceeded", "too-many-findings"]) {
-    await none({ result: { ok: false, error: { kind } } });
-  }
-  await assert.rejects(check({ result: { ok: false, error: { kind: "timeout" } } }), /scan failed/);
-  assert.equal(bytes, null);
-  for (const other of [{ phase: "running" }, { traversalId: "older" }, { headRevision: "joined" }]) {
+  await none({
+    result: {
+      ok: true,
+      value: [{ kind: "rule", rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 6 }],
+    },
+  });
+  const limits = [
+    { kind: "input-too-large", size: 5, limit: 4 },
+    { kind: "report-too-large", limit: 4 },
+    { kind: "decode-budget-exceeded", limit: 4 },
+    { kind: "decode-depth-exceeded", limit: 4 },
+    { kind: "too-many-findings", limit: 4 },
+  ];
+  for (const error of limits) await none({ result: { ok: false, error } });
+  const timeout = { kind: "timeout", limitMs: 1 };
+  await expect(check({ result: { ok: false, error: timeout } })).rejects.toThrow(/scan failed/);
+  expect(bytes).toBeNull();
+  for (const other of [{ phase: "running" }, { traversalId: "older" }, { headRevision: shipped.headRevision }]) {
     run = { ...review, ...other };
     await none();
   }
@@ -79,11 +166,6 @@ test("the worker withholds private review text, retries outages and checks both 
   allowed = false;
   await none();
   allowed = true;
-  joins.push({ request: { ...request, number: 1 }, result: { variant: "joined" },
-    joined: { from: "head", previousBase: "old", baseRevision: "base", headRevision: "joined", mirror: "mirror" } });
-  assert.deepEqual(await check(), yes);
-  `;
-  execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", script], {
-    cwd: new URL("../", import.meta.url),
-  });
+  joined = true;
+  expect(await check()).toEqual(yes);
 });

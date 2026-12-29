@@ -1,17 +1,17 @@
 // The installed app server's schema, with made-up account data. Only the two subscription windows may come back.
-import assert from "node:assert/strict";
+import "@acharapakha/factory-testkit-processes";
+import { afterAll, beforeAll, expect, onTestFinished, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
 import { checkRules, validateQuotaObservation } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { alive, type Installed, install } from "./fake.ts";
 
 let fake: Installed;
-before(async () => {
+beforeAll(async () => {
   fake = install();
 });
-after(() => fake.dispose());
+afterAll(() => fake.dispose());
 
 const servers = (copy: Installed) => copy.allLaunches().filter(({ args }) => args[0] === "app-server");
 const account = "account-1";
@@ -25,11 +25,11 @@ const reply = (rateLimits: object, ordinaryUsageAllowed: boolean | null = true) 
 async function poll(frame: object, scenario = "completed") {
   fake.set({ frame, scenario });
   const result = await fake.runtime.pollQuota(account);
-  assert.ok(validateQuotaObservation(result));
-  assert.deepEqual(checkRules(result), []);
-  assert.equal(result.provider, "codex");
-  assert.equal(result.providerAccountRef, account);
-  assert.equal(JSON.stringify(result).includes("private"), false);
+  if (!validateQuotaObservation(result)) expect.unreachable();
+  expect(checkRules(result)).toStrictEqual([]);
+  if (result.provider !== "codex") expect.unreachable();
+  if (result.providerAccountRef !== account) expect.unreachable();
+  expect(JSON.stringify(result).includes("private")).toBe(false);
   return result;
 }
 
@@ -41,25 +41,25 @@ test("one local read gives both windows and closes the server", async () => {
     ...frame,
     result: { ...frame.result, rateLimitsByLimitId: { other: { primary: { usedPercent: 0 } } } },
   });
-  assert.equal(seen.variant, "observed");
-  assert.equal(seen.origin, "rpc");
-  assert.equal(seen.measurementQuality, "reported");
-  assert.deepEqual(seen.windows, [
+  if (seen.variant !== "observed") expect.unreachable();
+  if (seen.origin !== "rpc") expect.unreachable();
+  if (seen.measurementQuality !== "reported") expect.unreachable();
+  expect(seen.windows).toStrictEqual([
     { kind: "5h", unit: "percent", remaining: 77, limitReached: false, resetsAt: new Date(at * 1000).toISOString() },
     { kind: "7d", unit: "percent", remaining: 0, limitReached: true },
   ]);
   const server = servers(fake).at(-1);
-  assert.ok(server);
-  assert.equal(alive(server.pid), false);
-  assert.equal(existsSync(server.cwd), false);
-  assert.equal(server.env.HOME, server.cwd);
-  assert.equal(server.args[server.args.indexOf("--log-dir") + 1], server.cwd);
-  assert.ok(server.args.includes(`sqlite_home=${JSON.stringify(server.cwd)}`));
-  assert.equal(server.env.CODEX_HOME, join(fake.home, ".codex"));
-  assert.equal(server.env.FACTORY_RUN_TOKEN, undefined);
-  assert.deepEqual(server.args.slice(0, 3), ["app-server", "--stdio", "--strict-config"]);
+  if (!server) expect.unreachable();
+  expect(alive(server.pid)).toBe(false);
+  expect(existsSync(server.cwd)).toBe(false);
+  expect(server.env.HOME).toBe(server.cwd);
+  expect(server.args[server.args.indexOf("--log-dir") + 1]).toBe(server.cwd);
+  if (!server.args.includes(`sqlite_home=${JSON.stringify(server.cwd)}`)) expect.unreachable();
+  expect(server.env.CODEX_HOME).toBe(join(fake.home, ".codex"));
+  if (server.env.FACTORY_RUN_TOKEN !== undefined) expect.unreachable();
+  expect(server.args.slice(0, 3)).toStrictEqual(["app-server", "--stdio", "--strict-config"]);
   for (const arg of ["hooks", "plugins", "daemon_auto_start", "daemon_updates"])
-    assert.equal(server.args[server.args.indexOf(arg) - 1], "--disable");
+    if (server.args[server.args.indexOf(arg) - 1] !== "--disable") expect.unreachable();
   for (const arg of [
     "analytics.enabled=false",
     "skills.bundled.enabled=false",
@@ -69,13 +69,13 @@ test("one local read gives both windows and closes the server", async () => {
     'chatgpt_base_url="https://chatgpt.com/backend-api"',
     "notify=[]",
   ])
-    assert.equal(server.args[server.args.indexOf(arg) - 1], "-c");
+    if (server.args[server.args.indexOf(arg) - 1] !== "-c") expect.unreachable();
 });
 
 test("a single available window can lack a duration and reset", async () => {
   const seen = await poll(reply({ primary: null, secondary: { usedPercent: 0 } }));
-  assert.equal(seen.variant, "observed");
-  assert.deepEqual(seen.windows, [{ kind: "secondary", unit: "percent", remaining: 100, limitReached: false }]);
+  if (seen.variant !== "observed") expect.unreachable();
+  expect(seen.windows).toStrictEqual([{ kind: "secondary", unit: "percent", remaining: 100, limitReached: false }]);
 });
 
 // Why: even with a balance, ordinary usage can be blocked. No permission is no evidence of recovery.
@@ -86,8 +86,8 @@ test("a stop outside the windows survives positive percentages", async () => {
     reply({ primary, spendControlReached: true }),
   ]) {
     const seen = await poll(frame);
-    assert.equal(seen.variant, "observed");
-    assert.deepEqual(seen.windows.at(-1), { kind: "plan", unit: "unknown", limitReached: true });
+    if (seen.variant !== "observed") expect.unreachable();
+    expect(seen.windows.at(-1)).toStrictEqual({ kind: "plan", unit: "unknown", limitReached: true });
   }
 });
 
@@ -105,20 +105,26 @@ test("a failed, ambiguous or malformed read gives no windows", async () => {
     reply({ primary, secondary: { usedPercent: "5" } }),
     reply({ primary: { ...primary, resetsAt: at * 1000 } }),
   ])
-    assert.equal((await poll(frame)).variant, "unavailable", JSON.stringify(frame));
-  assert.equal((await poll(reply({ primary }), "failed_exit")).variant, "unavailable");
+    expect((await poll(frame)).variant, JSON.stringify(frame)).toBe("unavailable");
+  if ((await poll(reply({ primary }), "failed_exit")).variant !== "unavailable") expect.unreachable();
 });
 
-test("a silent server that ignores the interrupt is gone before the poll returns", { timeout: 10000 }, async (t) => {
-  const copy = install();
-  t.after(() => copy.dispose());
+test("a silent server that ignores the interrupt is gone before the poll returns", async () => {
+  const expired = new AbortController();
+  const copy = install(() => expired.abort(new DOMException("Timed out", "TimeoutError")));
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 1500 ? expired.signal : timeout(ms)));
+  onTestFinished(() => {
+    clock.mockRestore();
+    copy.dispose();
+  });
   const runtime = copy.open({ askTimeoutMs: 1500 });
   copy.set({ scenario: "silent" });
-  assert.equal((await runtime.pollQuota(account)).variant, "unavailable");
+  if ((await runtime.pollQuota(account)).variant !== "unavailable") expect.unreachable();
   const server = servers(copy).at(-1);
-  assert.ok(server);
-  assert.equal(alive(server.pid), false);
-  assert.equal(existsSync(server.cwd), false);
+  if (!server) expect.unreachable();
+  expect(alive(server.pid)).toBe(false);
+  expect(existsSync(server.cwd)).toBe(false);
 });
 
 // Codex creates skills itself. A poll starts no thread, even if rules appeared.
@@ -128,20 +134,19 @@ test("a private home with settings, skills, hooks and rules still gives a quota"
   writeFileSync(join(folder, "config.toml"), 'model = "planted"');
   writeFileSync(join(folder, "hooks.json"), "{}");
   writeFileSync(join(folder, "AGENTS.md"), "planted");
-  assert.equal((await poll(reply({ primary }))).variant, "observed");
+  if ((await poll(reply({ primary }))).variant !== "observed") expect.unreachable();
 });
 
-test("the server never starts with an unsafe home", async (t) => {
+test("the server never starts with an unsafe home", async () => {
   const copy = install();
-  t.after(() => copy.dispose());
+  onTestFinished(() => copy.dispose());
   const refused = (reason: string) =>
-    assert.rejects(
-      copy.runtime.pollQuota(account),
-      (error: unknown) => error instanceof RuntimeFault && error.reason === reason,
+    expect(copy.runtime.pollQuota(account)).rejects.toThrow(
+      expect.toSatisfy((error: unknown) => error instanceof RuntimeFault && error.reason === reason),
     );
   const folder = join(copy.home, ".codex");
   chmodSync(folder, 0o777);
   await refused("limits_need_user_settings");
   chmodSync(folder, 0o700);
-  assert.equal(servers(copy).length, 0);
+  if (servers(copy).length !== 0) expect.unreachable();
 });

@@ -20,6 +20,7 @@ import {
   StoreUnavailable,
 } from "./receipt-store.ts";
 import { refusalMessage } from "./refusal-message.ts";
+import type { Clock } from "./wait.ts";
 
 export type Client = ReturnType<typeof createClient>;
 export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
@@ -74,8 +75,8 @@ function tokenIn(file: string): string {
   }
 }
 
-export function factoryHome() {
-  const home = process.env.FACTORY_HOME ?? join(homedir(), ".factory");
+export function factoryHome(env: NodeJS.ProcessEnv = process.env) {
+  const home = env.FACTORY_HOME ?? join(env.HOME ?? homedir(), ".factory");
   return isAbsolute(home) ? resolve(home) : undefined;
 }
 
@@ -98,10 +99,10 @@ function clientFile(home: string): { url: string; token: string } {
 }
 
 /** The factory that the variables name. Without any of the three, the one in the launcher's file. */
-export function environmentBinding(): Binding {
-  const home = factoryHome();
+export function environmentBinding(env: NodeJS.ProcessEnv = process.env): Binding {
+  const home = factoryHome(env);
   if (!home) throw new Refusal("invalid_factory_home");
-  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN, FACTORY_TOKEN_FILE: file } = process.env;
+  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN, FACTORY_TOKEN_FILE: file } = env;
   // Never one half from each: a login goes only to the address that came with it.
   const unset = [FACTORY_API_URL, FACTORY_TOKEN, file].every((value) => value === undefined);
   const written = unset ? clientFile(home) : undefined;
@@ -118,9 +119,9 @@ export function environmentBinding(): Binding {
 }
 
 /** For a program that an agent's app starts: it inherits the owner's environment, so FACTORY_TOKEN never counts. */
-export function agentBinding(): Binding {
-  if (!process.env.FACTORY_TOKEN_FILE) throw new Refusal("agent_login_missing");
-  return environmentBinding();
+export function agentBinding(env: NodeJS.ProcessEnv = process.env): Binding {
+  if (!env.FACTORY_TOKEN_FILE) throw new Refusal("agent_login_missing");
+  return environmentBinding(env);
 }
 
 function supportsPublicV1(versions: Versions): boolean {
@@ -221,6 +222,8 @@ export function receiptOutcome(
 }
 
 interface Options {
+  readonly clock?: Clock;
+  readonly env?: NodeJS.ProcessEnv;
   readonly requestMs?: number;
   readonly dispositionMs?: number;
   /** How long to look what comes of a request for a project. Setup can take longer. */
@@ -231,7 +234,7 @@ interface Options {
 
 export function createCommands(
   binding: () => Binding,
-  { requestMs = 30_000, dispositionMs = 2_000, projectMs = 20_000, signal, checkLogin }: Options = {},
+  { requestMs = 30_000, dispositionMs = 2_000, projectMs = 20_000, signal, checkLogin, clock, env }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
@@ -309,8 +312,9 @@ export function createCommands(
   async function follow(client: Client, requestId: string, first: InstanceProjects["projects"][number]) {
     let row = first;
     let rows: InstanceProjects["projects"] = [];
-    const end = Date.now() + projectMs;
-    const left = () => (signal?.aborted ? 0 : end - Date.now());
+    const now = clock?.now ?? Date.now;
+    const end = now() + projectMs;
+    const left = () => (signal?.aborted ? 0 : end - now());
     const over = () => ["ready", "down", "refused"].includes(row.state);
     async function look() {
       const timeoutMs = Math.min(requestMs, left());
@@ -322,7 +326,9 @@ export function createCommands(
     // The answer to a repeated request can be final, but only the list says why.
     if (over()) await look();
     while (!over() && left() > 0) {
-      await pause(Math.min(1_000, left()), undefined, { signal }).catch(() => {});
+      const delay = Math.min(1_000, left());
+      if (clock) await clock.pause(delay);
+      else await pause(delay, undefined, { signal }).catch(() => {});
       await look();
     }
     const project = shownProject(row, rows);
@@ -352,6 +358,7 @@ export function createCommands(
   }
 
   return {
+    clock,
     /** A call about the owner's own layer. */
     async own(run: (client: Client, call: CallOptions) => Promise<Outcome>): Promise<Outcome> {
       try {
@@ -539,7 +546,7 @@ export function createCommands(
         const why =
           code === undefined || unavailable
             ? "It did not answer, or it takes no new projects now."
-            : refusalMessage(code);
+            : refusalMessage(code, env);
         return {
           status: "project_request",
           state: "unknown",

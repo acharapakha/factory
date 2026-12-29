@@ -1,14 +1,10 @@
-import assert from "node:assert/strict";
-import { type ChildProcess, execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import { chmod, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { compiled } from "./terminal-fixture.ts";
+import { api, cli, type Reply, runRegistry } from "./cli-fixture.ts";
+import { receiptRegistry } from "./receipt-harness.ts";
 
-const APP = join(import.meta.dirname, "..");
 const SCHEMA = "urn:factory:human-desk:DiscardDraft:1";
 const VERSION = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -18,11 +14,11 @@ const REVISION = "revision-canary";
 const TOKEN = "test-token-canary";
 const RENEWED = "renewed-token-canary";
 
-function json(res: ServerResponse, body: unknown, status = 200) {
+function json(res: Reply, body: unknown, status = 200) {
   res.writeHead(status, { "content-type": "application/json", Deprecation: CANARY }).end(JSON.stringify(body));
 }
 
-function problem(res: ServerResponse, code: string, status: number) {
+function problem(res: Reply, code: string, status: number) {
   res.writeHead(status, { "content-type": "application/problem+json" }).end(
     JSON.stringify({
       type: `urn:factory:problem:${code}`,
@@ -36,10 +32,33 @@ function problem(res: ServerResponse, code: string, status: number) {
   );
 }
 
-async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
+const limits = { requestMs: 1_000, dispositionMs: 250 };
+
+function manualDeadlines() {
+  const timers = new Map<number, AbortController>();
+  const realTimeout = AbortSignal.timeout;
+  const mock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== limits.requestMs && ms !== limits.dispositionMs) return realTimeout(ms);
+    const timer = new AbortController();
+    timers.set(ms, timer);
+    return timer.signal;
+  });
+  onTestFinished(() => {
+    mock.mockRestore();
+  });
+  return (ms: number, signal: AbortSignal): never => {
+    const timer = timers.get(ms);
+    if (!timer) throw new Error(`Missing deadline for ${ms} ms`);
+    timer.abort(new DOMException("It took too long", "TimeoutError"));
+    signal.throwIfAborted();
+    throw new Error("The deadline did not reach the request");
+  };
+}
+
+async function fixture(options: { stateDir?: string; expire?: ReturnType<typeof manualDeadlines> } = {}) {
   const stateDir = options.stateDir ?? (await mkdtemp(join(tmpdir(), "factory-cli-")));
   // A shared folder belongs to the fixture that made it.
-  if (options.stateDir === undefined) t.after(() => rm(stateDir, { recursive: true, force: true }));
+  if (options.stateDir === undefined) onTestFinished(() => rm(stateDir, { recursive: true, force: true }));
   const posted: { path: string; body: string; token: string | undefined; recorded: boolean }[] = [];
   const paths: string[] = [];
   const commands = new Map<string, string>();
@@ -48,10 +67,9 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
   let versions = VERSION;
   let mode = "applied";
   let token = TOKEN;
-  let program: ChildProcess | undefined;
   /** The running program knows that its command isn't done yet. */
   let toldPending = false;
-  const server = createServer(async (req, res) => {
+  const baseUrl = api(async (req, res) => {
     const path = req.url ?? "";
     paths.push(path);
     if (path === "/versions") {
@@ -85,12 +103,12 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
       if (old !== undefined && old !== body) return problem(res, "IDEMPOTENCY_CONFLICT", 409);
       // A hung request need not have reached intake. A dropped response can follow a commit.
       // Only now the time of the program's request is over.
-      if (mode === "timeout") return void program?.stdin?.write("request");
+      if (mode === "timeout" && options.expire) options.expire(limits.requestMs, req.signal);
       if (old === undefined) commands.set(commandId, body);
     } else if (mode === "revoked" || !commands.has(commandId)) {
       return problem(res, "access_denied", 404);
-    } else if (mode === "pending" && toldPending) {
-      return void program?.stdin?.write("disposition");
+    } else if (mode === "pending" && toldPending && options.expire) {
+      options.expire(limits.dispositionMs, req.signal);
     }
     if (mode === "lost") return res.destroy();
     const disposition = mode === "pending" || mode === "revoked" ? "accepted" : mode === "declined" ? mode : "applied";
@@ -127,33 +145,13 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
       req.method === "POST" ? 202 : 200,
     );
   });
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const run = (args: string[], executable: string, bearer = token, apiUrl?: string) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      toldPending = false;
-      program = execFile(
-        process.execPath,
-        [executable, ...args],
-        {
-          cwd: APP,
-          timeout: 10_000,
-          env: {
-            ...compiled,
-            FACTORY_API_URL: apiUrl ?? `http://127.0.0.1:${address.port}`,
-            FACTORY_TOKEN: bearer,
-            FACTORY_STATE_DIR: stateDir,
-          },
-        },
-        (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-    });
+  const run = (args: string[], entry: "cli" | "receipt", bearer = token, apiUrl?: string) => {
+    toldPending = false;
+    const env = { FACTORY_API_URL: apiUrl ?? baseUrl, FACTORY_TOKEN: bearer, FACTORY_STATE_DIR: stateDir };
+    return entry === "cli"
+      ? cli(env, args)
+      : runRegistry(receiptRegistry(env, options.expire ? limits : undefined), args);
+  };
   return {
     posted,
     run,
@@ -176,194 +174,193 @@ async function fixture(t: TestContext, options: { stateDir?: string } = {}) {
       token = RENEWED;
     },
     send: (id: string, revision = REVISION, flags = ["--json"], apiUrl?: string) =>
-      run(["send", id, revision, ...flags], "tests/receipt-harness.ts", token, apiUrl),
+      run(["send", id, revision, ...flags], "receipt", token, apiUrl),
     lookup: (id: string, flags = ["--json"], bearer = token, apiUrl?: string) =>
-      run(["command", id, ...flags], "src/main.ts", bearer, apiUrl),
+      run(["command", id, ...flags], "cli", bearer, apiUrl),
   };
 }
 
-test("a lost step report can repeat the exact command without reading a newer step", async (t) => {
-  const f = await fixture(t);
+test("a lost step report can repeat the exact command without reading a newer step", async () => {
+  const f = await fixture();
   f.setOperations(["HumanReport", "GetCommand", "GetHumanStepDetails"]);
   f.setMode("lost");
   const args = ["steps", "report", "step-1", "done", "--revision", "2"];
-  const lost = await f.run(args, "src/main.ts");
-  assert.equal(lost.status, 3, lost.stderr);
+  const lost = await f.run(args, "cli");
+  expect(lost.status, lost.stderr).toBe(3);
   const first = f.posted[0];
-  assert.ok(first);
+  if (!first) expect.unreachable();
   const { commandId, expectedRevision }: { commandId: string; expectedRevision: string } = JSON.parse(first.body);
-  assert.equal(expectedRevision, "2");
+  if (expectedRevision !== "2") expect.unreachable();
   const repeat = [...args, "--command-id", commandId];
-  assert.ok(lost.stdout.includes(`--project proj-1 ${repeat.join(" ")}`), lost.stdout);
-  await f.run(repeat, "src/main.ts");
-  assert.deepEqual(
-    f.posted.map((p) => p.body),
-    [first.body, first.body],
-  );
+  if (!lost.stdout.includes(`--project proj-1 ${repeat.join(" ")}`)) expect.unreachable(lost.stdout);
+  await f.run(repeat, "cli");
+  expect(f.posted.map((p) => p.body)).toStrictEqual([first.body, first.body]);
 });
 
-test("discovery selects one project, lists several, and checks the selected project's operations", async (t) => {
-  const f = await fixture(t);
+test("discovery selects one project, lists several, and checks the selected project's operations", async () => {
+  const f = await fixture();
   f.setChoices(["proj-1", "proj-2"]);
   const ambiguous = await f.send("cmd-1");
-  assert.equal(ambiguous.status, 1, ambiguous.stderr);
-  assert.deepEqual(JSON.parse(ambiguous.stderr).projects, ["proj-1", "proj-2"]);
-  assert.deepEqual(f.paths, ["/versions", "/v1/capabilities"]);
-  assert.equal((await f.send("cmd-1", REVISION, ["--project", "proj-3"])).status, 1);
+  expect(ambiguous.status, ambiguous.stderr).toBe(1);
+  expect(JSON.parse(ambiguous.stderr).projects).toStrictEqual(["proj-1", "proj-2"]);
+  expect(f.paths).toStrictEqual(["/versions", "/v1/capabilities"]);
+  if ((await f.send("cmd-1", REVISION, ["--project", "proj-3"])).status !== 1) expect.unreachable();
   f.setOperations(["GetCommand"]);
-  assert.equal((await f.send("cmd-1", REVISION, ["--project", "proj-2"])).status, 1);
-  assert.equal(f.posted.length, 0);
+  if ((await f.send("cmd-1", REVISION, ["--project", "proj-2"])).status !== 1) expect.unreachable();
+  if (f.posted.length !== 0) expect.unreachable();
   f.setOperations(["GetCommand", "DiscardDraft"]);
-  assert.equal((await f.send("cmd-1", REVISION, ["--project", "proj-2"])).status, 0);
-  assert.equal(f.posted[0]?.path, `/v1/projects/proj-2${POST}`);
-  assert.equal((await f.lookup("cmd-1")).status, 0);
+  if ((await f.send("cmd-1", REVISION, ["--project", "proj-2"])).status !== 0) expect.unreachable();
+  expect(f.posted[0]?.path).toBe(`/v1/projects/proj-2${POST}`);
+  if ((await f.lookup("cmd-1")).status !== 0) expect.unreachable();
   f.setChoices(["proj-1"]);
-  assert.equal((await f.send("cmd-2")).status, 0);
-  assert.equal(f.posted[1]?.path, PROJECT + POST);
+  if ((await f.send("cmd-2")).status !== 0) expect.unreachable();
+  expect(f.posted[1]?.path).toBe(PROJECT + POST);
   f.setVersions({ ...VERSION, families: [{ family: "public", majors: [2], current: 2, deprecated: [] }] });
-  assert.equal((await f.send("cmd-3")).status, 1);
-  assert.equal(f.posted.length, 2);
+  if ((await f.send("cmd-3")).status !== 1) expect.unreachable();
+  expect<unknown>(f.posted.length).toBe(2);
 });
 
-test("an API address that is no HTTP URL is refused unsent and unprinted", async (t) => {
-  const f = await fixture(t);
+test("an API address that is no HTTP URL is refused unsent and unprinted", async () => {
+  const f = await fixture();
   for (const address of ["127.0.0.1:8090", "localhost:8090", "not a url"]) {
     const runs = [
       await f.lookup("cmd-address", ["--json"], TOKEN, address),
       await f.send("cmd-address", REVISION, ["--json"], address),
     ];
     for (const run of runs) {
-      assert.equal(run.status, 1, run.stderr);
-      assert.equal(JSON.parse(run.stderr).code, "client_unconfigured");
-      assert.ok(!`${run.stdout}${run.stderr}`.includes(address));
+      expect(run.status, run.stderr).toBe(1);
+      if (JSON.parse(run.stderr).code !== "client_unconfigured") expect.unreachable();
+      if (`${run.stdout}${run.stderr}`.includes(address)) expect.unreachable();
     }
   }
-  assert.deepEqual(f.paths, []);
+  expect(f.paths).toStrictEqual([]);
 });
 
-test("a lost reply leaves a private record, recoverable by ID or by replaying the same input", async (t) => {
-  const f = await fixture(t);
+test("a lost reply leaves a private record, recoverable by ID or by replaying the same input", async () => {
+  const f = await fixture();
   f.setMode("lost");
   const first = await f.send("cmd-lost");
-  assert.equal(first.status, 3, first.stderr);
-  assert.deepEqual(JSON.parse(first.stdout), { status: "unknown", commandId: "cmd-lost" });
-  assert.equal(first.stderr, "");
-  assert.equal(f.posted[0]?.recorded, true);
+  expect(first.status, first.stderr).toBe(3);
+  expect(JSON.parse(first.stdout)).toStrictEqual({ status: "unknown", commandId: "cmd-lost" });
+  if (first.stderr !== "") expect.unreachable();
+  if (f.posted[0]?.recorded !== true) expect.unreachable();
   const [file] = await recordFiles(f.stateDir);
-  assert.ok(file);
-  assert.equal((await lstat(file)).mode & 0o777, 0o600);
+  if (!file) expect.unreachable();
+  if (((await lstat(file)).mode & 0o777) !== 0o600) expect.unreachable();
   const bytes = await readFile(file, "utf8");
-  assert.doesNotMatch(bytes, /test-token-canary|revision-canary|draft-1|item-1/);
+  expect(bytes).not.toMatch(/test-token-canary|revision-canary|draft-1|item-1/);
   const record = JSON.parse(bytes);
-  assert.deepEqual(record, {
+  expect(record).toStrictEqual({
     commandId: "cmd-lost",
     operation: "DiscardDraft",
     project: "proj-1",
     digest: record.digest,
   });
-  assert.match(record.digest, /^sha256:[a-f0-9]{64}$/);
+  expect(record.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
 
   f.setMode("applied");
   const found = await f.lookup("cmd-lost");
-  assert.equal(found.status, 0, found.stderr);
-  assert.deepEqual(JSON.parse(found.stdout), {
+  expect(found.status, found.stderr).toBe(0);
+  expect(JSON.parse(found.stdout)).toStrictEqual({
     status: "applied",
     commandId: "cmd-lost",
     project: "proj-1",
     result: { kind: "draft", id: "draft-1" },
   });
-  assert.equal(f.posted.length, 1);
+  if (f.posted.length !== 1) expect.unreachable();
   const changed = await f.send("cmd-lost", "other-revision");
-  assert.equal(changed.status, 1, changed.stderr);
-  assert.equal(JSON.parse(changed.stderr).code, "IDEMPOTENCY_CONFLICT");
-  assert.equal(f.posted.length, 1);
-  assert.equal((await f.send("cmd-lost")).status, 0);
-  assert.deepEqual(f.posted[0], f.posted[1]);
-  assert.equal(f.commands.size, 1);
+  expect(changed.status, changed.stderr).toBe(1);
+  if (JSON.parse(changed.stderr).code !== "IDEMPOTENCY_CONFLICT") expect.unreachable();
+  if (f.posted.length !== 1) expect.unreachable();
+  if ((await f.send("cmd-lost")).status !== 0) expect.unreachable();
+  expect<unknown>(f.posted[0]).toStrictEqual(f.posted[1]);
+  if (f.commands.size !== 1) expect.unreachable();
 });
 
-test("submission and disposition timeouts preserve the ID and use the same content on retry", async (t) => {
-  const f = await fixture(t);
+test("submission and disposition timeouts preserve the ID and use the same content on retry", async () => {
+  const f = await fixture({ expire: manualDeadlines() });
   f.setMode("timeout");
   const uncertain = await f.send("cmd-timeout");
-  assert.equal(uncertain.status, 3, uncertain.stderr);
-  assert.deepEqual(JSON.parse(uncertain.stdout), { status: "unknown", commandId: "cmd-timeout" });
+  expect(uncertain.status, uncertain.stderr).toBe(3);
+  expect(JSON.parse(uncertain.stdout)).toStrictEqual({ status: "unknown", commandId: "cmd-timeout" });
   f.setMode("pending");
   const pending = await f.send("cmd-timeout", REVISION, []);
-  assert.equal(pending.status, 3, pending.stderr);
-  assert.equal(
-    pending.stdout,
-    "Pending: cmd-timeout. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command cmd-timeout\n",
-  );
-  assert.deepEqual(f.posted[0], f.posted[1]);
-  assert.ok(f.paths.includes(`${PROJECT}/commands/cmd-timeout`));
-  const lookup = (...flags: string[]) => f.run(["command", "cmd-timeout", ...flags], "tests/receipt-harness.ts");
+  expect(pending.status, pending.stderr).toBe(3);
+  if (
+    pending.stdout !==
+    "Pending: cmd-timeout. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command cmd-timeout\n"
+  )
+    expect.unreachable();
+  expect(f.posted[0]).toStrictEqual(f.posted[1]);
+  if (!f.paths.includes(`${PROJECT}/commands/cmd-timeout`)) expect.unreachable();
+  const lookup = (...flags: string[]) => f.run(["command", "cmd-timeout", ...flags], "receipt");
   f.paths.length = 0;
   const found = await lookup("--json");
-  assert.equal(found.status, 3, found.stderr);
-  assert.deepEqual(JSON.parse(found.stdout), { status: "pending", commandId: "cmd-timeout" });
+  expect(found.status, found.stderr).toBe(3);
+  expect(JSON.parse(found.stdout)).toStrictEqual({ status: "pending", commandId: "cmd-timeout" });
   // The stored receipt, and then what came of it.
-  assert.equal(f.paths.filter((path) => path === `${PROJECT}/commands/cmd-timeout`).length, 2);
+  if (f.paths.filter((path) => path === `${PROJECT}/commands/cmd-timeout`).length !== 2) expect.unreachable();
   f.setMode("applied");
-  assert.equal((await lookup()).stdout, "Applied: cmd-timeout (proj-1). Result: draft draft-1.\n");
+  if ((await lookup()).stdout !== "Applied: cmd-timeout (proj-1). Result: draft draft-1.\n") expect.unreachable();
 });
 
-test("lookup reports unknown and gives recovery instructions when no reply arrives", async (t) => {
-  const f = await fixture(t);
-  assert.equal((await f.send("cmd-lost")).status, 0);
+test("lookup reports unknown and gives recovery instructions when no reply arrives", async () => {
+  const f = await fixture();
+  if ((await f.send("cmd-lost")).status !== 0) expect.unreachable();
   f.setMode("lost");
   const result = await f.lookup("cmd-lost", []);
-  assert.deepEqual(result, {
+  expect(result).toStrictEqual({
     status: 3,
     stdout: 'The outcome is unknown. Check with "node apps/cli/src/main.ts command cmd-lost".\n',
     stderr: "",
   });
 });
 
-test("a lookup without a local record reports unknown", async (t) => {
-  const f = await fixture(t);
-  assert.deepEqual(await f.lookup("cmd-missing"), {
+test("a lookup without a local record reports unknown", async () => {
+  const f = await fixture();
+  expect(await f.lookup("cmd-missing")).toStrictEqual({
     status: 3,
     stdout: '{"status":"unknown","commandId":"cmd-missing"}\n',
     stderr: "",
   });
-  assert.deepEqual(await f.lookup("cmd-missing", []), {
+  expect(await f.lookup("cmd-missing", [])).toStrictEqual({
     status: 3,
     stdout:
       "No command with ID cmd-missing was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.\n",
     stderr: "",
   });
-  assert.deepEqual(f.paths, []);
+  expect(f.paths).toStrictEqual([]);
 });
 
-test("a server-confirmed change is applied in text and JSON", async (t) => {
-  const f = await fixture(t);
+test("a server-confirmed change is applied in text and JSON", async () => {
+  const f = await fixture();
   const result = await f.send("cmd-applied", REVISION, []);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "Applied: cmd-applied (proj-1). Result: draft draft-1.\n");
+  expect(result.status, result.stderr).toBe(0);
+  if (result.stdout !== "Applied: cmd-applied (proj-1). Result: draft draft-1.\n") expect.unreachable();
   const found = await f.lookup("cmd-applied");
-  assert.equal(found.status, 0, found.stderr);
-  assert.equal(JSON.parse(found.stdout).status, "applied");
+  expect(found.status, found.stderr).toBe(0);
+  if (JSON.parse(found.stdout).status !== "applied") expect.unreachable();
 });
 
-test("invalid SDK input is refused before storing an ID, which corrected input can reuse", async (t) => {
-  const f = await fixture(t);
+test("invalid SDK input is refused before storing an ID, which corrected input can reuse", async () => {
+  const f = await fixture();
   const invalid = await f.send("cmd-invalid", "bad revision");
-  assert.deepEqual(
-    { status: invalid.status, posted: f.posted.length, records: await recordFiles(f.stateDir) },
-    { status: 1, posted: 0, records: [] },
-  );
-  assert.equal(JSON.parse(invalid.stderr).code, "invalid_request");
-  assert.equal((await f.send("cmd-invalid")).status, 0);
-  assert.equal(f.posted[0]?.recorded, true);
+  expect({ status: invalid.status, posted: f.posted.length, records: await recordFiles(f.stateDir) }).toStrictEqual({
+    status: 1,
+    posted: 0,
+    records: [],
+  });
+  if (JSON.parse(invalid.stderr).code !== "invalid_request") expect.unreachable();
+  if ((await f.send("cmd-invalid")).status !== 0) expect.unreachable();
+  if (f.posted[0]?.recorded !== true) expect.unreachable();
 });
 
-test("server conflicts and declined receipts use fixed text in both formats", async (t) => {
-  const f = await fixture(t);
+test("server conflicts and declined receipts use fixed text in both formats", async () => {
+  const f = await fixture();
   f.setMode("conflict");
   const conflict = await f.send("cmd-conflict");
-  assert.equal(conflict.status, 1, conflict.stderr);
-  assert.deepEqual(JSON.parse(conflict.stderr), {
+  expect(conflict.status, conflict.stderr).toBe(1);
+  expect(JSON.parse(conflict.stderr)).toStrictEqual({
     status: "refused",
     commandId: "cmd-conflict",
     code: "IDEMPOTENCY_CONFLICT",
@@ -371,75 +368,74 @@ test("server conflicts and declined receipts use fixed text in both formats", as
       "This command ID was already used for something else. Run the command again with a new --command-id, or without one.",
   });
   const plain = await f.send("cmd-conflict", REVISION, []);
-  assert.match(
-    plain.stderr,
+  expect(plain.stderr).toMatch(
     /IDEMPOTENCY_CONFLICT.*This command ID was already used for something else\. Run the command again with a new --command-id/,
   );
-  assert.doesNotMatch(plain.stderr, /server-text-canary/);
+  expect(plain.stderr).not.toMatch(/server-text-canary/);
   f.setMode("declined");
   const declined = await f.send("cmd-declined");
-  assert.equal(declined.status, 1, declined.stderr);
-  assert.deepEqual(JSON.parse(declined.stderr), {
+  expect(declined.status, declined.stderr).toBe(1);
+  expect(JSON.parse(declined.stderr)).toStrictEqual({
     status: "declined",
     commandId: "cmd-declined",
     code: "stale_revision",
     message: "The target revision has changed.",
   });
-  assert.match((await f.lookup("cmd-declined", [])).stderr, /stale_revision.*The target revision has changed\./);
+  expect((await f.lookup("cmd-declined", [])).stderr).toMatch(/stale_revision.*The target revision has changed\./);
 });
 
-test("revoked access during polling is refused and recovery authenticates again after renewal", async (t) => {
-  const f = await fixture(t);
+test("revoked access during polling is refused and recovery authenticates again after renewal", async () => {
+  const f = await fixture();
   f.setMode("revoked");
   const refused = await f.send("cmd-revoked");
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.equal(JSON.parse(refused.stderr).code, "access_denied");
-  assert.equal(JSON.parse(refused.stderr).commandId, "cmd-revoked");
+  expect(refused.status, refused.stderr).toBe(1);
+  if (JSON.parse(refused.stderr).code !== "access_denied") expect.unreachable();
+  if (JSON.parse(refused.stderr).commandId !== "cmd-revoked") expect.unreachable();
   f.setMode("applied");
   f.renew();
-  assert.equal(JSON.parse((await f.lookup("cmd-revoked", ["--json"], TOKEN)).stderr).code, "unauthenticated");
-  assert.equal((await f.lookup("cmd-revoked")).status, 0);
-  assert.equal(f.posted.length, 1);
+  if (JSON.parse((await f.lookup("cmd-revoked", ["--json"], TOKEN)).stderr).code !== "unauthenticated")
+    expect.unreachable();
+  if ((await f.lookup("cmd-revoked")).status !== 0) expect.unreachable();
+  if (f.posted.length !== 1) expect.unreachable();
 });
 
-test("two processes cannot overwrite an ID's input or lose two independent records", async (t) => {
-  const f = await fixture(t);
+test("two processes cannot overwrite an ID's input or lose two independent records", async () => {
+  const f = await fixture();
   const race = await Promise.all([f.send("cmd-race"), f.send("cmd-race", "other-revision")]);
-  assert.deepEqual(race.map((r) => r.status).sort(), [0, 1], JSON.stringify(race));
-  assert.equal(JSON.parse(race.find((r) => r.status === 1)?.stderr ?? "").code, "IDEMPOTENCY_CONFLICT");
-  assert.equal(f.posted.length, 1);
+  expect(race.map((r) => r.status).sort(), JSON.stringify(race)).toStrictEqual([0, 1]);
+  if (JSON.parse(race.find((r) => r.status === 1)?.stderr ?? "").code !== "IDEMPOTENCY_CONFLICT") expect.unreachable();
+  if (f.posted.length !== 1) expect.unreachable();
   const independent = await Promise.all([f.send("cmd-one"), f.send("cmd-One")]);
-  assert.deepEqual(
+  expect(
     independent.map((r) => r.status),
-    [0, 0],
     JSON.stringify(independent),
-  );
+  ).toStrictEqual([0, 0]);
   const replay = await Promise.all([f.send("cmd-replay"), f.send("cmd-replay")]);
-  assert.deepEqual(
+  expect(
     replay.map((r) => r.status),
-    [0, 0],
     JSON.stringify(replay),
-  );
-  assert.deepEqual(f.posted[3], f.posted[4]);
-  assert.equal(f.commands.size, 4);
-  for (const id of ["cmd-race", "cmd-one", "cmd-One", "cmd-replay"]) assert.equal((await f.lookup(id)).status, 0);
+  ).toStrictEqual([0, 0]);
+  expect(f.posted[3]).toStrictEqual(f.posted[4]);
+  if (f.commands.size !== 4) expect.unreachable();
+  for (const id of ["cmd-race", "cmd-one", "cmd-One", "cmd-replay"])
+    if ((await f.lookup(id)).status !== 0) expect.unreachable();
 });
 
-test("two factories that share a state folder keep their command records apart", async (t) => {
-  const first = await fixture(t);
-  const second = await fixture(t, { stateDir: first.stateDir });
+test("two factories that share a state folder keep their command records apart", async () => {
+  const first = await fixture();
+  const second = await fixture({ stateDir: first.stateDir });
   const id = "cmd-shared";
   const otherRevision = "other-revision";
   const sentFirst = await first.send(id);
-  assert.equal(sentFirst.status, 0, sentFirst.stderr);
-  assert.deepEqual(await second.lookup(id), {
+  expect(sentFirst.status, sentFirst.stderr).toBe(0);
+  expect(await second.lookup(id)).toStrictEqual({
     status: 3,
     stdout: `{"status":"unknown","commandId":"${id}"}\n`,
     stderr: "",
   });
-  assert.deepEqual(second.paths, []);
+  expect(second.paths).toStrictEqual([]);
   const sentSecond = await second.send(id, otherRevision);
-  assert.equal(sentSecond.status, 0, sentSecond.stderr);
+  expect(sentSecond.status, sentSecond.stderr).toBe(0);
 
   const factories = [
     { own: first, other: second, changed: otherRevision },
@@ -449,19 +445,19 @@ test("two factories that share a state folder keep their command records apart",
     const ownSeen = own.paths.length;
     const otherSeen = other.paths.length;
     const found = await own.lookup(id);
-    assert.equal(found.status, 0, found.stderr);
-    assert.equal(JSON.parse(found.stdout).status, "applied");
-    assert.ok(own.paths.slice(ownSeen).includes(`${PROJECT}/commands/${id}`));
-    assert.equal(other.paths.length, otherSeen);
+    expect(found.status, found.stderr).toBe(0);
+    if (JSON.parse(found.stdout).status !== "applied") expect.unreachable();
+    if (!own.paths.slice(ownSeen).includes(`${PROJECT}/commands/${id}`)) expect.unreachable();
+    if (other.paths.length !== otherSeen) expect.unreachable();
 
     const refused = await own.send(id, changed);
-    assert.equal(refused.status, 1, refused.stderr);
-    assert.equal(JSON.parse(refused.stderr).code, "IDEMPOTENCY_CONFLICT");
+    expect(refused.status, refused.stderr).toBe(1);
+    if (JSON.parse(refused.stderr).code !== "IDEMPOTENCY_CONFLICT") expect.unreachable();
   }
-  assert.deepEqual(
-    [first, second].map((f) => f.posted.map((p) => JSON.parse(p.body).expectedRevision)),
-    [[REVISION], [otherRevision]],
-  );
+  expect([first, second].map((f) => f.posted.map((p) => JSON.parse(p.body).expectedRevision))).toStrictEqual([
+    [REVISION],
+    [otherRevision],
+  ]);
 });
 
 async function recordFiles(stateDir: string) {
@@ -470,11 +466,11 @@ async function recordFiles(stateDir: string) {
     .map((path) => join(stateDir, path));
 }
 
-test("a damaged or unreadable record fails closed before dispatch or receipt lookup", async (t) => {
-  const f = await fixture(t);
-  assert.equal((await f.send("cmd-bad")).status, 0);
+test("a damaged or unreadable record fails closed before dispatch or receipt lookup", async () => {
+  const f = await fixture();
+  if ((await f.send("cmd-bad")).status !== 0) expect.unreachable();
   const [file] = await recordFiles(f.stateDir);
-  assert.ok(file);
+  if (!file) expect.unreachable();
   for (const mode of ["unreadable", "damaged"]) {
     if (mode === "unreadable") await chmod(file, 0o000);
     else {
@@ -482,10 +478,10 @@ test("a damaged or unreadable record fails closed before dispatch or receipt loo
       await writeFile(file, "{");
     }
     for (const run of [await f.send("cmd-bad"), await f.lookup("cmd-bad")]) {
-      assert.equal(run.status, 1, run.stderr);
-      assert.equal(JSON.parse(run.stderr).code, "receipt_store_unavailable");
+      expect(run.status, run.stderr).toBe(1);
+      if (JSON.parse(run.stderr).code !== "receipt_store_unavailable") expect.unreachable();
     }
-    assert.equal(f.posted.length, 1);
-    assert.ok(!f.paths.includes(`${PROJECT}/commands/cmd-bad`));
+    if (f.posted.length !== 1) expect.unreachable();
+    if (f.paths.includes(`${PROJECT}/commands/cmd-bad`)) expect.unreachable();
   }
 });

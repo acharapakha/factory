@@ -9,7 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { installed, within } from "@acharapakha/factory-platform/host-program";
 import { Fault, malformed } from "./fault.ts";
-import { digest, LOADER } from "./gate.ts";
+import { admit, digest, LOADER } from "./gate.ts";
 import { type AgentProcess, agentEnv } from "./process.ts";
 import { answerOf, checkSurroundings, parseEvents, rejectedUntil, unavailable } from "./stream.ts";
 
@@ -53,11 +53,11 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const GATE = fileURLToPath(new URL("./gate.ts", import.meta.url));
 
 /** The only setting that is passed: Linear as the only server, and the gate in front of every tool. */
-function settingsJson(name: string, args: Arguments, onceFile: string): string {
+function settingsJson(hookArgs: readonly string[]): string {
   const gate = {
     type: "command",
     command: process.execPath,
-    args: [GATE, name, digest(args), onceFile],
+    args: [GATE, ...hookArgs],
     timeout: 10,
     onFailure: "block",
   };
@@ -190,9 +190,11 @@ export function linearAgent(
     if (signal.aborted) throw unavailable("the connector is closed");
     const name = prefix + tool;
     const onceFile = join(cwd, "called");
+    const hookArgs = [name, digest(args), onceFile] as const;
     const reply = await run({
+      preToolUse: (input) => admit(input, ...hookArgs),
       file: settings.executable,
-      args: [...fixedArgs, "--settings", settingsJson(name, args, onceFile)],
+      args: [...fixedArgs, "--settings", settingsJson(hookArgs)],
       env: agentEnv(),
       cwd,
       input:

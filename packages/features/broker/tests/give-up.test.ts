@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type CodeHostError,
   type CodeHostLiveFacts,
@@ -37,16 +36,16 @@ const baseMoves = (f: Fixture) => {
 async function released() {
   const f = await atMerge();
   f.store.waitsUntil = new Date(f.time.value).toISOString();
-  assert.equal((await merge(f))[0], "proposed");
+  if ((await merge(f))[0] !== "proposed") expect.unreachable();
   f.store.waitsUntil = null;
   return f;
 }
 test("a merge released before it left gives the place back", async () => {
   const f = await released();
   baseMoves(f);
-  assert.deepEqual(await merge(f), ["denied", "base_moved"]);
-  assert.equal(await sweep(f), "settled");
-  assert.equal(f.store.op.plan.tag, "abandoned");
+  expect(await merge(f)).toStrictEqual(["denied", "base_moved"]);
+  expect(await sweep(f)).toBe("settled");
+  if (f.store.op.plan.tag !== "abandoned") expect.unreachable();
 });
 
 // The branch has the new commit and the pull request still its old text. No write of the update can be under way.
@@ -66,15 +65,15 @@ test("a pushed change whose update never left gives the place back, and a lost u
         return { ok: false, error };
       };
       const { receiptState } = await f.dispatch(f.request("pr"));
-      assert.equal(receiptState, name === "lost" ? "uncertain" : "proposed");
+      expect(receiptState).toBe(name === "lost" ? "uncertain" : "proposed");
     }
     if (name === "lost") {
       f.hide();
       f.time.value += 6 * MINUTE;
       await sweep(f);
     }
-    assert.equal(await sweep(f), outcome, name);
-    assert.equal(f.sends.length, 1, name);
+    expect(await sweep(f), name).toBe(outcome);
+    expect(f.sends.length, name).toBe(1);
   }
 });
 
@@ -82,18 +81,18 @@ test("a pushed change whose update never left gives the place back, and a lost u
 test("an unclear merge after a released one keeps the place", async () => {
   const thrown = await released();
   thrown.host.mergePr = () => Promise.reject(new Error("disconnected"));
-  assert.equal((await merge(thrown))[0], "uncertain");
+  if ((await merge(thrown))[0] !== "uncertain") expect.unreachable();
   const killed = await released();
   killed.store.afterCommit = () => Promise.reject(new Error("killed"));
-  await assert.rejects(merge(killed), /killed/);
+  await expect(merge(killed)).rejects.toThrow(/killed/);
   for (const [name, f] of Object.entries({ thrown, killed })) {
     f.hide();
-    assert.equal(await sweep(f), "pending", name);
+    expect(await sweep(f), name).toBe("pending");
     // Even an absence that counts as proof is no refusal: the call can still land.
     f.time.value += 6 * MINUTE;
-    assert.equal(await sweep(f), "needs_owner", name);
-    assert.equal(await sweep(f), "needs_owner", name);
-    assert.equal(f.store.op.resolution, undefined, name);
+    expect(await sweep(f), name).toBe("needs_owner");
+    expect(await sweep(f), name).toBe("needs_owner");
+    expect(f.store.op.resolution, name).toBe(undefined);
   }
 });
 
@@ -123,17 +122,17 @@ test("a lasting refusal of the host asks for the owner, and a passing one waits"
       f.host.liveFacts = liveFacts;
       f.remote.facts = answer;
     }
-    assert.equal(await sweep(f), outcome, name);
-    assert.deepEqual(f.store.op, before, name);
+    expect(await sweep(f), name).toBe(outcome);
+    expect(f.store.op, name).toStrictEqual(before);
   }
   f.remote.facts = {};
-  assert.equal(await sweep(f), "settled");
+  expect(await sweep(f)).toBe("settled");
 });
 
 test("a refusal settles only with the same branch and text", async () => {
   const f = await atMerge();
   refuse(f, "host_refused_merge");
-  assert.deepEqual(await merge(f), ["denied", "operation_refused:host_refused_merge"]);
+  expect(await merge(f)).toStrictEqual(["denied", "operation_refused:host_refused_merge"]);
   const { liveFacts } = f.host;
   const before = structuredClone(f.store.op);
   const changes: readonly Partial<LivePrState>[] = [
@@ -147,9 +146,9 @@ test("a refusal settles only with the same branch and text", async () => {
       const pr = { ...read.value.pr_state.pr, ...change };
       return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
     };
-    assert.equal(await sweep(f), "needs_owner");
-    assert.deepEqual(f.store.op, before);
+    expect(await sweep(f)).toBe("needs_owner");
+    expect(f.store.op).toStrictEqual(before);
   }
   f.host.liveFacts = liveFacts;
-  assert.equal(await sweep(f), "settled");
+  expect(await sweep(f)).toBe("settled");
 });

@@ -1,11 +1,13 @@
 // The workspace fixture can exercise both package entries without a domain-to-connector import.
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
 import { issueChallenge, stepUpTransition } from "../packages/domain/policy/src/index.ts";
+import { isInstant } from "../packages/domain/policy/src/input.ts";
 
-const at = 59_000 as Parameters<typeof issueChallenge>[0]["issuedAt"];
+const clock = 59_000;
+if (!isInstant(clock)) expect.unreachable();
+const at = clock;
 const aggregateDigest = "sha256:approval";
 const recovery = "fixture-recovery";
 function owner() {
@@ -18,7 +20,7 @@ function owner() {
   });
   async function issue(approvalId: string) {
     const id = await port.challenge(approvalId, aggregateDigest);
-    assert.ok(id.ok);
+    if (!id.ok) expect.unreachable();
     return issueChallenge({ challengeId: id.value, approvalId, aggregateDigest, issuedAt: at });
   }
   return { port, issue };
@@ -33,11 +35,11 @@ for (const [method, code] of [
     const { port, issue } = owner();
     const state = await issue("a");
     const result = await port.verify(state.challenge.challengeId, code, aggregateDigest);
-    assert.ok(result.ok);
-    assert.equal(result.value.method, method);
+    if (!result.ok) expect.unreachable();
+    if (result.value.method !== method) expect.unreachable();
     const next = stepUpTransition(state, { type: "proof_received", proof: result.value, at });
-    assert.ok(next.ok);
-    assert.deepEqual(next.value, {
+    if (!next.ok) expect.unreachable();
+    expect(next.value).toStrictEqual({
       state: { tag: "verified", challenge: state.challenge, proof: result.value, verifiedAt: at },
       effects: [],
     });
@@ -51,10 +53,10 @@ test("one connector lock cancels the owner's open challenges without another not
   const b = await issue("b");
   for (let i = 0; i < 4; i++) await port.verify(a.challenge.challengeId, "wrong", aggregateDigest);
   const result = await port.verify(b.challenge.challengeId, "wrong", aggregateDigest);
-  assert.ok(!result.ok && result.error.kind === "locked" && result.error.notifyOwner);
+  if (!(!result.ok && result.error.kind === "locked" && result.error.notifyOwner)) expect.unreachable();
   for (const state of [a, b]) {
     const next = stepUpTransition(state, { type: "verification_failed", error: result.error });
-    assert.ok(next.ok);
-    assert.deepEqual(next.value, { state: { tag: "cancelled", challenge: state.challenge }, effects: [] });
+    if (!next.ok) expect.unreachable();
+    expect(next.value).toStrictEqual({ state: { tag: "cancelled", challenge: state.challenge }, effects: [] });
   }
 });

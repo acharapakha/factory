@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, test } from "bun:test";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
 import { readTicket, selectReadyTicket } from "../src/api/index.ts";
@@ -7,7 +6,7 @@ import { ticketProject as project, ticketEntry as workType } from "./project.ts"
 
 test("a selection for another project, connector or ticket never reaches the tracker", async () => {
   const projectId = "other";
-  assert.ok(validateProjectId(projectId));
+  if (!validateProjectId(projectId)) expect.unreachable();
   const ticket = {
     projectId: project.projectId,
     connectorInstanceId: project.connectorInstanceId,
@@ -18,9 +17,11 @@ test("a selection for another project, connector or ticket never reaches the tra
     blockerIds: [],
     workType: project.workType,
   };
-  const reader = { getIssue: async () => assert.fail("unexpected tracker read") };
+  const reader = { getIssue: async () => expect.unreachable("unexpected tracker read") };
   for (const patch of [{ projectId }, { connectorInstanceId: "other" }, { identifier: "EX-3" }])
-    assert.deepEqual(await readTicket(reader, project, ticket.identifier, project.workType, { ...ticket, ...patch }), {
+    expect(
+      await readTicket(reader, project, ticket.identifier, project.workType, { ...ticket, ...patch }),
+    ).toStrictEqual({
       ok: false,
       error: "ticket_changed",
     });
@@ -68,9 +69,9 @@ test("the full automatic read must still match the selected ticket and its compl
       }),
     },
   });
-  assert.ok(choice.ok && choice.value.variant === "ready");
+  if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable();
   const { ticket } = choice.value;
-  assert.deepEqual(ticket.blockerIds, ["before"]);
+  expect(ticket.blockerIds).toStrictEqual(["before"]);
   const issue: WorkSourceIssue = {
     ...facts,
     title: "Title",
@@ -97,13 +98,13 @@ test("the full automatic read must still match the selected ticket and its compl
       project.workType,
       ticket,
     );
-  assert.ok((await read({})).ok);
+  if (!(await read({})).ok) expect.unreachable();
   for (const patch of [
     { id: "other" },
     { sourceRevision: "edited" },
     { state: { ...issue.state, category: "started" as const } },
   ])
-    assert.deepEqual(await read(patch), { ok: false, error: "ticket_changed" });
+    expect(await read(patch)).toStrictEqual({ ok: false, error: "ticket_changed" });
   for (const relations of [[], [{ ...edge, type: "unknown" as const }], [{ ...edge, issueId: "other" }]])
-    assert.deepEqual(await read({ relations }), { ok: false, error: "blocker_unknown" });
+    expect(await read({ relations })).toStrictEqual({ ok: false, error: "blocker_unknown" });
 });

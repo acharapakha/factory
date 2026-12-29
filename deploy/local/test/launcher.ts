@@ -1,13 +1,15 @@
-// Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
-// of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
-import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import { expect, jest, onTestFinished, spyOn } from "bun:test";
 import { hash, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import fs, { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
-import { setTimeout as pause } from "node:timers/promises";
+import { PassThrough, Readable } from "node:stream";
+
+import { httpHandler } from "../../../apps/api/src/bindings/http.ts";
+import { instanceProjects } from "../../../apps/api/src/bindings/instance-projects.ts";
+import { operator } from "../../../apps/api/src/bindings/logins.ts";
 import {
   type AdditionRequest,
   type ProjectAdditions,
@@ -19,13 +21,17 @@ import {
   requestPaths,
   store,
 } from "../../../apps/api/src/bindings/project-requests.ts";
+import { projectReadiness } from "../../../apps/api/src/bindings/readiness.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { createClient } from "../../../packages/contracts/src/sdk.ts";
-import { writePrivate } from "../factory.ts";
-import { freePorts } from "./free-ports.ts";
-import { id, PROJECT, recoveryHome } from "./home.ts";
+import { changeProjectFile, machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
+import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.ts";
+import { storageChecks } from "../recovery.ts";
+import type { Program, SupervisorSystem } from "../supervisor.ts";
+
+import { additionsStarting, fixturePacks, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
 
 export interface Readiness {
   readonly served: string[];
@@ -34,185 +40,113 @@ export interface Readiness {
   readonly additions: ProjectAdditions;
 }
 
-/** `once("crash-x")` is true one time if the test left that file. A program then takes the launcher away. */
-const helpers = `
-  import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-  const env = process.env;
-  const once = (name) => existsSync(name) && (rmSync(name), true);
-  const kill = () => process.kill(process.ppid, "SIGKILL");
-  const added = env.FACTORY_PROJECTS !== "${PROJECT}";
-  const last = (line) => { console.log(line); setInterval(() => {}, 1000); };`;
+type Row = NonNullable<
+  Awaited<ReturnType<NonNullable<StartSystem["inventory"]>>> extends Map<string, infer Value> ? Value : never
+> & {
+  projectId: string;
+  digest?: string;
+  effort?: string;
+};
 
-const binding = (name: string) =>
-  JSON.stringify(new URL(`../../../apps/api/src/bindings/${name}.ts`, import.meta.url).pathname);
+const running = new Set<number>();
+let nextPid = 1;
 
-const source = (name: string) =>
-  JSON.stringify(new URL(`../../../packages/${name}/index.ts`, import.meta.url).pathname);
+export function assertRunning(pid: number) {
+  if (!running.has(pid)) throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+}
 
-const api = `${helpers}
-  const [, , command, verb, request, projectOrProfile, projectId] = process.argv;
-  const rows = () => JSON.parse(readFileSync("rows", "utf8"));
-  const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
-  if (command === "login") console.log(verb === "list" ? "[]" : "token");
-  else if (verb === "inventory" && existsSync("stopping") && once("no-inventory")) process.exit(1);
-  else if (verb === "inventory") {
-    console.log(JSON.stringify({ projects: rows().map(row => row.projectId === request ? row : {...row, ticket: undefined}) }));
-    const readiness = env.HOME + "/.factory/readiness.json";
-    const open = existsSync(readiness) && readFileSync(readiness, "utf8").includes('"open":true');
-    if (rows().length > 1 && open && once("crash-inventory")) kill();
-  } else if (verb === "find") {
-    appendFileSync("finds", "found\\n");
-    const beside = (name, text) => writeFileSync(request.replace("request.json", name), text, { mode: 0o600 });
-    const team = { key: "DOC", name: "Docs" };
-    if (existsSync("not-found"))
-      beside("found.json", JSON.stringify({ ok: false, code: "team_not_found", matches: [team] }));
-    else {
-      beside("draft.yaml", readFileSync("draft", "utf8").replace("${id(2)}", projectId));
-      beside("found.json", JSON.stringify({ ok: true, repository: "octo/repo2", account: "octo", baseBranch: "main",
-        team, profile: "main", model: "claude-test", effort: "high", workType: "ticket_with_review", allowedHosts: [],
-        skippedPaths: [] }));
-      if (once("crash-find")) kill();
-    }
-  } else if (verb === "edit") {
-    const { effort, linearTeams } = JSON.parse(readFileSync(request)).change;
-    const beside = (name, text) => writeFileSync(request.replace("request.json", name), text, { mode: 0o600 });
-    const text = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
-    if (linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
-    else {
-      const { changeProjectFile, machineDefaults } = await import(${source("features/projects/src/api")});
-      const { loadPacks } = await import(${source("platform/packs/src")});
-      const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
-      beside("draft.yaml", changeProjectFile(text, { effort }, process.argv.slice(5), defaults).value.text);
-      beside("found.json", JSON.stringify({ ok: true }));
-      if (once("crash-edit")) kill();
-    }
-  } else if (verb === "control") {
-    const { variant, projectId, bootId } = JSON.parse(readFileSync(request));
-    if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
-    store({ ...rows().find((r) => r.projectId === projectId), lifecycle: variant === "suspend" ? "suspended" : "active" });
-    writeFileSync("stopping", "");
-    if (once("fill-disk")) writeFileSync("disk-full", "");
-    if (once("lost-answer")) process.exit(1);
-    if (once("new-checkout")) writeFileSync("head", "b".repeat(40));
-  } else if (verb === "abandon") {
-    store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
-  } else if (verb === "setup" && !added) {
-    const text = readFileSync(request, "utf8");
-    const digest = (await import("node:crypto")).hash("sha256", text);
-    const row = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
-    const changed = row.digest !== digest;
-    const tracker = existsSync("tracker-down") && (changed || row.lifecycle !== "active");
-    writeFileSync("first-models", env.FACTORY_MODELS ?? "");
-    const failed = tracker || once("fail-first-setup");
-    if (changed) store({...row, lifecycle: "provisioning", digest});
-    if (failed) {
-      if (changed || row.lifecycle !== "active")
-        store({...row, lifecycle: "provisioning_failed", digest, step: tracker ? "ticket_tracker" : "repository_copy"});
-      process.exit(1);
-    }
-    store({...row, digest, lifecycle: "active", step: undefined, places: Number(env.FACTORY_AGENT_PLACES)});
-  }
-  else if (verb === "setup" && added) {
-    appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
-    writeFileSync("setup-pid", String(process.pid));
-    while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
-    const text = readFileSync(request, "utf8");
-    const effort = /effort: low/.test(text) ? "low" : "high";
-    const before = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
-    const failed = existsSync("fail-setup") || existsSync("fail-" + effort);
-    const version = (before?.version ?? 0) + (before?.effort === effort ? 0 : 2);
-    const claims = { repositories: ["github.com/octo/" + /externalRepoId: octo:(\\w+)/.exec(text)[1]],
-      teams: [JSON.stringify(["org", /allowedTeamIds: \\[ *(\\w+)/.exec(text)[1]])] };
-    const lifecycle = failed ? "provisioning_failed" : existsSync("unfinished-setup") ? "provisioning" : "active";
-    store({ projectId: env.FACTORY_PROJECTS, claims, version, effort, lifecycle, places: before?.places ?? 2, ...(failed && { step: "repository_copy", unused: true }) });
-    if (once("crash-setup")) kill();
-    // The activation is what counts, not how the program ends after it.
-    if (failed || existsSync("late-failure")) process.exit(1);
-  } else if (!command) {
-    writeFileSync("api", JSON.stringify(env));
-    const { startHttp } = await import(${binding("http")});
-    const { instanceProjects } = await import(${binding("instance-projects")});
-    const { projectReadiness } = await import(${binding("readiness")});
-    const { clientAuth, logins } = await import(${binding("logins")});
-    const readiness = projectReadiness(env);
-    await startHttp({ host: "127.0.0.1", port: Number(env.FACTORY_API_PORT), clientAuth,
-      checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } } },
-      instanceProjects({ owner: logins.owner, readiness, folder: env.FACTORY_PROJECT_REQUESTS,
-        ownsInstance: async () => true, listProjects: async () => readiness.served() }));
-    last("Listening on loopback");
-  }`;
-
-const program = (role: "Worker" | "Runner") => `${helpers}
-  const role = "${role.toLowerCase()}";
-  appendFileSync("started", role + " " + env.FACTORY_PROJECTS + " " + process.pid + "\\n");
-  if (role === "runner") writeFileSync("places-" + env.FACTORY_PROJECTS, String(env.FACTORY_AGENT_PLACES));
-  if (!added && role === "runner") writeFileSync("first-profiles", env.FACTORY_PROFILES ?? "{}");
-  if (added && once("crash-" + role)) kill();
-  if (added && role === "runner") {
-    writeFileSync("runner-served", readFileSync(env.HOME + "/.factory/readiness.json"));
-    writeFileSync("runner-proxy", env.FACTORY_PROXY_SETTINGS);
-    setInterval(() => {
-      if (!once("end-runner")) return;
-      writeFileSync(env.FACTORY_PROXY_SETTINGS, '{"version":1,"runs":["a grant"]}');
-      process.exit(3);
-    }, 20);
-  }
-  if (!added && role === "worker") setInterval(() => { if (once("end-first")) process.exit(4); }, 20);
-  last("${role} ready for " + env.FACTORY_PROJECTS + " on host " + env.FACTORY_HOST_ID);
-  if (role === "runner") {
-    if (existsSync("no-checks")) console.log("No program checks remain for " + env.FACTORY_PROJECTS + ". New tickets are closed.");
-    else if (!existsSync("silent-checks")) console.log("API confirmed program checks for " + env.FACTORY_PROJECTS + ": 1 passed.");
-  }`;
-
-/** What a test can't wait for or can't bring about from outside: a long time limit, and a disk that is full. */
-const conditions = `
-  import fs from "node:fs";
-  import { syncBuiltinESMExports } from "node:module";
-  const { setTimeout } = globalThis;
-  globalThis.setTimeout = (run, ms, ...args) => setTimeout(run, ms === 30_000 ? 500 : ms, ...args);
-  const { now } = Date;
-  Date.now = () => now() + (fs.existsSync("a-minute-later") ? 60_000 : 0);
-  const { writeFileSync, openSync } = fs;
-  fs.openSync = (file, ...args) => {
-    if (fs.existsSync("disk-broken") && String(file).endsWith("readiness.json")) throw new Error("Read-only disk");
-    return openSync(file, ...args);
-  };
-  // The name of a new file still fits on a full disk. Its text doesn't.
-  fs.writeFileSync = (file, text, ...args) => {
-    const broken = fs.existsSync("disk-broken") && String(file).includes("readiness.json");
-    const full = broken || (fs.existsSync("disk-full") && !fs.existsSync(file));
-    writeFileSync(file, full ? "" : text, ...args);
-    if (full) throw new Error("No space left");
-  };
-  syncBuiltinESMExports();`;
-
-export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
-  const end = Date.now() + 20_000;
-  while (!done()) {
-    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000)) assert.fail(`Waited too long.\n${what()}`);
-    await pause(20);
+export async function advance(ms: number) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 20) {
+    jest.advanceTimersByTime(Math.min(20, ms - elapsed));
+    await readFile(import.meta.filename);
   }
 }
 
-export async function factory(t: TestContext) {
-  const first = await freePorts(4);
-  const launchers: ChildProcess[] = [];
-  // Before the home, which removes its folder and with it the list of the running programs.
-  t.after(async () => {
-    for (const child of launchers) child.kill("SIGKILL");
-    await clean();
-  });
-  const home = recoveryHome(t);
+export async function until(done: () => boolean, what: () => string) {
+  const deadline = performance.now() + 4_000;
+  while (!done()) {
+    if (performance.now() >= deadline) expect.unreachable(`Waited too long.\n${what()}`);
+    await advance(20);
+  }
+}
+
+class Handle extends EventEmitter {
+  stdin = new PassThrough();
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  exitCode: number | null = null;
+  pid = nextPid++;
+  stop = new AbortController();
+  cleanup?: () => void;
+
+  finish(code: number) {
+    if (this.exitCode !== null) return;
+    this.exitCode = code;
+    running.delete(this.pid);
+    this.stop.abort();
+    this.cleanup?.();
+    this.emit("exit", code);
+    this.emit("close");
+  }
+
+  line(text: string) {
+    this.stdout.write(`${text}\n`);
+  }
+}
+
+export async function factory() {
+  jest.useFakeTimers({ doNotFake: ["performance"] });
+  const first = 8080;
+  const baseUrl = "http://127.0.0.1:8080";
+  const home = recoveryHome();
+  const compose = JSON.stringify(home.compose, (key, value: unknown) =>
+    key === "ports" && Array.isArray(value) ? value.map((port: object) => ({ ...port, protocol: "tcp" })) : value,
+  );
+  home.put("config", compose);
   const { at, root, env, put, putJson, projectFile } = home;
   env.FACTORY_PORT = String(first);
+  for (const program of ["gh", "claude"]) put(`bin/${program}`, "");
+  put("head", "a".repeat(40));
+  put("board/main.js", "/* stand-in */");
+  putJson("board/factory-client.json", {
+    client: "web",
+    version: "1.0.0",
+    program: "main.js",
+    start: 1,
+    contract: "1.0.0",
+  });
   const logins = deviceLogins(at.logins, fileSecretStore);
   const token = (await logins.create("test"))();
-  const as = (token: string) => createClient({ baseUrl: `http://127.0.0.1:${first}`, token, projectId: PROJECT });
+  const as = (token: string) => createClient({ baseUrl, token, projectId: PROJECT });
   const client = as(token);
   const instanceId = (await logins.owner())?.instanceId;
-  assert.ok(instanceId);
-  put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
-  /** What a lookup makes of the first project's file. */
+  if (!instanceId) expect.unreachable();
+  const path = (name: string) => join(root, name);
+  put("client-release.json", readFileSync(join(repository, "packages/contracts/client-release.json"), "utf8"));
+  const has = (name: string) => existsSync(path(name));
+  const read = (name: string) => readFileSync(path(name), "utf8");
+  const originalWrite = writeFileSync;
+  const disk = spyOn(fs, "writeFileSync").mockImplementation((file, contents, options) => {
+    if (typeof file === "string" && file.startsWith(`${at.home}/`) && !existsSync(file) && has("disk-full")) {
+      originalWrite(file, "", options);
+      throw new Error("No space left");
+    }
+    originalWrite(file, contents, options);
+  });
+  syncBuiltinESMExports();
+  onTestFinished(() => {
+    disk.mockRestore();
+    syncBuiltinESMExports();
+  });
+  const once = (name: string) => {
+    if (!has(name)) return false;
+    rmSync(path(name));
+    return true;
+  };
+  const append = (name: string, value: string) => appendFileSync(path(name), `${value}\n`);
+  const lines = (name: string) => (has(name) ? read(name).split("\n").filter(Boolean) : []);
+  const readyFile = join(at.home, "readiness.json");
+  const readiness = (): Readiness => JSON.parse(readFileSync(readyFile, "utf8"));
   const draft = (change = (text: string) => text) => {
     projectFile(2, change);
     const folder = join(at.home, "projects");
@@ -223,81 +157,460 @@ export async function factory(t: TestContext) {
   const claims = (n: number) => ({ repositories: [`github.com/octo/repo${n}`], teams: [`["org","team${n}"]`] });
   const digest = hash("sha256", readFileSync(join(at.home, "project.yaml")));
   putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1), digest }]);
-  put("conditions.mjs", conditions);
-  put("apps/api/src/main.ts", api);
-  put("apps/worker/src/main.ts", program("Worker"));
-  put("apps/runner/src/main.ts", program("Runner"));
-  // The check of the draft asks Git, and the record after the new file asks Docker.
-  for (const [name, effect, evidence] of [
-    ["git", "checkSet", "project-requests/*.draft.yaml"],
-    ["docker", "place", "projects/*.yaml"],
-  ]) {
-    const crash = `if test -f crash-${effect} && grep -q '"open":true' "$HOME/.factory/readiness.json" 2>/dev/null && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
-  rm crash-${effect}; kill -9 $PPID; exit 1
-fi`;
-    const slow = `while kill -0 ${process.pid} 2>/dev/null && test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
-  : > recording; sleep 0.05
-done`;
-    const more = `${crash}\n${slow.replaceAll("slow-record", `slow-${name}`)}`;
-    put(`bin/${name}`, readFileSync(join(root, `bin/${name}`), "utf8").replace("|| exit 1\n", `|| exit 1\n${more}\n`));
-  }
+  const rows = (): Row[] => home.read("rows");
+  const storeRow = (row: Row) => putJson("rows", [...rows().filter((old) => old.projectId !== row.projectId), row]);
+  const stop = new Set<AbortController>();
+  const handles = new Set<Handle>();
+  const launches = new Set<Promise<void>>();
+  let current: AbortController | undefined;
+  let crashed = false;
+  let stackRunning = false;
 
-  const lines = (name: string) =>
-    existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").split("\n").filter(Boolean) : [];
-  const readiness = (): Readiness => JSON.parse(readFileSync(join(at.home, "readiness.json"), "utf8"));
-
-  /** After a crash the programs live on. The owner ends them before the next start. */
   async function clean() {
-    const recorded: { pid: number }[] = existsSync(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
-    for (const { pid } of recorded)
-      for (const target of [-pid, pid])
-        try {
-          process.kill(target, "SIGKILL");
-        } catch {
-          // It is gone.
-        }
-    // It says that the queue is open. The next start must not be taken for that.
-    rmSync(join(at.home, "readiness.json"), { force: true });
-    await pause(100);
+    for (const handle of handles) handle.finish(1);
+    await until(
+      () => launches.size === 0,
+      () => "waiting for the launcher to end",
+    );
+    rmSync(readyFile, { force: true });
+  }
+  const flagReleased = new EventEmitter();
+  onTestFinished(async () => {
+    for (const name of flagReleased.eventNames()) flagReleased.emit(name);
+    for (const controller of stop) controller.abort();
+    for (const handle of handles) handle.finish(1);
+    await advance(1000);
+    jest.useRealTimers();
+  });
+
+  function crash(name: string) {
+    if (!once(`crash-${name}`)) return false;
+    crashed = true;
+    current?.abort();
+    return true;
+  }
+  async function waitForFlag(name: string, signal?: AbortSignal) {
+    if (!has(name) || signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const release = () => {
+        signal?.removeEventListener("abort", release);
+        flagReleased.off(name, release);
+        resolve();
+      };
+      flagReleased.on(name, release);
+      signal?.addEventListener("abort", release, { once: true });
+    });
+  }
+  const projectsOnDisk = () =>
+    existsSync(join(at.home, "projects")) &&
+    readdirSync(join(at.home, "projects")).some((file) => file.endsWith(".yaml"));
+  async function slowRecord(name: string) {
+    if (has(`slow-${name}`) && projectsOnDisk()) {
+      put("recording", "");
+      await waitForFlag(`slow-${name}`);
+    }
   }
 
-  async function launch(verb = "up", checking?: () => boolean) {
-    const child = spawn(
-      process.execPath,
-      ["--import", join(root, "conditions.mjs"), join(root, "deploy/local/factory.ts"), verb],
-      { cwd: root, env },
-    );
-    launchers.push(child);
-    let text = "";
-    for (const stream of [child.stdout, child.stderr])
-      stream.on("data", (chunk) => {
-        text += chunk;
+  async function api(program: Program, handle: Handle) {
+    const {
+      env: settings,
+      command: [, , command, verb, request, , requestedId],
+    } = program;
+    const projectId = settings.FACTORY_PROJECTS ?? "";
+    const added = projectId !== PROJECT;
+    const before = rows().find((row) => row.projectId === projectId);
+    if (!command) {
+      putJson("api", settings);
+      const projectState = projectReadiness(settings);
+      const dispatch = httpHandler(
+        {
+          clientAuth: logins.clientAuth,
+          checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+        },
+        instanceProjects({
+          owner: logins.owner,
+          readiness: projectState,
+          folder: settings.FACTORY_PROJECT_REQUESTS,
+          ownsInstance: async () => true,
+          listProjects: async () => projectState.served?.() ?? [],
+        }),
+      );
+      async function send(input: URL | RequestInfo, init: RequestInit = {}) {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const headers = new Headers(init.headers);
+        headers.set("host", url.host);
+        const body = typeof init.body === "string" ? init.body : "";
+        if (body) headers.set("content-length", String(Buffer.byteLength(body)));
+        const request = Object.assign(Readable.from(body ? [Buffer.from(body)] : []), {
+          method: init.method ?? "GET",
+          url: url.pathname + url.search,
+          socket: { localAddress: "127.0.0.1", localPort: first },
+          headers: Object.fromEntries(headers),
+          headersDistinct: Object.fromEntries(Array.from(headers, ([key, value]) => [key, [value]])),
+          trailers: {},
+        });
+        const output = new Headers();
+        let reply: Response | undefined;
+        const response = Object.assign(new EventEmitter(), {
+          destroyed: false,
+          headersSent: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          writeContinue() {},
+          setHeader(name: string, value: string) {
+            output.set(name, value);
+          },
+          writeHead(status: number, fields: Record<string, string>) {
+            this.headersSent = true;
+            for (const [key, value] of Object.entries(fields)) output.set(key, value);
+            return {
+              end(text: string, done?: () => void) {
+                reply = new Response(text, { status, headers: output });
+                done?.();
+              },
+            };
+          },
+        });
+        await dispatch(request, response);
+        if (!reply) throw new Error("Connection closed");
+        return reply;
+      }
+      const transport = spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(send, { preconnect: fetch.preconnect }),
+      );
+      handle.cleanup = () => transport.mockRestore();
+      handle.line("Listening on loopback");
+      return;
+    }
+    if (!request) return handle.finish(1);
+    const beside = (name: string, text: string) =>
+      originalWrite(request.replace("request.json", name), text, { mode: 0o600 });
+    switch (verb) {
+      case "find": {
+        append("finds", "found");
+        const team = { key: "DOC", name: "Docs" };
+        if (has("not-found"))
+          beside("found.json", JSON.stringify({ ok: false, code: "team_not_found", matches: [team] }));
+        else {
+          beside("draft.yaml", read("draft").replace(id(2), requestedId ?? ""));
+          beside(
+            "found.json",
+            JSON.stringify({
+              ok: true,
+              repository: "octo/repo2",
+              account: "octo",
+              baseBranch: "main",
+              team,
+              profile: "main",
+              model: "claude-test",
+              effort: "high",
+              workType: "ticket_with_review",
+              allowedHosts: [],
+              skippedPaths: [],
+            }),
+          );
+          if (crash("find")) return;
+        }
+        break;
+      }
+      case "edit": {
+        const { change }: { change: ProjectSettingsChange } = JSON.parse(readFileSync(request, "utf8"));
+        if (change.linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
+        else {
+          const earlier = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
+          const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await fixturePacks());
+          const edited = changeProjectFile(
+            earlier,
+            { ...(change.effort && { effort: change.effort }) },
+            program.command.slice(5),
+            defaults,
+          );
+          if (!edited.ok) return handle.finish(1);
+          beside("draft.yaml", edited.value.text);
+          beside("found.json", JSON.stringify({ ok: true }));
+          if (crash("edit")) return;
+        }
+        break;
+      }
+      case "control": {
+        const input = JSON.parse(readFileSync(request, "utf8"));
+        if (
+          !before ||
+          settings.FACTORY_BOOT_ID !== input.bootId ||
+          projectId !== input.projectId ||
+          !settings.FACTORY_TOKEN
+        )
+          return handle.finish(1);
+        storeRow({ ...before, lifecycle: input.variant === "suspend" ? "suspended" : "active" });
+        put("stopping", "");
+        if (once("fill-disk")) put("disk-full", "");
+        if (once("lost-answer")) return handle.finish(1);
+        if (once("new-checkout")) put("head", "b".repeat(40));
+        break;
+      }
+      case "abandon": {
+        const row = rows().find((entry) => entry.projectId === request);
+        if (row) storeRow({ ...row, lifecycle: "provisioning_failed", step: "access", unused: true });
+        break;
+      }
+      case "setup": {
+        if (added) {
+          append("setups", projectId);
+          put("setup-pid", String(handle.pid));
+          await waitForFlag("slow-setup", handle.stop.signal);
+          if (handle.stop.signal.aborted) return;
+        }
+        const text = readFileSync(request, "utf8");
+        if (!added) {
+          if (!before) return handle.finish(1);
+          const digest = hash("sha256", text);
+          const changed = before.digest !== digest;
+          const tracker = has("tracker-down") && (changed || before.lifecycle !== "active");
+          put("first-models", settings.FACTORY_MODELS ?? "");
+          const failed = tracker || once("fail-first-setup");
+          if (changed) storeRow({ ...before, lifecycle: "provisioning", digest });
+          if (failed) {
+            if (changed || before.lifecycle !== "active")
+              storeRow({
+                ...before,
+                lifecycle: "provisioning_failed",
+                digest,
+                step: tracker ? "ticket_tracker" : "repository_copy",
+              });
+            return handle.finish(1);
+          }
+          const { step: _step, ...working } = before;
+          storeRow({ ...working, digest, lifecycle: "active", places: Number(settings.FACTORY_AGENT_PLACES) });
+        } else {
+          const effort = /effort: low/.test(text) ? "low" : "high";
+          const failed = has("fail-setup") || has(`fail-${effort}`);
+          const version = (before?.version ?? 0) + (before?.effort === effort ? 0 : 2);
+          const claims = {
+            repositories: [`github.com/octo/${/externalRepoId: octo:(\w+)/.exec(text)?.[1]}`],
+            teams: [JSON.stringify(["org", /allowedTeamIds: \[ *(\w+)/.exec(text)?.[1]])],
+          };
+          const lifecycle = failed ? "provisioning_failed" : has("unfinished-setup") ? "provisioning" : "active";
+          storeRow({
+            projectId,
+            claims,
+            version,
+            effort,
+            lifecycle,
+            places: before?.places ?? 2,
+            ...(failed && { step: "repository_copy", unused: true }),
+          });
+          if (crash("setup")) return;
+          if (failed || has("late-failure")) return handle.finish(1);
+        }
+        break;
+      }
+    }
+    handle.finish(0);
+  }
+
+  const supervisor: SupervisorSystem = {
+    start(program) {
+      const handle = new Handle();
+      handles.add(handle);
+      running.add(handle.pid);
+      handle.stdin.on("data", () => {
+        void runProgram(program, handle).catch((error: unknown) => {
+          handle.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+          handle.finish(1);
+        });
       });
-    const closed = once(child, "exit");
-    const ended = () => child.exitCode !== null || child.signalCode !== null;
-    await until(
-      () => ended() || text.includes("The factory runs"),
-      () => text,
-      checking,
+      return handle;
+    },
+    send(child) {
+      if (child instanceof Handle) child.finish(1);
+    },
+    timer(ms) {
+      const deadline = Promise.withResolvers<"late">();
+      const timer = setTimeout(() => deadline.resolve("late"), ms);
+      return { done: deadline.promise, clear: () => clearTimeout(timer) };
+    },
+  };
+
+  async function runProgram(program: Program, handle: Handle) {
+    const {
+      command: [, entry],
+      env: settings,
+      name,
+    } = program;
+    if (entry?.endsWith("apps/api/src/main.ts")) return api(program, handle);
+    const role = name.split(" ")[0];
+    if (role === "runner" || role === "worker") {
+      const id = settings.FACTORY_PROJECTS ?? "";
+      const added = id !== PROJECT;
+      append("started", `${role} ${id} ${handle.pid}`);
+      if (role === "runner") put(`places-${id}`, String(settings.FACTORY_AGENT_PLACES));
+      if (!added && role === "runner") put("first-profiles", settings.FACTORY_PROFILES ?? "{}");
+      if (added && crash(role)) return;
+      if (added && role === "runner") {
+        put("runner-served", readFileSync(readyFile, "utf8"));
+        put("runner-proxy", settings.FACTORY_PROXY_SETTINGS ?? "");
+      }
+      const timer = setInterval(() => {
+        if (added && role === "runner" && once("end-runner")) {
+          originalWrite(settings.FACTORY_PROXY_SETTINGS ?? "", '{"version":1,"runs":["a grant"]}');
+          handle.finish(3);
+        }
+        if (!added && role === "worker" && once("end-first")) handle.finish(4);
+      }, 20);
+      handle.cleanup = () => clearInterval(timer);
+      handle.line(`${role === "runner" ? "Runner" : "Worker"} ready for ${id} on host ${settings.FACTORY_HOST_ID}`);
+      if (role === "runner") {
+        if (has("no-checks")) handle.line(`No program checks remain for ${id}. New tickets are closed.`);
+        else if (!has("silent-checks")) handle.line(`API confirmed program checks for ${id}: 1 passed.`);
+      }
+    } else if (name.startsWith("resume ") || name === "local stack") {
+      stackRunning = program.command[1] !== "down";
+      handle.finish(0);
+    } else if (name === "proxy") handle.line('{"settings":"applied","runs":0,"closed":0,"ready":true}');
+    else if (name === "board") handle.line("Board ready: loopback");
+    else if (name === "recovery check") {
+      for (const row of rows()) if (row.lifecycle === "suspended") handle.line(`Suspended project ${row.projectId}`);
+      handle.finish(0);
+    } else handle.finish(0);
+  }
+
+  const lookup: NonNullable<StartSystem["inventory"]> = async (program) => {
+    if (has("stopping") && once("no-inventory")) throw new Error("Could not check the project inventory.");
+    const entries = rows().map(
+      ({ projectId, ticket, ...row }) =>
+        [projectId, { ...row, ...(program.command.at(-1) === projectId && ticket && { ticket }) }] as const,
     );
-    // The queue opens a moment after that line. Until then the API sends every request away.
-    const starting = ({ additions: queue }: Readiness) =>
-      queue?.open === false && queue.because === "maintenance" && !queue.holdSince;
+    if (entries.length > 1 && existsSync(readyFile) && readiness().additions.open) crash("inventory");
+    return new Map(entries);
+  };
+
+  async function launch(verb = "up") {
+    crashed = false;
+    stackRunning = false;
+    const controller = new AbortController();
+    current = controller;
+    stop.add(controller);
+    let text = "";
+    let finished = false;
+    let issue: unknown;
+    const write = (line: string) => {
+      text += `${line}\n`;
+    };
+    const system: StartSystem = {
+      signal: controller.signal,
+      supervisor,
+      output: { log: write, error: write },
+      repository: root,
+      packs: fixturePacks,
+      boardContractFile: path("client-release.json"),
+      nodeVersion: "26",
+      image: () => async () => ({ ok: true, stdout: IMAGE, output: "" }),
+      checkProject: async () => [],
+      previousStart: async () => [],
+      inventory: lookup,
+      directory: async () => new Map(rows().map((row) => [row.projectId, row])),
+      refreshModels: async () => ({ kept: {} }),
+      tickets: async () => undefined,
+      now: () => Date.now() + (has("a-minute-later") ? 60_000 : 0),
+      writeReadiness(file, contents) {
+        if (crashed) return;
+        if (has("disk-broken") || (has("disk-full") && !existsSync(file))) throw new Error("No space left");
+        writeReadiness(file, contents);
+      },
+      async storage(config, dockerEnv, state) {
+        const checks = storageChecks(config, state);
+        let step = checks.next();
+        while (!step.done) {
+          const output = await system.run?.("docker", step.value, {
+            ...Object.fromEntries(
+              Object.entries(dockerEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+            ),
+          });
+          if (output === undefined) throw new Error("Docker did not answer.");
+          step = checks.next(output);
+        }
+        return step.value;
+      },
+      async run(file, args) {
+        const words = args.join(" ");
+        if (file === "git") {
+          if (
+            existsSync(readyFile) &&
+            readiness().additions.open &&
+            readdirSync(join(at.home, "project-requests")).some((name) => name.endsWith(".draft.yaml"))
+          )
+            crash("checkSet");
+          await slowRecord("git");
+          return args.includes("rev-parse") ? read("head") : "";
+        }
+        if (file === "ps") return "today";
+        if (file === "docker") {
+          if (args[0] === "info") return "test 15032385536 16";
+          if (args[0] === "context") return "unix:///socket";
+          if (args[0] === "volume") {
+            if (projectsOnDisk() && existsSync(readyFile) && readiness().additions.open) crash("place");
+            await slowRecord("docker");
+            return read("volumes");
+          }
+          if (args[0] === "inspect")
+            return args[1] === "--format" ? home.compose.volumes["postgres-data"].name : read("containers");
+          if (args[0] === "ps") return args.includes("--no-trunc") && (stackRunning || !has("mounted")) ? "db" : "";
+          if (words === "compose ps -q postgres") return "db";
+          if (words === "compose ps -q") return home.containers.map(({ Id }) => Id).join("\n");
+          if (words === "compose ps --format json") return "";
+          if (args[1] === "config") return read("config");
+          return "";
+        }
+        if (args[0]?.endsWith("fetch-gitleaks.ts")) {
+          put("bin/gitleaks", "");
+          return join(root, "bin/gitleaks");
+        }
+        if (args[1] === "login") {
+          let output = "";
+          await operator(args.slice(1), {
+            devices: logins,
+            env: {},
+            write: (line) => {
+              output += line;
+            },
+          });
+          return output.trimEnd();
+        }
+      },
+    };
+    const promise = up(at, env, undefined, verb === "resume" ? "resume" : "start", false, system)
+      .catch((error) => {
+        issue = error;
+        write(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        finished = true;
+        stop.delete(controller);
+      });
+    launches.add(promise);
+    void promise.then(() => launches.delete(promise));
     await until(
-      () => ended() || !starting(readiness()),
+      () => finished || text.includes("The factory runs"),
+      () => text,
+    );
+    await until(
+      () => finished || !additionsStarting(readiness().additions),
       () => text,
     );
     return {
       text: () => text,
-      ended,
+      ended: () => finished || crashed,
       async stop() {
-        child.kill("SIGINT");
-        const [code] = await closed;
-        assert.equal(code, 0, text);
+        controller.abort();
+        await until(
+          () => finished,
+          () => text,
+        );
+        expect(issue, text).toBeUndefined();
       },
     };
   }
-
   const progress = (request: Pick<ProjectRequest, "instanceId" | "principalScopeId" | "requestId">) => {
     const { state: file } = requestPaths(join(at.home, "project-requests"), requestKey(request));
     return {
@@ -308,7 +621,7 @@ done`;
           () => `${JSON.stringify(readState(file))}\n${text()}`,
         );
         const reached = readState(file);
-        assert.ok(reached);
+        if (!reached) expect.unreachable();
         return reached;
       },
     };
@@ -323,7 +636,7 @@ done`;
   async function askInChat() {
     const token = (await logins.create("chat", undefined, undefined, true))();
     const login = await logins.clientAuth(token).authenticate();
-    assert.ok(login.ok);
+    if (!login.ok) expect.unreachable();
     const requestId = randomUUID();
     await as(token).requestProject({ requestId, repository: "octo/repo2", linearTeam: "Docs", name: "docs" });
     return progress({ instanceId: instanceId ?? "", principalScopeId: login.value.principalScopeId, requestId });
@@ -346,7 +659,7 @@ done`;
   /** A change of project 2's settings, as the API stores it. */
   async function change(more: Partial<ProjectSettingsChange> = { effort: "low" }) {
     const projectId = id(2);
-    assert.ok(validateProjectId(projectId));
+    if (!validateProjectId(projectId)) expect.unreachable();
     const request: ProjectRequest = {
       instanceId: instanceId ?? "",
       principalScopeId: "owner",
@@ -371,9 +684,11 @@ done`;
     await until(() => !existsSync(file), text);
   }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
-  const rows = () => home.read("rows") as { projectId: string; lifecycle: string }[];
   const stored = () => rows().map(({ projectId }) => projectId);
-  const remove = (name: string) => rmSync(join(root, name));
+  const remove = (name: string) => {
+    rmSync(join(root, name));
+    flagReleased.emit(name);
+  };
   return {
     ...home,
     claims,

@@ -1,8 +1,7 @@
 // The follow-up machine through the package entry: a proposed follow-up starts only on the owner's
 // decision, and a refused spawn ends it with its reason.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type FollowUpEvent, type FollowUpProposal, type FollowUpState, followUpTransition } from "../src/index.ts";
 import { itemId } from "./ids.ts";
 
@@ -11,7 +10,7 @@ const proposed: FollowUpState = { tag: "proposed", proposal };
 
 function step(state: FollowUpState, event: FollowUpEvent) {
   const result = followUpTransition(state, event);
-  assert.ok(result.ok, `rejected ${event.type} in ${state.tag}`);
+  if (!result.ok) expect.unreachable(`rejected ${event.type} in ${state.tag}`);
   return result.value;
 }
 
@@ -19,10 +18,10 @@ function step(state: FollowUpState, event: FollowUpEvent) {
 // then starts as its own item.
 test("an accepted follow-up admits a linked item that starts", () => {
   const authorized = step(proposed, { type: "owner_accepts", decisionRef: "decision-1" });
-  assert.deepEqual(authorized.state, { tag: "authorized", proposal, decisionRef: "decision-1" });
-  assert.deepEqual(authorized.effects, [{ kind: "admit_linked", proposal, decisionRef: "decision-1" }]);
+  expect(authorized.state).toStrictEqual({ tag: "authorized", proposal, decisionRef: "decision-1" });
+  expect(authorized.effects).toStrictEqual([{ kind: "admit_linked", proposal, decisionRef: "decision-1" }]);
   const started = step(authorized.state, { type: "spawned", itemId: itemId("item-2") });
-  assert.deepEqual(started, {
+  expect(started).toStrictEqual({
     state: { tag: "started", proposal, decisionRef: "decision-1", itemId: itemId("item-2") },
     effects: [],
   });
@@ -30,7 +29,7 @@ test("an accepted follow-up admits a linked item that starts", () => {
 
 // Why: a declined follow-up never becomes work and keeps the decision that declined it.
 test("a declined follow-up ends without admitting anything", () => {
-  assert.deepEqual(step(proposed, { type: "owner_declines", decisionRef: "decision-2" }), {
+  expect(step(proposed, { type: "owner_declines", decisionRef: "decision-2" })).toStrictEqual({
     state: { tag: "declined", proposal, decisionRef: "decision-2" },
     effects: [],
   });
@@ -40,7 +39,7 @@ test("a declined follow-up ends without admitting anything", () => {
 // rather than waiting forever.
 test("a refused spawn ends the follow-up with its reason", () => {
   const authorized: FollowUpState = { tag: "authorized", proposal, decisionRef: "decision-1" };
-  assert.deepEqual(step(authorized, { type: "spawn_refused", reason: "no_edge_for_spawn" }).state, {
+  expect(step(authorized, { type: "spawn_refused", reason: "no_edge_for_spawn" }).state).toStrictEqual({
     tag: "refused",
     proposal,
     decisionRef: "decision-1",
@@ -51,7 +50,7 @@ test("a refused spawn ends the follow-up with its reason", () => {
 // Why: only the owner's decision authorizes a follow-up; a spawn before it must fail clearly.
 test("a proposed follow-up refuses a spawn before the owner accepts", () => {
   const event: FollowUpEvent = { type: "spawned", itemId: itemId("item-2") };
-  assert.deepEqual(followUpTransition(proposed, event), {
+  expect(followUpTransition(proposed, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: proposed, event },
   });

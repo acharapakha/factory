@@ -1,3 +1,4 @@
+import type { AgyHost } from "./host.ts";
 // What is left of the plan. The program reports two groups of models with windows of their own. Only the group whose
 // models this connector starts is read: the other one can be used up while this one is not.
 
@@ -55,11 +56,12 @@ export async function readQuota(
   home: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  host?: AgyHost,
 ): Promise<QuotaObservation> {
   const about = { provider: "agy", providerAccountRef: account };
   // Even this question starts the tool servers of the user.
-  await checkUserPrograms({ path }, home, timeoutMs, signal ?? AbortSignal.timeout(2 * timeoutMs));
-  const said = await ask(path, ["usage", "--json"], timeoutMs, signal, home);
+  await checkUserPrograms({ path }, home, timeoutMs, signal ?? AbortSignal.timeout(2 * timeoutMs), undefined, host);
+  const said = await ask(path, ["usage", "--json"], timeoutMs, signal, home, host);
   const now = Date.now();
   let answer: unknown;
   try {

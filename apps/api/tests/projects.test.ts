@@ -1,39 +1,51 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import { fileURLToPath } from "node:url";
+import type { MergeRule } from "@acharapakha/factory-connectors/github";
+import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { main } from "../src/bindings/start.ts";
+import { shortReads } from "./stand-ins/project-file.ts";
+import { standInSetup } from "./stand-ins/setup.ts";
 
-function command(args: string[], env: Record<string, string> = {}) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts", "project", ...args], {
-    cwd: new URL("../", import.meta.url),
-    env,
-    encoding: "utf8",
-    timeout: PROGRAM_LIMIT_MS,
+const manifest = fileURLToPath(new URL("../package.json", import.meta.url));
+
+async function invoke(args: string[], env: Record<string, string>) {
+  let stdout = "";
+  let stderr = "";
+  const status = await main(args, env, {
+    out: (text) => {
+      stdout += text;
+    },
+    err: (text) => {
+      stderr += text;
+    },
+    onSignal: () => {
+      throw new Error("Unexpected service start");
+    },
   });
-  assert.equal(status, 1);
-  assert.equal(stdout, "");
+  return { status, stdout, stderr };
+}
+
+async function command(args: string[], env: Record<string, string> = {}) {
+  const { status, stdout, stderr } = await invoke(["project", ...args], env);
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
   return stderr.trim();
 }
 
 /** A login folder with one login, and the token of that login. */
-function loggedIn(t: TestContext) {
+async function loggedIn() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "project-login-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   const env = { FACTORY_LOGIN_ROOT: root };
-  const login = (...args: string[]) => {
-    const result = spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
-      cwd: new URL("../", import.meta.url),
-      env,
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
-    assert.equal(result.status, 0);
+  const login = async (...args: string[]) => {
+    const result = await invoke(["login", ...args], env);
+    expect(result.status).toBe(0);
     return result.stdout.trim();
   };
-  return { root, env, login, token: login("create", "laptop") };
+  return { root, env, login, token: await login("create", "laptop") };
 }
 
 /** The shipped example, filled in, with its lines for a model of the owner's choice. */
@@ -47,27 +59,27 @@ const example = () =>
     .replaceAll(/<[^>]+>/g, "value");
 
 // Why: the operator has only this text to go by, and it must never quote a login or start the service instead.
-test("the project command names what is missing and refuses what it can't do", (t) => {
-  assert.match(command([]), /project inventory.*project idle/);
-  assert.match(command(["idle", "one"]), /project idle/);
-  assert.match(command(["inventory", "one"]), /project inventory/);
-  assert.equal(command(["delete", "x"]), "Deleting a project isn't supported.");
-  assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
-  assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
-  const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });
-  assert.match(wrong, /^FACTORY_TOKEN is no valid login/);
-  assert.ok(!wrong.includes("synthetic_canary"));
+test("the project command names what is missing and refuses what it can't do", async () => {
+  expect(await command([])).toMatch(/project inventory.*project idle/);
+  expect(await command(["idle", "one"])).toMatch(/project idle/);
+  expect(await command(["inventory", "one"])).toMatch(/project inventory/);
+  expect(await command(["delete", "x"])).toBe("Deleting a project isn't supported.");
+  expect(await command(["setup", "missing.yaml"])).toBe("Can't read the project file as UTF-8 text.");
+  expect(await command(["setup", manifest])).toBe("Set FACTORY_TOKEN.");
+  const wrong = await command(["setup", manifest], { ...(await loggedIn()).env, FACTORY_TOKEN: "synthetic_canary" });
+  expect(wrong).toMatch(/^FACTORY_TOKEN is no valid login/);
+  expect(!wrong.includes("synthetic_canary")).toBeTruthy();
 });
 
 // A read covers the entire installation. Reject a program or revoked device before opening the database.
-test("project commands require a current direct owner login", (t) => {
-  const { env, token, login } = loggedIn(t);
-  const delegated = login("create", "bot", "--via", "bridge");
-  login("revoke", "laptop");
+test("project commands require a current direct owner login", async () => {
+  const { env, token, login } = await loggedIn();
+  const delegated = await login("create", "bot", "--via", "bridge");
+  await login("revoke", "laptop");
   const stored = [crypto.randomUUID(), "policy.protected_paths"];
   const add = ["settings", "add", ...stored, "tools/**"];
-  const board = login("create", "board", "--channel", "web");
-  assert.match(command(add, { ...env, FACTORY_TOKEN: board }), /terminal login/);
+  const board = await login("create", "board", "--channel", "web");
+  expect(await command(add, { ...env, FACTORY_TOKEN: board })).toMatch(/terminal login/);
   for (const args of [
     ["inventory"],
     ["idle"],
@@ -77,26 +89,27 @@ test("project commands require a current direct owner login", (t) => {
     ["settings", "allow-questions", stored[0] ?? "", "1"],
   ]) {
     const read = (FACTORY_TOKEN: string) => command(args, { ...env, FACTORY_TOKEN });
-    assert.match(read(delegated), /not a delegated one/);
-    assert.match(read(token), /no valid login/);
+    expect(await read(delegated)).toMatch(/not a delegated one/);
+    expect(await read(token)).toMatch(/no valid login/);
   }
 });
 
 // Why: a good token was called invalid when the login folder was what needed repair.
-test("setup names the login folder or store, not the token, when that is what is wrong", (t) => {
-  const { root, env, token } = loggedIn(t);
-  const setup = (folder: Record<string, string>) =>
-    command(["setup", "package.json"], { ...folder, FACTORY_TOKEN: token });
-  assert.equal(setup({}), "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.");
+test("setup names the login folder or store, not the token, when that is what is wrong", async () => {
+  const { root, env, token } = await loggedIn();
+  const setup = (folder: Record<string, string>) => command(["setup", manifest], { ...folder, FACTORY_TOKEN: token });
+  expect(await setup({})).toBe(
+    "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.",
+  );
   writeFileSync(join(root, "logins"), "{");
-  assert.equal(setup(env), "Login store is damaged or missing.");
+  expect(await setup(env)).toBe("Login store is damaged or missing.");
   rmSync(join(root, "logins"));
-  assert.equal(setup(env), "No login exists yet. Create one with: login create <device>");
+  expect(await setup(env)).toBe("No login exists yet. Create one with: login create <device>");
 });
 
 // Why: without this, setup under open tickets blamed Claude for a mistake in the file, and the runner stopped at its start.
-test("setup refuses an effort that Claude doesn't have before it reads or changes anything else", (t) => {
-  const { root, env, token } = loggedIn(t);
+test("setup refuses an effort that Claude doesn't have before it reads or changes anything else", async () => {
+  const { root, env, token } = await loggedIn();
   const file = join(root, "project.yaml");
   writeFileSync(file, example().replace(/effort: .*/, "effort: bogus"));
   const settings = {
@@ -110,47 +123,40 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
     FACTORY_INSTANCE_ID: "local",
     FACTORY_WORKFLOW_BUILD: "build-1",
   };
-  assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
+  expect(await command(["setup", file], settings)).toBe("The profile ID, its model or its effort isn't valid.");
   writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
-  assert.match(
-    command(["setup", file], settings),
+  expect(await command(["setup", file], settings)).toMatch(
     /Profile second names a provider that this factory has no connector for. .*Claude, Codex, Antigravity/,
   );
   writeFileSync(file, second);
-  assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
-  assert.equal(
-    command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" }),
+  expect(await command(["setup", file], settings)).toMatch(/Set FACTORY_CODEX_PROGRAM for profile second/);
+  expect(await command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" })).toBe(
     "FACTORY_CODEX_PROGRAM must be an absolute path",
   );
   writeFileSync(file, second.replace("codex, model: test", "agy, model: gemini-test"));
-  assert.match(command(["setup", file], settings), /Set FACTORY_AGY_PROGRAM for profile second/);
+  expect(await command(["setup", file], settings)).toMatch(/Set FACTORY_AGY_PROGRAM for profile second/);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
-test("a project file is checked by itself, before anything starts", (t) => {
+test("a project file is checked by itself, before anything starts", async () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-check-")));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const text = example();
   const file = join(folder, "project.yaml");
   const check = (content: string) => {
     writeFileSync(file, content);
-    return spawnSync(process.execPath, ["src/main.ts", "project", "check", file], {
-      cwd: new URL("../", import.meta.url),
-      env: {},
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
+    return invoke(["project", "check", file], {});
   };
-  assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
+  expect([(await check(text)).status, (await check(text)).stderr]).toStrictEqual([0, ""]);
   for (const text of [second, bound, withAgy, `${review}\nprofiles:`]) {
-    const { status, stderr } = check(text);
-    assert.equal(status, 0, stderr);
+    const { status, stderr } = await check(text);
+    expect(status, stderr).toBe(0);
   }
   // A file that already worked may have a fixed 64-character ID and no binding choices.
   const legacy = review.replace("profileId: main", `profileId: ${"a".repeat(64)}`);
   for (const map of ["{}", "{ lead: { chain: [] } }", "{ validator: { chain: [], distinct_provider_from: lead } }"]) {
-    const { status, stderr } = check(`${legacy}\n  "project.bindings.{role}": ${map}`);
-    assert.equal(status, 0, stderr);
+    const { status, stderr } = await check(`${legacy}\n  "project.bindings.{role}": ${map}`);
+    expect(status, stderr).toBe(0);
   }
   for (const [from, to, said] of [
     ["0b1c:example", "0b1c", /linear:agent:<organization ID>:<organization name>/],
@@ -167,9 +173,9 @@ test("a project file is checked by itself, before anything starts", (t) => {
       /can.t run: it requires outputs.*: ticket_without_validation, ticket_with_review\./,
     ],
   ] as const) {
-    const { status, stderr } = check(text.replaceAll(from, to));
-    assert.equal(status, 1);
-    assert.match(stderr, said);
+    const { status, stderr } = await check(text.replaceAll(from, to));
+    expect(status).toBe(1);
+    expect(stderr).toMatch(said);
   }
 });
 
@@ -246,47 +252,29 @@ for (const [name, text, reason] of [
     new RegExp(`^Project file, line ${line + 1}: .*taken by the generated review profile`),
   ],
 ] as const) {
-  test(`project check explains a refused ${name}`, (t) => {
+  test(`project check explains a refused ${name}`, async () => {
     const folder = mkdtempSync(join(tmpdir(), "project-check-"));
-    t.after(() => rmSync(folder, { recursive: true }));
+    onTestFinished(() => rmSync(folder, { recursive: true }));
     const file = join(folder, "project.yaml");
     writeFileSync(file, text);
-    assert.match(command(["check", file]), reason);
+    expect(await command(["check", file])).toMatch(reason);
   });
 }
 
 // Why: a wrong path to a very large file cost its whole size in time and memory, only to be refused.
-test("a project file is read only as far as its size limit, also in short reads", (t) => {
+test("a project file is read only as far as its size limit, also in short reads", async () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-size-")));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const file = join(folder, "short-reads.yaml");
-  const report = join(folder, "report.json");
-  const check = (content: string) => {
+  const report = shortReads(file);
+  const check = async (content: string) => {
     writeFileSync(file, content);
-    const { status, stderr } = spawnSync(
-      process.execPath,
-      [
-        "--experimental-test-module-mocks",
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        "./tests/stand-ins/project-file.ts",
-        "src/main.ts",
-        "project",
-        "check",
-        file,
-      ],
-      {
-        cwd: new URL("../", import.meta.url),
-        env: { READ_REPORT: report },
-        encoding: "utf8",
-        timeout: PROGRAM_LIMIT_MS,
-      },
-    );
-    return { status, said: stderr.trim(), read: JSON.parse(readFileSync(report, "utf8")) };
+    const { status, stderr } = await invoke(["project", "check", file], {});
+    return { status, said: stderr.trim(), read: report() };
   };
   const stopped = { bytes: 65_537, wholeReads: 0, opened: 1, closed: 1 };
   for (const size of [100_000, 65_537]) {
-    assert.deepEqual(check("x".repeat(size)), {
+    expect(await check("x".repeat(size))).toStrictEqual({
       status: 1,
       said: "The project file is larger than 64 KiB.",
       read: stopped,
@@ -294,23 +282,23 @@ test("a project file is read only as far as its size limit, also in short reads"
   }
   const text = `${example()}\n#`;
   const largest = text + "x".repeat(65_536 - Buffer.byteLength(text));
-  assert.deepEqual(check(largest), { status: 0, said: "", read: { ...stopped, bytes: 65_536 } });
+  expect(await check(largest)).toStrictEqual({ status: 0, said: "", read: { ...stopped, bytes: 65_536 } });
 });
 
-test("a project file that can't be read or isn't UTF-8 is refused without quoting it", (t) => {
+test("a project file that can't be read or isn't UTF-8 is refused without quoting it", async () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-unreadable-")));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const binary = join(folder, "binary.yaml");
   writeFileSync(binary, Buffer.concat([Buffer.from("synthetic_canary: "), Buffer.from([0xff])]));
   // A folder can be opened but not read.
   for (const path of [join(folder, "missing.yaml"), folder, binary]) {
-    assert.equal(command(["check", path]), "Can't read the project file as UTF-8 text.");
+    expect(await command(["check", path])).toBe("Can't read the project file as UTF-8 text.");
   }
 });
 
 /** What `project setup` says after "is active" about a branch for which GitHub gives this answer. */
-function setupSays(t: TestContext) {
-  const { root, env, token } = loggedIn(t);
+async function setupSays() {
+  const { root, env, token } = await loggedIn();
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   for (const role of ["factory_app", "factory_migrator"])
     writeFileSync(join(root, "postgres", role), "synthetic-password", { mode: 0o600 });
@@ -332,29 +320,14 @@ function setupSays(t: TestContext) {
     PGHOST: "127.0.0.1",
     PGDATABASE: "factory",
   };
-  return (read: object) => {
-    const { status, stdout, stderr } = spawnSync(
-      process.execPath,
-      [
-        "--experimental-test-module-mocks",
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        "./tests/stand-ins/setup.ts",
-        "src/main.ts",
-        "project",
-        "setup",
-        file,
-      ],
-      {
-        cwd: new URL("../", import.meta.url),
-        env: { ...settings, MERGE_RULE: JSON.stringify(read) },
-        encoding: "utf8",
-        timeout: PROGRAM_LIMIT_MS,
-      },
-    );
-    assert.equal(status, 0, stderr);
+  let rule: CodeHostResult<MergeRule>;
+  standInSetup(() => rule);
+  return async (read: CodeHostResult<MergeRule>) => {
+    rule = read;
+    const { status, stdout, stderr } = await invoke(["project", "setup", file], settings);
+    expect(status, stderr).toBe(0);
     const [active, ...notes] = stdout.trimEnd().split("\n");
-    assert.match(active ?? "", / is active\./);
+    expect(active ?? "").toMatch(/ is active\./);
     return notes.join("\n");
   };
 }
@@ -367,52 +340,55 @@ const protectedBranch = {
   requiresCodeOwnerReview: false,
   requiresConversationResolution: false,
 };
-const readRule = (changes: object) => ({ ok: true, value: { ...protectedBranch, ...changes } });
-const unknown = { status: "unknown", reason: "rules_not_visible" };
+const readRule = (changes: Partial<MergeRule>): CodeHostResult<MergeRule> => ({
+  ok: true,
+  value: { ...protectedBranch, ...changes },
+});
+const unknown = { status: "unknown", reason: "missing_permission" } as const;
 const merges =
   "The factory merges a change itself, directly into the target branch, once it is approved, by you or by whoever " +
   "this project lets approve for you, and its checks have passed";
 
 // Why: the owner should learn before the first ticket how its change will reach the branch, and what will stop it.
-test("setup says how changes get merged directly and what has to be there before", (t) => {
-  const says = setupSays(t);
-  assert.equal(says(readRule({})), `${merges}.`);
-  assert.equal(
-    says(readRule({ requiredApprovals: 1, requiresCodeOwnerReview: true, requiresConversationResolution: true })),
+test("setup says how changes get merged directly and what has to be there before", async () => {
+  const says = await setupSays();
+  expect(await says(readRule({}))).toBe(`${merges}.`);
+  expect(
+    await says(readRule({ requiredApprovals: 1, requiresCodeOwnerReview: true, requiresConversationResolution: true })),
+  ).toBe(
     `${merges}; GitHub also requires 1 approving review(s) and a review by a code owner and resolved conversations, ` +
       "which the factory doesn't provide.",
   );
-  assert.equal(
-    says(readRule({ requiredApprovals: unknown })),
+  expect(await says(readRule({ requiredApprovals: unknown }))).toBe(
     `${merges}; it couldn't be read which reviews GitHub requires there.`,
   );
   for (const [changes, lacking] of [
     [{ requiresChecks: false }, "GitHub requires no check"],
     [{ requiresUpToDate: false }, "GitHub doesn't require a branch to be up to date"],
   ] as const) {
-    assert.ok(says(readRule(changes)).startsWith(`${merges}. ${lacking}`));
+    expect((await says(readRule(changes))).startsWith(`${merges}. ${lacking}`)).toBeTruthy();
   }
 });
 
-test("setup says that the factory uses a required merge queue", (t) => {
-  const says = setupSays(t);
+test("setup says that the factory uses a required merge queue", async () => {
+  const says = await setupSays();
   // The queue can be known although the other rules aren't.
   for (const changes of [{}, unknown]) {
-    assert.equal(
-      says(readRule({ ...changes, requiresMergeQueue: true })),
+    expect(await says(readRule({ ...changes, requiresMergeQueue: true }))).toBe(
       "The target branch requires a merge queue, so the factory uses it for approved changes.",
     );
   }
 });
 
-test("setup goes on and says so when the rules of the target branch can't be read", (t) => {
-  const says = setupSays(t);
-  for (const read of [
-    { ok: false, error: { kind: "unavailable" } },
+test("setup goes on and says so when the rules of the target branch can't be read", async () => {
+  const says = await setupSays();
+  const reads: CodeHostResult<MergeRule>[] = [
+    { ok: false, error: { kind: "unavailable", statusCode: null, retryable: false, reason: "unavailable" } },
     readRule(unknown),
     readRule({ requiresMergeQueue: unknown }),
     readRule({ requiresUpToDate: null }),
-  ]) {
-    assert.match(says(read), /^It couldn't be read whether GitHub requires checks/);
+  ];
+  for (const read of reads) {
+    expect(await says(read)).toMatch(/^It couldn't be read whether GitHub requires checks/);
   }
 });

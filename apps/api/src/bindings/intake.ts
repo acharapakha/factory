@@ -113,8 +113,12 @@ function checkStart(
   return error ? { ok: false, error } : start;
 }
 
-async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSource["shippedPacks"]) {
-  const release = await readRuntimeRelease(context);
+async function matchingRelease(
+  context: ProjectContext,
+  shippedPacks: IntakeSource["shippedPacks"],
+  read = readRuntimeRelease,
+) {
+  const release = await read(context);
   if (
     !release ||
     release.revoked ||
@@ -179,12 +183,13 @@ async function roleAccounts(
   context: ProjectContext,
   { choices, profileId, provider }: IntakeSource["project"],
   role: string,
+  pools: (context: ProjectContext, id: string) => Promise<readonly QuotaQuery[]> = readCapacityPools,
 ) {
   const chain = choices?.bindings[role]?.chain;
   const usePrimary = !choices || (role === "researcher" && !chain?.length);
   const accounts: RoleAccount[] = [];
   for (const id of (usePrimary ? [profileId] : chain) ?? []) {
-    const [pool, other] = await readCapacityPools(context, id);
+    const [pool, other] = await pools(context, id);
     const expected = usePrimary ? provider : choices.profiles[id]?.provider;
     if (!pool || other || pool.provider !== expected) return [];
     const account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
@@ -282,6 +287,25 @@ export async function admitWithoutTracker(
   return submitWith(first, next, submit);
 }
 
+interface AutomaticRequest {
+  source: ReturnType<typeof prepare>["source"] & { setupDigest: string; trackerVersion: number };
+  build: (attempt: number) => ReturnType<typeof buildWorkItemStart>;
+  ready: () => boolean;
+  blockerIds: readonly string[];
+  account: QuotaQuery;
+  deadlines: typeof trackerDeadlines;
+}
+const automaticStorage = {
+  isProjectActive,
+  readRuntimeRelease,
+  readTrackerVersion,
+  readCapacityPools,
+  submit: (context: ProjectContext, request: AutomaticRequest) => submitIntake(context, request),
+};
+export type AutomaticStorage = Omit<typeof automaticStorage, "readCapacityPools"> & {
+  readCapacityPools: NonNullable<Parameters<typeof roleAccounts>[3]>;
+};
+
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
   context: ProjectContext,
@@ -291,11 +315,12 @@ export async function admitAuto(
   passed: NonNullable<Options["passed"]>,
   researchAvailable?: boolean,
   labeled?: WorkTypePackEntry,
+  storage: AutomaticStorage = automaticStorage,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
-  if (!(await isProjectActive(context))) return refused("project_suspended");
+  if (!(await storage.isProjectActive(context))) return refused("project_suspended");
   let chosen = labeled;
   if (!chosen) {
     const fallback = chooseWorkType(project.workType, workTypes, selected.workType);
@@ -304,18 +329,18 @@ export async function admitAuto(
   }
   const readOnly = isReadOnlyTicketWork(chosen);
   if (readOnly && !researchAvailable) return refused("result_unavailable");
-  const release = await matchingRelease(context, shippedPacks);
+  const release = await matchingRelease(context, shippedPacks, storage.readRuntimeRelease);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
-  const [first, ...others] = await roleAccounts(context, project, role);
+  const [first, ...others] = await roleAccounts(context, project, role, storage.readCapacityPools);
   if (!first) return refused("provider_unavailable");
-  const trackerVersion = await readTrackerVersion(context);
+  const trackerVersion = await storage.readTrackerVersion(context);
   const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen, ticket.value, release, passed);
   const submit = ({ account, profiles }: RoleAccount) =>
-    submitIntake(context, {
+    storage.submit(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },
       build: (tryNumber) => prepared.build(tryNumber, { role, profiles }),
       ready: () => ready(context.projectId),

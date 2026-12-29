@@ -1,5 +1,5 @@
 // Capture only what would reach each OTLP exporter. No sockets or collector process.
-import { mock } from "node:test";
+import { afterEach, mock, spyOn } from "bun:test";
 import type { ExportResult } from "@opentelemetry/core";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
@@ -8,29 +8,27 @@ import type { ReadableLogRecord } from "@opentelemetry/sdk-logs";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 
+afterEach(() => {
+  mock.restore();
+});
+
 export function collect() {
   const spans: ReadableSpan[] = [];
   const logs: ReadableLogRecord[] = [];
   const metrics: ResourceMetrics[] = [];
-  const trace = mock.method(
-    OTLPTraceExporter.prototype,
-    "export",
+  const trace = spyOn(OTLPTraceExporter.prototype, "export").mockImplementation(
     (batch: ReadableSpan[], done: (result: ExportResult) => void) => {
       spans.push(...batch);
       done({ code: 0 });
     },
   );
-  const logger = mock.method(
-    OTLPLogExporter.prototype,
-    "export",
+  const logger = spyOn(OTLPLogExporter.prototype, "export").mockImplementation(
     (batch: ReadableLogRecord[], done: (result: ExportResult) => void) => {
       logs.push(...batch);
       done({ code: 0 });
     },
   );
-  const meter = mock.method(
-    OTLPMetricExporter.prototype,
-    "export",
+  const meter = spyOn(OTLPMetricExporter.prototype, "export").mockImplementation(
     (batch: ResourceMetrics, done: (result: ExportResult) => void) => {
       metrics.push(batch);
       done({ code: 0 });

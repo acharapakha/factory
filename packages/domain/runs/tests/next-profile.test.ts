@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { QuotaState, QuotaWindow } from "@acharapakha/factory-contracts";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -74,7 +73,7 @@ test("an empty active binding is rejected with EMPTY_ACTIVE_BINDING", () => {
     candidates: {},
     clock: clockAt("2026-12-22T10:05:00.000Z"),
   });
-  assert.deepEqual(result, { ok: false, error: { code: "EMPTY_ACTIVE_BINDING" } });
+  expect(result).toStrictEqual({ ok: false, error: { code: "EMPTY_ACTIVE_BINDING" } });
 });
 
 // Why: the ordered binding walk must filter stage snapshot alternatives, policy, role and quorum diversity,
@@ -99,7 +98,7 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
   };
 
   const picked = nextProfile(base);
-  assert.deepEqual(picked, {
+  expect(picked).toStrictEqual({
     ok: true,
     value: {
       choice: { variant: "selected", profileId: "agy-deep", provider: "agy", providerAccountRef: "acct-agy" },
@@ -112,7 +111,7 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
   });
 
   for (const roleProviders of [{}, { lead: "" }, { lead: " " }]) {
-    assert.deepEqual(nextProfile({ ...base, binding: { ...base.binding, chain: ["agy-deep"] }, roleProviders }), {
+    expect(nextProfile({ ...base, binding: { ...base.binding, chain: ["agy-deep"] }, roleProviders })).toStrictEqual({
       ok: false,
       error: { code: "no_eligible_profile", skipped: [{ profileId: "agy-deep", reason: "diversity_excluded" }] },
     });
@@ -124,10 +123,11 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
     binding: { chain: ["claude-fast", "claude-deep"] },
     roleProviders: {},
   });
-  assert.equal(
-    floorOnly.ok && floorOnly.value.choice.variant === "selected" ? floorOnly.value.choice.profileId : "",
-    "claude-deep",
-  );
+  if (
+    (floorOnly.ok && floorOnly.value.choice.variant === "selected" ? floorOnly.value.choice.profileId : "") !==
+    "claude-deep"
+  )
+    expect.unreachable();
 
   // Stage alternatives, policy denial, quorum excludedProviders, zero configured capacity, and disabled/unverified health disqualify candidates.
   const noneEligible = nextProfile({
@@ -141,7 +141,7 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
     clock: clockAt("2026-12-22T10:05:00.000Z"),
     stageAlternatives: ["claude-deep", "codex-deep", "agy-deep"],
   });
-  assert.deepEqual(noneEligible, {
+  expect(noneEligible).toStrictEqual({
     ok: false,
     error: {
       code: "no_eligible_profile",
@@ -167,7 +167,7 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
     excludedProviders: [],
     requiredCapabilities: { isolatedCredentials: true },
   });
-  assert.deepEqual(isolatedOnly, {
+  expect(isolatedOnly).toStrictEqual({
     ok: true,
     value: {
       choice: { variant: "selected", profileId: "agy-deep", provider: "agy", providerAccountRef: "acct-agy" },
@@ -205,7 +205,7 @@ test("shared-account exhaustion skips sibling profiles on that account, while mi
     clock: clockAt("2026-12-22T11:00:00.000Z"),
   });
 
-  assert.deepEqual(result, {
+  expect(result).toStrictEqual({
     ok: true,
     value: {
       choice: {
@@ -240,7 +240,7 @@ test("shared-account exhaustion skips sibling profiles on that account, while mi
     },
     clock: clockAt("2026-12-22T11:00:00.000Z"),
   });
-  assert.deepEqual(firstUnsupportedPoll, {
+  expect(firstUnsupportedPoll).toStrictEqual({
     ok: true,
     value: {
       choice: {
@@ -266,7 +266,7 @@ test("shared-account exhaustion skips sibling profiles on that account, while mi
     },
     clock: clockAt("2026-12-22T11:00:00.000Z"),
   });
-  assert.deepEqual(unavailableWithActiveLimit.ok ? unavailableWithActiveLimit.value.choice : null, {
+  expect(unavailableWithActiveLimit.ok ? unavailableWithActiveLimit.value.choice : null).toStrictEqual({
     variant: "binding_exhausted",
     resetsAt: "2026-12-22T15:00:00.000Z",
   });
@@ -282,7 +282,7 @@ test("shared-account exhaustion skips sibling profiles on that account, while mi
       },
       clock: clockAt("2026-12-22T11:00:00.000Z"),
     });
-    assert.deepEqual(blocked.ok ? blocked.value.choice : null, { variant: "binding_exhausted" }, health);
+    expect(blocked.ok ? blocked.value.choice : null, health).toStrictEqual({ variant: "binding_exhausted" });
   }
 });
 
@@ -332,7 +332,7 @@ test("contradictory and malformed quota windows fail closed instead of admitting
       quotas: { "acct-1": badQuota },
       clock,
     });
-    assert.deepEqual(res.ok ? res.value.choice : null, { variant: "binding_exhausted" }, label);
+    expect(res.ok ? res.value.choice : null, label).toStrictEqual({ variant: "binding_exhausted" });
   }
 });
 
@@ -363,14 +363,14 @@ test("binding_exhausted picks earliest clear-all reset across candidates and com
     clock: nowClock,
   });
 
-  assert.equal(exhausted.ok, true);
+  if (exhausted.ok !== true) expect.unreachable();
   if (!exhausted.ok || exhausted.value.choice.variant !== "binding_exhausted") {
-    assert.fail("expected binding_exhausted");
+    expect.unreachable("expected binding_exhausted");
   }
-  assert.equal(exhausted.value.choice.resetsAt, "2026-12-22T14:00:00.000Z");
-  assert.equal(profileRetryDelayMs(exhausted.value.choice, nowClock, 0), 3 * 3_600_000);
+  if (exhausted.value.choice.resetsAt !== "2026-12-22T14:00:00.000Z") expect.unreachable();
+  expect(profileRetryDelayMs(exhausted.value.choice, nowClock, 0)).toBe(3 * 3_600_000);
   // When now is within 1 s of resetsAt (or past it), wait is clamped to at least 1 s (1000 ms).
-  assert.equal(profileRetryDelayMs(exhausted.value.choice, clockAt("2026-12-22T13:59:59.800Z"), 0), 1_000);
+  expect(profileRetryDelayMs(exhausted.value.choice, clockAt("2026-12-22T13:59:59.800Z"), 0)).toBe(1_000);
 
   // Once the clock reaches 14:00:00.000Z, Codex's reset has elapsed and Codex becomes selectable.
   const afterReset = nextProfile({
@@ -391,17 +391,17 @@ test("binding_exhausted picks earliest clear-all reset across candidates and com
     },
     clock: clockAt("2026-12-22T14:00:00.000Z"),
   });
-  assert.equal(
-    afterReset.ok && afterReset.value.choice.variant === "selected" ? afterReset.value.choice.profileId : "",
-    "codex-deep",
-  );
+  if (
+    (afterReset.ok && afterReset.value.choice.variant === "selected" ? afterReset.value.choice.profileId : "") !==
+    "codex-deep"
+  )
+    expect.unreachable();
 
   // No-reset backoff: 30s * 2^min(n, 5) capped at 15m (900_000 ms).
   const noReset = { variant: "binding_exhausted" } as const;
-  assert.deepEqual(
-    [0, 1, 2, 3, 4, 5, 6, 10].map((n) => profileRetryDelayMs(noReset, nowClock, n)),
-    [30_000, 60_000, 120_000, 240_000, 480_000, 900_000, 900_000, 900_000],
-  );
+  expect([0, 1, 2, 3, 4, 5, 6, 10].map((n) => profileRetryDelayMs(noReset, nowClock, n))).toStrictEqual([
+    30_000, 60_000, 120_000, 240_000, 480_000, 900_000, 900_000, 900_000,
+  ]);
 });
 
 // Why: quota data stored under the wrong account key must be refused as invalid input rather than silently
@@ -426,7 +426,7 @@ test("miskeyed quota observations are refused instead of failing open", () => {
     },
     clock: clockAt("2026-12-22T11:00:00.000Z"),
   });
-  assert.deepEqual(result, {
+  expect(result).toStrictEqual({
     ok: false,
     error: { code: "invalid_input", reason: "quota_account_key_mismatch" },
   });
@@ -435,12 +435,12 @@ test("miskeyed quota observations are refused instead of failing open", () => {
 // Why: wire instant parsing must enforce non-negative epoch bounds, leap years and strict UTC millisecond spelling
 // so pre-epoch timestamps or malformed dates never become valid reset deadlines.
 test("parseWireInstant enforces epoch range, leap-year calendar and strict UTC spelling", () => {
-  assert.equal(parseWireInstant("1970-01-01T00:00:00.000Z"), 0);
-  assert.equal(parseWireInstant("1969-12-31T23:59:59.999Z"), null);
-  assert.equal(parseWireInstant("2024-02-29T00:00:00.000Z"), 1_709_164_800_000);
-  assert.equal(parseWireInstant("2000-02-29T00:00:00.000Z"), 951_782_400_000);
-  assert.equal(parseWireInstant("1900-02-29T00:00:00.000Z"), null);
-  assert.equal(parseWireInstant("2026-02-29T00:00:00.000Z"), null);
-  assert.equal(parseWireInstant("2026-12-22T11:00:00+00:00"), null);
-  assert.equal(parseWireInstant("2026-12-22T11:00:00Z"), null);
+  expect<unknown>(parseWireInstant("1970-01-01T00:00:00.000Z")).toBe(0);
+  expect(parseWireInstant("1969-12-31T23:59:59.999Z")).toBe(null);
+  expect<unknown>(parseWireInstant("2024-02-29T00:00:00.000Z")).toBe(1_709_164_800_000);
+  expect<unknown>(parseWireInstant("2000-02-29T00:00:00.000Z")).toBe(951_782_400_000);
+  expect(parseWireInstant("1900-02-29T00:00:00.000Z")).toBe(null);
+  expect(parseWireInstant("2026-02-29T00:00:00.000Z")).toBe(null);
+  expect(parseWireInstant("2026-12-22T11:00:00+00:00")).toBe(null);
+  expect(parseWireInstant("2026-12-22T11:00:00Z")).toBe(null);
 });

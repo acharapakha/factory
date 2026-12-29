@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { randomBytes } from "node:crypto";
-import type { TestContext } from "node:test";
 import {
   type RegisteredSchemaId,
   type ToolCatalogueEntry,
@@ -18,7 +17,7 @@ function identity() {
   const projectId = "project";
   const itemId = "item";
   const fence = { runId: "run", attemptId: "attempt", generation: 2 };
-  assert.ok(validateProjectId(projectId) && validateItemId(itemId) && validateFence(fence));
+  if (!(validateProjectId(projectId) && validateItemId(itemId) && validateFence(fence))) expect.unreachable();
   return { projectId, itemId, fence };
 }
 const { projectId, itemId, fence } = identity();
@@ -143,16 +142,16 @@ export function options(current = run()) {
   } satisfies GatewayOptions;
 }
 
-export async function listen(t: TestContext, opts: GatewayOptions = options()) {
+export async function listen(opts: GatewayOptions = options()) {
   const server = await serveGateway(opts);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   return server.url;
 }
 
-export async function connect(t: TestContext, opts: GatewayOptions = options()) {
-  const url = await listen(t, opts);
+export async function connect(opts: GatewayOptions = options()) {
+  const url = await listen(opts);
   const client = new Client({ name: "test-host", version: "1.0.0" });
-  t.after(() => client.close());
+  onTestFinished(() => client.close());
   await client.connect(
     new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }),
   );

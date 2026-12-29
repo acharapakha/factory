@@ -97,18 +97,20 @@ const unverified = () => new Error("Cannot verify the local stack.");
 const dockerOptions = (env: NodeJS.ProcessEnv, cwd: string) =>
   ({ cwd, env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }) as const;
 
+function dockerOutput(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) {
+  try {
+    return execFileSync("docker", args, { ...dockerOptions(env, cwd), stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    throw unverified();
+  }
+}
+
 /** For commands that do nothing else meanwhile. */
-function volumes(config: Compose, env: NodeJS.ProcessEnv, state: StorageState, cwd = directory) {
+function volumes(config: Compose, env: NodeJS.ProcessEnv, state: StorageState, cwd = directory, run = dockerOutput) {
   const checks = storageChecks(config, state);
   let step = checks.next();
   while (!step.done) {
-    let answer: string;
-    try {
-      answer = execFileSync("docker", step.value, { ...dockerOptions(env, cwd), stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      throw unverified();
-    }
-    step = checks.next(answer.trim());
+    step = checks.next(run(cwd, env, ...step.value).trim());
   }
   return step.value;
 }
@@ -133,7 +135,7 @@ async function volumesMeanwhile(config: Compose, env: NodeJS.ProcessEnv, state: 
  * Asks for one Docker command after the other and gets their output.
  * Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well.
  */
-function* storageChecks(
+export function* storageChecks(
   config: Compose,
   state: StorageState,
 ): Generator<string[], { name: string; created: string }[], string> {
@@ -215,6 +217,9 @@ export function installation(
   proxyImage: string,
   write: (path: string, text: string) => void,
   unchanged: () => Promise<boolean>,
+  inspectVolumes: typeof volumesMeanwhile = volumesMeanwhile,
+  docker?: typeof dockerOutput,
+  warn = console.warn,
 ) {
   const resolved: Compose = JSON.parse(config);
   const path = join(at.home, "installation.json");
@@ -229,7 +234,7 @@ export function installation(
   }
   const images = Object.fromEntries(Object.entries(resolved.services).map(([name, spec]) => [name, spec.image]));
   const record = async (state: "save" | "running" | "down", selected: readonly LocalProject[]) => {
-    const storage = await volumesMeanwhile(resolved, env, state);
+    const storage = await inspectVolumes(resolved, env, state);
     if (!(await unchanged()) || !projectDigest || files() !== projectDigest)
       throw new Error("The checkout, project file or stack settings changed during startup.");
     return {
@@ -251,7 +256,7 @@ export function installation(
   return {
     checkStack(running: boolean) {
       checkSettings(resolved);
-      volumes(resolved, env, running ? "running" : "down");
+      volumes(resolved, env, running ? "running" : "down", directory, docker);
     },
     async save(selected: readonly LocalProject[]) {
       try {
@@ -263,7 +268,7 @@ export function installation(
         } catch {
           warning += " The old record could not be removed.";
         }
-        console.warn(warning);
+        warn(warning);
       }
     },
     async check(running: boolean) {
@@ -385,8 +390,13 @@ function request({ projectId: id, intakes, items, runs, stepIds }: Project) {
   };
 }
 
-async function compare(snapshot: Inventory, address: string, projectId: string) {
+async function inspect(address: string, requests: ReturnType<typeof request>[]) {
   const { inspectTemporal } = await import("../../packages/platform/temporal/src/inspection.ts");
+  return inspectTemporal(address, requests, {
+    limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
+  });
+}
+async function compare(snapshot: Inventory, address: string, projectId: string, lookup: typeof inspect) {
   const waiting: string[] = [];
   const owner: string[] = [];
   const work: string[] = [];
@@ -401,9 +411,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
   for (const id of configured)
     if (snapshot.state === "complete" && !snapshot.projects.some((r) => r.projectId === id))
       blocked.push(`${id} is absent from the database`);
-  const results = await inspectTemporal(address, requests, {
-    limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
-  }).catch(() => []);
+  const results = await lookup(address, requests).catch(() => []);
   for (const [index, project] of current.entries()) {
     const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
@@ -496,10 +504,15 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
 }
 
 /** A moving item can close between the two systems' answers. Retry one changed snapshot, never a failed read. */
-async function inspectWork(projectId: string, address: string, read: () => Promise<Inventory | string>) {
+export async function inspectWork(
+  projectId: string,
+  address: string,
+  read: () => Promise<Inventory | string>,
+  lookup: typeof inspect = inspect,
+) {
   let snapshot = await read();
   if (typeof snapshot === "string") return { state: "incomplete", serve: false, lines: [`Waiting: ${snapshot}`] };
-  let report = await compare(snapshot, address, projectId);
+  let report = await compare(snapshot, address, projectId, lookup);
   for (let attempt = 0; !report.waiting.length; attempt++) {
     const next = await read();
     if (isDeepStrictEqual(snapshot, next)) break;
@@ -508,7 +521,7 @@ async function inspectWork(projectId: string, address: string, read: () => Promi
       break;
     }
     snapshot = next;
-    const again = await compare(snapshot, address, projectId);
+    const again = await compare(snapshot, address, projectId, lookup);
     if (again.waiting.length)
       for (const finding of [...report.owner, ...report.blocked])
         if (!again.owner.includes(finding) && !again.blocked.includes(finding))
@@ -529,17 +542,28 @@ async function inspectWork(projectId: string, address: string, read: () => Promi
   };
 }
 
-async function report(env: NodeJS.ProcessEnv) {
+export async function recoveryReport(
+  env: NodeJS.ProcessEnv,
+  {
+    read = inventory,
+    lookup = inspect,
+    say = console.log,
+  }: {
+    read?: typeof inventory;
+    lookup?: typeof inspect;
+    say?: (line: string) => void;
+  } = {},
+) {
   if (!env.FACTORY_SECRETS_ROOT) throw new Error("Missing factory secrets folder.");
   const problem = additionProblem(dirname(env.FACTORY_SECRETS_ROOT));
   if (problem) {
-    console.log(`Needs owner: ${problem}\nRecovery check: divergent.`);
+    say(`Needs owner: ${problem}\nRecovery check: divergent.`);
     return { state: "divergent", serve: false };
   }
-  console.log("Checking the database and Temporal.");
-  const result = await inspectWork(env.FACTORY_PROJECTS ?? "", env.TEMPORAL_ADDRESS ?? "", () => inventory(env));
-  for (const line of result.lines) console.log(line);
-  console.log(`Recovery check: ${result.state}.`);
+  say("Checking the database and Temporal.");
+  const result = await inspectWork(env.FACTORY_PROJECTS ?? "", env.TEMPORAL_ADDRESS ?? "", () => read(env), lookup);
+  for (const line of result.lines) say(line);
+  say(`Recovery check: ${result.state}.`);
   return result;
 }
 
@@ -549,6 +573,7 @@ export function verifiedStorage(
   config: string,
   env: NodeJS.ProcessEnv,
   state: "running" | "down" | "inspection" | "postgres" | "report" | "recheck",
+  docker?: typeof dockerOutput,
 ) {
   const saved = readRecord(join(at.home, "installation.json"));
   const resolved: Compose = JSON.parse(config);
@@ -559,7 +584,13 @@ export function verifiedStorage(
       state === "recheck"
         ? saved.volumes.filter((v) => v.name === resolved.volumes["postgres-data"]?.name)
         : saved.volumes,
-      volumes(resolved, env, state === "report" ? "running" : state, state === "report" ? directory : "deploy/local"),
+      volumes(
+        resolved,
+        env,
+        state === "report" ? "running" : state,
+        state === "report" ? directory : "deploy/local",
+        docker,
+      ),
     )
   )
     throw new Error("The stack differs from the last successful setup.");
@@ -569,16 +600,25 @@ export function verifiedStorage(
   return saved;
 }
 
-export async function localReport(at: Places, config: string, stack: Stack, env: NodeJS.ProcessEnv) {
-  const saved = verifiedStorage(at, config, env, "report");
-  return report({
-    PGHOST: "127.0.0.1",
-    PGPORT: String(stack.postgresPort),
-    PGDATABASE: stack.database,
-    FACTORY_SECRETS_ROOT: at.secrets,
-    TEMPORAL_ADDRESS: `127.0.0.1:${stack.temporalPort}`,
-    FACTORY_PROJECTS: saved.projectId,
-  });
+export async function localReport(
+  at: Places,
+  config: string,
+  stack: Stack,
+  env: NodeJS.ProcessEnv,
+  system: Parameters<typeof recoveryReport>[1] & { docker?: typeof dockerOutput } = {},
+) {
+  const saved = verifiedStorage(at, config, env, "report", system.docker);
+  return recoveryReport(
+    {
+      PGHOST: "127.0.0.1",
+      PGPORT: String(stack.postgresPort),
+      PGDATABASE: stack.database,
+      FACTORY_SECRETS_ROOT: at.secrets,
+      TEMPORAL_ADDRESS: `127.0.0.1:${stack.temporalPort}`,
+      FACTORY_PROJECTS: saved.projectId,
+    },
+    system,
+  );
 }
 
 /** Bring up the existing services in dependency order. The ordinary dependency graph includes setup jobs. */
@@ -649,7 +689,7 @@ export function resumeChecks(
 }
 
 if (import.meta.main) {
-  const result = await report(process.env).catch(() => {
+  const result = await recoveryReport(process.env).catch(() => {
     console.error("Recovery check: incomplete.");
     return { serve: false };
   });

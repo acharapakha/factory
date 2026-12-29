@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
-import { decision, releaseAllowed } from "./already-tested.ts";
+import { expect, test } from "bun:test";
+import { decision, releaseAllowed, verify } from "./already-tested.ts";
 
 const sha = "a".repeat(64);
 const before = "b".repeat(64);
@@ -83,8 +81,8 @@ const latest = (changes: Partial<typeof full>) => ({
 // Why: every missing fact must cost time, never coverage.
 test("only a green run of the same files can shorten main", async () => {
   const decide = (changes: Record<string, unknown>) => decision(get(changes), sha, before, now);
-  assert.equal(await decide({}), 5);
-  assert.equal(await decision(get({}), sha, head, now), undefined);
+  expect(await decide({})).toBe(5);
+  expect(await decision(get({}), sha, head, now)).toBe(undefined);
   for (const [reason, changes] of Object.entries({
     direct: { [`commits/${sha}`]: { parents: [{ sha: before }] } },
     pullRequest,
@@ -112,16 +110,16 @@ test("only a green run of the same files can shorten main", async () => {
     },
     incomplete: { "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok")) },
   }))
-    assert.equal(await decide(changes), undefined, reason);
+    expect(await decide(changes), reason).toBe(undefined);
 });
 
 // Why: the release must still have both halves of a short push when it starts.
 test("the client needs main's green push and its proof", async () => {
-  assert.ok(await releaseAllowed(get({}), sha));
-  assert.ok(!(await releaseAllowed(get(pullRequest), sha)));
-  assert.ok(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha)));
-  assert.ok(!(await releaseAllowed(get({ [checks]: runs() }), sha)));
-  assert.ok(
+  expect(await releaseAllowed(get({}), sha)).toBeTruthy();
+  expect(!(await releaseAllowed(get(pullRequest), sha))).toBeTruthy();
+  expect(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha))).toBeTruthy();
+  expect(!(await releaseAllowed(get({ [checks]: runs() }), sha))).toBeTruthy();
+  expect(
     await releaseAllowed(
       get({
         ...queued({ conclusion: "failure" }),
@@ -129,7 +127,7 @@ test("the client needs main's green push and its proof", async () => {
       }),
       sha,
     ),
-  );
+  ).toBeTruthy();
 });
 
 // Why: cancelling a run must neither hide a failure nor erase a recent success.
@@ -151,18 +149,18 @@ test("only a complete green full run makes main short again", async () => {
       before,
       now,
     );
-  assert.equal(await decide(red, full), undefined);
-  assert.equal(await decide(cancelled, red, full), undefined);
-  assert.equal(await decide(cancelled, full), 5);
-  assert.equal(await decide({ ...full, id: 10 }, red), undefined);
-  assert.equal(await decide(full, red), 5);
+  expect(await decide(red, full)).toBe(undefined);
+  expect(await decide(cancelled, red, full)).toBe(undefined);
+  expect(await decide(cancelled, full)).toBe(5);
+  expect(await decide({ ...full, id: 10 }, red)).toBe(undefined);
+  expect(await decide(full, red)).toBe(5);
   // GitHub forgets how a run ended while it is repeated. A first attempt that still runs hides nothing.
   const running = { ...full, id: 11, status: "in_progress" };
-  assert.equal(await decide({ ...running, run_attempt: 2 }, full), undefined);
-  assert.equal(await decide(running, full), 5);
-  assert.equal(await decide(running, red, full), undefined);
-  assert.equal(await decide({ ...cancelled, run_attempt: 2 }, full), undefined);
-  assert.equal(await decide({ ...full, id: 6, run_attempt: 2 }), 5);
+  expect(await decide({ ...running, run_attempt: 2 }, full)).toBe(undefined);
+  expect(await decide(running, full)).toBe(5);
+  expect(await decide(running, red, full)).toBe(undefined);
+  expect(await decide({ ...cancelled, run_attempt: 2 }, full)).toBe(undefined);
+  expect(await decide({ ...full, id: 6, run_attempt: 2 })).toBe(5);
   // A run that leaves the list between two pages moves the red one out of sight.
   const page = Array.from({ length: 100 }, (_, i) => ({ ...cancelled, id: 100 + i }));
   const paged = (second: number) =>
@@ -175,55 +173,48 @@ test("only a complete green full run makes main short again", async () => {
       before,
       now,
     );
-  assert.equal(await paged(101), 5);
-  assert.equal(await paged(100), undefined);
+  expect(await paged(101)).toBe(5);
+  expect(await paged(100)).toBe(undefined);
 });
 
 // Why: a full run can expire or a new one start while the push runs.
-test("verify needs only the same proof, even without full run history", () => {
-  const preload = `globalThis.fetch = async path => {
+test("verify needs only the same proof, even without full run history", async () => {
+  const lookup = get(answers);
+  const proofOnly: typeof lookup = async (path) => {
     if (path.includes("branch=main")) throw Error("full run checked twice");
-    return Response.json((${JSON.stringify(answers)})[path.split("/repos/test/")[1]]);
-  }`;
-  const verify = (proof: string) =>
-    spawnSync(
-      process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/already-tested.ts", "verify"],
-      { env: { GITHUB_REPOSITORY: "test", GITHUB_SHA: sha, BEFORE: before, PROOF: proof } },
-    );
-  assert.equal(verify("5").status, 0);
-  assert.equal(verify("6").status, 1);
+    return lookup(path);
+  };
+  await expect(verify(proofOnly, sha, before, "5")).resolves.toBeUndefined();
+  await expect(verify(proofOnly, sha, before, "6")).rejects.toThrow("Could not confirm the same green run");
 });
 
 // Why: a short push can miss a regression already found on main.
 test("a short push needs a complete green full run and no later red run on main", async () => {
   const red = { ...push, id: 9, head_sha: before, conclusion: "failure" };
   const allow = (history: unknown) => releaseAllowed(get({ [since]: history }), sha);
-  assert.equal(await allow(runs(push, red, full)), false);
-  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch" }, full)), false);
-  assert.equal(await allow(runs(push, { ...red, event: "workflow_dispatch", conclusion: "cancelled" }, full)), true);
-  assert.equal(await allow(runs(push)), false);
-  assert.equal(await allow(runs(full)), false);
-  assert.equal(await allow(runs(push, push, full)), false);
-  assert.equal(await allow(runs(push, { ...red, conclusion: "cancelled" }, full)), false);
-  assert.equal(await allow({ ...runs(push, full), total_count: 101 }), false);
+  expect(await allow(runs(push, red, full))).toBe(false);
+  expect(await allow(runs(push, { ...red, event: "workflow_dispatch" }, full))).toBe(false);
+  expect(await allow(runs(push, { ...red, event: "workflow_dispatch", conclusion: "cancelled" }, full))).toBe(true);
+  expect(await allow(runs(push))).toBe(false);
+  expect(await allow(runs(full))).toBe(false);
+  expect(await allow(runs(push, push, full))).toBe(false);
+  expect(await allow(runs(push, { ...red, conclusion: "cancelled" }, full))).toBe(false);
+  expect(await allow({ ...runs(push, full), total_count: 101 })).toBe(false);
   const running = { ...red, status: "in_progress" };
-  assert.equal(await allow(runs(push, { ...running, run_attempt: 2 }, full)), false);
-  assert.equal(await allow(runs(push, running, full)), true);
+  expect(await allow(runs(push, { ...running, run_attempt: 2 }, full))).toBe(false);
+  expect(await allow(runs(push, running, full))).toBe(true);
   const repeated = { ...red, event: "workflow_dispatch", conclusion: "cancelled", run_attempt: 2 };
-  assert.equal(await allow(runs(push, repeated, full)), false);
-  assert.equal(await allow(runs(push, { ...repeated, conclusion: "success" }, full)), true);
+  expect(await allow(runs(push, repeated, full))).toBe(false);
+  expect(await allow(runs(push, { ...repeated, conclusion: "success" }, full))).toBe(true);
   // A pull request from a branch called main says nothing about main.
-  assert.equal(await allow(runs(push, { ...red, event: "pull_request" }, full)), true);
+  expect(await allow(runs(push, { ...red, event: "pull_request" }, full))).toBe(true);
   const long = { total_count: 3, workflow_runs: [push, full] };
-  assert.equal(
+  expect(
     await releaseAllowed(get({ [since]: long, [`${since}&page=2`]: { total_count: 3, workflow_runs: [red] } }), sha),
-    false,
-  );
-  assert.equal(await allow(undefined), false);
-  assert.equal(
+  ).toBe(false);
+  expect(await allow(undefined)).toBe(false);
+  expect(
     await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("full-run")) }), sha),
-    false,
-  );
-  assert.equal(await releaseAllowed(get({ [green]: runs() }), sha), false);
+  ).toBe(false);
+  expect(await releaseAllowed(get({ [green]: runs() }), sha)).toBe(false);
 });

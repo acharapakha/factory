@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   approval,
@@ -21,16 +20,16 @@ const answer = { type: "proof_received", proof, at: at(1000) } as const;
 
 function advance(event: StepUpEvent) {
   const next = stepUpTransition(issued, event);
-  assert.ok(next.ok);
-  assert.deepEqual(next.value.effects, []);
+  if (!next.ok) expect.unreachable();
+  expect(next.value.effects).toStrictEqual([]);
   return next.value.state;
 }
 
 function refused(event: StepUpEvent, reason: string, state = issued) {
   const next = stepUpTransition(state, event);
-  assert.ok(!next.ok);
-  assert.equal(next.error.rejected, reason);
-  assert.equal(next.error.state, state);
+  if (next.ok) expect.unreachable();
+  if (next.error.rejected !== reason) expect.unreachable();
+  if (next.error.state !== state) expect.unreachable();
 }
 
 // Why: the trusted caller supplies the same verified fact to a T3 approval for every method.
@@ -42,14 +41,14 @@ test("a bound yes, recovery or TOTP proof satisfies the approval's step-up requi
       expectedDigest: scope.scopeDigest,
       approver: { eligible: true, stepUpVerified: verified.tag === "verified" },
     });
-    assert.ok(approved.ok && approved.value.state.tag === "approved");
+    if (!(approved.ok && approved.value.state.tag === "approved")) expect.unreachable();
   }
 });
 
 // Why: a yes proves less than a code. It may approve a merge gate only, so a caller that doesn't name one is refused.
 test("a yes counts for a gate only", () => {
   const yes = { ...answer, proof: { ...binding, method: "yes" } } as const;
-  assert.equal(advance({ ...yes, scopeKind: "gate" }).tag, "verified");
+  if (advance({ ...yes, scopeKind: "gate" }).tag !== "verified") expect.unreachable();
   refused(yes, "invalid_input");
   refused({ ...yes, scopeKind: "action" }, "invalid_input");
 });
@@ -76,13 +75,15 @@ test("every binding and the proof method must match before verification", () => 
 
 // Why: retries, even across many failures, never spend a domain attempt or produce a lock notice.
 test("only terminal connector errors close the challenge", () => {
-  assert.deepEqual(issued, { tag: "issued", challenge: issued.challenge });
+  expect(issued).toStrictEqual({ tag: "issued", challenge: issued.challenge });
   for (let i = 0; i < 6; i++)
     refused({ type: "verification_failed", error: { kind: "invalid_code", attemptsLeft: 1 } }, "invalid_code");
   for (const kind of ["unavailable", "invalid_input"] as const)
     refused({ type: "verification_failed", error: { kind } }, kind);
-  assert.equal(advance({ type: "verification_failed", error: { kind: "challenge_expired" } }).tag, "expired");
-  assert.equal(advance({ type: "verification_failed", error: { kind: "challenge_closed" } }).tag, "cancelled");
+  if (advance({ type: "verification_failed", error: { kind: "challenge_expired" } }).tag !== "expired")
+    expect.unreachable();
+  if (advance({ type: "verification_failed", error: { kind: "challenge_closed" } }).tag !== "cancelled")
+    expect.unreachable();
 });
 
 // Why: a late answer cannot reopen a final challenge, even after an owner unlocks.
@@ -94,10 +95,7 @@ test("final challenges refuse further answers", () => {
     advance({ type: "approval_closed" }),
     advance({ type: "verification_failed", error: locked }),
   ];
-  assert.deepEqual(
-    closed.map((s) => s.tag),
-    ["verified", "expired", "cancelled", "cancelled"],
-  );
+  expect(closed.map((s) => s.tag)).toStrictEqual(["verified", "expired", "cancelled", "cancelled"]);
   for (const state of closed) {
     refused({ ...answer, at: at(11000) }, "challenge_closed", state);
     refused({ type: "verification_failed", error: locked }, "challenge_closed", state);
@@ -107,7 +105,7 @@ test("final challenges refuse further answers", () => {
 
 // Why: unreadable or overlong stored challenges cannot establish a valid proof window.
 test("challenge identity and lifetime are checked on issue and on receipt", () => {
-  assert.equal(STEP_UP_TTL_MS, 300_000);
+  if (STEP_UP_TTL_MS !== 300_000) expect.unreachable();
   for (const patch of [
     { challengeId: "" },
     { approvalId: "" },
@@ -115,8 +113,7 @@ test("challenge identity and lifetime are checked on issue and on receipt", () =
     { issuedAt: Number.NaN },
     { issuedAt: Number.MAX_SAFE_INTEGER },
   ]) {
-    assert.throws(
-      () => issueChallenge(JSON.parse(JSON.stringify({ ...binding, issuedAt: 1000, ...patch }))),
+    expect(() => issueChallenge(JSON.parse(JSON.stringify({ ...binding, issuedAt: 1000, ...patch })))).toThrow(
       RangeError,
     );
   }
@@ -145,7 +142,7 @@ test("a proof verifies only from issue up to but excluding expiry", () => {
       return ++reads === 1 ? at(300999) : at(301000);
     },
   });
-  assert.equal(reads, 1);
-  assert.ok(state.tag === "verified");
-  assert.equal(state.verifiedAt, at(300999));
+  if (reads !== 1) expect.unreachable();
+  if (!(state.tag === "verified")) expect.unreachable();
+  expect(state.verifiedAt).toBe(at(300999));
 });

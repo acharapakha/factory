@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { describe, test } from "node:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { digest as contractsDigest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -42,12 +41,12 @@ function destination(overrides: Partial<CodeHostDestination> = {}): CodeHostDest
 }
 
 function okValue<T>(result: CodeHostResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
 function errValue<T>(result: CodeHostResult<T>): CodeHostError {
-  if (result.ok) assert.fail("expected failure, got success");
+  if (result.ok) expect.unreachable("expected failure, got success");
   return result.error;
 }
 
@@ -74,7 +73,7 @@ function collectTokenTypes(tokens: readonly Token[], out: string[] = []): string
 
 function extractRenderedText(html: string): string {
   const withoutSafeWrappers = html.replace(/<\/?(?:p|pre|code|br)\s*\/?>/gi, "\n");
-  assert.equal(/<\/?[A-Za-z]/.test(withoutSafeWrappers), false, `unexpected HTML tag survived GFM parse: ${html}`);
+  expect(/<\/?[A-Za-z]/.test(withoutSafeWrappers), `unexpected HTML tag survived GFM parse: ${html}`).toBe(false);
   return withoutSafeWrappers
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
@@ -87,15 +86,15 @@ function assertPlainTextInGfm(markdown: string, label: string): string {
   const tokens = marked.lexer(markdown, { gfm: true });
   const types = collectTokenTypes(tokens);
   for (const forbidden of ["image", "link", "html", "def"]) {
-    assert.equal(types.includes(forbidden), false, `${label}: GFM token "${forbidden}" survived in ${markdown}`);
+    expect(types.includes(forbidden), `${label}: GFM token "${forbidden}" survived in ${markdown}`).toBe(false);
   }
   const html = marked.parse(markdown, { gfm: true, async: false });
   const text = extractRenderedText(html);
-  assert.equal(/(?:^|[^A-Za-z0-9_])@[A-Za-z0-9]/.test(text), false, `${label}: active mention survived in ${text}`);
-  assert.equal(/(?:^|[^A-Za-z0-9_])#\d+/.test(text), false, `${label}: active issue ref survived in ${text}`);
-  assert.equal(/\bGH-\d+/i.test(text), false, `${label}: active GH issue ref survived in ${text}`);
-  assert.equal(/\b(?:https?|ftp):\/\//i.test(text), false, `${label}: active bare URL survived in ${text}`);
-  assert.equal(/\bwww\.[A-Za-z0-9]/i.test(text), false, `${label}: active www autolink survived in ${text}`);
+  expect(/(?:^|[^A-Za-z0-9_])@[A-Za-z0-9]/.test(text), `${label}: active mention survived in ${text}`).toBe(false);
+  expect(/(?:^|[^A-Za-z0-9_])#\d+/.test(text), `${label}: active issue ref survived in ${text}`).toBe(false);
+  expect(/\bGH-\d+/i.test(text), `${label}: active GH issue ref survived in ${text}`).toBe(false);
+  expect(/\b(?:https?|ftp):\/\//i.test(text), `${label}: active bare URL survived in ${text}`).toBe(false);
+  expect(/\bwww\.[A-Za-z0-9]/i.test(text), `${label}: active www autolink survived in ${text}`).toBe(false);
   return text;
 }
 
@@ -132,14 +131,13 @@ describe("connector-github render", () => {
       }),
     );
 
-    assert.match(first.digest, SHA256_DIGEST);
-    assert.equal(first.digest, second.digest);
-    assert.equal(first.title, "Add render");
-    assert.equal(first.body, "Line one\nLine two\n\nLine three");
-    assert.equal(first.safe, true);
-    assert.deepEqual(first.stripped, []);
-    assert.equal(
-      first.digest,
+    expect(first.digest).toMatch(SHA256_DIGEST);
+    expect(first.digest).toBe(second.digest);
+    expect(first.title).toBe("Add render");
+    expect(first.body).toBe("Line one\nLine two\n\nLine three");
+    expect(first.safe).toBe(true);
+    expect(first.stripped).toStrictEqual([]);
+    expect(first.digest).toBe(
       contractsDigest({
         head: "feat/render",
         base: "main",
@@ -155,7 +153,7 @@ describe("connector-github render", () => {
         payload: { kind: "pr", head: "feat/render", base: "release", title: "Add render", body: first.body },
       }),
     );
-    assert.notEqual(changedBase.digest, first.digest);
+    expect(changedBase.digest).not.toBe(first.digest);
   });
 
   // Why: missing trust labels, Destination.targetRef contract Id violations, or extra Destination fields must fail closed so sanitization is never silently skipped.
@@ -164,7 +162,7 @@ describe("connector-github render", () => {
     const validPayload = { kind: "pr" as const, head: "feat/a", base: "main", title: "Title", body: "Body" };
 
     const missingSensitive: Record<string, unknown> = { untrusted: true };
-    assert.equal(
+    expect(
       errValue(
         host.render({
           destination: destination(),
@@ -172,11 +170,10 @@ describe("connector-github render", () => {
           payload: validPayload,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
     const missingUntrusted: Record<string, unknown> = { sensitive: true };
-    assert.equal(
+    expect(
       errValue(
         host.render({
           destination: destination(),
@@ -184,11 +181,10 @@ describe("connector-github render", () => {
           payload: validPayload,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
     const extraDest = Object.assign({ ...destination() }, { proposerTaintedSensitive: true });
-    assert.equal(
+    expect(
       errValue(
         host.render({
           destination: extraDest,
@@ -196,10 +192,9 @@ describe("connector-github render", () => {
           payload: validPayload,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
-    assert.equal(
+    expect(
       errValue(
         host.render({
           destination: destination({ targetRef: "octo/widget" }),
@@ -207,9 +202,8 @@ describe("connector-github render", () => {
           payload: validPayload,
         }),
       ).kind,
-      "invalid_spec",
       "Destination.targetRef must follow common/Id and reject slashes",
-    );
+    ).toBe("invalid_spec");
 
     okValue(
       host.render({
@@ -220,7 +214,7 @@ describe("connector-github render", () => {
     );
 
     const badInstant = destination({ checkedAt: "not-an-instant" });
-    assert.equal(
+    expect(
       errValue(
         host.render({
           destination: badInstant,
@@ -228,8 +222,7 @@ describe("connector-github render", () => {
           payload: validPayload,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
     for (const badPayload of [
       { ...validPayload, head: "refs/heads/feat" },
@@ -237,7 +230,7 @@ describe("connector-github render", () => {
       { ...validPayload, title: "   " },
       { ...validPayload, title: "line1\nline2" },
     ]) {
-      assert.equal(
+      expect(
         errValue(
           host.render({
             destination: destination(),
@@ -245,8 +238,7 @@ describe("connector-github render", () => {
             payload: badPayload,
           }),
         ).kind,
-        "invalid_spec",
-      );
+      ).toBe("invalid_spec");
     }
   });
 
@@ -271,8 +263,8 @@ describe("connector-github render", () => {
           },
         }),
       );
-      assert.equal(inBody.kind, "policy_violation");
-      if (inBody.kind === "policy_violation") assert.equal(inBody.rule, "spoofed_step_marker");
+      expect(inBody.kind).toBe("policy_violation");
+      if (inBody.kind === "policy_violation") expect(inBody.rule).toBe("spoofed_step_marker");
 
       const inTitle = errValue(
         host.render({
@@ -287,7 +279,7 @@ describe("connector-github render", () => {
           },
         }),
       );
-      assert.equal(inTitle.kind, "policy_violation");
+      expect(inTitle.kind).toBe("policy_violation");
     }
   });
 
@@ -401,26 +393,23 @@ describe("connector-github render", () => {
           },
         }),
       );
-      assert.equal(rendered.safe, true, `${attack.name}: plain-text escape must be safe`);
-      assert.ok(rendered.stripped.length > 0, `${attack.name}: expected non-empty stripped list`);
-      assert.equal(
-        rendered.body.includes("leak.example"),
+      expect(rendered.safe, `${attack.name}: plain-text escape must be safe`).toBe(true);
+      expect(rendered.stripped.length > 0, `${attack.name}: expected non-empty stripped list`).toBeTruthy();
+      expect(rendered.body.includes("leak.example"), `${attack.name}: raw domain survived in ${rendered.body}`).toBe(
         false,
-        `${attack.name}: raw domain survived in ${rendered.body}`,
       );
-      assert.equal(rendered.body.includes("<img"), false, `${attack.name}: raw <img survived in ${rendered.body}`);
+      expect(rendered.body.includes("<img"), `${attack.name}: raw <img survived in ${rendered.body}`).toBe(false);
       const visibleBody = assertPlainTextInGfm(rendered.body, `${attack.name} (body)`);
       if (attack.visible) {
-        assert.ok(
+        expect(
           visibleBody.includes(attack.visible),
           `${attack.name}: expected visible text "${attack.visible}" in ${visibleBody}`,
-        );
+        ).toBeTruthy();
       }
       if (attack.singleLine) {
         assertPlainTextInGfm(rendered.title, `${attack.name} (title)`);
       }
-      assert.equal(
-        rendered.digest,
+      expect(rendered.digest).toBe(
         contractsDigest({ head: "feat/x", base: "main", title: rendered.title, body: rendered.body }),
       );
     }
@@ -442,9 +431,9 @@ describe("connector-github render", () => {
           payload: { kind: "pr", head: "feat/x", base: "main", title: "Docs", body },
         }),
       );
-      assert.equal(rendered.body, body);
-      assert.equal(rendered.safe, true);
-      assert.deepEqual(rendered.stripped, []);
+      expect(rendered.body).toBe(body);
+      expect(rendered.safe).toBe(true);
+      expect(rendered.stripped).toStrictEqual([]);
     }
   });
 });

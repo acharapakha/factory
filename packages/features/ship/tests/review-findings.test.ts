@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ReviewAnswer } from "@acharapakha/factory-contracts";
 import { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "../src/activities/index.ts";
 
@@ -20,8 +19,8 @@ test("reasons that the writer can correct become a finding of quoted values", ()
   const codes = ["not_the_ticket", "outside_ticket", "risky_behaviour", "weaker_test"] as const;
   const reasons = codes.map((code) => ({ ...reason, code }));
   const finding = reviewFinding({ ...answer, reasons }, change);
-  assert.ok(finding);
-  assert.deepEqual(JSON.parse(finding), { summary: answer.summary, reasons, omittedReasons: 0 });
+  if (!finding) expect.unreachable();
+  expect(JSON.parse(finding)).toStrictEqual({ summary: answer.summary, reasons, omittedReasons: 0 });
 });
 
 test("every other answer stays with whoever approves", () => {
@@ -37,7 +36,7 @@ test("every other answer stays with whoever approves", () => {
     { ...answer, extra: true },
     ...kept.map((code) => ({ ...answer, reasons: [reason, { ...reason, code }] })),
   ];
-  for (const other of others) assert.equal(reviewFinding(other, change), null, JSON.stringify(other));
+  for (const other of others) expect(reviewFinding(other, change), JSON.stringify(other)).toBe(null);
 });
 
 test("a very long answer is cut at whole reasons and stays valid JSON", () => {
@@ -48,18 +47,18 @@ test("a very long answer is cut at whole reasons and stays valid JSON", () => {
   }));
   const summary = "\u0001".repeat(2000);
   const finding = reviewFinding({ ...answer, summary, reasons }, change);
-  assert.ok(finding);
-  assert.ok(Buffer.byteLength(finding) <= MAX_REVIEW_FINDING_BYTES);
+  if (!finding) expect.unreachable();
+  if (!(Buffer.byteLength(finding) <= MAX_REVIEW_FINDING_BYTES)) expect.unreachable();
   const parsed = JSON.parse(finding);
-  assert.equal(parsed.summary, summary);
-  assert.deepEqual(parsed.reasons, reasons.slice(0, parsed.reasons.length));
-  assert.equal(parsed.omittedReasons, reasons.length - parsed.reasons.length);
-  assert.ok(parsed.omittedReasons > 0);
+  if (parsed.summary !== summary) expect.unreachable();
+  expect(parsed.reasons).toStrictEqual(reasons.slice(0, parsed.reasons.length));
+  expect(parsed.omittedReasons).toBe(reasons.length - parsed.reasons.length);
+  if (!(parsed.omittedReasons > 0)) expect.unreachable();
 });
 
 test("a reason that is too long by itself is left out and counted", () => {
   const huge = { ...reason, paths: Array.from({ length: 100 }, () => "p".repeat(1024)) };
   const finding = reviewFinding({ ...answer, reasons: [huge, reason] }, change);
-  assert.ok(finding);
-  assert.deepEqual(JSON.parse(finding), { summary: answer.summary, reasons: [], omittedReasons: 2 });
+  if (!finding) expect.unreachable();
+  expect(JSON.parse(finding)).toStrictEqual({ summary: answer.summary, reasons: [], omittedReasons: 2 });
 });

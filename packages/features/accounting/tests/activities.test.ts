@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { ActivityContractError, validateContract } from "@acharapakha/factory-contracts";
 import { createQuotaStateActivity, quotaWrites } from "@acharapakha/factory-features/accounting/activities";
 import type { QuotaAccount } from "@acharapakha/factory-platform-db";
@@ -20,7 +19,7 @@ test("usage.quotaState.v1 returns unknown quota state with no window numbers and
     async () => undefined,
     () => AT,
   ).run(query);
-  assert.deepEqual(answer, {
+  expect(answer).toStrictEqual({
     schemaVersion: 1,
     ...query,
     revision: 0,
@@ -32,7 +31,7 @@ test("usage.quotaState.v1 returns unknown quota state with no window numbers and
     reservation: "none",
     evidenceRef: "quota-unknown",
   });
-  assert.ok(validateContract("urn:factory:usage:QuotaState:1", answer).ok);
+  expect(validateContract("urn:factory:usage:QuotaState:1", answer).ok).toBeTruthy();
 });
 
 // A fresh partial poll cannot renew the balance of a window it missed.
@@ -65,15 +64,15 @@ test("the oldest window bounds freshness and a missed poll invalidates even a re
       () => time,
     ).run(query);
   const recent = await at("2026-12-22T12:02:00.000Z");
-  assert.equal(recent.availability, "available");
-  assert.equal(recent.freshness, "fresh");
-  assert.equal(recent.observedAt, AT);
-  assert.equal(recent.evidenceRef, "first");
+  expect(recent.availability).toBe("available");
+  expect(recent.freshness).toBe("fresh");
+  expect(recent.observedAt).toBe(AT);
+  expect(recent.evidenceRef).toBe("first");
   const stale = await at("2026-12-22T12:02:00.001Z");
-  assert.equal(stale.availability, "unknown");
-  assert.equal(stale.freshness, "stale");
+  expect(stale.availability).toBe("unknown");
+  expect(stale.freshness).toBe("stale");
   account.unavailableAt = "2026-12-22T12:01:10.000Z";
-  assert.equal((await at("2026-12-22T12:01:11.000Z")).availability, "unknown");
+  expect((await at("2026-12-22T12:01:11.000Z")).availability).toBe("unknown");
 });
 
 // A reset at or before the observation cannot date a new allowance or prove a limit has cleared.
@@ -98,16 +97,16 @@ test("an invalid reset never grants a balance and a limit without a usable reset
       () => now,
     ).run(query);
   };
-  assert.equal((await at(AT, false)).availability, "unknown");
-  assert.equal((await at(AT, true)).availability, "limited");
+  expect((await at(AT, false)).availability).toBe("unknown");
+  expect((await at(AT, true)).availability).toBe("limited");
   const retry = "2026-12-22T12:00:30.000Z";
   const trial = await at(retry, true);
-  assert.equal(trial.availability, "unknown");
-  assert.deepEqual(trial.windows, []);
-  assert.equal((await at(retry, true, "2026-12-30T12:00:00.000Z")).availability, "limited");
+  expect(trial.availability).toBe("unknown");
+  expect(trial.windows).toStrictEqual([]);
+  expect((await at(retry, true, "2026-12-30T12:00:00.000Z")).availability).toBe("limited");
   const distant = "2026-12-30T12:00:00.001Z";
-  assert.equal((await at(AT, true, distant)).windows[0]?.resetsAt, undefined);
-  assert.equal((await at(retry, true, distant)).availability, "unknown");
+  expect((await at(AT, true, distant)).windows[0]?.resetsAt).toBe(undefined);
+  expect((await at(retry, true, distant)).availability).toBe("unknown");
 });
 
 // Neither a successful turn nor a provider outage can set a plan deadline.
@@ -116,10 +115,9 @@ test("only a limit can name a quota reset", async () => {
   const resetsAt = "2026-12-22T13:00:00.000Z";
   const record = quotaWrites({ projectId: logicalTurn.projectId })["usage.recordQuotaTurn.v1"];
   for (const outcome of ["outage", "success"] as const) {
-    await assert.rejects(
+    await expect(
       record({ account: query, logicalTurn, fence: aFence(), observedAt: AT, outcome, resetsAt }),
-      invalid,
-    );
+    ).rejects.toMatchObject(invalid);
   }
 });
 
@@ -129,13 +127,12 @@ test("accounting activities reject invalid clock instants and malformed wire pay
     async () => undefined,
     () => "2026-12-22",
   );
-  await assert.rejects(badClock.run(query), invalid);
+  await expect(badClock.run(query)).rejects.toMatchObject(invalid);
   const activities = quotaWrites({ projectId: aLogicalTurn().projectId });
-  await assert.rejects(
+  await expect(
     createQuotaStateActivity(async () => undefined).run({ ...query, provider: "BAD PROVIDER" }),
-    invalid,
-  );
-  await assert.rejects(
+  ).rejects.toMatchObject(invalid);
+  await expect(
     activities["usage.observe.v1"]({
       ...query,
       variant: "observed",
@@ -145,6 +142,5 @@ test("accounting activities reject invalid clock instants and malformed wire pay
       measurementQuality: "reported",
       evidenceRef: "ev-1",
     }),
-    invalid,
-  );
+  ).rejects.toMatchObject(invalid);
 });

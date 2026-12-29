@@ -35,8 +35,8 @@ imports:
   - ports/code-host
 external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
-  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping server for the whole-path test }
-  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the whole-path test }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Temporal server for the live item test }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads feature charters and the shipped work type in tests }
 ---
 
 # worker (app)
@@ -87,7 +87,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
 - `tests/ship-storage/` proves the ship gate and the broker together on PostgreSQL. `packages/platform-db/tests/postgres.sh` runs it on the database it has just migrated.
-- `tests/item-start.live.ts` takes one item from its stored start to a cancel, through the relay and a real Temporal server. The same script runs it.
+- `tests/item-start.test.ts` exercises stored starts, admission, and cancellation through the relay and workflow code using in-memory storage and Temporal stand-ins.
 
 ## When something is gone
 

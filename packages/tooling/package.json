@@ -15,7 +15,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit '*/tests/**/*.test.ts'"
+    "test": "bun test --parallel .test.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
@@ -30,6 +30,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@typescript/typescript-wasip1-wasm": "7.1.2",
     "pg": "^8.23.1"
   }
 }

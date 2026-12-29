@@ -1,9 +1,12 @@
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { describe, test } from "node:test";
 import { inspect } from "node:util";
 import { type GitHubCodeHostOptions, githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -72,7 +75,7 @@ function open(
 }
 
 function failure(result: CodeHostResult<unknown>) {
-  if (result.ok) assert.fail("expected failure");
+  if (result.ok) expect.unreachable("expected failure");
   return result.error;
 }
 
@@ -80,7 +83,7 @@ describe("connector-github", () => {
   // Why: a successful health check must prove the live installation and the requested read scope.
   test("declares App capabilities and authenticates health with a short RS256 JWT", async () => {
     const { host, calls } = open([response(installation), grant(), response(page)]);
-    assert.deepEqual(host.capabilities(), {
+    expect(host.capabilities()).toStrictEqual({
       port: "code-host",
       connector: "connector-github",
       authKind: "github_app",
@@ -88,41 +91,37 @@ describe("connector-github", () => {
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     });
-    assert.deepEqual(await host.health(repo), {
+    expect<unknown>(await host.health(repo)).toStrictEqual({
       status: "ok",
       appId: "12",
       installationId: "34",
       appSlug: "example",
       grantedPermissions: read,
     });
-    assert.deepEqual(
-      calls.map((r) => [r.method, r.url]),
-      [
-        ["GET", "https://api.github.com/app/installations/34"],
-        ["POST", "https://api.github.com/app/installations/34/access_tokens"],
-        ["GET", "https://api.github.com/installation/repositories"],
-      ],
-    );
+    expect(calls.map((r) => [r.method, r.url])).toStrictEqual([
+      ["GET", "https://api.github.com/app/installations/34"],
+      ["POST", "https://api.github.com/app/installations/34/access_tokens"],
+      ["GET", "https://api.github.com/installation/repositories"],
+    ]);
     for (const request of calls) {
-      assert.equal(request.headers.get("Accept"), "application/vnd.github+json");
-      assert.equal(request.headers.get("X-GitHub-Api-Version"), "2022-11-28");
-      assert.equal(request.headers.get("User-Agent"), "factory-connector-github/1");
-      assert.equal(request.redirect, "error");
+      expect(request.headers.get("Accept")).toBe("application/vnd.github+json");
+      expect(request.headers.get("X-GitHub-Api-Version")).toBe("2022-11-28");
+      expect(request.headers.get("User-Agent")).toBe("factory-connector-github/1");
+      if (request.redirect !== "error") expect.unreachable();
     }
     for (const request of calls.slice(0, 2)) {
       const [header, claims, signature] = request.headers.get("authorization")?.slice(7).split(".") ?? [];
-      assert.ok(header && claims && signature);
-      assert.deepEqual(JSON.parse(Buffer.from(header, "base64url").toString()), { alg: "RS256", typ: "JWT" });
-      assert.deepEqual(JSON.parse(Buffer.from(claims, "base64url").toString()), {
+      if (!(header && claims && signature)) expect.unreachable();
+      expect(JSON.parse(Buffer.from(header, "base64url").toString())).toStrictEqual({ alg: "RS256", typ: "JWT" });
+      expect(JSON.parse(Buffer.from(claims, "base64url").toString())).toStrictEqual({
         iss: "12",
         iat: start / 1000 - 60,
         exp: start / 1000 + 540,
       });
-      assert.ok(
-        verify("RSA-SHA256", Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, "base64url")),
-      );
+      if (!verify("RSA-SHA256", Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, "base64url")))
+        expect.unreachable();
     }
-    assert.ok(calls[2]?.headers.get("authorization") === `Bearer ${token}`);
+    if (!(calls[2]?.headers.get("authorization") === `Bearer ${token}`)) expect.unreachable();
   });
 
   // Why: stale or excessive installation grants must block use even without a repository argument.
@@ -140,19 +139,19 @@ describe("connector-github", () => {
       response(installation),
       ...bad.map((value) => response({ ...installation, ...value })),
     ]);
-    assert.equal((await host.health()).status, "ok");
-    for (const _ of bad) assert.equal((await host.health()).status, "unavailable");
-    assert.equal(calls.length, bad.length + 1);
+    if ((await host.health()).status !== "ok") expect.unreachable();
+    for (const _ of bad) if ((await host.health()).status !== "unavailable") expect.unreachable();
+    expect(calls.length).toBe(bad.length + 1);
   });
 
   // Why: an earlier consumer of health must not be able to change the next permission check.
   test("keeps the required permission policy private", async () => {
     const { host } = open([response(installation), response({ ...installation, permissions: read })]);
     const status = await host.health();
-    assert.ok(status.status === "ok" && status.grantedPermissions);
+    if (!(status.status === "ok" && status.grantedPermissions)) expect.unreachable();
     Reflect.set(status.grantedPermissions, "contents", "read");
     Reflect.set(status.grantedPermissions, "pull_requests", "read");
-    assert.equal((await host.health()).status, "unavailable");
+    if ((await host.health()).status !== "unavailable") expect.unreachable();
   });
 
   // Why: sharing write authority across operations or repositories would defeat least privilege.
@@ -183,11 +182,10 @@ describe("connector-github", () => {
       for (const tier of ["read", "push", "pr_write", "merge"] as const) {
         const check = () => host.checkAccess({ ...repo, name }, tier);
         for (const result of await Promise.all([check(), check()]))
-          assert.deepEqual(result, { ok: true, value: tiers[tier] });
+          expect<unknown>(result).toStrictEqual({ ok: true, value: tiers[tier] });
       }
     }
-    assert.deepEqual(
-      await Promise.all(calls.filter((r) => r.method === "POST").map((r) => r.json())),
+    expect(await Promise.all(calls.filter((r) => r.method === "POST").map((r) => r.json()))).toStrictEqual(
       ["widget", "other"].flatMap((name) =>
         Object.values(tiers).map((permissions) => ({ repositories: [name], permissions })),
       ),
@@ -209,16 +207,13 @@ describe("connector-github", () => {
       { now: () => time },
     );
     const check = () => host.checkAccess(repo, "read");
-    assert.equal(failure(await check()).kind, "auth_failed");
-    assert.ok((await check()).ok);
+    if (failure(await check()).kind !== "auth_failed") expect.unreachable();
+    if (!(await check()).ok) expect.unreachable();
     time += 3300000 - 1;
-    assert.ok((await check()).ok);
+    if (!(await check()).ok) expect.unreachable();
     time++;
-    assert.ok((await check()).ok);
-    assert.deepEqual(
-      calls.map((r) => r.method),
-      ["POST", "DELETE", "POST", "GET", "GET", "POST", "GET"],
-    );
+    if (!(await check()).ok) expect.unreachable();
+    expect(calls.map((r) => r.method)).toStrictEqual(["POST", "DELETE", "POST", "GET", "GET", "POST", "GET"]);
   });
 
   // Why: the requested name alone does not identify the installation's owner.
@@ -229,11 +224,8 @@ describe("connector-github", () => {
       response(minted),
     ]) {
       const { host, calls } = open([reply, response(page)]);
-      assert.equal((await host.checkAccess(repo, "read")).ok, false);
-      assert.deepEqual(
-        calls.map((r) => r.method),
-        ["POST", "DELETE"],
-      );
+      if ((await host.checkAccess(repo, "read")).ok !== false) expect.unreachable();
+      expect(calls.map((r) => r.method)).toStrictEqual(["POST", "DELETE"]);
     }
   });
 
@@ -250,13 +242,13 @@ describe("connector-github", () => {
       { permissions: { ...read, contents: "write" } },
     ];
     const { host, calls } = open([grant({ token: "" }), ...bad.map(grant), grant(), response(page)]);
-    assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
-    for (const _ of bad) assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
-    assert.ok((await host.checkAccess(repo, "read")).ok);
-    assert.equal(calls.filter((r) => r.method === "GET").length, 1);
+    if (failure(await host.checkAccess(repo, "read")).kind !== "auth_failed") expect.unreachable();
+    for (const _ of bad) if (failure(await host.checkAccess(repo, "read")).kind !== "auth_failed") expect.unreachable();
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+    if (calls.filter((r) => r.method === "GET").length !== 1) expect.unreachable();
     const deletes = calls.filter((r) => r.method === "DELETE");
-    assert.equal(deletes.length, bad.length);
-    assert.ok(deletes.every((r) => r.headers.get("authorization") === `Bearer ${token}`));
+    expect(deletes.length).toBe(bad.length);
+    if (!deletes.every((r) => r.headers.get("authorization") === `Bearer ${token}`)) expect.unreachable();
   });
 
   // Why: a failed DELETE leaves a live credential, but never a reusable one.
@@ -276,11 +268,11 @@ describe("connector-github", () => {
       },
     });
     for (let i = 0; i < 2; i++) {
-      assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
+      if (failure(await host.checkAccess(repo, "read")).kind !== "auth_failed") expect.unreachable();
       time += 1800000;
     }
     await host.dispose();
-    assert.deepEqual(methods, ["POST", "DELETE", "POST", "DELETE", "DELETE"]);
+    expect(methods).toStrictEqual(["POST", "DELETE", "POST", "DELETE", "DELETE"]);
   });
 
   // Why: a wrong scope cannot be trusted on a subsequent call, even if the bearer still works.
@@ -291,12 +283,9 @@ describe("connector-github", () => {
       grant(),
       response(page),
     ]);
-    assert.equal(failure(await host.checkAccess(repo, "read")).kind, "permission_denied");
-    assert.ok((await host.checkAccess(repo, "read")).ok);
-    assert.deepEqual(
-      calls.map((r) => r.method),
-      ["POST", "GET", "DELETE", "POST", "GET"],
-    );
+    if (failure(await host.checkAccess(repo, "read")).kind !== "permission_denied") expect.unreachable();
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+    expect(calls.map((r) => r.method)).toStrictEqual(["POST", "GET", "DELETE", "POST", "GET"]);
   });
 
   // Why: a stale bearer is recoverable once, repeated rejection must not loop or reuse it.
@@ -312,11 +301,11 @@ describe("connector-github", () => {
       grant(),
       response(page),
     ]);
-    assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
-    assert.equal(calls.length, 6);
-    assert.ok(calls[4]?.headers.get("authorization") === "Bearer second");
-    assert.ok((await host.checkAccess(repo, "read")).ok);
-    assert.equal(calls.length, 11);
+    if (failure(await host.checkAccess(repo, "read")).kind !== "auth_failed") expect.unreachable();
+    if (calls.length !== 6) expect.unreachable();
+    if (!(calls[4]?.headers.get("authorization") === "Bearer second")) expect.unreachable();
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+    expect<unknown>(calls.length).toBe(11);
   });
 
   // Why: callers rejected together share the replacement and each get their retry.
@@ -324,8 +313,8 @@ describe("connector-github", () => {
     const denied = () => response({}, 401);
     const { host, calls } = open([grant(), denied(), denied(), refreshed(), response(page), response(page)]);
     const check = () => host.checkAccess(repo, "read");
-    for (const result of await Promise.all([check(), check()])) assert.ok(result.ok);
-    assert.equal(calls.filter((r) => r.method === "DELETE").length, 1);
+    for (const result of await Promise.all([check(), check()])) if (!result.ok) expect.unreachable();
+    if (calls.filter((r) => r.method === "DELETE").length !== 1) expect.unreachable();
   });
 
   // Why: a rate limit is retryable after the server deadline, a missing grant is not.
@@ -337,14 +326,14 @@ describe("connector-github", () => {
       response({}, 403),
     ]);
     const check = async () => failure(await host.checkAccess(repo, "read"));
-    assert.deepEqual(await check(), { kind: "rate_limited", retryAfterMs: 3000 });
-    assert.deepEqual(await check(), {
+    expect(await check()).toStrictEqual({ kind: "rate_limited", retryAfterMs: 3000 });
+    expect(await check()).toStrictEqual({
       kind: "rate_limited",
       retryAfterMs: 40000,
       resetAtIso: new Date(start + 40000).toISOString(),
     });
-    assert.equal((await check()).kind, "permission_denied");
-    assert.equal(calls.at(-1)?.method, "DELETE");
+    if ((await check()).kind !== "permission_denied") expect.unreachable();
+    if (calls.at(-1)?.method !== "DELETE") expect.unreachable();
   });
 
   // Why: no bearer can be sent to a different origin, nor may an incomplete scope check succeed.
@@ -368,12 +357,12 @@ describe("connector-github", () => {
       { maxPages: 2 },
     );
     const check = () => host.checkAccess(repo, "read");
-    assert.ok((await check()).ok);
-    assert.equal(calls[2]?.url, "https://api.github.com/installation/repositories?page=2");
-    for (let i = 0; i < 3; i++) assert.equal((await check()).ok, false);
-    assert.equal((await check()).ok, false);
-    assert.equal(calls.length, 10);
-    assert.ok(calls.every((r) => new URL(r.url).origin === "https://api.github.com"));
+    if (!(await check()).ok) expect.unreachable();
+    if (calls[2]?.url !== "https://api.github.com/installation/repositories?page=2") expect.unreachable();
+    for (let i = 0; i < 3; i++) if ((await check()).ok !== false) expect.unreachable();
+    if ((await check()).ok !== false) expect.unreachable();
+    if (calls.length !== 10) expect.unreachable();
+    if (!calls.every((r) => new URL(r.url).origin === "https://api.github.com")) expect.unreachable();
   });
 
   // Why: validation has to precede access to the private key even with a custom transport.
@@ -394,15 +383,15 @@ describe("connector-github", () => {
           },
         },
       });
-      assert.equal(failure(await host.checkAccess(repo, "read")).kind, "policy_violation");
-      assert.equal(calls.length, 0);
+      if (failure(await host.checkAccess(repo, "read")).kind !== "policy_violation") expect.unreachable();
+      if (calls.length !== 0) expect.unreachable();
     }
-    assert.equal(reads, 0);
+    if (reads !== 0) expect.unreachable();
     const { host, calls } = open([response(installation)], { apiBaseUrl: "http://127.0.0.1:8080/api/v3/" });
-    assert.equal(failure(await host.checkAccess({ ...repo, name: ".." }, "read")).kind, "invalid_spec");
-    assert.equal((await host.health({ ...repo, name: ".." })).status, "unavailable");
-    assert.equal((await host.health()).status, "ok");
-    assert.equal(calls[0]?.url, "http://127.0.0.1:8080/api/v3/app/installations/34");
+    if (failure(await host.checkAccess({ ...repo, name: ".." }, "read")).kind !== "invalid_spec") expect.unreachable();
+    if ((await host.health({ ...repo, name: ".." })).status !== "unavailable") expect.unreachable();
+    if ((await host.health()).status !== "ok") expect.unreachable();
+    if (calls[0]?.url !== "http://127.0.0.1:8080/api/v3/app/installations/34") expect.unreachable();
   });
 
   // Why: upstream exceptions and error bodies can echo request headers or credential material.
@@ -423,22 +412,22 @@ describe("connector-github", () => {
         },
       }).host.health(),
     ];
-    assert.equal(result.ok, false);
+    if (result.ok !== false) expect.unreachable();
     const output = inspect([host, results], { depth: null }) + JSON.stringify(results);
-    for (const value of canaries) assert.ok(!output.includes(value));
+    for (const value of canaries) if (output.includes(value)) expect.unreachable();
   });
 
   // Why: the refresh margin leaves both credentials live.
   test("disposal revokes both live tokens after refresh", async () => {
     let time = start;
     const { host, calls } = open([grant(), response(page), refreshed(), response(page)], { now: () => time });
-    assert.ok((await host.checkAccess(repo, "read")).ok);
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
     time += 3300000;
-    assert.ok((await host.checkAccess(repo, "read")).ok);
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
     await host.dispose();
     const deletes = calls.filter((r) => r.method === "DELETE");
     for (const value of [token, "next"])
-      assert.ok(deletes.some((r) => r.headers.get("authorization") === `Bearer ${value}`));
+      if (!deletes.some((r) => r.headers.get("authorization") === `Bearer ${value}`)) expect.unreachable();
   });
 
   // Why: a successful answer survives refresh but not invalidation of the bearer that obtained it.
@@ -453,11 +442,11 @@ describe("connector-github", () => {
       if (event === "dispose") await host.dispose();
       else {
         if (event === "refresh") time += 3300000;
-        assert.ok((await host.checkAccess(repo, "read")).ok);
+        if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
       }
       slow.pending.resolve(response(page));
-      if (event === "refresh") assert.deepEqual(await first, { ok: true, value: read });
-      else assert.equal(failure(await first).kind, "auth_failed");
+      if (event === "refresh") expect<unknown>(await first).toStrictEqual({ ok: true, value: read });
+      else if (failure(await first).kind !== "auth_failed") expect.unreachable();
     });
   }
 
@@ -465,24 +454,24 @@ describe("connector-github", () => {
   test("disposal revokes active and late tokens and prevents new requests", async () => {
     const slow = delayed();
     const { host, calls } = open([grant(), response(page), slow]);
-    assert.ok((await host.checkAccess(repo, "read")).ok);
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
     const late = host.checkAccess({ ...repo, name: "other" }, "read");
     await slow.started.promise;
     const disposed = host.dispose();
     slow.pending.resolve(grant({ token: "late", repositories: [{ full_name: "octo/other" }] }));
     await disposed;
-    assert.equal((await late).ok, false);
-    assert.equal((await host.checkAccess(repo, "read")).ok, false);
-    assert.deepEqual(
-      calls.filter((r) => r.method === "DELETE").map((r) => new URL(r.url).pathname),
-      ["/installation/token", "/installation/token"],
-    );
-    assert.equal(calls.length, 5);
+    if ((await late).ok !== false) expect.unreachable();
+    if ((await host.checkAccess(repo, "read")).ok !== false) expect.unreachable();
+    expect(calls.filter((r) => r.method === "DELETE").map((r) => new URL(r.url).pathname)).toStrictEqual([
+      "/installation/token",
+      "/installation/token",
+    ]);
+    if (calls.length !== 5) expect.unreachable();
   });
 });
 
-test("a shared App mint starts even when the reader expires before it runs", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("a shared App mint starts even when the reader expires before it runs", async () => {
+  jest.useFakeTimers();
   const { host, calls } = open([grant(), response(page)], {
     timeoutMs: 20,
     checkLogs: { protectedValues: () => [], clean: async () => true },
@@ -496,20 +485,18 @@ test("a shared App mint starts even when the reader expires before it runs", asy
       checks: { headSha: sha, overall: "failed", entries: [] },
     });
     const sharing = host.checkAccess(repo, "read");
-    t.mock.timers.tick(80);
+    jest.advanceTimersByTime(80);
     const [evidence, access] = await Promise.all([reading, sharing]);
-    assert.deepEqual(evidence, { kind: "unavailable", reason: "log_unavailable" });
-    assert.deepEqual(access, { ok: true, value: read });
-    assert.deepEqual(
-      calls.map((call) => call.method),
-      ["POST", "GET"],
-    );
+    expect(evidence).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
+    expect<unknown>(access).toStrictEqual({ ok: true, value: read });
+    expect(calls.map((call) => call.method)).toStrictEqual(["POST", "GET"]);
   } finally {
     await host.dispose();
   }
 });
 
 test("the check reader's deadline leaves shared App minting and revocation independent", async () => {
+  jest.useFakeTimers();
   for (const badGrant of [false, true]) {
     const key = Promise.withResolvers<{ reveal(): Uint8Array; revealText(): string }>();
     const started = Promise.withResolvers<void>();
@@ -533,15 +520,13 @@ test("the check reader's deadline leaves shared App minting and revocation indep
       });
       await started.promise;
       const sharing = host.checkAccess(repo, "read");
-      assert.deepEqual(await reading, { kind: "unavailable", reason: "log_unavailable" });
+      jest.advanceTimersByTime(80);
+      expect(await reading).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
       key.resolve({ reveal: () => Buffer.from(pem), revealText: () => pem });
       const result = await sharing;
-      assert.deepEqual(
-        calls.map((call) => call.method),
-        badGrant ? ["POST", "DELETE"] : ["POST", "GET"],
-      );
-      assert.ok(calls.every((call) => !call.signal.aborted));
-      assert.equal(result.ok, !badGrant);
+      expect(calls.map((call) => call.method)).toStrictEqual(badGrant ? ["POST", "DELETE"] : ["POST", "GET"]);
+      if (!calls.every((call) => !call.signal.aborted)) expect.unreachable();
+      expect(result.ok).toBe(!badGrant);
     } finally {
       key.resolve({ reveal: () => Buffer.from(pem), revealText: () => pem });
       await host.dispose();
@@ -550,6 +535,7 @@ test("the check reader's deadline leaves shared App minting and revocation indep
 });
 
 test("revokes an App token rejected by an access proof that ends after the deadline", async () => {
+  jest.useFakeTimers();
   const proof = delayed();
   const { host, calls } = open([grant(), proof], {
     timeoutMs: 50,
@@ -563,14 +549,12 @@ test("revokes an App token rejected by an access proof that ends after the deadl
       baseSha: "b".repeat(40),
       checks: { headSha: sha, overall: "failed", entries: [] },
     });
-    await Promise.race([proof.started.promise, reading]);
-    assert.deepEqual(await reading, { kind: "unavailable", reason: "log_unavailable" });
+    await proof.started.promise;
+    jest.advanceTimersByTime(200);
+    expect(await reading).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
     proof.pending.resolve(new Response(null, { status: 401 }));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(
-      calls.map((call) => call.method),
-      ["POST", "GET", "DELETE"],
-    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(calls.map((call) => call.method)).toStrictEqual(["POST", "GET", "DELETE"]);
   } finally {
     proof.pending.resolve(new Response(null, { status: 401 }));
     await host.dispose();

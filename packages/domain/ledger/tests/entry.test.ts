@@ -2,8 +2,7 @@
 // permissions, check binding, owner citations (including _instance machine-scope decisions),
 // verbatim quotes, stale revisions, and valid writes.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { entry } from "@acharapakha/factory-domain/ledger";
 import {
   CLEAN_LABELS,
@@ -41,8 +40,8 @@ test("entry rejects disallowed writer kind or basis with basis_not_permitted", (
     },
     {},
   );
-  assert.equal(runVerified.ok, false);
-  assert.equal(runVerified.error.rule, "basis_not_permitted");
+  if (runVerified.ok !== false) expect.unreachable();
+  if (runVerified.error.rule !== "basis_not_permitted") expect.unreachable();
 
   const runFact = entry(
     {
@@ -59,8 +58,8 @@ test("entry rejects disallowed writer kind or basis with basis_not_permitted", (
     },
     {},
   );
-  assert.equal(runFact.ok, false);
-  assert.equal(runFact.error.rule, "basis_not_permitted");
+  if (runFact.ok !== false) expect.unreachable();
+  if (runFact.error.rule !== "basis_not_permitted") expect.unreachable();
 
   const trustedOwner = entry(
     {
@@ -77,8 +76,8 @@ test("entry rejects disallowed writer kind or basis with basis_not_permitted", (
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.equal(trustedOwner.ok, false);
-  assert.equal(trustedOwner.error.rule, "basis_not_permitted");
+  if (trustedOwner.ok !== false) expect.unreachable();
+  if (trustedOwner.error.rule !== "basis_not_permitted") expect.unreachable();
 
   const humanReported = entry(
     {
@@ -89,8 +88,8 @@ test("entry rejects disallowed writer kind or basis with basis_not_permitted", (
     },
     {},
   );
-  assert.equal(humanReported.ok, false);
-  assert.equal(humanReported.error.rule, "basis_not_permitted");
+  if (humanReported.ok !== false) expect.unreachable();
+  if (humanReported.error.rule !== "basis_not_permitted") expect.unreachable();
 });
 
 // Why: rule 2 requires supporting evidence for reported entries and a non-blank verification plan
@@ -110,8 +109,8 @@ test("entry rejects reported without evidence and unverified with blank verifyBy
     },
     {},
   );
-  assert.equal(noEvidence.ok, false);
-  assert.equal(noEvidence.error.rule, "evidence_missing");
+  if (noEvidence.ok !== false) expect.unreachable();
+  if (noEvidence.error.rule !== "evidence_missing") expect.unreachable();
 
   const blankVerifyBy = entry(
     {
@@ -127,8 +126,8 @@ test("entry rejects reported without evidence and unverified with blank verifyBy
     },
     {},
   );
-  assert.equal(blankVerifyBy.ok, false);
-  assert.equal(blankVerifyBy.error.rule, "verify_by_missing");
+  if (blankVerifyBy.ok !== false) expect.unreachable();
+  if (blankVerifyBy.error.rule !== "verify_by_missing") expect.unreachable();
 });
 
 // Why: rule 3 requires a verified entry to name an observed trusted check in the same project
@@ -148,8 +147,8 @@ test("entry enforces check_not_observed and check_not_bound for verified entries
     },
     {},
   );
-  assert.equal(missingCheck.ok, false);
-  assert.equal(missingCheck.error.rule, "check_not_observed");
+  if (missingCheck.ok !== false) expect.unreachable();
+  if (missingCheck.error.rule !== "check_not_observed") expect.unreachable();
 
   const wrongSubject = makeCheck({ entryId: "chk-wrong", subjectId: "other-id", outcome: "passed" });
   const unboundConfirm = entry(
@@ -173,8 +172,8 @@ test("entry enforces check_not_observed and check_not_bound for verified entries
       },
     },
   );
-  assert.equal(unboundConfirm.ok, false);
-  assert.equal(unboundConfirm.error.rule, "check_not_bound");
+  if (unboundConfirm.ok !== false) expect.unreachable();
+  if (unboundConfirm.error.rule !== "check_not_bound") expect.unreachable();
 
   const passedForRefute = makeCheck({ entryId: "chk-pass", subjectId: "ev-target", outcome: "passed" });
   const wrongOutcomeRefute = entry(
@@ -199,8 +198,8 @@ test("entry enforces check_not_observed and check_not_bound for verified entries
       },
     },
   );
-  assert.equal(wrongOutcomeRefute.ok, false);
-  assert.equal(wrongOutcomeRefute.error.rule, "check_not_bound");
+  if (wrongOutcomeRefute.ok !== false) expect.unreachable();
+  if (wrongOutcomeRefute.error.rule !== "check_not_bound") expect.unreachable();
 
   const ownCheck = makeCheck({ entryId: "chk-own", subjectId: EVIDENCE_REF.id, outcome: "passed" });
   const validVerified = entry(
@@ -217,7 +216,7 @@ test("entry enforces check_not_observed and check_not_bound for verified entries
     },
     { checks: [ownCheck] },
   );
-  assert.ok(validVerified.ok);
+  if (!validVerified.ok) expect.unreachable();
 });
 
 // Why: rule 4 requires an owner_verbatim citation in the same project, or in _instance for
@@ -238,8 +237,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [THIRD_PARTY_CITATION] },
   );
-  assert.equal(thirdParty.ok, false);
-  assert.equal(thirdParty.error.rule, "citation_not_owner");
+  if (thirdParty.ok !== false) expect.unreachable();
+  if (thirdParty.error.rule !== "citation_not_owner") expect.unreachable();
 
   const foreign = entry(
     {
@@ -256,8 +255,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [FOREIGN_OWNER_CITATION] },
   );
-  assert.equal(foreign.ok, false);
-  assert.equal(foreign.error.rule, "citation_not_owner");
+  if (foreign.ok !== false) expect.unreachable();
+  if (foreign.error.rule !== "citation_not_owner") expect.unreachable();
 
   const machineScopeDecision = entry(
     {
@@ -275,8 +274,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [INSTANCE_OWNER_CITATION] },
   );
-  assert.ok(machineScopeDecision.ok);
-  assert.equal(machineScopeDecision.value.machineScope, true);
+  if (!machineScopeDecision.ok) expect.unreachable();
+  if (machineScopeDecision.value.machineScope !== true) expect.unreachable();
 
   const otherHumanCitation = entry(
     {
@@ -293,8 +292,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.equal(otherHumanCitation.ok, false);
-  assert.equal(otherHumanCitation.error.rule, "citation_not_owner");
+  if (otherHumanCitation.ok !== false) expect.unreachable();
+  if (otherHumanCitation.error.rule !== "citation_not_owner") expect.unreachable();
 
   const otherInstanceCitation = entry(
     {
@@ -311,8 +310,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.equal(otherInstanceCitation.ok, false);
-  assert.equal(otherInstanceCitation.error.rule, "citation_not_owner");
+  if (otherInstanceCitation.ok !== false) expect.unreachable();
+  if (otherInstanceCitation.error.rule !== "citation_not_owner") expect.unreachable();
 
   const machineScopeNonDecision = entry(
     {
@@ -329,8 +328,8 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     },
     { citations: [INSTANCE_OWNER_CITATION] },
   );
-  assert.equal(machineScopeNonDecision.ok, false);
-  assert.equal(machineScopeNonDecision.error.rule, "citation_not_owner");
+  if (machineScopeNonDecision.ok !== false) expect.unreachable();
+  if (machineScopeNonDecision.error.rule !== "citation_not_owner") expect.unreachable();
 });
 
 // Why: rule 5 requires every quote (on an interpretation or a citation evidence item) to appear
@@ -352,9 +351,9 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.equal(paraphrased.ok, false);
-  assert.equal(paraphrased.error.rule, "quote_not_verbatim");
-  assert.match(paraphrased.error.message, /copy/i);
+  if (paraphrased.ok !== false) expect.unreachable();
+  if (paraphrased.error.rule !== "quote_not_verbatim") expect.unreachable();
+  expect(paraphrased.error.message).toMatch(/copy/i);
 
   const badEvidenceQuote = entry(
     {
@@ -370,8 +369,8 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.equal(badEvidenceQuote.ok, false);
-  assert.equal(badEvidenceQuote.error.rule, "quote_not_verbatim");
+  if (badEvidenceQuote.ok !== false) expect.unreachable();
+  if (badEvidenceQuote.error.rule !== "quote_not_verbatim") expect.unreachable();
 
   const exact = entry(
     {
@@ -389,7 +388,7 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { citations: [OWNER_CITATION] },
   );
-  assert.ok(exact.ok);
+  if (!exact.ok) expect.unreachable();
 
   const urlQuoteWithoutSource = entry(
     {
@@ -405,9 +404,9 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     {},
   );
-  assert.equal(urlQuoteWithoutSource.ok, false);
-  assert.equal(urlQuoteWithoutSource.error.rule, "quote_not_verbatim");
-  assert.equal(urlQuoteWithoutSource.error.url, "https://example.test/doc");
+  if (urlQuoteWithoutSource.ok !== false) expect.unreachable();
+  if (urlQuoteWithoutSource.error.rule !== "quote_not_verbatim") expect.unreachable();
+  if (urlQuoteWithoutSource.error.url !== "https://example.test/doc") expect.unreachable();
 
   const urlQuoteMismatch = entry(
     {
@@ -423,8 +422,8 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { urlSources: [{ url: "https://example.test/doc", retrievedAt: NOW, text: "Status: pending review." }] },
   );
-  assert.equal(urlQuoteMismatch.ok, false);
-  assert.equal(urlQuoteMismatch.error.rule, "quote_not_verbatim");
+  if (urlQuoteMismatch.ok !== false) expect.unreachable();
+  if (urlQuoteMismatch.error.rule !== "quote_not_verbatim") expect.unreachable();
 
   const urlQuoteWrongSnapshot = entry(
     {
@@ -440,8 +439,8 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { urlSources: [{ url: "https://example.test/doc", retrievedAt: LATER, text: "Status: approved." }] },
   );
-  assert.equal(urlQuoteWrongSnapshot.ok, false);
-  assert.equal(urlQuoteWrongSnapshot.error.rule, "quote_not_verbatim");
+  if (urlQuoteWrongSnapshot.ok !== false) expect.unreachable();
+  if (urlQuoteWrongSnapshot.error.rule !== "quote_not_verbatim") expect.unreachable();
 
   const urlQuoteMatched = entry(
     {
@@ -457,7 +456,7 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     { urlSources: [{ url: "https://example.test/doc", retrievedAt: NOW, text: "Status: approved." }] },
   );
-  assert.ok(urlQuoteMatched.ok);
+  if (!urlQuoteMatched.ok) expect.unreachable();
 
   const urlWithoutQuote = entry(
     {
@@ -473,7 +472,7 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     },
     {},
   );
-  assert.ok(urlWithoutQuote.ok);
+  if (!urlWithoutQuote.ok) expect.unreachable();
 });
 
 // Why: rule 6 refuses a follow-up whose target is already final with stale_revision naming the
@@ -516,10 +515,10 @@ test("entry refuses follow-up on a final target with stale_revision and currentE
       },
     },
   );
-  assert.equal(res.ok, false);
-  assert.equal(res.error.rule, "stale_revision");
-  assert.equal(res.error.currentEntryId, "ev-winner");
-  assert.equal(res.error.standing, "superseded");
+  if (res.ok !== false) expect.unreachable();
+  if (res.error.rule !== "stale_revision") expect.unreachable();
+  if (res.error.currentEntryId !== "ev-winner") expect.unreachable();
+  if (res.error.standing !== "superseded") expect.unreachable();
 
   // A machine-scope owner decision citing _instance can confirm a project claim in entry() and
   // finalizes it in target.followUps when replacing it.
@@ -552,7 +551,7 @@ test("entry refuses follow-up on a final target with stale_revision and currentE
       },
     },
   );
-  assert.ok(machineScopeFollowUp.ok);
+  if (!machineScopeFollowUp.ok) expect.unreachable();
 
   const afterMachineScopeReplace = entry(
     {
@@ -593,7 +592,7 @@ test("entry refuses follow-up on a final target with stale_revision and currentE
       },
     },
   );
-  assert.equal(afterMachineScopeReplace.ok, false);
-  assert.equal(afterMachineScopeReplace.error.rule, "stale_revision");
-  assert.equal(afterMachineScopeReplace.error.currentEntryId, "ev-ms-winner");
+  if (afterMachineScopeReplace.ok !== false) expect.unreachable();
+  if (afterMachineScopeReplace.error.rule !== "stale_revision") expect.unreachable();
+  if (afterMachineScopeReplace.error.currentEntryId !== "ev-ms-winner") expect.unreachable();
 });

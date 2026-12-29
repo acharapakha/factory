@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -32,14 +31,26 @@ import {
   TransactionError,
 } from "../src/index.ts";
 
+afterEach(() => {
+  jest.useRealTimers();
+  mock.restore();
+});
+
 const projectId = "10000000-0000-4000-8000-000000000001";
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
 async function session(
-  t: TestContext,
   respond: (sql: string, params: readonly unknown[]) => unknown[],
   onCommand: (command: string) => void = () => {},
 ) {
-  t.mock.method(Pool.prototype, "connect", async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -61,14 +72,14 @@ async function session(
     ready: { open: true },
     max: 1,
   });
-  t.after(() => db.close());
+  onTestFinished(() => db.close());
   const scope = await db.resolveScope(worker, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   return scope.value;
 }
 
-test("a tracker queue conflict without a switch-off record fails reconciliation", async (t) => {
-  const ctx = await session(t, (sql) => {
+test("a tracker queue conflict without a switch-off record fails reconciliation", async () => {
+  const ctx = await session((sql) => {
     if (sql.includes("from public.intakes i"))
       return [
         {
@@ -86,21 +97,18 @@ test("a tracker queue conflict without a switch-off record fails reconciliation"
       ];
     return [];
   });
-  await assert.rejects(
-    reconcileTrackerUpdates(ctx, () => "started"),
-    /Tracker update was not queued/,
-  );
+  await expect(reconcileTrackerUpdates(ctx, () => "started")).rejects.toThrow(/Tracker update was not queued/);
 });
 
-test("a delegation with a lone surrogate is a final refusal before storage", async (t) => {
-  const ctx = await session(t, () => assert.fail("Invalid plan reached storage"));
+test("a delegation with a lone surrogate is a final refusal before storage", async () => {
+  const ctx = await session(() => expect.unreachable("Invalid plan reached storage"));
   const request = { logicalTurn: aLogicalTurn({ projectId }), fence: aFence() };
   for (const part of [
     { objective: "Check \ud800", paths: ["src"] },
     { objective: "Check", paths: ["src/\udc00"] },
   ]) {
     const proposal = { plan: { parts: [part] }, admissionRef: "admitted" };
-    await assert.rejects(stageDelegation(ctx, request, proposal, testChannelRules), {
+    await expect(stageDelegation(ctx, request, proposal, testChannelRules)).rejects.toMatchObject({
       code: "invalid_request",
       final: true,
     });
@@ -108,7 +116,7 @@ test("a delegation with a lone surrogate is a final refusal before storage", asy
 });
 
 // A resumed writer can retry its tool call. Only the live attempt may recover the original slot.
-test("a delegation follows its reserved turn across native adoption", async (t) => {
+test("a delegation follows its reserved turn across native adoption", async () => {
   const logicalTurn = aLogicalTurn({ projectId });
   const first = aFence();
   const fence = aFence({ generation: 2, attemptId: "next" });
@@ -122,7 +130,7 @@ test("a delegation follows its reserved turn across native adoption", async (t) 
     state: "staged",
   };
   const current = { run_id: fence.runId, generation: "2", attempt_id: fence.attemptId };
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     if (sql.includes("from public.run_fences"))
       return [
         {
@@ -141,49 +149,50 @@ test("a delegation follows its reserved turn across native adoption", async (t) 
     throw new Error("Unexpected write");
   });
   const proposal = { plan, admissionRef: "admitted" };
-  await assert.rejects(
-    stageDelegation(ctx, { logicalTurn, fence: first }, proposal, testChannelRules),
+  await expect(stageDelegation(ctx, { logicalTurn, fence: first }, proposal, testChannelRules)).rejects.toThrow(
     /attempt_superseded/,
   );
   const retry = await stageDelegation(ctx, { logicalTurn, fence }, proposal, testChannelRules);
-  assert.deepEqual(retry, { ...request, adoptedFences: [fence] });
+  expect<unknown>(retry).toStrictEqual({ ...request, adoptedFences: [fence] });
 });
 
 // A contradictory abandonment must be refused regardless of which attempt currently holds the fence.
-test("only nothing presented can mark a turn as never launched", async (t) => {
-  const ctx = await session(t, () => assert.fail("unexpected query"));
+test("only nothing presented can mark a turn as never launched", async () => {
+  const ctx = await session(() => expect.unreachable("unexpected query"));
   const logicalTurn = aLogicalTurn({ projectId });
   const fence = aFence();
   for (const event of ["failover_fresh_session", "fresh_rehydration", "stop_or_cancel"] as const)
-    await assert.rejects(abandonTurn(ctx, { logicalTurn, fence, event, notLaunched: true }, testRunRules), {
+    await expect(
+      abandonTurn(ctx, { logicalTurn, fence, event, notLaunched: true }, testRunRules),
+    ).rejects.toMatchObject({
       code: "invalid_request",
     });
 });
 
 // A retry must compare canonical input before invoking business code, even when keys arrive in a different order.
-test("a stored activity wins on replay and a changed request never runs", async (t) => {
+test("a stored activity wins on replay and a changed request never runs", async () => {
   const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: { b: 2, a: 1 } };
   const stored = { operation: "save", input_digest: digest({ a: 1, b: 2 }).slice(7), result: { original: true } };
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     if (sql.startsWith("insert into public.activity_results")) return [];
     if (sql.includes("from public.activity_results")) return [stored];
     throw new Error("unexpected query");
   });
   let calls = 0;
   const write = async () => ({ result: ++calls });
-  assert.deepEqual(await recordActivity(ctx, request, write), stored.result);
+  expect(await recordActivity(ctx, request, write)).toStrictEqual(stored.result);
   for (const change of [{ input: { a: 2, b: 1 } }, { operation: "other" }]) {
-    await assert.rejects(recordActivity(ctx, { ...request, ...change }, write), /IDEMPOTENCY_CONFLICT/);
+    await expect(recordActivity(ctx, { ...request, ...change }, write)).rejects.toThrow(/IDEMPOTENCY_CONFLICT/);
   }
-  await assert.rejects(recordActivity({ ...ctx }, request, write), /not_found/);
-  assert.equal(calls, 0);
+  await expect(recordActivity({ ...ctx }, request, write)).rejects.toThrow(/not_found/);
+  if (calls !== 0) expect.unreachable();
 });
 
 // A kind may prefix another. Lock tuple order must still be independent of emission order.
-test("aggregate locks are sorted and feed positions preserve emission order", async (t) => {
+test("aggregate locks are sorted and feed positions preserve emission order", async () => {
   const locks: unknown[][] = [];
   const feed: unknown[][] = [];
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("from public.activity_results")) return [];
     if (sql.includes("public.activity_results")) return [{}];
     if (sql.includes("public.lock_labels")) return [{ cursor_id: "0" }];
@@ -223,23 +232,22 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
     body: { variant: "fact" as const, statement: "saved", factType: "saved", subjectId: "key", evidence: [] },
   }));
   const request = { workflowId: "wf", effectSeq: 2, operation: "save", input: {} };
-  await assert.rejects(
+  await expect(
     recordActivity(ctx, request, async () => ({
       result: 1,
       entries: entries.map((entry) => ({ ...entry, body: { ...entry.body, statement: "bad\0output" } })),
     })),
-    /INVALID_NUL/,
-  );
+  ).rejects.toThrow(/INVALID_NUL/);
   await recordActivity(ctx, request, async () => ({
     result: 1,
     entries,
   }));
-  assert.deepEqual(locks, [
+  expect(locks).toStrictEqual([
     ["a", "key", 1],
     ["a0", "key", 2],
     ["head", 3],
   ]);
-  assert.deepEqual(feed, [
+  expect(feed).toStrictEqual([
     [10, "event0", "a0", "key", 6],
     [11, "event1", "a", "key", 7],
     [12, "event2", "a0", "key", 7],
@@ -247,24 +255,20 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
 });
 
 // Inputs are known before claiming. Callback data first exists after the claim and must never reach jsonb.
-test("NUL in a request, result or key is named before sending the value", async (t) => {
+test("NUL in a request, result or key is named before sending the value", async () => {
   const sent: string[] = [];
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     sent.push(sql);
     return sql.startsWith("insert") ? [{}] : [];
   });
   const request = { workflowId: "wf", effectSeq: 1, operation: "store", input: {} };
-  await assert.rejects(
-    recordActivity(ctx, { ...request, input: "a\0b" }, async () => ({ result: 1 })),
+  await expect(recordActivity(ctx, { ...request, input: "a\0b" }, async () => ({ result: 1 }))).rejects.toThrow(
     /INVALID_NUL/,
   );
-  assert.equal(sent.length, 0);
+  if (sent.length !== 0) expect.unreachable();
   for (const result of ["a\0b", { "\0": 1 }])
-    await assert.rejects(
-      recordActivity(ctx, request, async () => ({ result })),
-      /INVALID_NUL/,
-    );
-  assert.ok(sent.every((q) => q.includes("activity_results") && !q.startsWith("update")));
+    await expect(recordActivity(ctx, request, async () => ({ result }))).rejects.toThrow(/INVALID_NUL/);
+  if (!sent.every((q) => q.includes("activity_results") && !q.startsWith("update"))) expect.unreachable();
 });
 
 const placement = {
@@ -277,9 +281,9 @@ const placement = {
 };
 
 // A stored array must reach jsonb as JSON, and the snapshot must contain exactly what the domain resolved.
-test("settings preserve domain values and bind policy and operational hashes separately", async (t) => {
+test("settings preserve domain values and bind policy and operational hashes separately", async () => {
   const saved: unknown[] = [];
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("from public.activity_results")) return [];
     if (sql.includes("public.activity_results")) return [{}];
     if (sql.startsWith("insert into public.settings_snapshots")) saved.push(...params);
@@ -288,54 +292,52 @@ test("settings preserve domain values and bind policy and operational hashes sep
   const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
   const output = await recordSnapshot(ctx, placement, request, resolveTestSettings);
   const expected = resolveTestSettings({});
-  assert.deepEqual(output.values, expected.values);
-  assert.deepEqual(output.provenance, expected.provenance);
+  expect(output.values).toStrictEqual(expected.values);
+  expect(output.provenance).toStrictEqual(expected.provenance);
   const raw = saved.at(-1);
-  assert.equal(typeof raw, "string");
+  if (typeof raw !== "string") expect.unreachable();
   const snapshot: unknown = JSON.parse(String(raw));
-  assert.ok(validateSettingsSnapshot(snapshot));
-  assert.deepEqual(saved.slice(5, 8), [
+  if (!validateSettingsSnapshot(snapshot)) expect.unreachable();
+  expect(saved.slice(5, 8)).toStrictEqual([
     Buffer.from(snapshot.policyHash.slice(7), "hex"),
     Buffer.from(snapshot.snapshotHash.slice(7), "hex"),
     "[]",
   ]);
-  assert.notEqual(snapshot.snapshotHash, snapshot.policyHash);
-  await assert.rejects(
+  expect(snapshot.snapshotHash).not.toBe(snapshot.policyHash);
+  await expect(
     recordSnapshot(ctx, placement, { ...request, expectedSnapshotRef: output.snapshotRef }, resolveTestSettings),
-    /pins unsupported/,
-  );
+  ).rejects.toThrow(/pins unsupported/);
 });
 
 // A caller can supply a dynamic map, but only the authenticated scope can select project policy.
-test("snapshot subjects cannot replace project policy or name unknown layers", async (t) => {
-  const ctx = await session(t, (sql) => (sql.startsWith("select") ? [] : [{}]));
+test("snapshot subjects cannot replace project policy or name unknown layers", async () => {
+  const ctx = await session((sql) => (sql.startsWith("select") ? [] : [{}]));
   const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
   for (const key of ["project", "user", "machine", "unknown", "constructor"]) {
     const subjects = { stage: "build", [key]: "other" };
-    await assert.rejects(
-      recordSnapshot(ctx, { ...placement, subjects }, request, resolveTestSettings),
+    await expect(recordSnapshot(ctx, { ...placement, subjects }, request, resolveTestSettings)).rejects.toThrow(
       /Invalid local layer/,
     );
   }
 });
 
 // An absent narrow layer cannot suppress a project read or change the retry identity.
-test("undefined selectors are omitted when reading layers", async (t) => {
+test("undefined selectors are omitted when reading layers", async () => {
   const reads: unknown[] = [];
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("from public.settings_layers")) reads.push(params);
     return sql.startsWith("select") ? [] : [{}];
   });
   const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
   await recordSnapshot(ctx, { ...placement, subjects: { work_type: undefined } }, request, resolveTestSettings);
-  assert.deepEqual(reads, [["project", ctx.projectId]]);
+  expect(reads).toStrictEqual([["project", ctx.projectId]]);
 });
 
 // A replay must identify the selection even when neither stage has a stored layer yet.
-test("changing snapshot subjects conflicts before resolution", async (t) => {
+test("changing snapshot subjects conflicts before resolution", async () => {
   let stored: unknown;
   let hash: unknown;
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("from public.activity_results")) return stored ? [stored] : [];
     if (sql.startsWith("insert into public.activity_results")) hash = params[4];
     if (sql.startsWith("update public.activity_results"))
@@ -346,56 +348,54 @@ test("changing snapshot subjects conflicts before resolution", async (t) => {
   const save = (stage: string) =>
     recordSnapshot(ctx, { ...placement, subjects: { stage } }, request, resolveTestSettings);
   const original = await save("build");
-  await assert.rejects(save("ship"), /IDEMPOTENCY_CONFLICT/);
-  assert.deepEqual(
+  await expect(save("ship")).rejects.toThrow(/IDEMPOTENCY_CONFLICT/);
+  expect(
     await recordSnapshot(
       ctx,
       { ...placement, subjects: { stage: "build", role: undefined } },
       request,
       resolveTestSettings,
     ),
-    original,
-  );
+  ).toStrictEqual(original);
 });
 
 // RLS hides missing tenant predicates in ordinary reads. Inspect the commands the driver receives.
-test("item reads join each relation on project and local identity", async (t) => {
+test("item reads join each relation on project and local identity", async () => {
   const sent: string[] = [];
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     sent.push(sql);
     return [];
   });
   await readItem(ctx, "one");
   await readStageOutputs(ctx, "one");
   const [item, outputs] = sent;
-  assert.ok(item && outputs);
-  assert.match(item, /e\.project_id\s*=\s*i\.project_id/);
-  assert.match(item, /l\.project_id\s*=\s*i\.project_id/);
-  assert.match(outputs, /o\.project_id\s*=\s*i\.project_id/);
-  assert.match(outputs, /a\.project_id\s*=\s*latest\.project_id/);
+  if (!(item && outputs)) expect.unreachable();
+  expect(item).toMatch(/e\.project_id\s*=\s*i\.project_id/);
+  expect(item).toMatch(/l\.project_id\s*=\s*i\.project_id/);
+  expect(outputs).toMatch(/o\.project_id\s*=\s*i\.project_id/);
+  expect(outputs).toMatch(/a\.project_id\s*=\s*latest\.project_id/);
 });
 
 // A machine patch can smuggle an unrelated policy key even when its operational keys are valid.
-test("policy and malformed layer values fail before claiming an activity", async (t) => {
-  const ctx = await session(t, () => assert.fail("invalid layer reached the database"));
+test("policy and malformed layer values fail before claiming an activity", async () => {
+  const ctx = await session(() => expect.unreachable("invalid layer reached the database"));
   for (const values of [
     { "machine.parallelism.max_sessions": 5, "policy.preset": "supervised" as const },
     { "machine.parallelism.max_sessions": -1 },
   ]) {
-    await assert.rejects(
+    await expect(
       recordSettingsLayer(
         ctx,
         { workflowId: "layer", effectSeq: 1 },
         { layer: "machine", subjectId: "host", values, expectedRevision: 0, effectiveFrom: "2026-01-01T00:00:00.000Z" },
       ),
-      /Invalid settings layer/,
-    );
+    ).rejects.toThrow(/Invalid settings layer/);
   }
 });
 
 // A caller cannot turn a service into an owner by supplying an owner channel in the body.
-test("only authenticated authors can append citations and exact bytes determine the text digest", async (t) => {
-  const ctx = await session(t, (sql) => {
+test("only authenticated authors can append citations and exact bytes determine the text digest", async () => {
+  const ctx = await session((sql) => {
     if (sql.includes("from public.activity_results")) return [];
     if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
     if (sql.includes("append_content")) return [{ outcome: "inserted" }];
@@ -427,21 +427,19 @@ test("only authenticated authors can append citations and exact bytes determine 
     provenanceRef: "source",
     receivedAt,
   };
-  await assert.rejects(
-    recordCitation(ctx, id, { ...citation, kind: "owner_verbatim" }, provenance),
+  await expect(recordCitation(ctx, id, { ...citation, kind: "owner_verbatim" }, provenance)).rejects.toThrow(
     /Invalid citation authority/,
   );
-  await assert.rejects(
-    recordCitation(ctx, id, { ...citation, text: "line\n" }, provenance),
+  await expect(recordCitation(ctx, id, { ...citation, text: "line\n" }, provenance)).rejects.toThrow(
     /Invalid citation evidence/,
   );
-  assert.equal(await recordCitation(ctx, id, citation, provenance), "quote");
+  expect(await recordCitation(ctx, id, citation, provenance)).toBe("quote");
 });
 
 // Projection replay depends on both the registered transition request and the decision that accompanied it.
-test("the transition fact preserves its scoped request and projection change", async (t) => {
+test("the transition fact preserves its scoped request and projection change", async () => {
   let stored: unknown;
-  const ctx = await session(t, (sql, args) => {
+  const ctx = await session((sql, args) => {
     if (sql.includes("from public.activity_results") || sql.includes("from public.items_projection")) return [];
     if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
     if (sql.includes("append_content")) {
@@ -457,7 +455,7 @@ test("the transition fact preserves its scoped request and projection change", a
     throw new Error("unexpected query");
   });
   const itemId = "one";
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   const labels = { untrusted: true, uSources: ["source"], sensitive: false, sSources: [] };
   const observedAt = "2026-01-01T00:00:00.000Z";
   const causation = { variant: "root", correlationId: "source" } as const;
@@ -478,23 +476,24 @@ test("the transition fact preserves its scoped request and projection change", a
     toState: "triaging",
     causation,
   } as const;
-  await assert.rejects(
+  await expect(
     recordItemTransition(ctx, { ...request, workflowId: "wi/two" }, { expectedRevision: 0 }, fact),
-    /Invalid item transition/,
-  );
+  ).rejects.toThrow(/Invalid item transition/);
   // Omitting the domain rule cannot bypass the wait check.
   const sourceItemId = "parent";
-  assert.ok(validateItemId(sourceItemId));
+  if (!validateItemId(sourceItemId)) expect.unreachable();
   const links = [
     { projectId: ctx.projectId, sourceItemId, targetItemId: itemId, kind: "blocks" as const, evidenceRef: "cause" },
   ];
-  await assert.rejects(recordItemTransition(ctx, request, { expectedRevision: 0, links }, fact), /Missing wait rule/);
-  assert.deepEqual(await recordItemTransition(ctx, request, { expectedRevision: 0 }, fact), {
+  await expect(recordItemTransition(ctx, request, { expectedRevision: 0, links }, fact)).rejects.toThrow(
+    /Missing wait rule/,
+  );
+  expect(await recordItemTransition(ctx, request, { expectedRevision: 0 }, fact)).toStrictEqual({
     itemId,
     revision: 1,
     recordedAt: observedAt,
   });
-  assert.deepEqual(stored, {
+  expect(stored).toStrictEqual({
     variant: "fact",
     factType: "item.transition",
     subjectId: itemId,
@@ -505,7 +504,7 @@ test("the transition fact preserves its scoped request and projection change", a
   // The outline keeps the fixed reason even though the last turn has no readable result.
   const failed = { ...request, effectSeq: 2, toState: "failed", reasonRef: "journal_unread" } as const;
   await recordItemTransition(ctx, failed, { expectedRevision: 0 }, { ...fact, eventId: "failed" });
-  assert.partialDeepStrictEqual(stored, { factType: "item.outline", statement: "Failed. Reason: journal_unread." });
+  expect(stored).toMatchObject({ factType: "item.outline", statement: "Failed. Reason: journal_unread." });
 });
 
 const wake = {
@@ -543,57 +542,61 @@ const targets: RelayTargets = {
 };
 
 // A hung target must see cancellation before the row can be claimed again.
-test("relay timeout aborts wake, check and dispatch and prevents a late resend", async (t) => {
+test("relay timeout aborts wake, check and dispatch and prevents a late resend", async () => {
   let row = wake;
-  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const ctx = await session((sql) => (sql.includes("with due") ? [row] : [{}]));
+  jest.useFakeTimers();
   const seen: AbortSignal[] = [];
   let sends = 0;
   const late = Promise.withResolvers<void>();
   const slow: RelayTargets = {
     async check(_, limit) {
       seen.push(limit.signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
       return "absent";
     },
     async dispatch(_, limit) {
       sends++;
       seen.push(limit.signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
       return "delivered";
     },
     inspect: targets.inspect,
     async publishWake(_topic, _event, signal) {
       seen.push(signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
     },
   };
   try {
     for (row of [wake, dispatch, { ...dispatch, attempt_count: 2 }]) {
       const result = await relayOnce(ctx, slow, 25);
-      assert.equal(result?.state, "pending");
-      assert.equal(result.code, "uncertain");
-      assert.ok(seen.at(-1)?.aborted);
+      if (result?.state !== "pending") expect.unreachable();
+      if (result.code !== "uncertain") expect.unreachable();
+      if (!seen.at(-1)?.aborted) expect.unreachable();
     }
   } finally {
     late.resolve();
   }
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(seen.length, 3);
-  assert.equal(sends, 1);
+  await late.promise;
+  if (seen.length !== 3) expect.unreachable();
+  if (sends !== 1) expect.unreachable();
 });
 
 // A permanent refusal and an exhausted retry window need distinct operator outcomes.
-test("failed wake and expired dispatch stop polling with safe reasons", async (t) => {
+test("failed wake and expired dispatch stop polling with safe reasons", async () => {
   let row = wake;
-  const ctx = await session(t, (sql) => answer(sql, row));
+  const ctx = await session((sql) => answer(sql, row));
   const denied = await relayOnce(ctx, {
     ...targets,
     async publishWake() {
       throw Object.assign(new Error("private"), { nonRetryable: true });
     },
   });
-  assert.equal(denied?.state, "dead");
-  assert.equal(denied.code, "publication_rejected");
+  if (denied?.state !== "dead") expect.unreachable();
+  if (denied.code !== "publication_rejected") expect.unreachable();
   row = { ...dispatch, age: 86400, attempt_count: 2 };
   let sends = 0;
   const expired = await relayOnce(ctx, {
@@ -603,14 +606,14 @@ test("failed wake and expired dispatch stop polling with safe reasons", async (t
       return "uncertain";
     },
   });
-  assert.equal(expired?.state, "dead");
-  assert.equal(expired.outcome, "retry_exhausted");
-  assert.equal(expired.code, "retry_exhausted");
-  assert.equal(sends, 0);
+  if (expired?.state !== "dead") expect.unreachable();
+  if (expired.outcome !== "retry_exhausted") expect.unreachable();
+  if (expired.code !== "retry_exhausted") expect.unreachable();
+  if (sends !== 0) expect.unreachable();
 });
 
 // The projection may already be final while the workflow still waits for handlers.
-test("ended intake uses only evidence for its own row and exposes rejection on first send and retry", async (t) => {
+test("ended intake uses only evidence for its own row and exposes rejection on first send and retry", async () => {
   const row = {
     ...dispatch,
     contract: "urn:factory:pipeline:BoundIntakeSignal:1",
@@ -627,15 +630,15 @@ test("ended intake uses only evidence for its own row and exposes rejection on f
       },
     },
   };
-  const ctx = await session(t, (sql) => answer(sql, row));
+  const ctx = await session((sql) => answer(sql, row));
   for (const attempt of [1, 2]) {
     row.attempt_count = attempt;
     const rejected = await relayOnce(ctx, targets);
-    assert.equal(rejected?.state, "dead");
-    assert.equal(rejected.outcome, "target_rejected");
-    assert.equal(rejected.code, "target_rejected");
+    if (rejected?.state !== "dead") expect.unreachable();
+    if (rejected.outcome !== "target_rejected") expect.unreachable();
+    if (rejected.code !== "target_rejected") expect.unreachable();
   }
-  assert.equal(
+  if (
     (
       await relayOnce(ctx, {
         ...targets,
@@ -643,13 +646,13 @@ test("ended intake uses only evidence for its own row and exposes rejection on f
           return "duplicate";
         },
       })
-    )?.outcome,
-    "duplicate",
-  );
+    )?.outcome !== "duplicate"
+  )
+    expect.unreachable();
 });
 
 // A bad command must leave a final receipt in the same transaction as the failed row.
-test("a failed delivery declines its receipt with the reported code", async (t) => {
+test("a failed delivery declines its receipt with the reported code", async () => {
   const receipt = {
     instanceId: "local",
     projectId,
@@ -664,7 +667,7 @@ test("a failed delivery declines its receipt with the reported code", async (t) 
     servingBuild: "test",
   };
   let settled: readonly unknown[] | undefined;
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("with due")) return [{ ...dispatch, receipt_key: dispatch.dedupe_key, contract: "unknown" }];
     if (sql.includes("settle_receipt")) {
       settled = params;
@@ -673,8 +676,8 @@ test("a failed delivery declines its receipt with the reported code", async (t) 
     return [{}];
   });
   const result = await relayOnce(ctx, targets);
-  assert.equal(result?.state, "dead");
-  assert.deepEqual(settled, [
+  if (result?.state !== "dead") expect.unreachable();
+  expect(settled).toStrictEqual([
     dispatch.dedupe_key,
     "declined",
     JSON.stringify({ code: result.code, recovery: { variant: "none" } }),
@@ -682,10 +685,10 @@ test("a failed delivery declines its receipt with the reported code", async (t) 
 });
 
 // A resolver can return a valid connection for the wrong project.
-test("polling rejects a foreign bus before publishing", { timeout: 3000 }, async (t) => {
+test("polling rejects a foreign bus before publishing", async () => {
   const stop = new AbortController();
   let claimed = false;
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (!sql.includes("with due")) return [{}];
     if (claimed || params[2] !== 2) return [];
     claimed = true;
@@ -700,54 +703,54 @@ test("polling rejects a foreign bus before publishing", { timeout: 3000 }, async
   });
   await pollRelay(ctx, { ...targets, busFor }, stop.signal, (result) => {
     stop.abort();
-    assert.equal(result.state, "dead");
-    assert.equal(result.code, "publication_rejected");
+    if (result.state !== "dead") expect.unreachable();
+    if (result.code !== "publication_rejected") expect.unreachable();
   });
-  assert.equal(published, false);
-});
+  if (published !== false) expect.unreachable();
+}, 3000);
 
 // A missed wake must not stop polling. A stalled broker must not occupy a dispatch poller.
-test("idle pollers resume dispatch while wakes wait and drain on abort", { timeout: 4000 }, async (t) => {
+test("idle pollers resume dispatch while wakes wait and drain on abort", async () => {
   const stop = new AbortController();
   const release = Promise.withResolvers<void>();
   let wakes = 0;
   let polls = 0;
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (!sql.includes("with due")) return [{}];
     if (params[2] === 2) return [{ ...wake, id: String(++wakes) }];
     return ++polls === 3 ? [dispatch] : [];
   });
   const reports: string[] = [];
   const busFor = () => ({ projectId, publishWake: () => release.promise });
-  const timer = setTimeout(() => {
-    stop.abort();
-    release.resolve();
-  }, 2500);
-  try {
-    await pollRelay(ctx, { ...targets, busFor }, stop.signal, (result) => {
+  jest.useFakeTimers();
+  const polling = pollRelay(
+    ctx,
+    { ...targets, busFor },
+    stop.signal,
+    (result) => {
       reports.push(result.state);
       stop.abort();
       release.resolve();
-    });
-    assert.equal(wakes, 2);
-    assert.deepEqual(reports, ["delivered", "published", "published"]);
-  } finally {
-    clearTimeout(timer);
-    release.resolve();
-  }
+    },
+    async () => {},
+  );
+  await jest.advanceTimersByTimeAsync(1000);
+  await polling;
+  expect(wakes).toBe(2);
+  expect(reports).toStrictEqual(["delivered", "published", "published"]);
 });
 
 // A known refusal must not share the code of an exhausted transport failure.
-test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async (t) => {
+test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async () => {
   let row = dispatch;
-  const ctx = await session(t, (sql) => answer(sql, row));
+  const ctx = await session((sql) => answer(sql, row));
   const refused = await relayOnce(ctx, {
     ...targets,
     async dispatch() {
       throw Object.assign(new Error("private"), { nonRetryable: true });
     },
   });
-  assert.equal(refused?.state, "dead");
+  if (refused?.state !== "dead") expect.unreachable();
   row = { ...dispatch, age: 86400, attempt_count: 3 };
   const expired = await relayOnce(ctx, {
     ...targets,
@@ -755,46 +758,44 @@ test("permanent dispatch errors stop at once and uncertain lookups expire withou
       throw new Error("offline");
     },
   });
-  assert.equal(expired?.state, "dead");
-  assert.notEqual(expired.code, refused.code);
-  assert.equal(expired.outcome, "retry_exhausted");
+  if (expired?.state !== "dead") expect.unreachable();
+  expect(expired.code).not.toBe(refused.code);
+  if (expired.outcome !== "retry_exhausted") expect.unreachable();
 });
 
 // The result save must not silently wait for an operation the callback left behind.
-test("an unfinished inbox operation aborts the activity", async (t) => {
-  const ctx = await session(t, (sql) => (sql.startsWith("select") ? [] : [{}]));
+test("an unfinished inbox operation aborts the activity", async () => {
+  const ctx = await session((sql) => (sql.startsWith("select") ? [] : [{}]));
   const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
-  await assert.rejects(
+  await expect(
     recordActivity(ctx, request, async (ops) => {
       void ops.consume("reader", "event");
       return { result: 1 };
     }),
-    /Transaction rejected/,
-  );
+  ).rejects.toThrow(/Transaction rejected/);
 });
 
 // A caller may retain the operations and hide their errors while the result is being saved.
-test("an inbox call during result storage is refused and aborts the activity", async (t) => {
+test("an inbox call during result storage is refused and aborts the activity", async () => {
   let late: (() => Promise<boolean>) | undefined;
   let refusal: Promise<void> | undefined;
   const sent: string[] = [];
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     sent.push(sql);
     if (sql.startsWith("update public.activity_results") && late)
-      refusal = assert.rejects(late(), /Transaction rejected/);
+      refusal = expect(late()).rejects.toThrow(/Transaction rejected/);
     return sql.startsWith("select") ? [] : [{}];
   });
   const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
-  await assert.rejects(
+  await expect(
     recordActivity(ctx, request, async (ops) => {
       late = () => ops.consume("reader", "event");
       return { result: 1 };
     }),
-    /Transaction rejected/,
-  );
-  assert.ok(refusal);
+  ).rejects.toThrow(/Transaction rejected/);
+  if (!refusal) expect.unreachable();
   await refusal;
-  assert.ok(sent.every((sql) => !sql.includes("public.inbox")));
+  if (!sent.every((sql) => !sql.includes("public.inbox"))) expect.unreachable();
 });
 
 const reservation = {
@@ -808,7 +809,7 @@ const reservation = {
 const cancelKey = ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-");
 type Stored = { run_id: string; unfinished?: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
-function lostItem(t: TestContext) {
+function lostItem() {
   const state = {
     status: "running",
     step: false,
@@ -860,7 +861,6 @@ function lostItem(t: TestContext) {
   const reads = { runs: 0, item: 0 };
   const wrote = (name: string) => transactions.at(-1)?.push(name);
   const ctx = session(
-    t,
     (sql, params) => {
       if (sql.includes("with due"))
         return [
@@ -1030,82 +1030,79 @@ function lostItem(t: TestContext) {
       canAbandon: state.canAbandon,
       clean,
       report,
-      probe: async () => assert.fail(),
+      probe: async () => expect.unreachable(),
     });
   return { state, saved, facts, transactions, relay, sweep, reports };
 }
 const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
 
 // Why: without a workflow nobody else can store the end, and one open item keeps every other out of the project.
-test("a cancel ends an item whose workflow is closed, together with its receipt", async (t) => {
-  const { state, saved, facts, transactions, relay } = lostItem(t);
+test("a cancel ends an item whose workflow is closed, together with its receipt", async () => {
+  const { state, saved, facts, transactions, relay } = lostItem();
   state.runs = [{ run_id: "run-1" }];
   state.route = [{ stageId: "implement", traversalId: "trv-1" }];
   const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
-  assert.equal(result?.state, "delivered");
-  assert.deepEqual([saved.item?.[3], saved.item?.[10], saved.receipt], ["failed", "workflow_gone", "applied"]);
+  if (result?.state !== "delivered") expect.unreachable();
+  expect([saved.item?.[3], saved.item?.[10], saved.receipt]).toStrictEqual(["failed", "workflow_gone", "applied"]);
   // The stored end of the run gives its slot to the next item.
-  assert.deepEqual(saved.ended, ["run-1", "cancelled"]);
+  expect(saved.ended).toStrictEqual(["run-1", "cancelled"]);
   // A turn that comes late finds no live attempt.
-  assert.deepEqual(saved.fence, ["run-1", 2, null, "stop", false]);
-  assert.deepEqual(
-    transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
-    [["abandon run-1", "delivery", "fact", "fact", "item", "lock run-1", "receipt", "run"]],
-  );
+  expect(saved.fence).toStrictEqual(["run-1", 2, null, "stop", false]);
+  expect(transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted())).toStrictEqual([
+    ["abandon run-1", "delivery", "fact", "fact", "item", "lock run-1", "receipt", "run"],
+  ]);
   const [transition, outline] = facts;
-  assert.ok(transition && outline);
-  assert.equal(transition.body.factType, "item.transition");
-  assert.equal(transition.body.statement, '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}');
-  assert.equal(outline.body.factType, "item.outline");
-  assert.equal(outline.body.statement, "Failed. Stage: implement. Reason: workflow_gone.");
-  assert.deepEqual(outline.inputs, [{ kind: "ledger", id: transition.id }]);
-  assert.deepEqual(outline.provenance.parentRefs, [transition.id]);
+  if (!(transition && outline)) expect.unreachable();
+  if (transition.body.factType !== "item.transition") expect.unreachable();
+  if (transition.body.statement !== '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}') expect.unreachable();
+  if (outline.body.factType !== "item.outline") expect.unreachable();
+  if (outline.body.statement !== "Failed. Stage: implement. Reason: workflow_gone.") expect.unreachable();
+  expect(outline.inputs).toStrictEqual([{ kind: "ledger", id: transition.id }]);
+  expect(outline.provenance.parentRefs).toStrictEqual([transition.id]);
 });
 
 // A later sweep cannot prove closure if the missing history never returns.
-test("accepting missing run history gives back the turn of the run being cancelled", async (t) => {
-  const { state, saved, transactions, relay } = lostItem(t);
+test("accepting missing run history gives back the turn of the run being cancelled", async () => {
+  const { state, saved, transactions, relay } = lostItem();
   state.runs = [{ run_id: "run-1" }];
   state.reserved = [reservation];
   state.reason = "End item-1 even though its workflows may still run and publish";
   state.payload.expectedRevision = "3";
   const result = await relay({ "item-1": closed(), "run-1": { state: "missing" } }, "target_not_found");
-  assert.equal(result?.state, "delivered");
-  assert.deepEqual(saved.ended, ["run-1", "cancelled"]);
-  assert.ok(transactions.find((writes) => writes.includes("receipt"))?.includes("abandon run-1"));
+  if (result?.state !== "delivered") expect.unreachable();
+  expect(saved.ended).toStrictEqual(["run-1", "cancelled"]);
+  if (!transactions.find((writes) => writes.includes("receipt"))?.includes("abandon run-1")) expect.unreachable();
 });
 
 // A host journal must never block the stop or leave a reservation behind.
-test("cancelling an unfinished run gives back its turn without asking the host", async (t) => {
-  const { state, transactions, relay } = lostItem(t);
+test("cancelling an unfinished run gives back its turn without asking the host", async () => {
+  const { state, transactions, relay } = lostItem();
   state.runs = [{ run_id: "run-1" }];
   state.reserved = [reservation];
-  const check = t.mock.fn(async () => false);
+  const check = mock(async () => false);
   state.canAbandon = check;
   const result = await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found");
-  assert.equal(result?.state, "delivered");
-  assert.equal(check.mock.callCount(), 0);
-  assert.ok(transactions.find((writes) => writes.includes("run"))?.includes("abandon run-1"));
+  if (result?.state !== "delivered") expect.unreachable();
+  expect(check.mock.calls.length).toBe(0);
+  if (!transactions.find((writes) => writes.includes("run"))?.includes("abandon run-1")) expect.unreachable();
 });
 
 // A missing history accepted by the owner still says nothing about the run's last turn.
-test("a lost item's cancel gives back only a confirmed child's turn without cancelling the child again", async (t) => {
+test("a lost item's cancel gives back only a confirmed child's turn without cancelling the child again", async () => {
   for (const known of [true, false]) {
-    const { state, saved, transactions, relay, facts } = lostItem(t);
+    const { state, saved, transactions, relay, facts } = lostItem();
     state.runs = [{ run_id: "run-1", unfinished: false }];
     state.reserved = [reservation];
     state.reason = "End item-1 even though its workflows may still run and publish";
     state.payload.expectedRevision = "3";
     const run = known ? closed() : { state: "missing" as const };
-    assert.equal((await relay({ "item-1": closed(), "run-1": run }, "target_not_found"))?.state, "delivered");
-    assert.deepEqual(saved.ended, []);
-    assert.deepEqual(JSON.parse(facts[0]?.body.statement ?? "{}").cancelledRuns, []);
+    if ((await relay({ "item-1": closed(), "run-1": run }, "target_not_found"))?.state !== "delivered")
+      expect.unreachable();
+    expect(saved.ended).toStrictEqual([]);
+    expect(JSON.parse(facts[0]?.body.statement ?? "{}").cancelledRuns).toStrictEqual([]);
     const end = transactions.find((writes) => writes.includes("receipt"));
-    assert.deepEqual(
-      end?.filter((s) => s.endsWith("run-1")),
-      known ? ["lock run-1", "abandon run-1"] : [],
-    );
-    assert.deepEqual(state.reserved, known ? [] : [reservation]);
+    expect(end?.filter((s) => s.endsWith("run-1"))).toStrictEqual(known ? ["lock run-1", "abandon run-1"] : []);
+    expect(state.reserved).toStrictEqual(known ? [] : [reservation]);
   }
 });
 
@@ -1118,8 +1115,8 @@ const second = {
 
 // One unreadable journal keeps only its own reservation. The sweep can encounter it again after release.
 for (const path of ["relay", "sweep"])
-  test(`an unreadable journal lets the ${path} finish the item and inspect the next run`, async (t) => {
-    const { state, saved, transactions, relay, sweep, reports } = lostItem(t);
+  test(`an unreadable journal lets the ${path} finish the item and inspect the next run`, async () => {
+    const { state, saved, transactions, relay, sweep, reports } = lostItem();
     state.reserved = [reservation, second];
     state.runs = state.reserved.map(({ run_id }) => ({ run_id, unfinished: false }));
     state.canAbandon = async (turn) => {
@@ -1128,27 +1125,27 @@ for (const path of ["relay", "sweep"])
     };
     if (path === "relay") {
       const result = await relay({ "item-1": closed(), "run-1": closed(), "run-2": closed() }, "target_not_found");
-      assert.equal(result?.state, "delivered");
-      assert.equal(saved.item?.[3], "failed");
+      if (result?.state !== "delivered") expect.unreachable();
+      if (saved.item?.[3] !== "failed") expect.unreachable();
     } else {
       state.status = "failed";
       state.active = true;
       await sweep(async () => closed());
-      assert.equal(state.active, false);
-      assert.ok(transactions.flat().indexOf("abandon run-2") < transactions.flat().indexOf("release"));
+      expect<unknown>(state.active).toBe(false);
+      if (!(transactions.flat().indexOf("abandon run-2") < transactions.flat().indexOf("release")))
+        expect.unreachable();
     }
-    assert.deepEqual(state.reserved, [reservation]);
-    assert.deepEqual(
+    expect(state.reserved).toStrictEqual([reservation]);
+    expect(
       transactions.filter((tx) => tx.includes("abandon run-2")).map((tx) => tx.filter((s) => s.endsWith("run-2"))),
-      [["lock run-2", "abandon run-2"]],
-    );
-    assert.match(reports[0] ?? "", /run-1.*unreadable journal/);
+    ).toStrictEqual([["lock run-2", "abandon run-2"]]);
+    expect(reports[0] ?? "").toMatch(/run-1.*unreadable journal/);
     await sweep(async () => closed());
-    assert.equal(reports.length, 1);
+    if (reports.length !== 1) expect.unreachable();
   });
 
-test("stage recovery checks cleanup for every inspected run, including those already ended", async (t) => {
-  const { state, sweep } = lostItem(t);
+test("stage recovery checks cleanup for every inspected run, including those already ended", async () => {
+  const { state, sweep } = lostItem();
   state.status = "failed";
   state.active = true;
   state.runs = [{ run_id: "run-1", unfinished: false }];
@@ -1160,46 +1157,43 @@ test("stage recovery checks cleanup for every inspected run, including those alr
       return false;
     },
   );
-  assert.deepEqual(checked, [["run-1", "run-2"]]);
-  assert.ok(state.active);
+  expect(checked).toStrictEqual([["run-1", "run-2"]]);
+  if (!state.active) expect.unreachable();
 });
 
 // Only a host failure may be treated as a blocked reservation.
-test("recovery propagates cancellation and storage loss during a turn check", async (t) => {
+test("recovery propagates cancellation and storage loss during a turn check", async () => {
   for (const error of [new DOMException("cancelled", "AbortError"), new TransactionError("unavailable")]) {
-    const { state, sweep, reports } = lostItem(t);
+    const { state, sweep, reports } = lostItem();
     state.reserved = [reservation];
     state.canAbandon = async () => {
       throw error;
     };
-    await assert.rejects(
-      sweep(async () => closed()),
-      error,
-    );
-    assert.deepEqual(reports, []);
-    assert.deepEqual(state.reserved, [reservation]);
+    await expect(sweep(async () => closed())).rejects.toMatchObject(error);
+    expect(reports).toStrictEqual([]);
+    expect(state.reserved).toStrictEqual([reservation]);
   }
 });
 
 // A state that the database never accepts would otherwise keep every later run waiting.
-test("a run that the database refuses doesn't hold up the next one", async (t) => {
-  const { state, sweep, reports } = lostItem(t);
+test("a run that the database refuses doesn't hold up the next one", async () => {
+  const { state, sweep, reports } = lostItem();
   state.reserved = [reservation, second];
   state.refused = "run-1";
   await sweep(async () => closed());
-  assert.deepEqual(state.reserved, [reservation]);
-  assert.deepEqual(reports, ["Turn inspection failed for run-1. Will retry."]);
+  expect(state.reserved).toStrictEqual([reservation]);
+  expect(reports).toStrictEqual(["Turn inspection failed for run-1. Will retry."]);
 });
 
 // A stage can be released before its run gives back the turn. Only a closed workflow and a checked host suffice.
-test("a leftover turn waits for workflow closure and the host journal, then takes the run lock", async (t) => {
-  const { state, transactions, sweep, reports } = lostItem(t);
+test("a leftover turn waits for workflow closure and the host journal, then takes the run lock", async () => {
+  const { state, transactions, sweep, reports } = lostItem();
   state.reserved = [reservation];
   await sweep(async () => ({ state: "open" }));
   for (const status of ["missing", "incomplete"] as const) {
     for (let i = 0; i < 2; i++) await sweep(async () => ({ state: status, runs: [] }));
-    assert.equal(reports.length, 1);
-    assert.match(reports.pop() ?? "", new RegExp(`run-1.*${status}.*ending the item`, "i"));
+    if (reports.length !== 1) expect.unreachable();
+    expect(reports.pop() ?? "").toMatch(new RegExp(`run-1.*${status}.*ending the item`, "i"));
   }
   await sweep(async () => {
     throw new Error("offline");
@@ -1208,52 +1202,49 @@ test("a leftover turn waits for workflow closure and the host journal, then take
   state.canAbandon = async () => false;
   await sweep(async () => closed());
   await sweep(async () => closed());
-  assert.equal(reports.length, 1);
-  assert.match(reports[0] ?? "", /run-1.*host cleanup.*sealed/);
-  assert.deepEqual(transactions.flat(), []);
+  if (reports.length !== 1) expect.unreachable();
+  expect(reports[0] ?? "").toMatch(/run-1.*host cleanup.*sealed/);
+  expect(transactions.flat()).toStrictEqual([]);
   state.canAbandon = async (turn, lineage) => turn.assignmentId === "assignment-1" && lineage[0]?.runId === "run-1";
   await sweep(async (target) => (target.kind === "run" && target.runId === "run-1" ? closed() : { state: "open" }));
-  assert.deepEqual(
-    transactions.filter((tx) => tx.length),
-    [["lock run-1", "abandon run-1"]],
-  );
+  expect(transactions.filter((tx) => tx.length)).toStrictEqual([["lock run-1", "abandon run-1"]]);
 });
 
 // A slow or unreachable server must not delay the next stage sweep for a whole page.
 for (const stop of ["deadline", "offline"])
-  test(`the leftover pass stops at the first ${stop} and resumes at the next run`, async (t) => {
-    const { state, sweep } = lostItem(t);
+  test(`the leftover pass stops at the first ${stop} and resumes at the next run`, async () => {
+    const { state, sweep } = lostItem();
     state.reserved = [reservation, second, { ...second, run_id: "run-3", lineage: [aFence({ runId: "run-3" })] }];
     let now = 1000;
-    t.mock.method(Date, "now", () => now);
+    spyOn(Date, "now").mockImplementation(() => now);
     const seen: string[] = [];
     const deadlines: number[] = [];
     await sweep(async (target, deadline) => {
-      if (target.kind !== "run") assert.fail();
+      if (target.kind !== "run") expect.unreachable();
       seen.push(target.runId);
       deadlines.push(deadline);
       if (stop === "offline" && target.runId === "run-2") throw new Error("offline");
       now += 15_000;
       return { state: "open" };
     });
-    assert.deepEqual(seen, ["run-1", "run-2"]);
-    assert.deepEqual(deadlines, [31_000, 31_000]);
+    expect(seen).toStrictEqual(["run-1", "run-2"]);
+    expect(deadlines).toStrictEqual([31_000, 31_000]);
     await sweep(async (target) => {
-      if (target.kind !== "run") assert.fail();
+      if (target.kind !== "run") expect.unreachable();
       seen.push(target.runId);
       return { state: "open" };
     });
-    assert.deepEqual(seen, ["run-1", "run-2", "run-3"]);
+    expect(seen).toStrictEqual(["run-1", "run-2", "run-3"]);
   });
 
 // A full page of blocked runs must not hide another run indefinitely.
-test("a full sweep reports its limit, continues after the last run and wraps around", async (t) => {
+test("a full sweep reports its limit, continues after the last run and wraps around", async () => {
   const page = Array.from({ length: 16 }, (_, i) => {
     const runId = `run-${10 + i}`;
     return { ...reservation, run_id: runId, lineage: [aFence({ runId })] };
   });
   const starts: unknown[] = [];
-  const ctx = await session(t, (sql, [after]) => {
+  const ctx = await session((sql, [after]) => {
     if (!sql.includes("from public.turns t")) return [];
     starts.push(after);
     return after === "" ? page : [];
@@ -1265,86 +1256,84 @@ test("a full sweep reports its limit, continues after the last run and wraps aro
       progress,
       signal: new AbortController().signal,
       inspect: async () => ({ state: "open" }),
-      canAbandon: async () => assert.fail(),
+      canAbandon: async () => expect.unreachable(),
       clean: async () => true,
       report: (line) => reports.push(line),
-      probe: async () => assert.fail(),
+      probe: async () => expect.unreachable(),
     });
-  assert.deepEqual(starts, ["", "run-25", ""]);
-  assert.equal(reports.length, 1);
-  assert.match(reports[0] ?? "", /limit of 16/);
+  expect(starts).toStrictEqual(["", "run-25", ""]);
+  if (reports.length !== 1) expect.unreachable();
+  expect(reports[0] ?? "").toMatch(/limit of 16/);
 });
 
 // Why: a change that may be merged must not look like work that was thrown away.
-test("the end of a lost item names the operation that was sent and never settled", async (t) => {
-  const { state, saved, facts, relay } = lostItem(t);
+test("the end of a lost item names the operation that was sent and never settled", async () => {
+  const { state, saved, facts, relay } = lostItem();
   state.operation = `sha256:${"cd".repeat(32)}`;
   await relay({ "item-1": closed() }, "target_not_found");
-  assert.equal(saved.item?.[10], `workflow_gone_while_shipping:${state.operation}`);
-  assert.equal(facts[1]?.body.statement, "Failed. Reason: workflow_gone_while_shipping.");
+  expect(saved.item?.[10]).toBe(`workflow_gone_while_shipping:${state.operation}`);
+  if (facts[1]?.body.statement !== "Failed. Reason: workflow_gone_while_shipping.") expect.unreachable();
 });
 
 // Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
-test("a delivered item whose workflow is gone closes and keeps its reason", async (t) => {
-  const { state, saved, facts, relay } = lostItem(t);
+test("a delivered item whose workflow is gone closes and keeps its reason", async () => {
+  const { state, saved, facts, relay } = lostItem();
   state.status = "delivered";
   state.endReason = "merged_by_owner";
   await relay({ "item-1": closed() }, "target_not_found");
-  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "merged_by_owner"]);
-  assert.deepEqual(
-    facts.map((f) => f.body.factType),
-    ["item.transition"],
-  );
+  expect([saved.item?.[3], saved.item?.[10]]).toStrictEqual(["closed", "merged_by_owner"]);
+  expect(facts.map((f) => f.body.factType)).toStrictEqual(["item.transition"]);
 });
 
-test("a delivered item stays delivered but reports an unproven end", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+test("a delivered item stays delivered but reports an unproven end", async () => {
+  const { state, saved, relay } = lostItem();
   state.status = "delivered";
   state.endReason = "merged_by_owner";
   state.reason = "End item-1 even though its workflows may still run and publish";
   state.payload.expectedRevision = "3";
   await relay({ "item-1": { state: "missing" } }, "target_not_found");
-  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "workflow_end_unproven"]);
+  expect([saved.item?.[3], saved.item?.[10]]).toStrictEqual(["closed", "workflow_end_unproven"]);
 });
 
 // Why: a run without a live attempt has nothing to fence off, and its end must still be stored.
-test("a run that was already stopped ends without another bump", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+test("a run that was already stopped ends without another bump", async () => {
+  const { state, saved, relay } = lostItem();
   state.runs = [{ run_id: "run-1" }];
   state.attempt = false;
-  assert.equal((await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found"))?.state, "delivered");
-  assert.deepEqual([saved.fence, saved.ended], [undefined, ["run-1", "cancelled"]]);
+  if ((await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found"))?.state !== "delivered")
+    expect.unreachable();
+  expect([saved.fence, saved.ended]).toStrictEqual([undefined, ["run-1", "cancelled"]]);
 });
 
 // Why: the owner decided on what they saw. That check must not vanish together with the workflow.
-test("a cancel for another revision of a lost item is declined", async (t) => {
+test("a cancel for another revision of a lost item is declined", async () => {
   for (const [expectedRevision, receipt] of [
     ["2", "declined"],
     ["3", "applied"],
   ] as const) {
-    const { state, saved, relay } = lostItem(t);
+    const { state, saved, relay } = lostItem();
     state.payload.expectedRevision = expectedRevision;
     await relay({ "item-1": closed() }, "target_not_found");
-    assert.equal(saved.receipt, receipt);
+    if (saved.receipt !== receipt) expect.unreachable();
     if (receipt === "applied") continue;
-    assert.equal(saved.item, undefined);
-    assert.deepEqual(saved.detail, { code: "stale_revision", recovery: { variant: "none" } });
+    if (saved.item !== undefined) expect.unreachable();
+    expect(saved.detail).toStrictEqual({ code: "stale_revision", recovery: { variant: "none" } });
   }
 });
 
 // Why: waiting for a writer that waits for this one is a deadlock, and a relay that fails keeps its claim for a minute.
-test("a cancel is tried again soon when a writer holds the lost item or its run", async (t) => {
+test("a cancel is tried again soon when a writer holds the lost item or its run", async () => {
   for (const locked of ["run", "item"] as const) {
-    const { state, saved, relay } = lostItem(t);
+    const { state, saved, relay } = lostItem();
     state.runs = [{ run_id: "run-1" }];
     state.locked = locked;
     const result = await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found");
-    assert.deepEqual([result?.state, result?.code, saved], ["pending", "uncertain", { ended: [] }], locked);
+    expect([result?.state, result?.code, saved], locked).toStrictEqual(["pending", "uncertain", { ended: [] }]);
   }
 });
 
 // Why: ending an item that still works would let two items change the project at once.
-test("an item stays open while its end or the end of one of its runs is not confirmed", async (t) => {
+test("an item stays open while its end or the end of one of its runs is not confirmed", async () => {
   const open = { state: "open" } as const;
   for (const [name, presence, change] of [
     ["the server can't be asked", {}, {}],
@@ -1361,57 +1350,57 @@ test("an item stays open while its end or the end of one of its runs is not conf
     ["its workflow stored something meanwhile", { "item-1": closed() }, { moved: true }],
     ["a run began meanwhile", { "item-1": closed() }, { later: [{ run_id: "run-2" }] }],
   ] as const) {
-    const { state, saved, relay } = lostItem(t);
+    const { state, saved, relay } = lostItem();
     Object.assign(state, change);
     const result = await relay(presence, "target_not_found");
-    assert.deepEqual([result?.state, result?.code, saved], ["pending", "uncertain", { ended: [] }], name);
+    expect([result?.state, result?.code, saved], name).toStrictEqual(["pending", "uncertain", { ended: [] }]);
   }
 });
 
 // A missing predecessor may hide a run that did not record anything. The retained runs still count.
-test("an owner can accept missing history but cannot override an open run", async (t) => {
+test("an owner can accept missing history but cannot override an open run", async () => {
   const item = { state: "incomplete", runs: ["run-1"] } as const;
-  const { state, saved, relay, facts } = lostItem(t);
+  const { state, saved, relay, facts } = lostItem();
   state.reason = "End item-1 even though its workflows may still run and publish";
   state.operation = "op-1";
   const ask = (run: Awaited<ReturnType<RelayTargets["inspect"]>>) =>
     relay({ "item-1": item, "run-1": run }, "target_not_found");
-  assert.equal((await ask(closed()))?.outcome, "workflow_missing");
+  if ((await ask(closed()))?.outcome !== "workflow_missing") expect.unreachable();
   state.payload.expectedRevision = "3";
-  assert.equal((await relay({ "item-1": { state: "open" } }, "target_not_found"))?.state, "pending");
-  assert.equal((await ask({ state: "open" }))?.state, "pending");
-  assert.equal(saved.item, undefined);
-  assert.equal((await ask(closed()))?.state, "delivered");
-  assert.equal(saved.item?.[10], "workflow_end_unproven:op-1");
-  assert.equal(JSON.parse(facts[0]?.body.statement ?? "{}").workflowEndUnproven, true);
-  assert.equal(facts[1]?.body.statement, "Failed. Reason: workflow_end_unproven.");
+  if ((await relay({ "item-1": { state: "open" } }, "target_not_found"))?.state !== "pending") expect.unreachable();
+  if ((await ask({ state: "open" }))?.state !== "pending") expect.unreachable();
+  if (saved.item !== undefined) expect.unreachable();
+  if ((await ask(closed()))?.state !== "delivered") expect.unreachable();
+  if (saved.item?.[10] !== "workflow_end_unproven:op-1") expect.unreachable();
+  if (JSON.parse(facts[0]?.body.statement ?? "{}").workflowEndUnproven !== true) expect.unreachable();
+  if (facts[1]?.body.statement !== "Failed. Reason: workflow_end_unproven.") expect.unreachable();
 });
 
 // Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.
-test("another refusal or another command ends no item", async (t) => {
+test("another refusal or another command ends no item", async () => {
   const gone = { "item-1": closed() };
   for (const [change, answer] of [
     [{}, "target_rejected"],
     [{ variant: "pause", reasonRef: undefined }, "target_not_found"],
     [{ runId: "run-1" }, "target_not_found"],
   ] as const) {
-    const { state, saved, relay } = lostItem(t);
+    const { state, saved, relay } = lostItem();
     state.payload = JSON.parse(JSON.stringify({ ...state.payload, ...change }));
-    assert.equal((await relay(gone, answer))?.state, "dead");
-    assert.deepEqual([saved.item, saved.receipt], [undefined, "declined"]);
+    if ((await relay(gone, answer))?.state !== "dead") expect.unreachable();
+    expect([saved.item, saved.receipt]).toStrictEqual([undefined, "declined"]);
   }
-  const ended = lostItem(t);
+  const ended = lostItem();
   ended.state.status = "failed";
   await ended.relay(gone, "target_not_found");
-  assert.deepEqual([ended.saved.item, ended.saved.receipt], [undefined, "declined"]);
+  expect([ended.saved.item, ended.saved.receipt]).toStrictEqual([undefined, "declined"]);
 });
 
-test("only question availability can alternate between snapshots without invalidating approvals", async (t) => {
+test("only question availability can alternate between snapshots without invalidating approvals", async () => {
   let policy: unknown;
   const hashes = new Set<string>();
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.startsWith("insert into public.policy_revisions")) {
-      assert.ok(Buffer.isBuffer(params[2]));
+      if (!Buffer.isBuffer(params[2])) expect.unreachable();
       policy = {
         policy_version: String(params[1]),
         hash: params[2].toString("hex"),
@@ -1421,7 +1410,7 @@ test("only question availability can alternate between snapshots without invalid
     if (sql.includes("from public.policy_revisions") && policy) return [policy];
     if (sql.startsWith("insert into public.settings_snapshots")) {
       const saved: unknown = JSON.parse(String(params.at(-1)));
-      assert.ok(validateSettingsSnapshot(saved));
+      if (!validateSettingsSnapshot(saved)) expect.unreachable();
       hashes.add(saved.policyHash);
     }
     return sql.startsWith("select") ? [] : [{}];
@@ -1444,13 +1433,13 @@ test("only question availability can alternate between snapshots without invalid
     );
     versions.push(snapshot.policyVersion);
   }
-  assert.deepEqual(versions, [1, 1, 1, 1, 2, 3]);
-  assert.equal(hashes.size, 2);
+  expect(versions).toStrictEqual([1, 1, 1, 1, 2, 3]);
+  if (hashes.size !== 2) expect.unreachable();
 });
 
-test("a service cannot drop either protection or omit a nonempty list", async (t) => {
+test("a service cannot drop either protection or omit a nonempty list", async () => {
   const prior = { "policy.hard_deny": ["tool:pipeline_ask", "other"], "policy.protected_paths": ["keep/**"] };
-  const ctx = await session(t, (sql) =>
+  const ctx = await session((sql) =>
     sql.includes("from public.settings_layers")
       ? [{ revision: "1", layer_values: prior, hash: digest(prior).slice(7) }]
       : sql.startsWith("select")
@@ -1465,7 +1454,7 @@ test("a service cannot drop either protection or omit a nonempty list", async (t
     { ...prior, "policy.hard_deny": ["tool:pipeline_ask"] },
     { ...prior, "policy.protected_paths": ["else/**"] },
   ]) {
-    await assert.rejects(
+    await expect(
       recordSettingsLayer(ctx, placement, {
         layer: "project",
         subjectId: ctx.projectId,
@@ -1473,18 +1462,17 @@ test("a service cannot drop either protection or omit a nonempty list", async (t
         expectedRevision: 1,
         effectiveFrom: placement.resolvedAt,
       }),
-      /deny_entry_dropped/,
-    );
+    ).rejects.toThrow(/deny_entry_dropped/);
   }
 });
 
 // Why: setup is the one writer that may drop a denial without the owner's proof, so it can drop only what a setup added.
-test("a setup takes back only a named skill denial that a setup added and no file names", async (t) => {
+test("a setup takes back only a named skill denial that a setup added and no file names", async () => {
   const prior = {
     "policy.hard_deny": ["skill:other", "skill:shipped", "tool:other"],
     "policy.protected_paths": ["skill:shipped"],
   };
-  const ctx = await session(t, (sql) =>
+  const ctx = await session((sql) =>
     sql.includes("jsonb_array_elements_text")
       ? [{ entry: "skill:other" }, { entry: "skill:shipped" }]
       : sql.includes("from public.settings_layers")
@@ -1514,11 +1502,11 @@ test("a setup takes back only a named skill denial that a setup added and no fil
     write({ ...prior, "policy.hard_deny": ["skill:other", "skill:shipped"] }, ["tool:other"]),
     write({ ...left, "policy.protected_paths": [] }, ["skill:shipped"]),
   ])
-    await assert.rejects(refused, /deny_entry_dropped/);
-  assert.equal(await write(left, ["skill:shipped"]), 2);
+    await expect(refused).rejects.toThrow(/deny_entry_dropped/);
+  expect(await write(left, ["skill:shipped"])).toBe(2);
 });
 
-async function delegationRows(t: TestContext) {
+async function delegationRows() {
   const identity = { logicalTurn: aLogicalTurn({ projectId }), publicationSlot: 1 };
   const writer = aFence();
   const head = { headRevision: "base" };
@@ -1552,7 +1540,7 @@ async function delegationRows(t: TestContext) {
     traversal_id: "visit",
   };
   const pass = { current: true };
-  const ctx = await session(t, (sql, params) => {
+  const ctx = await session((sql, params) => {
     if (sql.includes("published_delegation") && params[0] === writer.runId) return [published];
     if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
     if (sql.includes("from public.items_projection")) return pass.current ? [{}] : [];
@@ -1566,21 +1554,21 @@ async function delegationRows(t: TestContext) {
 }
 
 // A corrupt gap cannot silently renumber a helper.
-test("ordered delegation preserves its shape and rejects misplaced end rows", async (t) => {
-  const { rows, read } = await delegationRows(t);
+test("ordered delegation preserves its shape and rejects misplaced end rows", async () => {
+  const { rows, read } = await delegationRows();
   rows.set(0, { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 });
   rows.set(1, { outcome: "failed" });
   const saved = await read();
-  assert.ok(saved && !("indexed" in saved));
-  assert.deepEqual(saved.ends, [{ outcome: "failed" }]);
+  if (!(saved && !("indexed" in saved))) expect.unreachable();
+  expect(saved.ends).toStrictEqual([{ outcome: "failed" }]);
   rows.set(3, { outcome: "skipped" });
-  await assert.rejects(read(), /Invalid delegation progress/);
+  await expect(read()).rejects.toThrow(/Invalid delegation progress/);
 });
 
-test("the final requires a completed change on the current traversal", async (t) => {
-  const { ctx, published, pass } = await delegationRows(t);
+test("the final requires a completed change on the current traversal", async () => {
+  const { ctx, published, pass } = await delegationRows();
   const itemId = published.item_id;
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   const close = () =>
     recordStageFinal(
       ctx,
@@ -1593,13 +1581,13 @@ test("the final requires a completed change on the current traversal", async (t)
       },
       testChannelRules,
     );
-  await assert.rejects(close(), /No completed change/);
+  await expect(close()).rejects.toThrow(/No completed change/);
   pass.current = false;
-  await assert.rejects(close(), /stale_revision/);
+  await expect(close()).rejects.toThrow(/stale_revision/);
 });
 
 // A waiting ticket has no slot to list. Name the sibling that already holds this item's place.
-test("only an additional helper yields to another ticket, never its resident or a closing writer", async (t) => {
+test("only an additional helper yields to another ticket, never its resident or a closing writer", async () => {
   const fence = aFence();
   const { runId, attemptId } = fence;
   const pool = {
@@ -1612,7 +1600,7 @@ test("only an additional helper yields to another ticket, never its resident or 
   };
   let resident = false;
   let waiting = true;
-  const ctx = await session(t, (sql) => {
+  const ctx = await session((sql) => {
     if (sql.startsWith("select * from public.run_fences"))
       return [
         {
@@ -1650,11 +1638,11 @@ test("only an additional helper yields to another ticket, never its resident or 
       },
       { reservationId: "slot", grantedAt: "2026-01-01T00:00:00.000Z" },
     );
-  assert.deepEqual(await admit(), { variant: "unavailable", reason: "no_slot", heldBy: ["sibling"] });
-  assert.equal((await admit("writer")).variant, "granted");
+  expect<unknown>(await admit()).toStrictEqual({ variant: "unavailable", reason: "no_slot", heldBy: ["sibling"] });
+  if ((await admit("writer")).variant !== "granted") expect.unreachable();
   resident = true;
-  assert.equal((await admit()).variant, "granted");
+  if ((await admit()).variant !== "granted") expect.unreachable();
   resident = false;
   waiting = false;
-  assert.equal((await admit()).variant, "granted");
+  if ((await admit()).variant !== "granted") expect.unreachable();
 });

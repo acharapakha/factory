@@ -1,0 +1,77 @@
+import { jest, onTestFinished, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
+import { httpHandler } from "../../src/bindings/http.ts";
+
+export const baseUrl = "http://127.0.0.1:8080";
+
+// Keep requests in memory, including duplicate header lines that fetch would combine.
+export function service(...args: Parameters<typeof httpHandler>) {
+  jest.useFakeTimers({ doNotFake: ["performance"] });
+  onTestFinished(() => {
+    jest.useRealTimers();
+  });
+  const handle = httpHandler(...args);
+  async function send(path: string, init: RequestInit = {}, duplicate: Record<string, string[]> = {}, pending = false) {
+    const url = new URL(path, baseUrl);
+    const body = typeof init.body === "string" ? init.body : "";
+    const headers = new Headers(init.headers);
+    if (!headers.has("host")) headers.set("host", url.host);
+    if (body && !headers.has("transfer-encoding") && !headers.has("content-length"))
+      headers.set("content-length", String(Buffer.byteLength(body)));
+    const request = Object.assign(new Readable({ read() {} }), {
+      method: init.method ?? "GET",
+      url: url.pathname + url.search,
+      socket: { localAddress: "127.0.0.1", localPort: 8080 },
+      headers: Object.fromEntries(headers),
+      headersDistinct: { ...Object.fromEntries(Array.from(headers, ([key, value]) => [key, [value]])), ...duplicate },
+      trailers: {},
+    });
+    if (!pending) {
+      request.push(Buffer.from(body));
+      request.push(null);
+    }
+    const output = new Headers();
+    let answer: Response | undefined;
+    const response = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      headersSent: false,
+      destroy() {
+        this.destroyed = true;
+      },
+      writeContinue() {},
+      setHeader(name: string, value: string) {
+        output.set(name, value);
+      },
+      writeHead(status: number, fields: Record<string, string>) {
+        this.headersSent = true;
+        for (const [key, value] of Object.entries(fields)) output.set(key, value);
+        return {
+          end(text: string, done?: () => void) {
+            answer = new Response(text, { status, headers: output });
+            done?.();
+          },
+        };
+      },
+    });
+    await handle(request, response);
+    if (!answer) throw new Error("Connection closed");
+    return answer;
+  }
+  return send;
+}
+
+export function serveSdk(...args: Parameters<typeof httpHandler>) {
+  const send = service(...args);
+  const stub = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      (input: URL | RequestInfo, init?: RequestInit) =>
+        send(input instanceof Request ? input.url : String(input), init),
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  onTestFinished(() => {
+    stub.mockRestore();
+  });
+  return send;
+}

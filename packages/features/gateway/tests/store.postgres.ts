@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { type TestContext, test } from "node:test";
 import {
   type EvidenceItem,
   type InputRef,
@@ -43,8 +42,12 @@ import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { gatewayStore, serveGateway } from "../src/api/index.ts";
 
+afterEach(() => {
+  mock.restore();
+});
+
 /** The real tool server over the real database. Every answer it gives is kept, to look for a leaked token. */
-async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "actor">) {
+async function serve({ db, actor }: Pick<LiveProject, "db" | "actor">) {
   const store = gatewayStore({ db, principal: actor, servingBuild: "test" });
   const server = await serveGateway({
     ...store,
@@ -52,7 +55,7 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
     scanner: { scan: async () => ok([]) },
     protectedValues: [],
   });
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const seen: string[] = [];
   /** The status and code of a refusal before any tool runs. */
   const refused = async (token: string) => {
@@ -73,7 +76,7 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
   };
   const connect = async (token: string) => {
     const client = new Client({ name: "test-host", version: "1.0.0" });
-    t.after(() => client.close());
+    onTestFinished(() => client.close());
     await client.connect(
       new StreamableHTTPClientTransport(new URL(server.url), {
         requestInit: { headers: { Authorization: `Bearer ${token}` } },
@@ -95,17 +98,17 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
       },
       record: async (args: Record<string, unknown>) => {
         const { structuredContent } = await call("record_evidence", args);
-        assert.ok(validateEvidenceAcceptance(structuredContent), JSON.stringify(structuredContent));
+        if (!validateEvidenceAcceptance(structuredContent)) expect.unreachable(JSON.stringify(structuredContent));
         return structuredContent;
       },
       read: async (args: Record<string, unknown>) => {
         const { structuredContent } = await call("evidence_read", args);
-        assert.ok(validateEvidenceView(structuredContent), JSON.stringify(structuredContent));
+        if (!validateEvidenceView(structuredContent)) expect.unreachable(JSON.stringify(structuredContent));
         return structuredContent;
       },
       context: async (itemId: string, depth: string) => {
         const { structuredContent } = await call("get_work_context", { itemId, depth });
-        assert.ok(validateWorkContext(structuredContent), JSON.stringify(structuredContent));
+        if (!validateWorkContext(structuredContent)) expect.unreachable(JSON.stringify(structuredContent));
         return structuredContent;
       },
     };
@@ -114,9 +117,9 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
 }
 
 /** Only this test's connections carry this name, even when other files wait on the same table. */
-function raceProject(t: TestContext) {
-  t.mock.property(process, "env", { ...process.env, PGAPPNAME: randomUUID() });
-  return openProject(t);
+function raceProject() {
+  Object.assign(process, { env: { ...process.env, PGAPPNAME: randomUUID() } });
+  return openProject();
 }
 
 /** Wait for this project's session behind the owner or behind a previous waiter. */
@@ -134,7 +137,7 @@ async function holding<T>(lock: string, during: (waiter: (of?: number) => Promis
       const pid: unknown = rows[0]?.pid;
       if (typeof pid === "number") return pid;
     }
-    return assert.fail("Nobody waits for the lock");
+    return expect.unreachable("Nobody waits for the lock");
   };
   try {
     await owner.query("begin");
@@ -176,77 +179,74 @@ const ticket = (
   );
 
 // Even simultaneous calls at the limit cannot replace or publish a step as evidence.
-test("only the owner can read the first forty scanned checkpoints of a live run", async (t) => {
-  const project = await openProject(t);
+test("only the owner can read the first forty scanned checkpoints of a live run", async () => {
+  const project = await openProject();
   const { context } = await openOwner(project);
   const { token, itemId, logicalTurn, runId } = await startRun(project, "steps", {
     writing: "b".repeat(40),
     withCheckpoint: true,
   });
-  const { connect } = await serve(t, project);
+  const { connect } = await serve(project);
   const { call, code, read } = await connect(token);
   const step = { now: "Check the parser", next: ["Add a test"] };
-  assert.equal(await code("checkpoint", { now: "First", next: [token] }), "quarantined");
+  expect(await code("checkpoint", { now: "First", next: [token] })).toBe("quarantined");
   const record = async () => {
     const { structuredContent } = await call("checkpoint", step);
-    assert.ok(validateCheckpointResult(structuredContent));
+    if (!validateCheckpointResult(structuredContent)) expect.unreachable();
     return structuredContent.disposition;
   };
-  for (let i = 1; i < 40; i++) assert.equal(await record(), "recorded");
+  for (let i = 1; i < 40; i++) expect(await record()).toBe("recorded");
   const last = await Promise.all([record(), record()]);
-  assert.deepEqual(last.sort(), ["enough", "recorded"]);
+  expect(last.sort()).toStrictEqual(["enough", "recorded"]);
   const path = await readWorkPath(context, itemId);
   const rows = path?.passes[0]?.checkpoints ?? [];
-  assert.equal(rows.length, 40);
+  if (rows.length !== 40) expect.unreachable();
   for (const [i, row] of rows.entries()) {
     const { recordedAt, ...fields } = row;
-    assert.equal(new Date(recordedAt).toISOString(), recordedAt);
-    assert.deepEqual(fields, { runId, logicalTurnSeq: logicalTurn.logicalTurnSeq, number: i + 1, step });
+    expect(new Date(recordedAt).toISOString()).toBe(recordedAt);
+    expect(fields).toStrictEqual({ runId, logicalTurnSeq: logicalTurn.logicalTurnSeq, number: i + 1, step });
   }
-  assert.throws(() => readWorkPath(project.context, itemId), /Owner login required/);
-  assert.deepEqual((await read({ itemId })).entries, []);
+  expect(() => readWorkPath(project.context, itemId)).toThrow(/Owner login required/);
+  expect((await read({ itemId })).entries).toStrictEqual([]);
 });
 
 // Why: an agent must find its work and its own records through the standard client, and only the tools that answer.
-test("a run lists its tools, records evidence and reads it back with its standing", async (t) => {
-  const project = await openProject(t);
+test("a run lists its tools, records evidence and reads it back with its standing", async () => {
+  const project = await openProject();
   const run = await startRun(project, "one");
-  const { client, record, read, context, code } = await (await serve(t, project)).connect(run.token);
+  const { client, record, read, context, code } = await (await serve(project)).connect(run.token);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), served);
+  expect(tools.map((tool) => tool.name).sort()).toStrictEqual(served);
 
   const first = await record(claim("The build passes"));
-  assert.ok(first.variant === "committed");
+  if (!(first.variant === "committed")) expect.unreachable();
   const second = await record({
     ...claim("The build fails on Linux", { variant: "correction", reason: "Another platform" }),
     follows: { entryId: first.evidenceId, relation: "refutes" },
     evidence: [{ variant: "object", ref: { kind: "ledger", id: first.evidenceId } }],
   });
-  assert.ok(second.variant === "committed");
+  if (!(second.variant === "committed")) expect.unreachable();
   const page = await read({ kinds: ["claim", "correction"], limit: 1 });
   const [entry] = page.entries;
-  assert.deepEqual(
-    [entry?.body.statement, entry?.standing, entry?.disputed, entry?.producer.kind, entry?.producer.actorId],
-    ["The build passes", "unverified", true, "run", run.runId],
-  );
+  expect([
+    entry?.body.statement,
+    entry?.standing,
+    entry?.disputed,
+    entry?.producer.kind,
+    entry?.producer.actorId,
+  ]).toStrictEqual(["The build passes", "unverified", true, "run", run.runId]);
   const rest = await read({ kinds: ["claim", "correction"], cursor: page.nextCursor });
-  assert.deepEqual(
-    rest.entries.map((e) => e.ref.id),
-    [second.evidenceId],
-  );
-  assert.equal(rest.nextCursor, undefined);
-  assert.equal((await read({ ref: { kind: "ledger", id: first.evidenceId } })).entries.length, 1);
+  expect(rest.entries.map((e) => e.ref.id)).toStrictEqual([second.evidenceId]);
+  if (rest.nextCursor !== undefined) expect.unreachable();
+  if ((await read({ ref: { kind: "ledger", id: first.evidenceId } })).entries.length !== 1) expect.unreachable();
   const work = await context(run.itemId, "full");
-  assert.deepEqual(
-    work.entries.map((e) => e.statement),
-    ["The build passes", "The build fails on Linux"],
-  );
+  expect(work.entries.map((e) => e.statement)).toStrictEqual(["The build passes", "The build fails on Linux"]);
   // The agent reads this with the tool. An empty field it does not name means there is nothing.
   const about = tools.find((tool) => tool.name === "get_work_context")?.description ?? "";
   const unknown = /Not provided yet: ([^.]+)\. Empty or missing there means unknown, not none\./
     .exec(about)?.[1]
     ?.split(", ");
-  assert.deepEqual(unknown, [
+  expect(unknown).toStrictEqual([
     "adrRefs",
     "approvals",
     "humanSteps",
@@ -260,16 +260,16 @@ test("a run lists its tools, records evidence and reads it back with its standin
     "summaryRefs",
     "transcriptAvailability",
   ]);
-  assert.equal(await code("pipeline_read", {}), "answered");
+  expect(await code("pipeline_read", {})).toBe("answered");
 });
 
 const sensitive = { ...untrusted("source"), sensitive: true, sSources: ["source"] };
 
 // Why: even a search miss, an empty decision list or a page cursor can disclose a hidden replacement.
-async function replacement(t: TestContext) {
-  const project = await openProject(t);
+async function replacement() {
+  const project = await openProject();
   const { itemId, token } = await startRun(project, "replacement");
-  const { record, code } = await (await serve(t, project)).connect(token);
+  const { record, code } = await (await serve(project)).connect(token);
   const first = await record(claim("Original", { variant: "decision", rationale: "Simple" }));
   const follows = { entryId: first.evidenceId, relation: "replaces" };
   const second = await record(claim("Secret replacement", { follows }));
@@ -282,8 +282,8 @@ async function replacement(t: TestContext) {
   return { project, code, itemId, follows, ref: { kind: "ledger", id: second.evidenceId } };
 }
 
-test("search, direct lookup and pagination give the same refusal for sensitive evidence", async (t) => {
-  const { code, ref, itemId } = await replacement(t);
+test("search, direct lookup and pagination give the same refusal for sensitive evidence", async () => {
+  const { code, ref, itemId } = await replacement();
   for (const input of [
     { text: "Secret x" },
     { text: "Secret r" },
@@ -292,21 +292,21 @@ test("search, direct lookup and pagination give the same refusal for sensitive e
     { standing: "reported" },
     { itemId, limit: 1 },
   ])
-    assert.equal(await code("evidence_read", input), "access_denied");
+    expect(await code("evidence_read", input)).toBe("access_denied");
 });
 
 // A newer entry format must not turn a refusal into an empty page.
 for (const labels of [sensitive, {}])
-  test(`an unknown entry still blocks tools with ${"sensitive" in labels ? "sensitive" : "unreadable"} labels`, async (t) => {
-    const { project, code, ref } = await replacement(t);
+  test(`an unknown entry still blocks tools with ${"sensitive" in labels ? "sensitive" : "unreadable"} labels`, async () => {
+    const { project, code, ref } = await replacement();
     await project.asOwner("update public.ledger_entries set body='{}' where id=$1", [ref.id]);
     await project.asOwner("update public.content_nodes set labels=$1 where id=$2", [JSON.stringify(labels), ref.id]);
-    assert.equal(await code("pipeline_read", {}), "access_denied");
+    expect(await code("pipeline_read", {})).toBe("access_denied");
   });
 
 // A malformed input hides its output from selection, but the output's own labels still count.
-test("invalid inputs cannot hide a sensitive entry from the access check", async (t) => {
-  const { project, code, ref } = await replacement(t);
+test("invalid inputs cannot hide a sensitive entry from the access check", async () => {
+  const { project, code, ref } = await replacement();
   await project.asOwner(
     `insert into public.content_nodes select project_id,'bad-kind',id,version,digest,labels,provenance_id,
      label_cursor,aggregate_kind,aggregate_id,contexts from public.content_nodes where kind='ledger' and id<>$1`,
@@ -317,24 +317,24 @@ test("invalid inputs cannot hide a sensitive entry from the access check", async
      from public.content_nodes where kind='bad-kind'`,
     [ref.id],
   );
-  assert.equal(await code("pipeline_read", {}), "access_denied");
+  expect(await code("pipeline_read", {})).toBe("access_denied");
 });
 
-test("a sensitive replacement cannot disclose finality to a recording", async (t) => {
-  const { code, follows } = await replacement(t);
-  assert.equal(await code("record_evidence", claim("Another", { follows })), "access_denied");
+test("a sensitive replacement cannot disclose finality to a recording", async () => {
+  const { code, follows } = await replacement();
+  expect(await code("record_evidence", claim("Another", { follows }))).toBe("access_denied");
 });
 
-test("a sensitive replacement omitted at decisions depth still blocks the briefing", async (t) => {
-  const { code, itemId } = await replacement(t);
-  assert.equal(await code("get_work_context", { itemId, depth: "decisions" }), "access_denied");
+test("a sensitive replacement omitted at decisions depth still blocks the briefing", async () => {
+  const { code, itemId } = await replacement();
+  expect(await code("get_work_context", { itemId, depth: "decisions" })).toBe("access_denied");
 });
 
 // Why: neither quote validation nor replay may reveal a citation, even before an entry cites it.
-test("a sensitive citation blocks matching and missing quotes and replays", async (t) => {
-  const project = await openProject(t);
+test("a sensitive citation blocks matching and missing quotes and replays", async () => {
+  const project = await openProject();
   const { itemId, token, runId } = await startRun(project, "private");
-  const { seen, connect } = await serve(t, project);
+  const { seen, connect } = await serve(project);
   const { record, code } = await connect(token);
   const original = claim("Original", { clientCallId: "before" });
   await record(original);
@@ -365,21 +365,21 @@ test("a sensitive citation blocks matching and missing quotes and replays", asyn
       quote,
       evidence: [{ variant: "citation", citationId: "quote", quote }],
     });
-    assert.equal(await code("record_evidence", input), "access_denied");
+    expect(await code("record_evidence", input)).toBe("access_denied");
   }
-  assert.equal(await code("record_evidence", original), "access_denied");
-  assert.doesNotMatch(seen.join(""), /Private quotation/);
-  assert.deepEqual(await project.received(runId), []);
+  expect(await code("record_evidence", original)).toBe("access_denied");
+  expect(seen.join("")).not.toMatch(/Private quotation/);
+  expect(await project.received(runId)).toStrictEqual([]);
 });
 
 // Why: a ticket can carry a sensitive label before the first entry exists.
-test("a sensitive artifact blocks even a mail count and an unrelated claim", async (t) => {
-  const project = await openProject(t);
+test("a sensitive artifact blocks even a mail count and an unrelated claim", async () => {
+  const project = await openProject();
   const { itemId, token } = await startRun(project, "artifact");
   await ticket(project, itemId, sensitive);
-  const { code } = await (await serve(t, project)).connect(token);
-  assert.equal(await code("pipeline_read", {}), "access_denied");
-  assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
+  const { code } = await (await serve(project)).connect(token);
+  expect(await code("pipeline_read", {})).toBe("access_denied");
+  expect(await code("record_evidence", claim("Unrelated"))).toBe("access_denied");
 });
 
 async function cancel(project: LiveProject, runId: RunId) {
@@ -416,8 +416,8 @@ async function cancel(project: LiveProject, runId: RunId) {
 }
 
 // Why: the run can carry a sensitive label before a single entry is written.
-test("a sensitive run is denied but its outline leaves the replacement run its tools", async (t) => {
-  const project = await openProject(t);
+test("a sensitive run is denied but its outline leaves the replacement run its tools", async () => {
+  const project = await openProject();
   const { runId, token, itemId } = await startRun(project, "labelled");
   await recordActivity(
     project.context,
@@ -427,28 +427,25 @@ test("a sensitive run is denied but its outline leaves the replacement run its t
       return { result: null };
     },
   );
-  const { connect } = await serve(t, project);
+  const { connect } = await serve(project);
   const { code } = await connect(token);
-  assert.equal(await code("evidence_read", { itemId }), "access_denied");
-  assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
+  expect(await code("evidence_read", { itemId })).toBe("access_denied");
+  expect(await code("record_evidence", claim("Unrelated"))).toBe("access_denied");
 
   const { summaryId } = await cancel(project, runId);
   const next = await startRun(project, "replacement", { item: "labelled" });
   const tools = await connect(next.token);
   const page = await tools.read({ itemId });
-  assert.deepEqual(
-    page.entries.map((entry) => entry.ref.id),
-    [summaryId],
-  );
-  assert.deepEqual(await project.received(next.runId), []);
-  assert.equal((await tools.record(claim("Next"))).variant, "committed");
+  expect(page.entries.map((entry) => entry.ref.id)).toStrictEqual([summaryId]);
+  expect(await project.received(next.runId)).toStrictEqual([]);
+  if ((await tools.record(claim("Next"))).variant !== "committed") expect.unreachable();
 });
 
 // Why: a change that the owner sent back is worked on by a second run of the same task. It has to be able to use its
 // tools although the item already holds a claim of the first run.
-test("a second run of the same task reads its item and records evidence like the first", async (t) => {
-  const project = await openProject(t);
-  const { connect } = await serve(t, project);
+test("a second run of the same task reads its item and records evidence like the first", async () => {
+  const project = await openProject();
+  const { connect } = await serve(project);
   const command = (message: string) => ({
     ...claim("The file is changed and committed"),
     evidence: [{ variant: "command", command: `git commit --message '${message}'`, exitCode: 0, excerpt: "" }],
@@ -457,7 +454,7 @@ test("a second run of the same task reads its item and records evidence like the
     const run = await startRun(project, name, { assignment: "build", item: "again" });
     const { context, record } = await connect(run.token);
     await context(run.itemId, "summary");
-    assert.equal((await record(command(name))).variant, "committed", name);
+    expect((await record(command(name))).variant, name).toBe("committed");
     await project.asOwner("update public.turns set reserved=false where run_id=$1", [run.runId]);
     await citeOwner(project, run.itemId, `note-${name}`, "Keep the old name");
   }
@@ -465,42 +462,39 @@ test("a second run of the same task reads its item and records evidence like the
 
 // Why: the owner's login has another instance than the services, and an answer with both is refused by its contract. One
 // entry that cites their note would then make the item unreadable for every later run.
-test("an entry that cites the owner's note is refused and the item stays readable", async (t) => {
-  const project = await openProject(t);
+test("an entry that cites the owner's note is refused and the item stays readable", async () => {
+  const project = await openProject();
   const run = await startRun(project, "cites");
-  const { code, read, context } = await (await serve(t, project)).connect(run.token);
+  const { code, read, context } = await (await serve(project)).connect(run.token);
   await citeOwner(project, run.itemId, "note-cited", "Keep the old name");
   const cites = { evidence: [{ variant: "citation", citationId: "note-cited" }] };
   const reading = { variant: "interpretation", citationId: "note-cited", quote: "Keep the old name" };
   for (const more of [cites, { ...cites, ...reading }])
-    assert.equal(await code("record_evidence", claim("The name is kept", more)), "access_denied");
-  assert.deepEqual((await read({ kinds: ["claim", "interpretation"] })).entries, []);
+    expect(await code("record_evidence", claim("The name is kept", more))).toBe("access_denied");
+  expect((await read({ kinds: ["claim", "interpretation"] })).entries).toStrictEqual([]);
   await context(run.itemId, "full");
 });
 
 // Why: a lost reply makes the agent send the call again. It must not count twice or replace what was recorded.
-test("a repeated record gets the first answer and changed content conflicts", async (t) => {
-  const project = await openProject(t);
+test("a repeated record gets the first answer and changed content conflicts", async () => {
+  const project = await openProject();
   const run = await startRun(project, "repeat");
-  const { record, read } = await (await serve(t, project)).connect(run.token);
+  const { record, read } = await (await serve(project)).connect(run.token);
   const first = await record(claim("Once", { clientCallId: "call" }));
-  assert.deepEqual(await record(claim("Once", { clientCallId: "call" })), first);
+  expect(await record(claim("Once", { clientCallId: "call" }))).toStrictEqual(first);
   const other = await record(claim("Changed", { clientCallId: "call" }));
-  assert.equal(other.variant, "conflict");
-  assert.deepEqual(
-    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
-    ["Once"],
-  );
+  if (other.variant !== "conflict") expect.unreachable();
+  expect((await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement)).toStrictEqual(["Once"]);
 });
 
 const replacing = (entryId: string, statement: string) =>
   claim(statement, { variant: "correction", reason: "Seen again", follows: { entryId, relation: "replaces" } });
 
 // Why: two corrections that both count would leave the entry replaced twice, with no way to tell which one holds.
-test("of two corrections of one entry at once, one is recorded and the other is stale", async (t) => {
-  const project = await raceProject(t);
+test("of two corrections of one entry at once, one is recorded and the other is stale", async () => {
+  const project = await raceProject();
   const run = await startRun(project, "corrections");
-  const { record, call, read } = await (await serve(t, project)).connect(run.token);
+  const { record, call, read } = await (await serve(project)).connect(run.token);
   const { evidenceId } = await record(claim("Wrong"));
   const correct = (statement: string) => call("record_evidence", replacing(evidenceId, statement));
   // The first stops at its insert, and only then does the second start, so the two are sure to overlap.
@@ -518,26 +512,26 @@ test("of two corrections of one entry at once, one is recorded and the other is 
       ? structuredContent.code
       : "unknown";
   });
-  assert.deepEqual(outcomes.sort(), ["committed", "stale_revision"]);
-  assert.equal((await read({ kinds: ["correction"] })).entries.length, 1);
+  expect(outcomes.sort()).toStrictEqual(["committed", "stale_revision"]);
+  if ((await read({ kinds: ["correction"] })).entries.length !== 1) expect.unreachable();
 });
 
 // Why: the entry is already replaced when a lost answer is asked for again. That must not turn it into a refusal.
-test("a repeated correction gets the first answer and is recorded once", async (t) => {
-  const project = await openProject(t);
+test("a repeated correction gets the first answer and is recorded once", async () => {
+  const project = await openProject();
   const run = await startRun(project, "corrected");
-  const { record, read } = await (await serve(t, project)).connect(run.token);
+  const { record, read } = await (await serve(project)).connect(run.token);
   const { evidenceId } = await record(claim("Wrong"));
   const first = await record(replacing(evidenceId, "Right"));
-  assert.deepEqual(await record(replacing(evidenceId, "Right")), first);
-  assert.equal((await read({ kinds: ["correction"] })).entries.length, 1);
+  expect(await record(replacing(evidenceId, "Right"))).toStrictEqual(first);
+  if ((await read({ kinds: ["correction"] })).entries.length !== 1) expect.unreachable();
 });
 
 // Why: one record too many would make every later read of the item fail, and with it the next turn.
-test("a full item refuses another record for good and can still be read", async (t) => {
-  const project = await openProject(t);
+test("a full item refuses another record for good and can still be read", async () => {
+  const project = await openProject();
   const run = await startRun(project, "full");
-  const { record, code, read } = await (await serve(t, project)).connect(run.token);
+  const { record, code, read } = await (await serve(project)).connect(run.token);
   const { evidenceId } = await record(claim("Last"));
   const fill = (from: number, to: number) =>
     project.asOwner(
@@ -547,36 +541,34 @@ test("a full item refuses another record for good and can still be read", async 
       [project.projectId, evidenceId, from, to],
     );
   await fill(2, 4500);
-  assert.equal(await code("record_evidence", claim("Too many")), "invalid_request");
+  expect(await code("record_evidence", claim("Too many"))).toBe("invalid_request");
   // Ticket text and turn objectives leave room for the final facts.
   await ticket(project, run.itemId, untrusted("tracker"));
   await fill(4502, 4900);
-  await assert.rejects(ticket(project, run.itemId, untrusted("tracker"), "second"), { code: "invalid_request" });
-  await assert.rejects(
+  await expect(ticket(project, run.itemId, untrusted("tracker"), "second")).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  await expect(
     recordTurnObjective(
       project.context,
       { logicalTurn: run.logicalTurn, fence: run.fence },
       { digest: digestBytes(Buffer.from("turn")), size: 4, remarkIds: [], deliveryIds: [], possiblySeen: false },
       ({ labels }) => ({ labels, inputs: [], parentRefs: [] }),
-      () => assert.fail("Content was written past the limit"),
+      () => expect.unreachable("Content was written past the limit"),
       testChannelRules,
     ),
-    { code: "invalid_request" },
-  );
+  ).rejects.toMatchObject({ code: "invalid_request" });
   await fill(4901, 4999);
   const other = await startRun(project, "ending", { item: "full" });
   await cancel(project, other.runId);
-  assert.deepEqual(
-    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
-    ["Last"],
-  );
+  expect((await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement)).toStrictEqual(["Last"]);
   // A snapshot too large to inspect must not reveal that fact about a sensitive item.
   await fill(5001, 5001);
   await project.asOwner(
     "update public.content_nodes set labels=$1 where project_id=$2 and aggregate_id=$3 and kind='ledger'",
     [JSON.stringify(sensitive), project.projectId, run.itemId],
   );
-  assert.equal(await code("evidence_read", { itemId: run.itemId }), "access_denied");
+  expect(await code("evidence_read", { itemId: run.itemId })).toBe("access_denied");
 });
 
 async function mail(project: LiveProject, run: Awaited<ReturnType<typeof startRun>>) {
@@ -595,51 +587,51 @@ async function mail(project: LiveProject, run: Awaited<ReturnType<typeof startRu
   );
 }
 
-test("only pending mail addressed to this run prevents an empty page", async (t) => {
-  const project = await openProject(t);
+test("only pending mail addressed to this run prevents an empty page", async () => {
+  const project = await openProject();
   const run = await startRun(project, "mail");
-  const { code } = await (await serve(t, project)).connect(run.token);
+  const { code } = await (await serve(project)).connect(run.token);
   await mail(project, run);
-  assert.equal(await code("pipeline_read", {}), "invalid_request");
+  expect(await code("pipeline_read", {})).toBe("invalid_request");
   for (const delivery of [
     { resolvedRunId: "another", state: "pending" },
     { resolvedRunId: run.runId, state: "refused" },
   ]) {
     await project.asOwner("update public.deliveries set delivery=$1", [JSON.stringify(delivery)]);
-    assert.equal(await code("pipeline_read", {}), "answered");
+    expect(await code("pipeline_read", {})).toBe("answered");
   }
 });
 
 // Why: a token must never reach the work of another item or project, not even to learn that it exists.
-test("a run cannot read, cite or follow what belongs to another item or project", async (t) => {
-  const project = await openProject(t);
-  const stranger = await openProject(t);
+test("a run cannot read, cite or follow what belongs to another item or project", async () => {
+  const project = await openProject();
+  const stranger = await openProject();
   const mine = await startRun(project, "same");
   const neighbour = await startRun(project, "neighbour");
   const foreign = await startRun(stranger, "same");
-  const here = await serve(t, project);
+  const here = await serve(project);
   const tools = await here.connect(mine.token);
   const next = await here.connect(neighbour.token);
-  const outside = await (await serve(t, stranger)).connect(foreign.token);
+  const outside = await (await serve(stranger)).connect(foreign.token);
   for (const [other, secret] of [
     [next, "Neighbour secret"],
     [outside, "Foreign secret"],
   ] as const) {
     const { evidenceId } = await other.record(claim(secret));
     const follows = { entryId: evidenceId, relation: "confirms" };
-    assert.equal(await tools.code("evidence_read", { ref: { kind: "ledger", id: evidenceId } }), "access_denied");
-    assert.equal(await tools.code("record_evidence", claim("Mine", { follows })), "access_denied");
+    expect(await tools.code("evidence_read", { ref: { kind: "ledger", id: evidenceId } })).toBe("access_denied");
+    expect(await tools.code("record_evidence", claim("Mine", { follows }))).toBe("access_denied");
     const evidence = [{ variant: "object", ref: { kind: "ledger", id: evidenceId } }];
-    assert.equal(await tools.code("record_evidence", claim("Mine", { evidence })), "access_denied");
+    expect(await tools.code("record_evidence", claim("Mine", { evidence }))).toBe("access_denied");
   }
-  assert.equal(await tools.code("evidence_read", { itemId: neighbour.itemId }), "access_denied");
-  assert.equal(await tools.code("get_work_context", { itemId: neighbour.itemId, depth: "full" }), "access_denied");
-  assert.deepEqual((await tools.read({ text: "secret" })).entries, []);
-  assert.deepEqual((await tools.context(mine.itemId, "full")).entries, []);
+  expect(await tools.code("evidence_read", { itemId: neighbour.itemId })).toBe("access_denied");
+  expect(await tools.code("get_work_context", { itemId: neighbour.itemId, depth: "full" })).toBe("access_denied");
+  expect((await tools.read({ text: "secret" })).entries).toStrictEqual([]);
+  expect((await tools.context(mine.itemId, "full")).entries).toStrictEqual([]);
   // Both projects use the same names, so only the token's own project can separate them.
-  assert.equal((await outside.context(foreign.itemId, "full")).entries.length, 1);
+  if ((await outside.context(foreign.itemId, "full")).entries.length !== 1) expect.unreachable();
   // This service has no grant on the other project, so the token alone opens nothing.
-  assert.equal(await here.refused(foreign.token), "404 access_denied");
+  expect(await here.refused(foreign.token)).toBe("404 access_denied");
 });
 
 const lockPolicy = "lock table public.settings_layers in access exclusive mode";
@@ -649,27 +641,27 @@ const expire = (project: LiveProject, token: string) =>
   ]);
 
 // Why: after a replacement or an expiry the old process may still hold its token. Its very next call must fail.
-test("a revoked, replaced or expired token is refused at the next call", async (t) => {
-  const project = await openProject(t);
-  const { refused, connect } = await serve(t, project);
-  assert.equal(await refused("x".repeat(43)), "401 invalid_token");
+test("a revoked, replaced or expired token is refused at the next call", async () => {
+  const project = await openProject();
+  const { refused, connect } = await serve(project);
+  expect(await refused("x".repeat(43))).toBe("401 invalid_token");
   const run = await startRun(project, "revoked");
   const { call } = await connect(run.token);
-  assert.equal(await refused(run.token), "accepted");
+  expect(await refused(run.token)).toBe("accepted");
   const next = await run.replace();
-  assert.equal(await refused(run.token), "401 invalid_token");
-  await assert.rejects(call("record_evidence", claim("Too late")));
+  expect(await refused(run.token)).toBe("401 invalid_token");
+  await expect(call("record_evidence", claim("Too late"))).rejects.toThrow();
   // The resumed session keeps its first assembly and gets a token of its own.
   await run.resume(next);
   const fresh = await run.issue(next);
-  assert.equal(await refused(fresh), "accepted");
+  expect(await refused(fresh)).toBe("accepted");
   await expire(project, fresh);
-  assert.equal(await refused(fresh), "401 invalid_token");
+  expect(await refused(fresh)).toBe("401 invalid_token");
 });
 
 // Why: a replacement can fall between the lookup and the check of the fence. The old process gets the same answer.
-test("a token replaced while it is being admitted is answered like any replaced one", async (t) => {
-  const project = await openProject(t);
+test("a token replaced while it is being admitted is answered like any replaced one", async () => {
+  const project = await openProject();
   const run = await startRun(project, "replaced");
   const db: LiveProject["db"] = {
     ...project.db,
@@ -679,27 +671,27 @@ test("a token replaced while it is being admitted is answered like any replaced 
       return found;
     },
   };
-  const { refused } = await serve(t, { db, actor: project.actor });
-  assert.equal(await refused(run.token), "401 invalid_token");
+  const { refused } = await serve({ db, actor: project.actor });
+  expect(await refused(run.token)).toBe("401 invalid_token");
 });
 
 // Why: an invalid token needs no policy decision, even if the policy store cannot answer.
-test("a token that expired after lookup gets 401 even when policy is blocked", async (t) => {
-  const project = await openProject(t);
+test("a token that expired after lookup gets 401 even when policy is blocked", async () => {
+  const project = await openProject();
   const run = await startRun(project, "expired");
   const token = await project.db.lookupRunToken(digestBytes(Buffer.from(run.token)));
-  assert.ok(token);
+  if (!token) expect.unreachable();
   await expire(project, run.token);
   const db = { ...project.db, lookupRunToken: async () => token };
-  const { refused } = await serve(t, { db, actor: project.actor });
-  assert.equal(await holding(lockPolicy, () => refused(run.token)), "401 invalid_token");
+  const { refused } = await serve({ db, actor: project.actor });
+  expect(await holding(lockPolicy, () => refused(run.token))).toBe("401 invalid_token");
 });
 
 // Why: replacement must wait for admission, but the token can still expire during the policy read.
-test("admission holds the fence and checks expiry when it reads policy", async (t) => {
-  const project = await raceProject(t);
+test("admission holds the fence and checks expiry when it reads policy", async () => {
+  const project = await raceProject();
   const run = await startRun(project, "policy");
-  const { refused } = await serve(t, project);
+  const { refused } = await serve(project);
   const { answer, replacement } = await holding(lockPolicy, async (waiter) => {
     const answer = refused(run.token);
     const pid = await waiter();
@@ -709,17 +701,17 @@ test("admission holds the fence and checks expiry when it reads policy", async (
     return { answer, replacement };
   });
   await replacement;
-  assert.equal(await answer, "401 invalid_token");
+  expect(await answer).toBe("401 invalid_token");
 });
 
 // Why: the raised labels are what later stops a leak. Content that left first could never be called back.
-test("a read raises the labels of the run first, and returns nothing when that write fails", async (t) => {
-  const project = await openProject(t);
+test("a read raises the labels of the run first, and returns nothing when that write fails", async () => {
+  const project = await openProject();
   const run = await startRun(project, "labels");
   await ticket(project, run.itemId, untrusted("tracker"));
-  const { context, call } = await (await serve(t, project)).connect(run.token);
+  const { context, call } = await (await serve(project)).connect(run.token);
   const before = await context(run.itemId, "summary");
-  assert.deepEqual([before.labels.untrusted, await project.received(run.runId)], [false, []]);
+  expect([before.labels.untrusted, await project.received(run.runId)]).toStrictEqual([false, []]);
 
   await project.asOwner(`create function public.fail_labels() returns trigger language plpgsql as
     $$ begin if new.project_id='${project.projectId}' then raise exception 'no label'; end if; return new; end $$`);
@@ -729,59 +721,54 @@ test("a read raises the labels of the run first, and returns nothing when that w
   const failed = await call("get_work_context", { itemId: run.itemId, depth: "decisions" }).finally(() =>
     project.asOwner("drop function public.fail_labels() cascade"),
   );
-  assert.ok(failed.isError);
-  assert.ok(!JSON.stringify(failed).includes(`ticket-${run.itemId}`));
-  assert.deepEqual(await project.received(run.runId), []);
+  if (!failed.isError) expect.unreachable();
+  if (JSON.stringify(failed).includes(`ticket-${run.itemId}`)) expect.unreachable();
+  expect(await project.received(run.runId)).toStrictEqual([]);
 
   const after = await context(run.itemId, "decisions");
-  assert.deepEqual(
-    after.artifactRefs.map((ref) => ref.id),
-    [`ticket-${run.itemId}`],
-  );
-  assert.deepEqual(after.labels.uSources, ["tracker"]);
-  assert.deepEqual(await project.received(run.runId), ["tracker"]);
+  expect(after.artifactRefs.map((ref) => ref.id)).toStrictEqual([`ticket-${run.itemId}`]);
+  expect(after.labels.uSources).toStrictEqual(["tracker"]);
+  expect(await project.received(run.runId)).toStrictEqual(["tracker"]);
 });
 
 // Why: a later run would trust a record that lost the mark of the untrusted text its writer had read.
-test("a record carries the labels of its run and of what it names", async (t) => {
-  const project = await openProject(t);
+test("a record carries the labels of its run and of what it names", async () => {
+  const project = await openProject();
   const run = await startRun(project, "origin");
   await ticket(project, run.itemId, untrusted("tracker"));
-  const { record, read, context } = await (await serve(t, project)).connect(run.token);
+  const { record, read, context } = await (await serve(project)).connect(run.token);
   const evidence = [{ variant: "object", ref: { kind: "artifact", id: `ticket-${run.itemId}` } }];
   await record(claim("Before any read"));
   await record(claim("From the ticket", { evidence }));
   await context(run.itemId, "decisions");
   await record(claim("After the read"));
-  assert.deepEqual(
-    (await read({ kinds: ["claim"] })).entries.map((e) => e.labels.uSources),
-    [[], ["tracker"], ["tracker"]],
-  );
+  expect((await read({ kinds: ["claim"] })).entries.map((e) => e.labels.uSources)).toStrictEqual([
+    [],
+    ["tracker"],
+    ["tracker"],
+  ]);
 });
 
 // Why: an answer from memory during an outage could honour a revoked token or lose a record it confirmed.
-test("with the database down every call is refused and nothing is confirmed", async (t) => {
-  const project = await openProject(t);
+test("with the database down every call is refused and nothing is confirmed", async () => {
+  const project = await openProject();
   const run = await startRun(project, "outage");
-  const { refused, connect } = await serve(t, project);
+  const { refused, connect } = await serve(project);
   const { call, record, read } = await connect(run.token);
   await record(claim("Before"));
   project.ready.open = false;
-  assert.equal(await refused(run.token), "503 POLICY_STORE_UNAVAILABLE");
-  await assert.rejects(call("record_evidence", claim("During")));
+  expect(await refused(run.token)).toBe("503 POLICY_STORE_UNAVAILABLE");
+  await expect(call("record_evidence", claim("During"))).rejects.toThrow();
   project.ready.open = true;
-  assert.deepEqual(
-    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
-    ["Before"],
-  );
+  expect((await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement)).toStrictEqual(["Before"]);
 });
 
 // Why: a tool denied after the session was made must stop working for the session that already has it.
-test("a tool denied while admission waits for the fence cannot run or be listed", async (t) => {
-  const project = await raceProject(t);
+test("a tool denied while admission waits for the fence cannot run or be listed", async () => {
+  const project = await raceProject();
   const run = await startRun(project, "denied");
-  const { client, code } = await (await serve(t, project)).connect(run.token);
-  assert.equal(await code("record_evidence", claim("Allowed")), "answered");
+  const { client, code } = await (await serve(project)).connect(run.token);
+  expect(await code("record_evidence", claim("Allowed"))).toBe("answered");
   const lock = `set local app.project_id='${project.projectId}'; select from public.run_fences for update`;
   const { pending } = await holding(lock, async (waiter) => {
     const pending = code("record_evidence", claim("Denied"));
@@ -799,40 +786,40 @@ test("a tool denied while admission waits for the fence cannot run or be listed"
     );
     return { pending };
   });
-  assert.equal(await pending, "access_denied");
-  assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === "record_evidence"));
+  expect(await pending).toBe("access_denied");
+  if ((await client.listTools()).tools.some((tool) => tool.name === "record_evidence")) expect.unreachable();
 });
 
 // Why: errors reach logs and the agent's transcript, where a token would outlive the run.
-test("no refusal contains the token or its digest", async (t) => {
-  const project = await openProject(t);
+test("no refusal contains the token or its digest", async () => {
+  const project = await openProject();
   const run = await startRun(project, "quiet");
   const logged: string[] = [];
   for (const name of ["log", "info", "warn", "error"] as const)
-    t.mock.method(console, name, (...args: unknown[]) => logged.push(args.map(String).join(" ")));
-  const { seen, refused, connect } = await serve(t, project);
+    spyOn(console, name).mockImplementation((...args: unknown[]) => logged.push(args.map(String).join(" ")));
+  const { seen, refused, connect } = await serve(project);
   const { code } = await connect(run.token);
-  assert.equal(await code("record_evidence", claim(`The token is ${run.token}`)), "quarantined");
-  assert.equal(await code("evidence_read", { ref: { kind: "ledger", id: "missing" } }), "access_denied");
+  expect(await code("record_evidence", claim(`The token is ${run.token}`))).toBe("quarantined");
+  expect(await code("evidence_read", { ref: { kind: "ledger", id: "missing" } })).toBe("access_denied");
   project.ready.open = false;
   await refused(run.token);
   project.ready.open = true;
   await run.replace();
   await refused(run.token);
-  assert.equal(seen.length, 4);
+  if (seen.length !== 4) expect.unreachable();
   const text = [...seen, ...logged].join("\n");
-  assert.ok(!text.includes(run.token));
-  assert.ok(!text.includes(digestBytes(Buffer.from(run.token)).slice(7)));
+  if (text.includes(run.token)) expect.unreachable();
+  if (text.includes(digestBytes(Buffer.from(run.token)).slice(7))) expect.unreachable();
 });
 
 // A tool must still be able to resolve standing and brief the public entries after omissions.
-test("private inputs and their dependants stay out of both evidence tools", async (t) => {
-  const project = await openProject(t);
+test("private inputs and their dependants stay out of both evidence tools", async () => {
+  const project = await openProject();
   const { projectId, asOwner, provenance } = project;
   const run = await startRun(project, "private");
   const { itemId, token, runId, assignmentId } = run;
   await mail(project, run);
-  const { read, context, record } = await (await serve(t, project)).connect(token);
+  const { read, context, record } = await (await serve(project)).connect(token);
   const text = "Private instruction";
   await citeOwner(project, itemId, "remark", text);
   await asOwner("insert into public.owner_remarks values ($1,'remark',$2,1,$3,$4,null)", [
@@ -928,23 +915,17 @@ test("private inputs and their dependants stay out of both evidence tools", asyn
   ] as const)
     await asOwner("update public.ledger_entries set body=$2 where id=$1", [id, JSON.stringify(claim(text, more))]);
   await record(claim("Public"));
-  assert.deepEqual(
-    (await read({ itemId })).entries.map((e) => e.body.statement),
-    ["Public"],
-  );
-  assert.deepEqual(
-    (await context(itemId, "full")).entries.map((e) => e.statement),
-    ["Public"],
-  );
+  expect((await read({ itemId })).entries.map((e) => e.body.statement)).toStrictEqual(["Public"]);
+  expect((await context(itemId, "full")).entries.map((e) => e.statement)).toStrictEqual(["Public"]);
 });
 
 // A private citation can share an ID with a public artifact.
-test("a public artifact and its dependant survive a collision with a private citation", async (t) => {
-  const project = await openProject(t);
+test("a public artifact and its dependant survive a collision with a private citation", async () => {
+  const project = await openProject();
   const { projectId, asOwner } = project;
   const { itemId, token, runId, assignmentId } = await startRun(project, "shared");
   await ticket(project, itemId, untrusted("tracker"), itemId);
-  const { record, read } = await (await serve(t, project)).connect(token);
+  const { record, read } = await (await serve(project)).connect(token);
   const ref = { kind: "artifact", id: itemId };
   await record(claim("Public", { evidence: [{ variant: "object", ref }] }));
   await citeOwner(project, itemId, itemId, "Private");
@@ -954,15 +935,15 @@ test("a public artifact and its dependant survive a collision with a private cit
     runId,
     assignmentId,
   ]);
-  assert.equal((await read({ itemId })).entries.length, 1);
+  if ((await read({ itemId })).entries.length !== 1) expect.unreachable();
 });
 
 // An older run could leave its private objective marked sensitive on the item.
-test("a private turn artifact does not deny later runs access to public evidence", async (t) => {
-  const project = await openProject(t);
+test("a private turn artifact does not deny later runs access to public evidence", async () => {
+  const project = await openProject();
   const { itemId, token } = await startRun(project, "later");
   const id = await ticket(project, itemId, untrusted("tracker"));
-  const { read, record, context } = await (await serve(t, project)).connect(token);
+  const { read, record, context } = await (await serve(project)).connect(token);
   const dependent = await record(
     claim("Private", { evidence: [{ variant: "object", ref: { kind: "artifact", id } }] }),
   );
@@ -970,19 +951,19 @@ test("a private turn artifact does not deny later runs access to public evidence
   await project.asOwner("update public.artifacts set media_kind='turn_content'");
   await project.asOwner("update public.content_nodes set labels=$1", [JSON.stringify(sensitive)]);
   await record(claim("Available"));
-  assert.equal((await read({ itemId })).entries.length, 1);
-  assert.equal((await context(itemId, "full")).entries.length, 1);
+  if ((await read({ itemId })).entries.length !== 1) expect.unreachable();
+  if ((await context(itemId, "full")).entries.length !== 1) expect.unreachable();
 });
 
 // A retry at the public tool must still refer to the same reserved slot. Until commit the owner sees nothing.
-test("a live writer can stage only one question and cannot leak a token in it", async (t) => {
-  const project = await openProject(t);
+test("a live writer can stage only one question and cannot leak a token in it", async () => {
+  const project = await openProject();
   const { context } = await openOwner(project);
   const { itemId, token, logicalTurn, fence } = await startRun(project, "writer", {
     writing: "b".repeat(40),
     withQuestion: true,
   });
-  const { connect } = await serve(t, project);
+  const { connect } = await serve(project);
   const { call, code } = await connect(token);
   const input = {
     to: { variant: "human" },
@@ -990,11 +971,11 @@ test("a live writer can stage only one question and cannot leak a token in it", 
     options: ["One", "Both"],
     recommendedOptionId: "o2",
   };
-  assert.equal(await code("pipeline_ask", { ...input, options: ["One", token] }), "quarantined");
+  expect(await code("pipeline_ask", { ...input, options: ["One", token] })).toBe("quarantined");
   const { structuredContent: first } = await call("pipeline_ask", input);
-  assert.ok(validateStagedQuestion(first));
-  assert.deepEqual((await call("pipeline_ask", input)).structuredContent, first);
-  assert.equal(await code("pipeline_ask", { ...input, recommendedOptionId: "o1" }), "IDEMPOTENCY_CONFLICT");
-  assert.deepEqual((await readMailbox(project.context, { logicalTurn, fence })).question, first.requestIdentity);
-  assert.deepEqual((await readConversation(context, itemId))?.entries, []);
+  if (!validateStagedQuestion(first)) expect.unreachable();
+  expect((await call("pipeline_ask", input)).structuredContent).toStrictEqual(first);
+  expect(await code("pipeline_ask", { ...input, recommendedOptionId: "o1" })).toBe("IDEMPOTENCY_CONFLICT");
+  expect((await readMailbox(project.context, { logicalTurn, fence })).question).toStrictEqual(first.requestIdentity);
+  expect((await readConversation(context, itemId))?.entries).toStrictEqual([]);
 });

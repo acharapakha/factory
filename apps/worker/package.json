@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit 'tests/**/*.test.ts'"
+    "test": "bun test --parallel .test.ts"
   },
   "dependencies": {
     "@acharapakha/factory-connectors": "workspace:*",
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "@temporalio/testing": "^1.28.0",
     "yaml": "2.9.1"
   }

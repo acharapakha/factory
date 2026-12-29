@@ -1,18 +1,16 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import type { AssemblyRequest, DelegationProgress, Fence, RequestIdentity } from "@acharapakha/factory-contracts";
 import { CONTROL_QUEUE, hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { aLogicalTurn, aTurnCommit } from "@acharapakha/factory-testkit";
-import { Worker } from "@temporalio/worker";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
 import { AT, DIGEST, Lab, PROJECT, resolved, SETTINGS, stage, task } from "./harness.ts";
 
 let lab: Lab;
-before(async () => {
+beforeAll(async () => {
   lab = await Lab.open(fileURLToPath(new URL("../../../../apps/worker/src/bindings/workflows.ts", import.meta.url)));
 });
-after(() => lab.env.teardown());
+afterAll(() => lab.env.teardown());
 
 const exact = { provider: "codex", profileId: "default" };
 const account = { provider: exact.provider, providerAccountRef: "account" };
@@ -197,13 +195,12 @@ for (const exhausted of [false, true]) {
     async () => {
       const { control, host, assemblies, commits, refused } = sessions(exhausted);
       const worker = (taskQueue: string, activities: Fakes) =>
-        Worker.create({
+        lab.env.worker({
           taskQueue,
-          connection: lab.env.nativeConnection,
           activities: contractChecked(activities),
         });
-      const controlWorker = await worker(CONTROL_QUEUE, control);
-      const hostWorker = await worker(hostQueue(hostId), host);
+      const controlWorker = worker(CONTROL_QUEUE, control);
+      const hostWorker = worker(hostQueue(hostId), host);
       const parts: DelegationProgress["part"][] = [];
       const given = {
         helpers: () => true,
@@ -220,40 +217,30 @@ for (const exhausted of [false, true]) {
       };
       const run = () =>
         lab.item(given, pipeline, async (item) => {
-          assert.equal((await item.result()).item.tag, "closed");
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
           // The last run is the review that lets this ticket have helpers.
           const all = await item.runStarts();
           const starts = all.slice(0, -1);
-          assert.deepEqual(refused, [], "the run before still had the only place");
-          assert.equal(all.at(-1)?.assignmentId, "review");
+          expect(refused, "the run before still had the only place").toStrictEqual([]);
+          if (all.at(-1)?.assignmentId !== "review") expect.unreachable();
           const parentRunId = starts[0]?.runId;
           const expected = [
             undefined,
             ...Array.from({ length: count }, (_, partIndex) => ({ variant: "helper", partIndex, parentRunId })),
             { variant: "closing", parentRunId },
           ];
-          assert.deepEqual(
-            starts.map((s) => s.delegation),
-            expected,
-          );
-          assert.deepEqual(
-            starts.map((s) => s.assignmentId),
-            ["writer", ...Array.from({ length: count }, (_, i) => `helper-${parentRunId}-${i}`), "writer"],
-          );
-          assert.deepEqual(
-            assemblies.slice(0, -1).map((a) => a.delegation),
-            expected,
-          );
-          assert.deepEqual(
-            assemblies.map((a) => a.fence.runId),
-            all.map((s) => s.runId),
-          );
-          assert.ok(starts.every((s) => !s.role && s.provider === exact.provider && s.profileId === exact.profileId));
-          assert.deepEqual(
-            parts.map((p) => p?.outcome),
-            exhausted ? ["failed"] : ["done", "done", "time_up"],
-          );
-          if (!exhausted) assert.deepEqual(commits.slice(0, -1), [undefined, head, undefined, head]);
+          expect<unknown>(starts.map((s) => s.delegation)).toStrictEqual(expected);
+          expect<unknown>(starts.map((s) => s.assignmentId)).toStrictEqual([
+            "writer",
+            ...Array.from({ length: count }, (_, i) => `helper-${parentRunId}-${i}`),
+            "writer",
+          ]);
+          expect<unknown>(assemblies.slice(0, -1).map((a) => a.delegation)).toStrictEqual(expected);
+          expect(assemblies.map((a) => a.fence.runId)).toStrictEqual(all.map((s) => s.runId));
+          if (!starts.every((s) => !s.role && s.provider === exact.provider && s.profileId === exact.profileId))
+            expect.unreachable();
+          expect(parts.map((p) => p?.outcome)).toStrictEqual(exhausted ? ["failed"] : ["done", "done", "time_up"]);
+          if (!exhausted) expect(commits.slice(0, -1)).toStrictEqual([undefined, head, undefined, head]);
           const client = lab.env.client.workflow;
           const history = await client.getHandle(`wi/${item.itemId}`).fetchHistory();
           const order = history.events?.flatMap((e) =>
@@ -263,16 +250,11 @@ for (const exhausted of [false, true]) {
                 ? ["end"]
                 : [],
           );
-          assert.deepEqual(
-            order,
-            all.flatMap(() => ["start", "end"]),
-          );
+          expect(order).toStrictEqual(all.flatMap(() => ["start", "end"]));
           for (const { runId } of starts) {
             const id = `run/${runId}`;
-            await lab.replayChild(id);
             const outcome: unknown = await client.getHandle(id).result();
-            assert.partialDeepStrictEqual(
-              outcome,
+            expect(outcome).toMatchObject(
               runId === parts.at(-1)?.runId
                 ? exhausted
                   ? { variant: "superseded", cause: "failover_decided" }

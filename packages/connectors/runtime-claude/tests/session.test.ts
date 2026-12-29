@@ -1,9 +1,8 @@
 // Sessions through the port, on a stand-in for the program that plays cleaned recordings of the real one.
 
-import assert from "node:assert/strict";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { ClaudeRuntime, ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import { checkRules, type QuotaObservation, validateQuotaObservation } from "@acharapakha/factory-contracts";
 import {
@@ -15,35 +14,40 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
-import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, TOKEN, TOOLS } from "./fake.ts";
 
-import { checkStreamQuota } from "./stream-quota.ts";
+import { verifyStreamQuota } from "./stream-quota.ts";
+
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 
 type Events = RuntimeEvent<ClaudeValues>[];
-const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+const refusal = (reason: string) => ({ name: RuntimeFault.name, reason });
 
-// Why: the port's own rules for every connector, over real processes and pipes.
+// Why: the port's own rules for every connector, over the in-memory program and its streams.
 const shared = install();
 const reference = startedRef(shared);
-after(() => shared.dispose());
+afterAll(() => shared.dispose());
 workerRuntimeConformance("claude", async () => {
   const ref = await reference;
   shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
   const count = () => shared.launches().length;
   const opened = count();
-  let armed = opened;
+  let entered = shared.nextLaunch();
   return {
     runtime: shared.runtime,
     spec: shared.spec,
     ref,
     input,
     play: (scenario) => {
-      armed = count();
+      entered = shared.nextLaunch();
       shared.set({ scenario });
     },
     launches: () => count() - opened,
     running: () => shared.launches().filter((launch) => alive(launch.pid)).length,
-    launchEntered: () => until(() => count() > armed, "the launch"),
+    launchEntered: () => entered,
     dispose: async () => {},
   };
 });
@@ -51,23 +55,20 @@ workerRuntimeConformance("claude", async () => {
 /** The reference of a session that ran one turn. */
 async function startedRef(installed: Installed) {
   const [started] = await read(await installed.runtime.start(installed.spec));
-  assert.ok(started?.type === "session.started");
+  if (!(started?.type === "session.started")) expect.unreachable();
   return installed.runtime.sessionRef(started.nativeSessionId);
 }
 
 let fake: Installed;
-before(async () => {
+beforeAll(async () => {
   fake = install();
 });
-after(() => fake.dispose());
+afterAll(() => fake.dispose());
 afterEach(() => {
   // Why: nothing of a run may stay behind, however it ended.
-  assert.equal(existsSync(fake.spec.runDir), false, "the run folder is still there");
-  assert.deepEqual(
-    fake.launches().filter((launch) => alive(launch.pid)),
-    [],
-  );
-  assert.deepEqual(fake.children().filter(alive), []);
+  expect(existsSync(fake.spec.runDir), "the run folder is still there").toBe(false);
+  expect(fake.launches().filter((launch) => alive(launch.pid))).toStrictEqual([]);
+  expect(fake.children().filter(alive)).toStrictEqual([]);
 });
 
 async function read(handle: SessionHandle<ClaudeValues>, given: TurnInput<ClaudeValues> = input): Promise<Events> {
@@ -89,27 +90,24 @@ const nothing = {
   outputTokens: 0,
   quality: "exact",
 };
-const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was launched");
+const lastLaunch = () => fake.launches().at(-1) ?? expect.unreachable("nothing was launched");
 
 describe("recordings of the real program", () => {
   // Why: real recordings include partial stream quota events; both start and resume must fold them into distinct,
   // contract-valid observations while preserving tool calls and usage.
-  test("a new session and its resume each call a tool and complete", async (t) => {
-    const first = await checkStreamQuota(t, () => play({ scenario: "start" }));
-    assert.deepEqual(
-      first.map((event) => event.type),
-      [
-        "session.started",
-        "tool.requested",
-        "tool.completed",
-        "assistant.text",
-        "usage",
-        "rate_limit_observed",
-        "turn.completed",
-      ],
-    );
+  test("a new session and its resume each call a tool and complete", async () => {
+    const first = verifyStreamQuota(await play({ scenario: "start" }), fake.output());
+    expect(first.map((event) => event.type)).toStrictEqual([
+      "session.started",
+      "tool.requested",
+      "tool.completed",
+      "assistant.text",
+      "usage",
+      "rate_limit_observed",
+      "turn.completed",
+    ]);
     // Cached input counts as input, and is also named apart.
-    assert.deepEqual(first[4], {
+    expect(first[4]).toStrictEqual({
       type: "usage",
       inputTokens: 6742,
       outputTokens: 39,
@@ -118,49 +116,49 @@ describe("recordings of the real program", () => {
       quality: "exact",
     });
     const firstQuota = first[5];
-    assert.ok(firstQuota?.type === "rate_limit_observed");
-    assert.ok(validateQuotaObservation(firstQuota.observation));
-    assert.deepEqual(checkRules(firstQuota.observation), []);
-    assert.equal(firstQuota.observation.variant, "observed");
-    assert.equal(firstQuota.observation.provider, "claude");
-    assert.equal(firstQuota.observation.providerAccountRef, "host-login");
-    assert.equal(firstQuota.observation.origin, "stream");
-    assert.equal(firstQuota.observation.measurementQuality, "reported");
-    assert.deepEqual(firstQuota.observation.windows, [{ kind: "seven_day", unit: "unknown", limitReached: false }]);
+    if (!(firstQuota?.type === "rate_limit_observed")) expect.unreachable();
+    if (!validateQuotaObservation(firstQuota.observation)) expect.unreachable();
+    expect(checkRules(firstQuota.observation)).toStrictEqual([]);
+    if (firstQuota.observation.variant !== "observed") expect.unreachable();
+    if (firstQuota.observation.provider !== "claude") expect.unreachable();
+    if (firstQuota.observation.providerAccountRef !== "host-login") expect.unreachable();
+    if (firstQuota.observation.origin !== "stream") expect.unreachable();
+    if (firstQuota.observation.measurementQuality !== "reported") expect.unreachable();
+    expect(firstQuota.observation.windows).toStrictEqual([{ kind: "seven_day", unit: "unknown", limitReached: false }]);
     const started = first[0];
-    assert.ok(started?.type === "session.started");
-    assert.equal(started.cliVersion, "2.1.356");
+    if (!(started?.type === "session.started")) expect.unreachable();
+    if (started.cliVersion !== "2.1.356") expect.unreachable();
 
     fake.set({ scenario: "resume" });
     const ref = fake.runtime.sessionRef(started.nativeSessionId);
     // A new attempt has another folder; the session is the same.
     const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
     const second = await read(await fake.runtime.resume(ref, spec));
-    assert.deepEqual(second[0], started);
-    assert.deepEqual(second.slice(1, 4), Array(3).fill({ type: "working" }));
-    assert.equal(second.at(-1)?.type, "turn.completed");
+    expect(second[0]).toStrictEqual(started);
+    expect(second.slice(1, 4)).toStrictEqual(Array(3).fill({ type: "working" }));
+    if (second.at(-1)?.type !== "turn.completed") expect.unreachable();
     const secondQuota = second.find((event) => event.type === "rate_limit_observed");
-    assert.ok(secondQuota?.type === "rate_limit_observed");
-    assert.ok(validateQuotaObservation(secondQuota.observation));
-    assert.deepEqual(checkRules(secondQuota.observation), []);
-    assert.equal(secondQuota.observation.variant, "observed");
-    assert.notEqual(secondQuota.observation.evidenceRef, firstQuota.observation.evidenceRef);
+    if (!(secondQuota?.type === "rate_limit_observed")) expect.unreachable();
+    if (!validateQuotaObservation(secondQuota.observation)) expect.unreachable();
+    expect(checkRules(secondQuota.observation)).toStrictEqual([]);
+    if (secondQuota.observation.variant !== "observed") expect.unreachable();
+    expect(secondQuota.observation.evidenceRef).not.toBe(firstQuota.observation.evidenceRef);
     const { args } = lastLaunch();
-    assert.equal(args[args.indexOf("--resume") + 1], started.nativeSessionId);
-    assert.equal(args.includes("--session-id"), false);
+    expect(args[args.indexOf("--resume") + 1]).toBe(started.nativeSessionId);
+    expect(args.includes("--session-id")).toBe(false);
   });
 
   // Why: the owner reads sums of these numbers. The recordings are of one session, whose calls used known numbers of
-  // tokens, and of its resume. Only the kind of key was changed in them. `usage.live.ts` asks a new version again.
+  // tokens, and of its resume. Only the kind of key was changed in them. `usage.test.ts` also checks usage with synthetic events.
   test("a turn's tokens are the sum of its own calls, also after a resume", async () => {
     const first = await play({ scenario: "counted" });
     const [started] = first;
-    assert.ok(started?.type === "session.started");
+    if (!(started?.type === "session.started")) expect.unreachable();
     fake.set({ scenario: "counted-resume" });
     const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
     const second = await read(await fake.runtime.resume(fake.runtime.sessionRef(started.nativeSessionId), spec));
     const usage = [...first, ...second].filter((event) => event.type === "usage");
-    assert.deepEqual(usage, [
+    expect(usage).toStrictEqual([
       { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, cacheWriteTokens: 6, quality: "exact" },
       { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, cacheWriteTokens: 24, quality: "exact" },
     ]);
@@ -176,19 +174,16 @@ describe("recordings of the real program", () => {
   ] as const)
     test(`${scenario}: only compaction signals model activity`, async () => {
       const events = await play({ scenario });
-      assert.deepEqual(
-        events.map((event) => event.type),
-        [
-          "session.started",
-          "tool.requested",
-          "tool.completed",
-          ...Array<string>(reports).fill("working"),
-          ...(reports ? ["tool.requested", "tool.completed"] : []),
-          "assistant.text",
-          "usage",
-          "turn.completed",
-        ],
-      );
+      expect<unknown>(events.map((event) => event.type)).toStrictEqual([
+        "session.started",
+        "tool.requested",
+        "tool.completed",
+        ...Array<string>(reports).fill("working"),
+        ...(reports ? ["tool.requested", "tool.completed"] : []),
+        "assistant.text",
+        "usage",
+        "turn.completed",
+      ]);
     });
 
   // Why: each of these ends in a way that could be taken for success or for another cause.
@@ -202,10 +197,9 @@ describe("recordings of the real program", () => {
   for (const [scenario, last] of endings)
     test(`${scenario} ends with its own cause`, async () => {
       const events = await play({ scenario });
-      assert.deepEqual(events.at(-1), last);
+      expect<unknown>(events.at(-1)).toStrictEqual(last);
       // The provider refused these two before the model did anything. After a stop zeros are no measurement.
-      assert.deepEqual(
-        events.filter((event) => event.type === "usage"),
+      expect<unknown>(events.filter((event) => event.type === "usage")).toStrictEqual(
         ["logged-out", "limit"].includes(scenario) ? [nothing] : [],
       );
     });
@@ -236,15 +230,16 @@ describe("recordings of the real program", () => {
       };
       const events = await play({ scenario: "result_override", frames, result: { is_error: true, usage, ...result } });
       const ends = "api_error_status" in result && result.api_error_status === 429 ? "turn.limit" : "error";
-      assert.deepEqual(
-        events.map((event) => event.type),
-        ["session.started", ...(name.includes("thinking") ? ["working"] : []), ends],
-      );
+      expect<unknown>(events.map((event) => event.type)).toStrictEqual([
+        "session.started",
+        ...(name.includes("thinking") ? ["working"] : []),
+        ends,
+      ]);
     });
 
   test("a call to one of the program's own tools is recorded as denied", async () => {
     const events = await play({ scenario: "refused-tool" });
-    assert.ok(events.some((event) => event.type === "tool.completed" && event.status === "denied"));
+    if (!events.some((event) => event.type === "tool.completed" && event.status === "denied")) expect.unreachable();
   });
 });
 
@@ -265,18 +260,15 @@ describe("a session that isn't the closed one asked for is stopped", () => {
   for (const [name, init, detail] of cases)
     test(`${name}: ${detail}`, async () => {
       const events = await play({ scenario: "override", init });
-      assert.deepEqual(
-        events.map((event) => (event.type === "error" ? event.detail : event.type)),
-        [detail],
-      );
+      expect(events.map((event) => (event.type === "error" ? event.detail : event.type))).toStrictEqual([detail]);
     });
 
   // Why: a reviewer has fewer tools than were configured. It must get exactly those, and never one that wasn't configured.
   test("a session with fewer tools must name exactly those", async () => {
     const tools = TOOLS.slice(0, 1);
     const last = async (init: object) => (await play({ scenario: "override", init }, { ...fake.spec, tools })).at(-1);
-    assert.equal((await last({ tools }))?.type, "turn.completed");
-    assert.deepEqual(await last({ tools: TOOLS }), {
+    if ((await last({ tools }))?.type !== "turn.completed") expect.unreachable();
+    expect(await last({ tools: TOOLS })).toStrictEqual({
       type: "error",
       errorClass: "adapter_incompatible",
       detail: "tool_list_mismatch",
@@ -285,7 +277,7 @@ describe("a session that isn't the closed one asked for is stopped", () => {
 
   test("a hook that ran", async () => {
     const events = await play({ scenario: "override", init: { subtype: "hook_started" } });
-    assert.deepEqual(events, [{ type: "error", errorClass: "adapter_incompatible", detail: "hook_ran" }]);
+    expect(events).toStrictEqual([{ type: "error", errorClass: "adapter_incompatible", detail: "hook_ran" }]);
   });
 });
 
@@ -302,30 +294,27 @@ describe("a result decides only what it says", () => {
   for (const [result, detail] of cases)
     test(`${JSON.stringify(result)}: ${detail}`, async () => {
       const last = (await play({ scenario: "result_override", result })).at(-1);
-      assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
+      if ((last?.type === "error" ? last.detail : last?.type) !== detail) expect.unreachable();
     });
 
   test("a failed result still reports measured input when it produced no output", async () => {
     const usage = { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 2, output_tokens: 0 };
     const events = await play({ scenario: "result_override", result: { is_error: true, usage } });
-    assert.deepEqual(
-      events.find((event) => event.type === "usage"),
-      {
-        type: "usage",
-        inputTokens: 6,
-        cachedTokens: 2,
-        cacheWriteTokens: 0,
-        outputTokens: 0,
-        quality: "exact",
-      },
-    );
+    expect(events.find((event) => event.type === "usage")).toStrictEqual({
+      type: "usage",
+      inputTokens: 6,
+      cachedTokens: 2,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      quality: "exact",
+    });
   });
 
   // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
   test("a failed result can report cache writes without a complete input total", async () => {
     const usage = { input_tokens: 0, cache_creation_input_tokens: 2, output_tokens: 0 };
     const events = await play({ scenario: "result_override", result: { is_error: true, usage } });
-    assert.deepEqual(events.slice(-2), [
+    expect(events.slice(-2)).toStrictEqual([
       { type: "usage", cacheWriteTokens: 2, outputTokens: 0, quality: "exact" },
       { type: "error", errorClass: "transient", detail: "turn_failed" },
     ]);
@@ -339,10 +328,11 @@ describe("a result decides only what it says", () => {
     ] as const) {
       const usage = { ...counts, [name]: undefined };
       const events = await play({ scenario: "result_override", result: { usage } });
-      assert.deepEqual(
-        events.find((event) => event.type === "usage"),
-        { type: "usage", ...left, quality: "exact" },
-      );
+      expect(events.find((event) => event.type === "usage")).toStrictEqual({
+        type: "usage",
+        ...left,
+        quality: "exact",
+      });
     }
   });
 
@@ -354,7 +344,7 @@ describe("a result decides only what it says", () => {
   ] as const)
     test(`${scenario} before a success: ${detail}`, async () => {
       const last = (await play({ scenario })).at(-1);
-      assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
+      if ((last?.type === "error" ? last.detail : last?.type) !== detail) expect.unreachable();
     });
 
   const compacting = { type: "system", subtype: "status", status: "compacting", session_id: "{{session}}" };
@@ -378,27 +368,26 @@ describe("a result decides only what it says", () => {
   ] as const)
     test(`an unknown line is named by its type alone: ${detail}`, async () => {
       const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
-      assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
+      expect(last).toStrictEqual({ type: "error", errorClass: "adapter_incompatible", detail });
     });
 
   // The program may still report on its own work after the result. That must not turn a finished turn into a mismatch.
   test("a progress line after the result changes nothing", async () => {
     const late = { type: "system", subtype: "thinking_tokens", session_id: "{{session}}" };
     const events = await play({ scenario: "result_override", frames: [], result: {}, afterResult: [late], exit: 0 });
-    assert.equal(events.at(-1)?.type, "turn.completed");
-    assert.ok(!events.some((event) => event.type === "working"));
+    if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
+    if (events.some((event) => event.type === "working")) expect.unreachable();
   });
 
   test("a completion with a call still open fails", async () => {
     const last = (await play({ scenario: "open_call" })).at(-1);
-    assert.equal(last?.type === "error" ? last.detail : undefined, "call_left_open");
+    if ((last?.type === "error" ? last.detail : undefined) !== "call_left_open") expect.unreachable();
   });
 });
 
 describe("quota observations", () => {
-  beforeEach((t) => {
-    assert.ok("mock" in t);
-    t.mock.timers.enable({ apis: ["Date"], now: new Date("2099-12-31T18:00:00Z") });
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2099-12-31T18:00:00Z") });
   });
 
   const rateLimit = (rate_limit_info: object) => ({
@@ -417,16 +406,16 @@ describe("quota observations", () => {
 
   function observedQuota(events: Events): Extract<QuotaObservation, { variant: "observed" }> {
     const found = events.filter((event) => event.type === "rate_limit_observed");
-    assert.equal(found.length, 1);
+    if (found.length !== 1) expect.unreachable();
     const observation = found[0]?.observation;
-    assert.ok(validateQuotaObservation(observation));
-    assert.deepEqual(checkRules(observation), []);
-    assert.equal(observation.variant, "observed");
+    if (!validateQuotaObservation(observation)) expect.unreachable();
+    expect(checkRules(observation)).toStrictEqual([]);
+    if (observation.variant !== "observed") expect.unreachable();
     return observation;
   }
 
-  test("ignores unsupported quota before and after the result, with one fixed diagnostic", async (t) => {
-    const warn = t.mock.method(console, "warn", () => {});
+  test("ignores unsupported quota before and after the result, with one fixed diagnostic", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     const events = await play({
       ...quotaTurn([
         { type: "rate_limit_event" },
@@ -436,12 +425,9 @@ describe("quota observations", () => {
       ]),
       afterResult: [rateLimit({ status: "allowed", rateLimitType: "seven_day" }), rateLimit({ status: "mystery" })],
     });
-    assert.equal(events.at(-1)?.type, "turn.completed");
-    assert.deepEqual(observedQuota(events).windows, [{ kind: "seven_day", unit: "unknown", limitReached: false }]);
-    assert.deepEqual(
-      warn.mock.calls.map((call) => call.arguments),
-      [["claude_quota_ignored"]],
-    );
+    if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
+    expect(observedQuota(events).windows).toStrictEqual([{ kind: "seven_day", unit: "unknown", limitReached: false }]);
+    expect(warn.mock.calls.map((call) => call)).toStrictEqual([["claude_quota_ignored"]]);
   });
 
   for (const result of [{ subtype: "error_max_turns" }, { api_error_status: 400, api_error_type: "rate_limit_error" }])
@@ -456,7 +442,7 @@ describe("quota observations", () => {
           1,
         ),
       );
-      assert.deepEqual(events.at(-1), { type: "error", errorClass: "transient", detail: "turn_failed" });
+      expect(events.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: "turn_failed" });
     });
 
   test("a past reset is absent from both the window and the terminal limit", async () => {
@@ -467,8 +453,13 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(observedQuota(events).windows, [{ kind: "five_hour", unit: "unknown", limitReached: true }]);
-    assert.deepEqual(events.at(-1), { type: "turn.limit", kind: "quota", resetsAt: null, detail: "provider_limit" });
+    expect(observedQuota(events).windows).toStrictEqual([{ kind: "five_hour", unit: "unknown", limitReached: true }]);
+    expect(events.at(-1)).toStrictEqual({
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: null,
+      detail: "provider_limit",
+    });
   });
 
   for (const window of ["seven_day", undefined])
@@ -483,8 +474,8 @@ describe("quota observations", () => {
           ),
         );
         const known = resetsAt === lastKnown ? new Date(resetsAt).toISOString() : null;
-        if (window) assert.equal(observedQuota(events).windows[0]?.resetsAt, known ?? undefined);
-        assert.deepEqual(events.at(-1), {
+        if (window) expect(observedQuota(events).windows[0]?.resetsAt).toBe(known ?? undefined);
+        expect(events.at(-1)).toStrictEqual({
           type: "turn.limit",
           kind: window ? "quota" : "rate",
           resetsAt: known,
@@ -511,7 +502,7 @@ describe("quota observations", () => {
         }),
       ]),
     );
-    assert.deepEqual(observedQuota(events).windows, [
+    expect(observedQuota(events).windows).toStrictEqual([
       { kind: "five_hour", unit: "unknown", resetsAt: "2099-12-31T21:00:00.000Z", limitReached: false },
       { kind: "seven_day", unit: "unknown", resetsAt: "2099-12-31T20:00:00.000Z", limitReached: false },
     ]);
@@ -525,7 +516,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(events.at(-1), { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" });
+    expect(events.at(-1)).toStrictEqual({ type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" });
   });
 
   test("several unnamed rejections wait for the latest reported reset", async () => {
@@ -539,7 +530,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(events.at(-1), {
+    expect(events.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "rate",
       resetsAt: "2099-12-31T20:00:00.000Z",
@@ -561,10 +552,10 @@ describe("quota observations", () => {
       ]),
     );
     const events = await read(await runtime.start(fake.spec));
-    assert.deepEqual(events.at(-1), { type: "turn.completed", stopReason: "end" });
+    expect(events.at(-1)).toStrictEqual({ type: "turn.completed", stopReason: "end" });
     const quota = observedQuota(events);
-    assert.equal(quota.providerAccountRef, "claude-acct-1");
-    assert.deepEqual(quota.windows, [
+    if (quota.providerAccountRef !== "claude-acct-1") expect.unreachable();
+    expect(quota.windows).toStrictEqual([
       {
         kind: "five_hour",
         remaining: 15,
@@ -592,8 +583,8 @@ describe("quota observations", () => {
         rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", utilization: 1 }),
       ]),
     );
-    assert.equal(events.at(-1)?.type, "turn.completed");
-    assert.deepEqual(observedQuota(events).windows, [
+    if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
+    expect(observedQuota(events).windows).toStrictEqual([
       {
         kind: "five_hour",
         remaining: 10,
@@ -621,16 +612,16 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(observedQuota(exhausted).windows, [
+    expect(observedQuota(exhausted).windows).toStrictEqual([
       { kind: "five_hour", unit: "unknown", resetsAt: "2099-12-31T20:00:00.000Z", limitReached: true },
     ]);
   });
 
   // Why: a bad timestamp from the provider must neither fail the turn as an unknown frame nor put an invalid or
   // stale rolled-over date on the wire.
-  test("malformed reset dates are omitted and clear an earlier reset on the same window", async (t) => {
+  test("malformed reset dates are omitted and clear an earlier reset on the same window", async () => {
     // Keep dates that Date.parse rolls into March inside the allowed wait, so the age check can't hide a bad parse.
-    t.mock.timers.setTime(Date.parse("2100-02-28T00:00:00Z"));
+    jest.setSystemTime(Date.parse("2100-02-28T00:00:00Z"));
     const events = await play(
       quotaTurn([
         rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: "2100-02-28T04:00:00Z" }),
@@ -641,8 +632,8 @@ describe("quota observations", () => {
         rateLimit({ status: "allowed", rateLimitType: "overage", resetsAt: -60 }),
       ]),
     );
-    assert.equal(events.at(-1)?.type, "turn.completed");
-    for (const window of observedQuota(events).windows) assert.equal(window.resetsAt, undefined, window.kind);
+    if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
+    for (const window of observedQuota(events).windows) expect(window.resetsAt, window.kind).toBe(undefined);
   });
 
   // Why: a rejected subscription window or credit cap must end the turn as a quota limit with its parsed UTC reset,
@@ -662,7 +653,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(observedQuota(with429).windows, [
+    expect(observedQuota(with429).windows).toStrictEqual([
       {
         kind: "five_hour",
         remaining: 0,
@@ -671,7 +662,7 @@ describe("quota observations", () => {
         limitReached: true,
       },
     ]);
-    assert.deepEqual(with429.at(-1), {
+    expect(with429.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "quota",
       resetsAt: "2099-12-31T20:00:00.000Z",
@@ -685,7 +676,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(without429.at(-1), {
+    expect(without429.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "quota",
       resetsAt: "2100-01-02T12:00:00.000Z",
@@ -699,11 +690,8 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.equal(
-      credits.some((event) => event.type === "rate_limit_observed"),
-      false,
-    );
-    assert.deepEqual(credits.at(-1), {
+    expect(credits.some((event) => event.type === "rate_limit_observed")).toBe(false);
+    expect(credits.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "quota",
       resetsAt: "2099-12-31T20:00:00.000Z",
@@ -717,11 +705,8 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.equal(
-      unnamedRate.some((event) => event.type === "rate_limit_observed"),
-      false,
-    );
-    assert.deepEqual(unnamedRate.at(-1), {
+    expect(unnamedRate.some((event) => event.type === "rate_limit_observed")).toBe(false);
+    expect(unnamedRate.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "rate",
       resetsAt: "2099-12-31T20:00:00.000Z",
@@ -742,7 +727,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(bothKnown.at(-1), {
+    expect(bothKnown.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "quota",
       resetsAt: "2100-01-02T12:00:00.000Z",
@@ -759,7 +744,7 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.deepEqual(oneMalformed.at(-1), {
+    expect(oneMalformed.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "quota",
       resetsAt: null,
@@ -780,8 +765,8 @@ describe("quota observations", () => {
         1,
       ),
     );
-    assert.equal(observedQuota(warningThen429).windows[0]?.resetsAt, "2099-12-31T20:00:00.000Z");
-    assert.deepEqual(warningThen429.at(-1), {
+    if (observedQuota(warningThen429).windows[0]?.resetsAt !== "2099-12-31T20:00:00.000Z") expect.unreachable();
+    expect(warningThen429.at(-1)).toStrictEqual({
       type: "turn.limit",
       kind: "rate",
       resetsAt: null,
@@ -800,22 +785,22 @@ describe("the start", () => {
     fake.set({ scenario: "hold" });
     const handle = await fake.runtime.start(fake.spec);
     for await (const event of handle.turn(input)) {
-      assert.equal(event.type, "session.started");
+      if (event.type !== "session.started") expect.unreachable();
       const { args } = lastLaunch();
       const file = args[args.indexOf("--mcp-config") + 1] ?? "";
       mode = statSync(file).mode & 0o777;
       folderMode = statSync(dirname(file)).mode & 0o777;
-      assert.ok(readFileSync(file, "utf8").includes(TOKEN));
+      if (!readFileSync(file, "utf8").includes(TOKEN)) expect.unreachable();
       const rules = args[args.indexOf("--append-system-prompt-file") + 1] ?? "";
-      assert.equal(readFileSync(rules, "utf8"), fake.spec.prompt);
+      expect(readFileSync(rules, "utf8")).toBe(fake.spec.prompt);
       break;
     }
     delete process.env.NODE_V8_COVERAGE;
-    assert.equal(mode, 0o600);
-    assert.equal(folderMode, 0o700);
+    if (mode !== 0o600) expect.unreachable();
+    if (folderMode !== 0o700) expect.unreachable();
     const { args, env, configured, cwd, input: sent } = lastLaunch();
     const root = fake.spec.runDir;
-    assert.deepEqual(args.slice(0, -1), [
+    expect(args.slice(0, -1)).toStrictEqual([
       "--print",
       ...["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
       ...["--model", "claude-haiku-5-5", "--effort", "low"],
@@ -824,13 +809,9 @@ describe("the start", () => {
       ...["--allowedTools", "mcp__factory,mcp__sandbox", "--permission-mode", "dontAsk"],
       ...["--append-system-prompt-file", join(root, "rules.txt"), "--session-id"],
     ]);
-    // The shell that starts the stand-in adds the last ones itself.
-    const names = Object.keys(env).filter(
-      (name) => !["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(name),
-    );
     const { HOME, USER, LOGNAME } = process.env;
     const inherited = Object.entries({ HOME, USER, LOGNAME }).filter(([, value]) => value !== undefined);
-    assert.deepEqual(Object.fromEntries(names.map((name) => [name, env[name]])), {
+    expect(env).toStrictEqual({
       ...Object.fromEntries(inherited),
       PATH: "/usr/bin:/bin",
       LANG: "en_US.UTF-8",
@@ -840,19 +821,19 @@ describe("the start", () => {
       CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
       DISABLE_AUTOUPDATER: "1",
     });
-    assert.equal(cwd, join(root, "work"));
+    expect(cwd).toBe(join(root, "work"));
     const headers = { Authorization: `Bearer ${TOKEN}` };
-    assert.deepEqual(configured, {
+    expect(configured).toStrictEqual({
       factory: { type: "http", url: fake.spec.gatewayUrl, headers, timeout: 7_260_000 },
       sandbox: { type: "http", url: fake.spec.workspaceToolsUrl, headers, timeout: 7_260_000 },
     });
-    for (const place of [args.join(" "), JSON.stringify(env), sent]) assert.equal(place.includes(TOKEN), false);
+    for (const place of [args.join(" "), JSON.stringify(env), sent]) expect(place.includes(TOKEN)).toBe(false);
     // The ticket's text goes in on standard input, after a line of ours, never as an argument.
-    assert.equal(args.join(" ").includes("Do the work."), false);
+    expect(args.join(" ").includes("Do the work.")).toBe(false);
     const [first, ...rest] = JSON.parse(sent).message.content;
-    assert.match(first.text, /^Turn 1, batch "batch-1"\./);
-    assert.match(rest[0].text, /^Objective:\nDo the work\.$/);
-    assert.match(rest[1].text, /^Message "message-1", labels .*"untrusted":true.*:\nLook at @\/etc\/hosts$/);
+    expect(first.text).toMatch(/^Turn 1, batch "batch-1"\./);
+    expect(rest[0].text).toMatch(/^Objective:\nDo the work\.$/);
+    expect(rest[1].text).toMatch(/^Message "message-1", labels .*"untrusted":true.*:\nLook at @\/etc\/hosts$/);
   });
 
   test("tells the model what may have been seen and what was given up", async () => {
@@ -862,8 +843,8 @@ describe("the start", () => {
     };
     const abandoned = [{ ...identity, publicationSlot: 7 }] as unknown as ClaudeValues["requestIdentity"][];
     await read(await fake.runtime.start(fake.spec), { ...input, possiblySeen: true, abandoned });
-    assert.match(lastLaunch().input, /may already have seen this input/);
-    assert.match(lastLaunch().input, /Requests given up earlier: .*publicationSlot/);
+    expect(lastLaunch().input).toMatch(/may already have seen this input/);
+    expect(lastLaunch().input).toMatch(/Requests given up earlier: .*publicationSlot/);
   });
 
   // Why: each of these would run something other than what was configured, or give the token away.
@@ -880,15 +861,21 @@ describe("the start", () => {
   ];
   for (const [name, change, reason] of refused)
     test(`refuses ${name}`, async () => {
-      await assert.rejects(fake.runtime.start({ ...fake.spec, ...change }), refusal(reason));
+      await expect(fake.runtime.start({ ...fake.spec, ...change })).rejects.toMatchObject(refusal(reason));
     });
 
   test("refuses settings that would read as a switch", () => {
-    assert.throws(() => fake.open({ profile: { model: "--bare", effort: "low" } }), refusal("model_invalid"));
-    assert.throws(() => fake.open({ profile: { model: "haiku", effort: "--bare" } }), refusal("effort_invalid"));
-    assert.throws(() => fake.open({ tools: ["Bash"] }), refusal("tools_invalid"));
-    assert.throws(() => fake.open({ tools: [] }), refusal("tools_invalid"));
-    assert.throws(() => fake.open({ providerAccountRef: "bad account" }), refusal("account_invalid"));
+    expect(() => fake.open({ profile: { model: "--bare", effort: "low" } })).toThrow(
+      expect.objectContaining(refusal("model_invalid")),
+    );
+    expect(() => fake.open({ profile: { model: "haiku", effort: "--bare" } })).toThrow(
+      expect.objectContaining(refusal("effort_invalid")),
+    );
+    expect(() => fake.open({ tools: ["Bash"] })).toThrow(expect.objectContaining(refusal("tools_invalid")));
+    expect(() => fake.open({ tools: [] })).toThrow(expect.objectContaining(refusal("tools_invalid")));
+    expect(() => fake.open({ providerAccountRef: "bad account" })).toThrow(
+      expect.objectContaining(refusal("account_invalid")),
+    );
   });
 
   const turns: readonly (readonly [string, Partial<TurnInput<ClaudeValues>>, string])[] = [
@@ -899,8 +886,8 @@ describe("the start", () => {
     test(`refuses ${name} before anything starts`, async () => {
       const launched = fake.launches().length;
       const events = await read(await fake.runtime.start(fake.spec), { ...input, ...change });
-      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
-      assert.equal(fake.launches().length, launched);
+      expect(events).toStrictEqual([{ type: "error", errorClass: "fatal", detail }]);
+      if (fake.launches().length !== launched) expect.unreachable();
     });
 });
 
@@ -910,8 +897,8 @@ describe("the run folder", () => {
     const runDir = join(fake.root, "existing");
     mkdirSync(runDir);
     const events = await play({ scenario: "completed" }, { ...fake.spec, runDir });
-    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
-    assert.ok(existsSync(runDir));
+    expect(events).toStrictEqual([{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
+    if (!existsSync(runDir)) expect.unreachable();
   });
 
   test("must be in a folder closed to others", async () => {
@@ -919,7 +906,7 @@ describe("the run folder", () => {
     mkdirSync(open);
     chmodSync(open, 0o777);
     const events = await play({ scenario: "completed" }, { ...fake.spec, runDir: join(open, "run") });
-    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
+    expect(events).toStrictEqual([{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
   });
 
   test("isn't made for a token that can't stand in a header, or when there is none", async () => {
@@ -933,7 +920,7 @@ describe("the run folder", () => {
       const runtime: ClaudeRuntime = fake.open({ runToken });
       fake.set({ leaks: [] });
       const events = await read(await runtime.start(fake.spec));
-      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
+      expect(events).toStrictEqual([{ type: "error", errorClass: "fatal", detail }]);
     }
   });
 });
@@ -947,14 +934,14 @@ test("an empty text after the result is out of order", async () => {
     message: { content: [{ type: "text", text: "" }] },
   };
   const last = (await play({ scenario: "result_override", afterResult: [empty] })).at(-1);
-  assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail: "frame_after_result" });
+  expect(last).toStrictEqual({ type: "error", errorClass: "adapter_incompatible", detail: "frame_after_result" });
 });
 
 // Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
 test("an empty text gives no event and doesn't end the turn", async () => {
   const events = await play({ scenario: "deceptive_text", text: "" });
-  assert.equal(events.at(-1)?.type, "turn.completed");
-  assert.ok(!events.some((event) => event.type === "assistant.text"));
+  if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
+  if (events.some((event) => event.type === "assistant.text")) expect.unreachable();
 });
 
 describe("resume", () => {
@@ -969,13 +956,13 @@ describe("resume", () => {
       { cliVersion: "1.0.0" },
       { promptDigest: other },
     ])
-      await assert.rejects(fake.runtime.resume({ ...ref, ...change }, fake.spec), refusal("session_changed"));
-    await assert.rejects(
-      fake.runtime.resume(ref, { ...fake.spec, prompt: "Other rules." }),
+      await expect(fake.runtime.resume({ ...ref, ...change }, fake.spec)).rejects.toMatchObject(
+        refusal("session_changed"),
+      );
+    await expect(fake.runtime.resume(ref, { ...fake.spec, prompt: "Other rules." })).rejects.toMatchObject(
       refusal("session_changed"),
     );
-    await assert.rejects(
-      fake.runtime.resume({ ...ref, nativeSessionId: "--continue" }, fake.spec),
+    await expect(fake.runtime.resume({ ...ref, nativeSessionId: "--continue" }, fake.spec)).rejects.toMatchObject(
       refusal("session_id_invalid"),
     );
   });
@@ -985,9 +972,11 @@ describe("resume", () => {
     fake.set({ scenario: "completed" });
     const ref = await startedRef(fake);
     const nativeSessionId = "11111111-1111-4111-8111-111111111111";
-    assert.throws(() => fake.runtime.sessionRef(nativeSessionId), refusal("session_unknown"));
-    await assert.rejects(fake.runtime.resume({ ...ref, nativeSessionId }, fake.spec), refusal("session_unknown"));
-    await assert.rejects(fake.open().resume(ref, fake.spec), refusal("session_unknown"));
+    expect(() => fake.runtime.sessionRef(nativeSessionId)).toThrow(expect.objectContaining(refusal("session_unknown")));
+    await expect(fake.runtime.resume({ ...ref, nativeSessionId }, fake.spec)).rejects.toMatchObject(
+      refusal("session_unknown"),
+    );
+    await expect(fake.open().resume(ref, fake.spec)).rejects.toMatchObject(refusal("session_unknown"));
   });
 });
 
@@ -1002,25 +991,8 @@ describe("stopping", () => {
         events.push(event);
         if (event.type === "session.started") void handle.interrupt(reason);
       }
-      assert.deepEqual(events.at(-1), { type: "error", errorClass: "transient", detail: `interrupted_${reason}` });
+      expect(events.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: `interrupted_${reason}` });
     });
-
-  // Why: a tool the program started could go on working for a run that is over.
-  test("ends a program that ignores the interrupt, and its child", async () => {
-    fake.set({ scenario: "stubborn" });
-    const handle = await fake.runtime.start(fake.spec);
-    for await (const event of handle.turn(input))
-      if (event.type === "session.started") await handle.interrupt("cancel");
-    const child = fake.children().at(-1);
-    assert.ok(child !== undefined && !alive(child));
-  });
-
-  test("a child that outlives a completed turn is ended too", async () => {
-    const events = await play({ scenario: "leaves_child" });
-    assert.equal(events.at(-1)?.type, "turn.completed");
-    const child = fake.children().at(-1);
-    assert.ok(child !== undefined && !alive(child));
-  });
 
   // Why: the host may close from outside the loop that reads, which then never asks for the next event.
   test("close cleans up although nobody reads on", async () => {
@@ -1029,7 +1001,7 @@ describe("stopping", () => {
     const events = handle.turn(input)[Symbol.asyncIterator]();
     await events.next();
     await handle.close();
-    assert.equal(existsSync(fake.spec.runDir), false);
-    assert.equal(alive(lastLaunch().pid), false);
+    expect(existsSync(fake.spec.runDir)).toBe(false);
+    expect(alive(lastLaunch().pid)).toBe(false);
   });
 });

@@ -1,8 +1,7 @@
 // The stage traversal machine through the package entry: runtime selection, planning, gating, and a
 // runtime revocation that does or does not touch the traversal's set.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type StageEvent, type StageState, stageTransition, type TraversalRef, type WorkEffect } from "../src/index.ts";
 import { assignmentId, itemId } from "./ids.ts";
 
@@ -10,7 +9,7 @@ const traversal: TraversalRef = { itemId: itemId("item-1"), stageId: "build", tr
 
 function step(state: StageState, event: StageEvent) {
   const result = stageTransition(state, event);
-  assert.ok(result.ok, `rejected ${event.type} in ${state.tag}`);
+  if (!result.ok) expect.unreachable(`rejected ${event.type} in ${state.tag}`);
   return result.value;
 }
 
@@ -31,22 +30,22 @@ test("a fan-out stage selects its runtime, plans, runs, gates and exits", () => 
     { tag: "pending", traversal, fanOut: true, previousRuntimeDigest: "sha-old" },
     { type: "stage_entered" },
   );
-  assert.deepEqual(entered.effects, [{ kind: "select_stage_runtime", traversal }]);
+  expect(entered.effects).toStrictEqual([{ kind: "select_stage_runtime", traversal }]);
   const planning = step(entered.state, {
     type: "runtime_resolved",
     runtimeDigest: "sha-new",
     componentDigests: ["agent-2"],
   });
-  assert.equal(planning.state.tag, "planning");
-  assert.deepEqual(planning.effects, [
+  if (planning.state.tag !== "planning") expect.unreachable();
+  expect(planning.effects).toStrictEqual([
     { kind: "record_fact", fact: { fact: "version_set_advanced", traversal, runtimeDigest: "sha-new" } },
   ]);
   const running = step(planning.state, { type: "plan_accepted", taskIds: ["t1", "t2"] });
-  assert.deepEqual(running.effects, [{ kind: "create_assignments", traversal, taskIds: ["t1", "t2"] }]);
+  expect(running.effects).toStrictEqual([{ kind: "create_assignments", traversal, taskIds: ["t1", "t2"] }]);
   const gating = step(running.state, { type: "all_tasks_done" });
-  assert.deepEqual(gating.effects, [{ kind: "request_gates", traversal }]);
+  expect(gating.effects).toStrictEqual([{ kind: "request_gates", traversal }]);
   const exited = step(gating.state, { type: "all_gates_resolved", findings: ["finding-1"] });
-  assert.deepEqual(exited.state, {
+  expect(exited.state).toStrictEqual({
     tag: "exited",
     traversal,
     outcome: { variant: "passed" },
@@ -63,21 +62,25 @@ test("a stage without fan-out runs on its resolved runtime directly", () => {
     fanOut: false,
     previousRuntimeDigest: "set-1",
   };
-  assert.deepEqual(
+  expect(
     step(resolving, { type: "runtime_resolved", runtimeDigest: "set-1", componentDigests: ["agent-1", "skills-1"] }),
-    {
-      state: running,
-      effects: [],
-    },
-  );
+  ).toStrictEqual({
+    state: running,
+    effects: [],
+  });
 });
 
 // Why: guard affects_this_set (true); revoking one artifact of the traversal's set fences its runs
 // before the selection runs again, so no run keeps writing on the revoked artifact.
 test("a revocation of an artifact in the traversal's set fences its runs and selects again", () => {
   const next = step(running, { type: "runtime_revoked", digests: ["skills-1", "other-9"] });
-  assert.deepEqual(next.state, { tag: "resolving_runtime", traversal, fanOut: false, previousRuntimeDigest: "set-1" });
-  assert.deepEqual(next.effects, [
+  expect(next.state).toStrictEqual({
+    tag: "resolving_runtime",
+    traversal,
+    fanOut: false,
+    previousRuntimeDigest: "set-1",
+  });
+  expect(next.effects).toStrictEqual([
     { kind: "fence_traversal_runs", traversal },
     { kind: "select_stage_runtime", traversal },
   ]);
@@ -89,7 +92,7 @@ test("a revocation of another runtime set leaves the traversal running and is re
   const effects: readonly WorkEffect[] = [
     { kind: "record_fact", fact: { fact: "revocation_not_affecting", traversal, digests: ["other-9"] } },
   ];
-  assert.deepEqual(step(running, { type: "runtime_revoked", digests: ["other-9"] }), {
+  expect(step(running, { type: "runtime_revoked", digests: ["other-9"] })).toStrictEqual({
     state: running,
     effects,
   });
@@ -100,10 +103,12 @@ test("a revocation of another runtime set leaves the traversal running and is re
 test("an unavailable runtime blocks the traversal and parks the item until one is available", () => {
   const resolving: StageState = { tag: "resolving_runtime", traversal, fanOut: false, previousRuntimeDigest: null };
   const blocked = step(resolving, { type: "runtime_unavailable" });
-  assert.equal(blocked.state.tag, "blocked_runtime");
-  assert.deepEqual(blocked.effects, [{ kind: "item_event", itemId: traversal.itemId, event: "runtime_unavailable" }]);
+  if (blocked.state.tag !== "blocked_runtime") expect.unreachable();
+  expect(blocked.effects).toStrictEqual([
+    { kind: "item_event", itemId: traversal.itemId, event: "runtime_unavailable" },
+  ]);
   const again = step(blocked.state, { type: "runtime_available" });
-  assert.deepEqual(again, { state: resolving, effects: [{ kind: "select_stage_runtime", traversal }] });
+  expect(again).toStrictEqual({ state: resolving, effects: [{ kind: "select_stage_runtime", traversal }] });
 });
 
 // Why: a refused plan fails the traversal with its reason recorded, instead of running an unbounded or
@@ -117,7 +122,7 @@ test("a rejected plan gates the traversal as failed and exits with the reason", 
     componentDigests: ["agent-1"],
   };
   const next = step(planning, { type: "plan_rejected", reason: "cyclic" });
-  assert.deepEqual(next.state, {
+  expect(next.state).toStrictEqual({
     tag: "gating",
     traversal,
     fanOut: true,
@@ -125,11 +130,11 @@ test("a rejected plan gates the traversal as failed and exits with the reason", 
     componentDigests: ["agent-1"],
     outcome: { variant: "failed", reason: "cyclic" },
   });
-  assert.deepEqual(next.effects, [
+  expect(next.effects).toStrictEqual([
     { kind: "record_fact", fact: { fact: "plan_rejected", traversal, reason: "cyclic" } },
     { kind: "request_gates", traversal },
   ]);
-  assert.deepEqual(step(next.state, { type: "all_gates_resolved", findings: [] }).state, {
+  expect(step(next.state, { type: "all_gates_resolved", findings: [] }).state).toStrictEqual({
     tag: "exited",
     traversal,
     outcome: { variant: "failed", reason: "cyclic" },
@@ -141,8 +146,8 @@ test("a rejected plan gates the traversal as failed and exits with the reason", 
 // gating leaves only on their resolution (without the request it would wait forever), and exits failed.
 test("a task failed after retries gates the traversal as failed and exits with the reason", () => {
   const gating = step(running, { type: "task_failed_after_retries", assignmentId: assignmentId("a-1") });
-  assert.deepEqual(gating.effects, [{ kind: "request_gates", traversal }]);
-  assert.deepEqual(step(gating.state, { type: "all_gates_resolved", findings: ["finding-2"] }).state, {
+  expect(gating.effects).toStrictEqual([{ kind: "request_gates", traversal }]);
+  expect(step(gating.state, { type: "all_gates_resolved", findings: ["finding-2"] }).state).toStrictEqual({
     tag: "exited",
     traversal,
     outcome: { variant: "failed", reason: "task_failed_after_retries" },
@@ -159,25 +164,23 @@ test("a revocation while planning or gating selects again only when it touches t
     { tag: "gating", ...selected, outcome: { variant: "passed" } },
   ];
   for (const state of states) {
-    assert.deepEqual(
+    expect(
       step(state, { type: "runtime_revoked", digests: ["agent-1"] }),
-      {
-        state: { tag: "resolving_runtime", traversal, fanOut: true, previousRuntimeDigest: "set-1" },
-        effects: [
-          { kind: "fence_traversal_runs", traversal },
-          { kind: "select_stage_runtime", traversal },
-        ],
-      },
       `affecting revocation in ${state.tag}`,
-    );
-    assert.deepEqual(
+    ).toStrictEqual({
+      state: { tag: "resolving_runtime", traversal, fanOut: true, previousRuntimeDigest: "set-1" },
+      effects: [
+        { kind: "fence_traversal_runs", traversal },
+        { kind: "select_stage_runtime", traversal },
+      ],
+    });
+    expect(
       step(state, { type: "runtime_revoked", digests: ["other-9"] }),
-      {
-        state,
-        effects: [{ kind: "record_fact", fact: { fact: "revocation_not_affecting", traversal, digests: ["other-9"] } }],
-      },
       `unaffecting revocation in ${state.tag}`,
-    );
+    ).toStrictEqual({
+      state,
+      effects: [{ kind: "record_fact", fact: { fact: "revocation_not_affecting", traversal, digests: ["other-9"] } }],
+    });
   }
 });
 
@@ -185,7 +188,7 @@ test("a revocation while planning or gating selects again only when it touches t
 test("an exited traversal refuses a revocation", () => {
   const exited: StageState = { tag: "exited", traversal, outcome: { variant: "passed" }, findings: [] };
   const event: StageEvent = { type: "runtime_revoked", digests: ["agent-1"] };
-  assert.deepEqual(stageTransition(exited, event), {
+  expect(stageTransition(exited, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: exited, event },
   });

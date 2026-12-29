@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { completion, endedWith, fixture, Lab } from "./harness.ts";
 
 const lab = new Lab();
-before(() => lab.open());
-after(() => lab.env.teardown());
+beforeAll(() => lab.open());
+afterAll(() => lab.env.teardown());
 
 // Why: "another provider" would send the owner in the wrong direction, and every new attempt would meet the same thing.
 for (const [reason, submissionPhase, type, detail] of [
@@ -28,24 +27,25 @@ for (const [reason, submissionPhase, type, detail] of [
       const turn = { projectId, runId, logicalTurn, fence, batchId: "batch", journalId, digest };
       return { variant: "found", ...turn, phase: "lost", loss };
     };
-    await assert.rejects(lab.run(f), (error: unknown) => {
-      let cause = error;
-      while (cause instanceof Error && cause.cause) cause = cause.cause;
-      assert.ok(cause instanceof ApplicationFailure, String(cause));
-      assert.deepEqual([cause.type, cause.details], [type, [detail, { safe: true }]]);
-      return true;
-    });
-    assert.equal(turns, 1);
+    await expect(lab.run(f)).rejects.toThrow(
+      expect.toSatisfy((error: unknown) => {
+        let cause = error;
+        while (cause instanceof Error && cause.cause) cause = cause.cause;
+        if (!(cause instanceof ApplicationFailure)) expect.unreachable(String(cause));
+        expect([cause.type, cause.details]).toStrictEqual([type, [detail, { safe: true }]]);
+        return true;
+      }),
+    );
+    if (turns !== 1) expect.unreachable();
     // Only a loss that its journal also puts before the input used nothing. Otherwise a missing report matters.
     const unused = submissionPhase === "before_input";
-    assert.equal(f.abandonments[0]?.event, unused ? "nothing_presented" : "failover_fresh_session");
-    assert.equal(f.abandonments[0]?.notLaunched, unused || undefined);
-    assert.equal(f.transitions.at(-1)?.toState, "failed");
-    assert.ok(f.releases.length);
+    expect(f.abandonments[0]?.event).toBe(unused ? "nothing_presented" : "failover_fresh_session");
+    expect(f.abandonments[0]?.notLaunched).toBe(unused || undefined);
+    if (f.transitions.at(-1)?.toState !== "failed") expect.unreachable();
+    if (!f.releases.length) expect.unreachable();
     const { events } = await lab.handle(f).fetchHistory();
-    assert.ok(
-      !events?.some((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1"),
-    );
+    if (events?.some((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1"))
+      expect.unreachable();
   });
 
 // A stalled agent gets fresh attempts, but the owner still needs the last journal's reason.
@@ -68,7 +68,7 @@ for (const [reason, message] of [
     };
     f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
       const last = f.executions.at(-1);
-      assert.ok(last);
+      if (!last) expect.unreachable();
       const { fence, batchId } = last;
       const { journalRef: journalId, journalDigest: digest } = completion(last);
       return {
@@ -84,8 +84,8 @@ for (const [reason, message] of [
         loss,
       };
     };
-    await assert.rejects(lab.run(f), endedWith(reason, message, true));
-    assert.equal(new Set(f.executions.map((e) => e.fence.attemptId)).size, 3);
-    assert.equal(f.executions.length, 3);
-    assert.equal(f.transitions.at(-1)?.toState, "failed");
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith(reason, message, true));
+    if (new Set(f.executions.map((e) => e.fence.attemptId)).size !== 3) expect.unreachable();
+    if (f.executions.length !== 3) expect.unreachable();
+    if (f.transitions.at(-1)?.toState !== "failed") expect.unreachable();
   });

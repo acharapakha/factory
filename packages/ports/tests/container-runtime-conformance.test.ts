@@ -2,8 +2,7 @@
 // 1. A conforming in-memory reference stub must pass every conformance case.
 // 2. For every rule, a lying stub that breaks only that rule must be refused by the suite.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import {
   type CancelResult,
   type ContainerExit,
@@ -42,7 +41,6 @@ import {
 } from "@acharapakha/factory-ports/container-runtime";
 import {
   type ConformanceCommands,
-  type ConformanceFaults,
   type ConformanceRuntime,
   containerRuntimeConformance,
   type ExpectedMount,
@@ -1261,7 +1259,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     return mounts;
   };
 
-  return {
+  const fixture: ConformanceRuntime = {
     runtime,
     sandboxImage: SANDBOX_IMAGE,
     sandboxProfileClass: "sandbox-base",
@@ -1280,39 +1278,38 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       unmanagedIds.add(id);
       return id;
     },
-    waitForResourceLogReady: faults.omitWaitForResourceLogReady
-      ? (undefined as unknown as ConformanceRuntime["waitForResourceLogReady"])
-      : async (containerId: ContainerId, marker: string) => {
-          const rec = containers.get(containerId);
-          if (rec === undefined || rec.logLines.join("").includes(marker)) return;
-          await new Promise<void>((resolve) => {
-            const list = logReadyWaiters.get(containerId) ?? [];
-            list.push({ marker, resolve });
-            logReadyWaiters.set(containerId, list);
-          });
-        },
-    faults: faults.omitFaultsHook
-      ? (undefined as unknown as ConformanceFaults)
-      : {
-          failNextCreateWithUnknownOutcome: () => {
-            failNextCreateUnknown = "not_committed";
-          },
-          failNextCreateAfterCommitWithUnknownOutcome: () => {
-            failNextCreateUnknown = "committed";
-          },
-          failNextStopWithUnconfirmedTermination: () => {
-            failNextStopUnconfirmed = true;
-          },
-          injectNextReadbackMismatch: () => {
-            injectNextReadbackMismatch = true;
-          },
-        },
+    waitForResourceLogReady: async (containerId: ContainerId, marker: string) => {
+      const rec = containers.get(containerId);
+      if (rec === undefined || rec.logLines.join("").includes(marker)) return;
+      await new Promise<void>((resolve) => {
+        const list = logReadyWaiters.get(containerId) ?? [];
+        list.push({ marker, resolve });
+        logReadyWaiters.set(containerId, list);
+      });
+    },
+    faults: {
+      failNextCreateWithUnknownOutcome: () => {
+        failNextCreateUnknown = "not_committed";
+      },
+      failNextCreateAfterCommitWithUnknownOutcome: () => {
+        failNextCreateUnknown = "committed";
+      },
+      failNextStopWithUnconfirmedTermination: () => {
+        failNextStopUnconfirmed = true;
+      },
+      injectNextReadbackMismatch: () => {
+        injectNextReadbackMismatch = true;
+      },
+    },
     dispose: async () => {
       containers.clear();
       networks.clear();
       unmanagedIds.clear();
     },
   };
+  if (faults.omitWaitForResourceLogReady) Reflect.deleteProperty(fixture, "waitForResourceLogReady");
+  if (faults.omitFaultsHook) Reflect.deleteProperty(fixture, "faults");
+  return fixture;
 }
 
 // 1. Register the full suite against the conforming reference stub and valid connector variants.
@@ -1771,18 +1768,17 @@ describe("container-runtime conformance refuses lying connectors", () => {
         async () => createReferenceFixture(stub.faults),
         [stub.caseId],
       );
-      assert.equal(
+      expect(
         result.failed.length,
-        1,
         `expected case "${stub.caseId}" to refuse lying stub "${stub.name}", got passed=${JSON.stringify(result.passed)}`,
-      );
+      ).toBe(1);
       const failure = result.failed[0];
-      assert.equal(failure?.id, stub.caseId);
+      expect(failure?.id).toBe(stub.caseId);
       const message = failure?.error instanceof Error ? failure.error.message : String(failure?.error);
-      assert.ok(
+      expect(
         message.includes(`rule ${stub.expectedRule}:`),
         `expected lying stub "${stub.name}" to fail with rule "${stub.expectedRule}", got: ${message}`,
-      );
+      ).toBeTruthy();
     });
   }
 });

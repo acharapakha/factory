@@ -1,6 +1,6 @@
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import { clientAuthConformance } from "@acharapakha/factory-ports/client-auth/conformance";
-import { FakeClientAuth } from "../src/index.ts";
+import { FakeClientAuth } from "@acharapakha/factory-testkit";
 
 const human: ClientPrincipal = {
   kind: "client",

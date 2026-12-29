@@ -1,15 +1,14 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import type { Client } from "pg";
 
-export function boot(t: TestContext) {
+export function boot() {
   const root = mkdtempSync(join(tmpdir(), "factory-ready-"));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   const file = join(root, "ready");
   const bootId = randomUUID();
   let previous: readonly string[] = [];
@@ -28,7 +27,7 @@ export async function waiting(operator: Client, count: number) {
       select l.pid from pg_locks l join behind b on pg_blocking_pids(l.pid) @> array[b.pid] where not l.granted)
       select count(*)::int-1 as n from behind`;
   for (let i = 0; (await operator.query(text)).rows[0]?.n !== count; i++) {
-    assert.ok(i < 400, "The sessions did not wait for each other");
+    expect(i < 400, "The sessions did not wait for each other").toBeTruthy();
     await setTimeout(10);
   }
 }

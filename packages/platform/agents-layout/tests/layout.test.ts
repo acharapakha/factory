@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
-import { type Options, type Rule, verifyAgentsLayout } from "../src/index.ts";
+import { type Options, type Rule, verifyAgentsLayout } from "@acharapakha/factory-platform/agents-layout";
 import { emptyTree, skillMd, type Tree, validTree } from "./support/tree.ts";
 
 const REPO: Options = { scope: "repo", requireClaudeLinks: true };
@@ -14,30 +13,27 @@ function summary(tree: Tree, options: Options = REPO): string[] {
 // Why: a repo that follows the layout, Claude-only files included, must pass and say what it checked.
 test("a valid tree passes and the report counts what was verified", () => {
   const report = verifyAgentsLayout(validTree().root, REPO);
-  assert.deepEqual(report.findings, []);
-  assert.deepEqual(
-    {
-      skills: report.skills,
-      sharedFiles: report.sharedFiles,
-      agents: report.agentsPresent,
-      claude: report.claudePresent,
-    },
-    { skills: 2, sharedFiles: 1, agents: true, claude: true },
-  );
+  expect(report.findings).toStrictEqual([]);
+  expect({
+    skills: report.skills,
+    sharedFiles: report.sharedFiles,
+    agents: report.agentsPresent,
+    claude: report.claudePresent,
+  }).toStrictEqual({ skills: 2, sharedFiles: 1, agents: true, claude: true });
 });
 
 // Why: a repo with no .agents folder yet is clean, and the report says it found nothing to look at.
 test("a root with neither folder passes and reports both absent", () => {
   const report = verifyAgentsLayout(emptyTree().root, REPO);
-  assert.deepEqual(report, { findings: [], skills: 0, sharedFiles: 0, agentsPresent: false, claudePresent: false });
+  expect(report).toStrictEqual({ findings: [], skills: 0, sharedFiles: 0, agentsPresent: false, claudePresent: false });
 });
 
 // Why: no root, or a file for a root, means nothing was checked: that must not look like a pass.
 test("a root that is not a directory is refused", () => {
   const tree = emptyTree();
   tree.file("plain");
-  assert.throws(() => verifyAgentsLayout(join(tree.root, "missing"), REPO));
-  assert.throws(() => verifyAgentsLayout(join(tree.root, "plain"), REPO));
+  expect(() => verifyAgentsLayout(join(tree.root, "missing"), REPO)).toThrow();
+  expect(() => verifyAgentsLayout(join(tree.root, "plain"), REPO)).toThrow();
 });
 
 // Why: every rule must catch its own defect, and only that one, so a finding names the real problem.
@@ -152,7 +148,7 @@ for (const [index, defect] of DEFECTS.entries()) {
   test(`${defect.rule} is reported alone (case ${index})`, () => {
     const tree = validTree();
     defect.break(tree);
-    assert.deepEqual(summary(tree), [`${defect.rule} ${defect.path}`]);
+    expect(summary(tree)).toStrictEqual([`${defect.rule} ${defect.path}`]);
   });
 }
 
@@ -160,15 +156,15 @@ for (const [index, defect] of DEFECTS.entries()) {
 test("a finding names the offending path", () => {
   const tree = validTree();
   tree.file(".claude/skills/tdd2/SKILL.md", skillMd("tdd2"));
-  assert.deepEqual(summary(tree), ["duplicate-real-copy .claude/skills/tdd2"]);
+  expect(summary(tree)).toStrictEqual(["duplicate-real-copy .claude/skills/tdd2"]);
 });
 
 // Why: a repo may run with only .agents (no Claude links); the link rule applies only when asked.
 test("missing links are reported only when required", () => {
   const tree = emptyTree();
   tree.file(".agents/skills/solo/SKILL.md", skillMd("solo"));
-  assert.deepEqual(summary(tree, { scope: "repo", requireClaudeLinks: false }), []);
-  assert.deepEqual(summary(tree), ["missing-symlink .agents/skills/solo"]);
+  expect(summary(tree, { scope: "repo", requireClaudeLinks: false })).toStrictEqual([]);
+  expect(summary(tree)).toStrictEqual(["missing-symlink .agents/skills/solo"]);
 });
 
 // Why: a user home keeps Claude state that a repo must not have, so the allowance depends on scope.
@@ -178,8 +174,8 @@ test("user-only Claude state is allowed for the user scope and rejected for a re
   tree.file(".claude/skills/synced/note.md");
   tree.file(".claude/projects/p.json");
   tree.file(".agents/projects/p.json");
-  assert.deepEqual(summary(tree, { scope: "user", requireClaudeLinks: true }), []);
-  assert.deepEqual(summary(tree), [
+  expect(summary(tree, { scope: "user", requireClaudeLinks: true })).toStrictEqual([]);
+  expect(summary(tree)).toStrictEqual([
     "duplicate-real-copy .claude/projects/p.json",
     "duplicate-real-copy .claude/skills/synced",
   ]);
@@ -192,7 +188,7 @@ test("combined defects are all reported, sorted by path", () => {
   tree.link(".claude/skills/evil", "../../../outside");
   tree.link(".claude/skills/gone", "../../.agents/skills/gone");
   tree.file(".agents/skills/bare/x");
-  assert.deepEqual(summary(tree), [
+  expect(summary(tree)).toStrictEqual([
     "missing-skill-md .agents/skills/bare",
     "missing-symlink .agents/skills/bare",
     "symlink-escape .claude/skills/evil",
@@ -206,7 +202,7 @@ test("a symlink loop is a broken link", () => {
   const tree = validTree();
   tree.link(".claude/skills/loop-a", "loop-b");
   tree.link(".claude/skills/loop-b", "loop-a");
-  assert.deepEqual(summary(tree), ["broken-symlink .claude/skills/loop-a", "broken-symlink .claude/skills/loop-b"]);
+  expect(summary(tree)).toStrictEqual(["broken-symlink .claude/skills/loop-a", "broken-symlink .claude/skills/loop-b"]);
 });
 
 // Why: a link chain that leaves the root and bounces back inside must still be caught as an escape.
@@ -215,7 +211,7 @@ test("a symlink chain that leaves the root and returns is an escape", () => {
   tree.file(".agents/skills/a/SKILL.md", skillMd("a"));
   tree.link(".claude/skills/a", "../../../outside/a");
   symlinkSync(join(tree.root, ".agents/skills/a"), join(tree.outside, "a"));
-  assert.deepEqual(summary(tree), ["symlink-escape .claude/skills/a"]);
+  expect(summary(tree)).toStrictEqual(["symlink-escape .claude/skills/a"]);
 });
 
 // Why: a link that traverses through an escaping parent link must be caught without following outside the root.
@@ -225,13 +221,13 @@ test("a symlink through an escaping parent link is an escape", () => {
   tree.link(".claude/hop", "../../outside");
   symlinkSync(join(tree.root, ".agents/skills/a"), join(tree.outside, "a"));
   tree.link(".claude/skills/a", "../hop/a");
-  assert.deepEqual(summary(tree), ["symlink-escape .claude/hop", "symlink-escape .claude/skills/a"]);
+  expect(summary(tree)).toStrictEqual(["symlink-escape .claude/hop", "symlink-escape .claude/skills/a"]);
 });
 
 // Why: the filesystem root "/" must be accepted as a valid root without containment prefix bugs.
 test("the filesystem root is accepted as a root", () => {
   const report = verifyAgentsLayout("/", REPO);
-  assert.equal(Array.isArray(report.findings), true);
+  expect(Array.isArray(report.findings)).toBe(true);
 });
 
 // Why: .agents, .agents/skills, .claude and .claude/skills must be real folders; a link hides everything below it.
@@ -246,7 +242,7 @@ test("linked canonical folders are reported as findings", () => {
     const tree = emptyTree();
     tree.file("store/a/SKILL.md", "# invalid frontmatter\n");
     tree.link(path, target);
-    assert.deepEqual(summary(tree), [`broken-symlink ${path}`], path);
+    expect(summary(tree), path).toStrictEqual([`broken-symlink ${path}`]);
   }
 });
 
@@ -258,7 +254,7 @@ test("a link in .claude pointing to the wrong target or kind is rejected", () =>
   tree.dir("other");
   tree.link(".claude/skills/a", "../../other");
   tree.link(".claude/rules/r.md", "../../other");
-  assert.deepEqual(summary(tree), ["broken-symlink .claude/rules/r.md", "broken-symlink .claude/skills/a"]);
+  expect(summary(tree)).toStrictEqual(["broken-symlink .claude/rules/r.md", "broken-symlink .claude/skills/a"]);
 });
 
 // Why: a link in .claude with no counterpart in .agents that stays inside the root is allowed.
@@ -266,7 +262,7 @@ test("a Claude-only link inside the root passes", () => {
   const tree = validTree();
   tree.file("docs/local.md");
   tree.link(".claude/notes/local.md", "../../docs/local.md");
-  assert.deepEqual(summary(tree), []);
+  expect(summary(tree)).toStrictEqual([]);
 });
 
 // Why: a folder in .claude colliding with a file in .agents (or the reverse) must be reported without crashing.
@@ -276,5 +272,8 @@ test("file and folder collisions between .claude and .agents are reported withou
   tree.file(".claude/rules/r.md/x");
   tree.file(".agents/rules/dir/a.md");
   tree.file(".claude/rules/dir");
-  assert.deepEqual(summary(tree), ["duplicate-real-copy .claude/rules/dir", "duplicate-real-copy .claude/rules/r.md"]);
+  expect(summary(tree)).toStrictEqual([
+    "duplicate-real-copy .claude/rules/dir",
+    "duplicate-real-copy .claude/rules/r.md",
+  ]);
 });

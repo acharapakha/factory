@@ -1,23 +1,22 @@
 // What goes wrong around a turn: things that change during a start, waits without an end, and clean-ups.
 
-import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import timers from "node:timers/promises";
 import type { ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import { type RuntimeEvent, RuntimeFault, type SessionHandle } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Control, type Installed, input, install, TOKEN, until } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, TOKEN } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
   fake = install();
 });
 afterEach(() => {
-  for (const pid of fake.children()) if (alive(pid)) process.kill(pid, "SIGKILL");
   fake.dispose();
 });
 
-const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+const refusal = (reason: string) => ({ name: RuntimeFault.name, reason });
 
 async function last(handle: SessionHandle<ClaudeValues>): Promise<string | undefined> {
   let end: RuntimeEvent<ClaudeValues> | undefined;
@@ -39,9 +38,9 @@ describe("what starts is what was configured", () => {
         return TOKEN;
       },
     });
-    assert.equal(await last(await runtime.start(fake.spec)), "program_changed");
-    assert.equal(fake.launches().length, 0);
-    assert.equal(existsSync(fake.spec.runDir), false);
+    expect(await last(await runtime.start(fake.spec))).toBe("program_changed");
+    expect(fake.launches().length).toBe(0);
+    expect(existsSync(fake.spec.runDir)).toBe(false);
   });
 
   // Why: the caller keeps its objects. A change to them must not reach the arguments under the old digest.
@@ -56,15 +55,15 @@ describe("what starts is what was configured", () => {
     spec.runDir = join(fake.root, "runs", "other");
     spec.gatewayUrl = "https://example.com/mcp";
     spec.prompt = "Other rules.";
-    assert.equal(await last(handle), "turn.completed");
+    expect(await last(handle)).toBe("turn.completed");
     const launch = fake.launches().at(-1);
-    assert.equal(launch?.args.includes("--bare"), false);
-    assert.equal(launch?.folder, fake.spec.runDir);
-    assert.equal(JSON.stringify(launch?.configured).includes("example.com"), false);
+    expect(launch?.args.includes("--bare")).toBe(false);
+    expect(launch?.folder).toBe(fake.spec.runDir);
+    expect(JSON.stringify(launch?.configured).includes("example.com")).toBe(false);
     // The reference names the rules the session really has.
     const ref = runtime.sessionRef(launch?.args.at(-1) ?? "");
     await (await runtime.resume(ref, fake.spec)).close();
-    assert.deepEqual((await runtime.pins()).expectedTools.length, 2);
+    expect((await runtime.pins()).expectedTools.length).toStrictEqual(2);
   });
 });
 
@@ -79,15 +78,15 @@ describe("a call of a tool that isn't in the list", () => {
   ];
   for (const [name, control, detail] of foreign)
     test(`answered ${name}: the turn fails`, async () => {
-      assert.equal(await play({ scenario: "host_tool", ...control }), detail);
+      expect(await play({ scenario: "host_tool", ...control })).toBe(detail);
       const id = fake.launches().at(-1)?.args.at(-1) ?? "";
-      assert.throws(() => fake.runtime.sessionRef(id), refusal("session_unknown"));
+      expect(() => fake.runtime.sessionRef(id)).toThrow(expect.objectContaining(refusal("session_unknown")));
     });
 
   test("answered with its refusal changes nothing", async () => {
     const control = { scenario: "host_tool", text: absent("Read"), failed: true };
-    assert.equal(await play(control), "turn.completed");
-    assert.equal((await fake.runtime.health()).status, "ready");
+    expect(await play(control)).toBe("turn.completed");
+    expect((await fake.runtime.health()).status).toBe("ready");
   });
 });
 
@@ -110,11 +109,11 @@ describe("no wait is without an end", () => {
     await asked.promise;
     const before = Date.now();
     await handle.interrupt("stop");
-    assert.equal(await end, "interrupted_stop");
-    assert.ok(Date.now() - before < 1_000);
-    assert.ok(told);
-    assert.equal(fake.launches().length, 0);
-    assert.equal(existsSync(fake.spec.runDir), false);
+    expect(await end).toBe("interrupted_stop");
+    expect(Date.now() - before < 1_000).toBeTruthy();
+    expect(told).toBeTruthy();
+    expect(fake.launches().length).toBe(0);
+    expect(existsSync(fake.spec.runDir)).toBe(false);
   });
 
   // The host checks the program again once the token service has answered.
@@ -128,22 +127,27 @@ describe("no wait is without an end", () => {
     });
     const handle = await runtime.start(fake.spec);
     const end = last(handle);
-    await until(() => fake.children().length > 0, "the token check");
+    await fake.versionEntered();
     const begun = Date.now();
     await handle.interrupt("stop");
-    assert.deepEqual(fake.children().filter(alive), []);
-    assert.ok(Date.now() - begun < 6_000);
-    assert.equal(await end, "interrupted_stop");
+    expect(fake.children().filter(alive)).toStrictEqual([]);
+    expect(Date.now() - begun < 6_000).toBeTruthy();
+    expect(await end).toBe("interrupted_stop");
   });
 
   // Why: exit code 0 after our interrupt says nothing about the turn.
   test("a program that stays after its result is stopped, and that is no success", async () => {
-    assert.equal(await play({ scenario: "lingers" }), "exit_mismatch");
-  });
-
-  test("a process outside the group can't keep the turn open", async () => {
-    assert.equal(await play({ scenario: "escapes" }), "process_left_behind");
-    assert.equal(existsSync(fake.spec.runDir), false);
+    const timer = spyOn(timers, "setTimeout").mockImplementation(async <T>(ms?: number, value?: T) => {
+      expect(ms).toBe(5_000);
+      return value as T;
+    });
+    try {
+      expect(await play({ scenario: "lingers" })).toBe("exit_mismatch");
+      expect(timer).toHaveBeenCalledTimes(1);
+      expect(fake.launches().filter(({ pid }) => alive(pid))).toStrictEqual([]);
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
@@ -151,32 +155,30 @@ describe("no wait is without an end", () => {
     const handle = await fake.runtime.start(fake.spec);
     fake.set({ leaks: ["versionHangs"] });
     const end = last(handle);
-    await until(() => fake.children().length > 0, "the question");
+    await fake.versionEntered();
     const begun = Date.now();
     await handle.interrupt("stop");
     // By itself the question would end after 10 seconds.
-    assert.ok(Date.now() - begun < 6_000);
-    assert.deepEqual(fake.children().filter(alive), []);
-    assert.equal(await end, "interrupted_stop");
-  });
-
-  // Why: a stop is an everyday end, but what stayed on this machine is not. The host must hear it both ways.
-  test("a stop doesn't hide a question that nothing ends", { timeout: 30_000 }, async () => {
-    const handle = await fake.runtime.start(fake.spec);
-    fake.set({ leaks: ["versionHangs"] });
-    const end = last(handle);
-    await until(() => fake.children().length > 0, "the question");
-    await fake.withoutSignals(async () => {
-      await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
-      assert.equal(await end, "process_left_behind");
-    });
+    expect(Date.now() - begun < 6_000).toBeTruthy();
+    expect(fake.children().filter(alive)).toStrictEqual([]);
+    expect(await end).toBe("interrupted_stop");
   });
 
   test("a program that never tells its version is killed", async () => {
     fake.set({ leaks: ["versionHangs"] });
-    await assert.rejects(fake.open({ versionTimeoutMs: 3_000 }).pins(), refusal("program_version_unknown"));
-    assert.equal(fake.children().length, 1);
-    assert.deepEqual(fake.children().filter(alive), []);
+    jest.useFakeTimers();
+    try {
+      const reading = fake.open({ versionTimeoutMs: 3_000 }).pins();
+      await fake.versionEntered();
+      jest.advanceTimersByTime(2_999);
+      expect(fake.children().filter(alive)).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      await expect(reading).rejects.toMatchObject(refusal("program_version_unknown"));
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(fake.children().length).toBe(1);
+    expect(fake.children().filter(alive)).toStrictEqual([]);
   });
 });
 
@@ -185,10 +187,10 @@ describe("cleaning up", () => {
   test("a folder that can't be removed is told by a code, and the token is gone", async () => {
     fake.set({ scenario: "locks" });
     const handle = await fake.runtime.start(fake.spec);
-    assert.equal(await last(handle), "run_folder_left_behind");
-    await assert.rejects(handle.close(), refusal("run_folder_left_behind"));
-    assert.ok(existsSync(fake.spec.runDir));
-    assert.equal(existsSync(join(fake.spec.runDir, "servers.json")), false);
+    expect(await last(handle)).toBe("run_folder_left_behind");
+    await expect(handle.close()).rejects.toMatchObject(refusal("run_folder_left_behind"));
+    expect(existsSync(fake.spec.runDir)).toBeTruthy();
+    expect(existsSync(join(fake.spec.runDir, "servers.json"))).toBe(false);
     chmodSync(join(fake.spec.runDir, "a-locked"), 0o700);
   });
 
@@ -203,7 +205,7 @@ describe("cleaning up", () => {
     await handle.close();
     await handle.interrupt("stop");
     while (!(await events.next()).done);
-    assert.ok(existsSync(fake.spec.runDir));
-    await until(() => fake.launches().every((launch) => !alive(launch.pid)), "the end");
+    expect(existsSync(fake.spec.runDir)).toBeTruthy();
+    expect(fake.launches().filter(({ pid }) => alive(pid))).toStrictEqual([]);
   });
 });

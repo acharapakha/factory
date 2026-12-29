@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { ActivityContractError } from "@acharapakha/factory-contracts";
 import { verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { planMerge, planPublication } from "../src/activities/index.ts";
@@ -10,7 +9,7 @@ const published = { openPr: 17, expectedOldRevision: head };
 async function ready(change: Parameters<typeof fixture>[0] = {}) {
   const f = await fixture(change);
   const diff = f.snapshot.evidence[0];
-  assert.ok(diff && f.snapshot.summary);
+  if (!(diff && f.snapshot.summary)) expect.unreachable();
   diff.ref.labels = f.snapshot.summary.labels;
   return f;
 }
@@ -19,37 +18,37 @@ test("a publication pins its own answer even with the same request as shipping",
   const { store, snapshot, proposal } = await ready();
   const plan = store.run["gate.planPublication.v1"];
   const answer = await plan(stage);
-  assert.deepEqual(answer, { variant: "planned", plan: planPublication(stage, snapshot.source) });
+  expect(answer).toStrictEqual({ variant: "planned", plan: planPublication(stage, snapshot.source) });
   store.source = { ...snapshot.source, ...published };
-  assert.deepEqual(await plan(stage), answer);
-  assert.deepEqual((await store.run["gate.planShip.v1"](stage)).proposal, proposal);
-  assert.equal(store.records.size, 0);
+  expect(await plan(stage)).toStrictEqual(answer);
+  expect((await store.run["gate.planShip.v1"](stage)).proposal).toStrictEqual(proposal);
+  if (store.records.size !== 0) expect.unreachable();
 });
 
 test("private text, a failed ticket command and missing facts each withhold publication", async () => {
   const { store, snapshot } = await ready();
   const plan = (requestId: string) => store.run["gate.planPublication.v1"]({ ...stage, requestId });
   const no = { variant: "not_now" };
-  assert.ok(snapshot.critical);
+  if (!snapshot.critical) expect.unreachable();
   snapshot.critical.ticketNamed = ["commit message"];
-  assert.deepEqual(await plan("named"), no);
+  expect<unknown>(await plan("named")).toStrictEqual(no);
   snapshot.critical.ticketNamed = [];
   snapshot.critical.commands = [{ command: "test" }];
-  assert.deepEqual(await plan("command"), no);
+  expect<unknown>(await plan("command")).toStrictEqual(no);
   snapshot.critical.commands = [];
   snapshot.source.textVisibility.body = "private";
-  assert.deepEqual(await plan("body"), no);
+  expect<unknown>(await plan("body")).toStrictEqual(no);
   snapshot.source.textVisibility.body = "public";
   snapshot.critical.takenBack = "unknown";
-  assert.deepEqual(await plan("history"), no);
+  expect<unknown>(await plan("history")).toStrictEqual(no);
   snapshot.critical.takenBack = false;
   const before = store.live;
   store.live = { ...store.live, checks_on_head: { status: "unknown", reason: "missing_permission" } };
-  assert.deepEqual(await plan("unreadable"), no);
+  expect<unknown>(await plan("unreadable")).toStrictEqual(no);
   store.live = before;
   snapshot.critical.files = [];
-  assert.deepEqual(await plan("file"), no);
-  assert.deepEqual(await (await fixture()).store.run["gate.planPublication.v1"](stage), no);
+  expect<unknown>(await plan("file")).toStrictEqual(no);
+  expect<unknown>(await (await fixture()).store.run["gate.planPublication.v1"](stage)).toStrictEqual(no);
 });
 
 test("unreadable return history withholds publication and transient failures can retry", async () => {
@@ -58,61 +57,55 @@ test("unreadable return history withholds publication and transient failures can
   store.readGate = async () => {
     throw new Error("unavailable");
   };
-  await assert.rejects(plan(stage), /unavailable/);
+  await expect(plan(stage)).rejects.toThrow(/unavailable/);
   store.readGate = async () => {
     throw new ActivityContractError("invalid_request", "gate.assess.v1", ["automatic_return"]);
   };
-  assert.deepEqual(await plan(stage), { variant: "not_now" });
+  expect(await plan(stage)).toStrictEqual({ variant: "not_now" });
 });
 
 test("a published head is never published again", async () => {
   const { store, snapshot } = await ready();
   store.source = { ...snapshot.source, ...published };
-  assert.deepEqual(await store.run["gate.planPublication.v1"](stage), { variant: "not_now" });
+  expect(await store.run["gate.planPublication.v1"](stage)).toStrictEqual({ variant: "not_now" });
 });
 
 test("only an open PR at this commit gets a merge alone", async () => {
   const { store, snapshot } = await ready();
   store.source = { ...snapshot.source, ...published };
   const request = { ...stage, requestId: "merge" };
-  assert.deepEqual(await store.run["gate.planShip.v1"](request), planMerge(request, store.source));
+  expect(await store.run["gate.planShip.v1"](request)).toStrictEqual(planMerge(request, store.source));
   store.source.expectedOldRevision = base;
   const update = await store.run["gate.planShip.v1"]({ ...stage, requestId: "update" });
-  assert.deepEqual(
-    update.proposal.steps.map((s) => s.actionContract),
-    ["git_push", "update_pr", "merge"],
-  );
+  expect(update.proposal.steps.map((s) => s.actionContract)).toStrictEqual(["git_push", "update_pr", "merge"]);
 });
 
 test("a single merge denied after withdrawal can be proposed for a new approval", async () => {
   const { snapshot, assess, input, store } = await ready(published);
   const first = await assess();
-  assert.equal(first.variant, "owner_required");
-  assert.ok(snapshot.operation && snapshot.critical);
+  if (first.variant !== "owner_required") expect.unreachable();
+  if (!(snapshot.operation && snapshot.critical)) expect.unreachable();
   snapshot.critical.takenBack = true;
   const { proposal } = await store.run["gate.planShip.v1"]({ ...stage, requestId: "again" });
   snapshot.operation = { ...snapshot.operation, proposal, mergeDenied: true };
   const previousApprovalId = first.approvalScope.approvalId;
   const next = await assess({ ...input, previousApprovalId });
-  assert.equal(next.variant, "owner_required");
-  assert.notEqual(next.approvalScope.approvalId, previousApprovalId);
-  assert.deepEqual(
-    next.approvalScope.steps.map((step) => step.action),
-    ["merge"],
-  );
+  if (next.variant !== "owner_required") expect.unreachable();
+  expect(next.approvalScope.approvalId).not.toBe(previousApprovalId);
+  expect(next.approvalScope.steps.map((step) => step.action)).toStrictEqual(["merge"]);
   for (const other of [await ready(), await publication()]) {
-    assert.ok(other.snapshot.operation);
+    if (!other.snapshot.operation) expect.unreachable();
     other.snapshot.operation.mergeDenied = true;
-    assert.partialDeepStrictEqual(await other.assess(), { variant: "failed", reasonCode: "inputs_unbound" });
+    expect(await other.assess()).toMatchObject({ variant: "failed", reasonCode: "inputs_unbound" });
   }
 });
 
 test("a planned merge denied before send reports a moved branch", async () => {
   const { snapshot, assess, store } = await ready(published);
-  assert.ok(snapshot.operation);
+  if (!snapshot.operation) expect.unreachable();
   snapshot.operation.mergeDenied = true;
   store.live = { ...store.live, ref_state: { status: "known", state: "present", sha: base } };
-  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  expect(await assess()).toMatchObject({ variant: "failed", reasonCode: "head_moved" });
 });
 
 test("unreadable checks before a single merge give the owner a missing CI finding", async () => {
@@ -120,10 +113,11 @@ test("unreadable checks before a single merge give the owner a missing CI findin
     const { store, assess } = await ready(published);
     store.live = { ...store.live, checks_on_head: { status: "unknown", reason } };
     const result = await assess();
-    assert.equal(result.variant, "owner_required");
+    if (result.variant !== "owner_required") expect.unreachable();
     const assessment = store.records.get(result.assessmentRef)?.assessment;
-    assert.equal(assessment?.ci, "missing");
-    assert.ok(assessment.findings.some((f) => f.code === "evidence_missing" && f.subjects.includes("ci_result")));
+    if (assessment?.ci !== "missing") expect.unreachable();
+    if (!assessment.findings.some((f) => f.code === "evidence_missing" && f.subjects.includes("ci_result")))
+      expect.unreachable();
   }
 });
 
@@ -138,7 +132,7 @@ test("the merge of a published change can be put up for approval before its chec
   ] as const) {
     const { store, assess, snapshot, input } = await ready(published);
     const { proposal } = planMerge(stage, snapshot.source);
-    assert.ok(snapshot.operation);
+    if (!snapshot.operation) expect.unreachable();
     snapshot.operation.proposal = proposal;
     input.operationKey = proposal.operationKey;
     snapshot.steps = snapshot.steps
@@ -157,11 +151,11 @@ test("the merge of a published change can be put up for approval before its chec
             },
     };
     const result = await assess();
-    assert.equal(result.variant, "owner_required", `${overall}`);
+    expect(result.variant, `${overall}`).toBe("owner_required");
     const record = store.records.get(result.assessmentRef);
-    assert.equal(record?.assessment.ci, ci);
+    if (record?.assessment.ci !== ci) expect.unreachable();
     // Otherwise every merge would need the owner until its checks have ended.
-    assert.deepEqual(record?.mark?.hits, []);
+    expect(record?.mark?.hits).toStrictEqual([]);
   }
 });
 
@@ -169,9 +163,9 @@ async function publication() {
   const f = await ready();
   const { snapshot, input } = f;
   const answer = await f.store.run["gate.planPublication.v1"](stage);
-  assert.equal(answer.variant, "planned");
+  if (answer.variant !== "planned") expect.unreachable();
   const { proposal } = answer.plan;
-  assert.ok(snapshot.operation);
+  if (!snapshot.operation) expect.unreachable();
   snapshot.operation.proposal = proposal;
   input.operationKey = proposal.operationKey;
   snapshot.steps = snapshot.steps.slice(0, 2).map((step) => ({ ...step, operationKey: proposal.operationKey }));
@@ -183,51 +177,42 @@ test("publication requires a join when the target advances even with a required 
   store.moveBase();
   store.queueRule = { ok: true, value: { requiresMergeQueue: true } };
   const proposal = await store.run["gate.planPublication.v1"]({ ...stage, requestId: "advanced" });
-  assert.equal(proposal.variant, "not_now");
-  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  if (proposal.variant !== "not_now") expect.unreachable();
+  expect(await assess()).toMatchObject({ variant: "failed", reasonCode: "head_moved" });
 });
 
 test("publication binds exactly push and PR and stores the critical mark", async () => {
   const { snapshot, store, assess, proposal } = await publication();
-  assert.ok(snapshot.critical);
+  if (!snapshot.critical) expect.unreachable();
   snapshot.critical.paths = ["src/**"];
   const result = await assess();
-  assert.equal(result.variant, "owner_required");
-  assert.ok(verifyApprovalScopeDigest(result.approvalScope));
-  assert.deepEqual(
-    result.approvalScope.steps.map((s) => s.action),
-    ["git_push", "open_pr"],
-  );
+  if (result.variant !== "owner_required") expect.unreachable();
+  if (!verifyApprovalScopeDigest(result.approvalScope)) expect.unreachable();
+  expect(result.approvalScope.steps.map((s) => s.action)).toStrictEqual(["git_push", "open_pr"]);
   const record = store.records.get(result.assessmentRef);
-  assert.deepEqual(
-    record?.mark?.hits.map((h) => h.rule),
-    ["project_path"],
-  );
-  assert.ok(record?.bundle?.items.some((i) => i.ref.kind === "critical_mark"));
-  assert.ok(snapshot.operation);
+  expect(record?.mark?.hits.map((h) => h.rule)).toStrictEqual(["project_path"]);
+  if (!record?.bundle?.items.some((i) => i.ref.kind === "critical_mark")) expect.unreachable();
+  if (!snapshot.operation) expect.unreachable();
   snapshot.source.branch = "other";
-  assert.equal((await assess()).variant, "failed");
+  if ((await assess()).variant !== "failed") expect.unreachable();
   snapshot.source.branch = "topic";
   snapshot.operation.proposal.steps.push(...proposal.steps.slice(-1));
-  assert.equal((await assess()).variant, "failed");
+  if ((await assess()).variant !== "failed") expect.unreachable();
 });
 
 test("publication evidence cannot approve or record the merge", async () => {
   const { store, assess, snapshot, input } = await publication();
   const result = await assess();
-  assert.equal(result.variant, "owner_required");
+  if (result.variant !== "owner_required") expect.unreachable();
   const record = store.records.get(result.assessmentRef);
-  assert.ok(record?.bundle && snapshot.operation);
+  if (!(record?.bundle && snapshot.operation)) expect.unreachable();
   const done = await completed(published);
   const { merge } = done;
-  assert.deepEqual(
-    merge.approval.scope.steps.map((s) => s.action),
-    ["merge"],
-  );
-  assert.notEqual(merge.assessment.assessmentId, result.assessmentRef);
-  assert.notEqual(merge.approval.scope.approvalId, result.approvalScope.approvalId);
-  assert.notEqual(merge.approval.scope.evidenceDigest, result.approvalScope.evidenceDigest);
-  assert.equal((await done.accept()).integrityDecisionRef, merge.approval.scope.approvalId);
+  expect(merge.approval.scope.steps.map((s) => s.action)).toStrictEqual(["merge"]);
+  expect(merge.assessment.assessmentId).not.toBe(result.assessmentRef);
+  expect(merge.approval.scope.approvalId).not.toBe(result.approvalScope.approvalId);
+  expect(merge.approval.scope.evidenceDigest).not.toBe(result.approvalScope.evidenceDigest);
+  expect((await done.accept()).integrityDecisionRef).toBe(merge.approval.scope.approvalId);
   store.merge = {
     ...merge,
     assessment: record.assessment,
@@ -235,11 +220,10 @@ test("publication evidence cannot approve or record the merge", async () => {
     approval: { tag: "consumed", scope: result.approvalScope },
   };
   const request = { ...done.input, approvalId: result.approvalScope.approvalId };
-  await assert.rejects(store.run["gate.recordAccepted.v1"](request), /assessment/);
+  await expect(store.run["gate.recordAccepted.v1"](request)).rejects.toThrow(/assessment/);
   store.merge = { ...store.merge, proposal: snapshot.operation.proposal, source: snapshot.source };
-  await assert.rejects(
-    store.run["gate.recordAccepted.v1"]({ ...request, operationKey: input.operationKey }),
+  await expect(store.run["gate.recordAccepted.v1"]({ ...request, operationKey: input.operationKey })).rejects.toThrow(
     /ship plan/,
   );
-  assert.equal(store.saved, null);
+  if (store.saved !== null) expect.unreachable();
 });

@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
 import {
   validateCommonPackDefaults,
   validatePolicyPreset,
@@ -22,7 +21,7 @@ import {
 const packs = new URL("../../../packs/", import.meta.url);
 function shipped<T>(path: string, valid: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(path, packs), "utf8"));
-  assert(valid(input), path);
+  if (!valid(input)) expect.unreachable(path);
   return input;
 }
 const contents = (pack: string, part: string): string[] =>
@@ -67,14 +66,14 @@ const MODEL_LINE = /^(provider|profileId|model|effort|profiles):/m;
 
 function read(text: string) {
   const parsed = parseProjectFileWithLaunch(text, defaults);
-  assert.ok(parsed.ok, JSON.stringify(parsed));
+  if (!parsed.ok) expect.unreachable(JSON.stringify(parsed));
   return parsed.value;
 }
 
 test("a file that names no model takes every role's model from the machine", () => {
   const { project } = read(file);
-  assert.deepEqual([project.storedProfiles, project.bindings], [{}, {}]);
-  assert.ok(!choosesModels(project));
+  expect([project.storedProfiles, project.bindings]).toStrictEqual([{}, {}]);
+  if (choosesModels(project)) expect.unreachable();
   const strengths = ["coding", "review", "research"] as const;
   const model = {
     model: "one",
@@ -86,22 +85,23 @@ test("a file that names no model takes every role's model from the machine", () 
   } as const;
   const pool = modelProfiles([{ id: "somebody", models: [model] }]);
   const used = withModels(project, pool);
-  assert.deepEqual(used.storedProfiles, pool);
+  expect(used.storedProfiles).toStrictEqual(pool);
   const [coding, review, research] = Object.keys(pool);
   const chosen = { lead: { chain: [coding] }, validator: { chain: [review] }, researcher: { chain: [research] } };
-  assert.deepEqual(used.bindings, chosen);
+  expect<unknown>(used.bindings).toStrictEqual(chosen);
 });
 
 // Why: half a choice would be ignored without a word.
 test("a file with only a part of a model choice is refused", () => {
   for (const left of lines.keys())
-    assert.ok(!parseProjectFileWithLaunch(`${lines.filter((_, i) => i !== left).join("\n")}\n${file}`, defaults).ok);
+    if (parseProjectFileWithLaunch(`${lines.filter((_, i) => i !== left).join("\n")}\n${file}`, defaults).ok)
+      expect.unreachable();
   const extra = "profiles: { second: { provider: codex, model: b, effort: low, modelClass: coding } }\n";
   const role = "  project.bindings.{role}: { lead: { chain: [main] } }\n";
   for (const text of [extra + file, file + role]) {
     const parsed = parseProjectFileWithLaunch(text, defaults);
-    assert.ok(!parsed.ok);
-    assert.equal(parsed.error.code, "unsupported_provider");
+    if (parsed.ok) expect.unreachable();
+    if (parsed.error.code !== "unsupported_provider") expect.unreachable();
   }
   read(`${lines.join("\n")}\n${file}`);
 });
@@ -109,14 +109,14 @@ test("a file with only a part of a model choice is refused", () => {
 test("teams and the kind of work change without adding a model, and a model can't be set", () => {
   const change = { teamIds: ["team-2"], workType: "ticket_without_validation" };
   const changed = changeProjectFile(file, change, [], defaults);
-  assert.ok(changed.ok);
-  assert.doesNotMatch(changed.value.text, MODEL_LINE);
+  if (!changed.ok) expect.unreachable();
+  expect(changed.value.text).not.toMatch(MODEL_LINE);
   const { project } = read(changed.value.text);
-  assert.deepEqual([project.allowedTeamIds, project.workType], [change.teamIds, change.workType]);
+  expect([project.allowedTeamIds, project.workType]).toStrictEqual([change.teamIds, change.workType]);
   for (const refused of [{ model: "b" }, { effort: "low", workType: change.workType }]) {
     const answer = changeProjectFile(file, refused, [], defaults);
-    assert.ok(!answer.ok);
-    assert.equal(answer.error.code, "custom_profiles");
+    if (answer.ok) expect.unreachable();
+    if (answer.error.code !== "custom_profiles") expect.unreachable();
   }
 });
 
@@ -132,6 +132,6 @@ test("a second project gets a file without a model, too", () => {
     configuration,
   };
   const draft = draftProjectFile(value, defaults, stored, target);
-  assert.ok(draft);
-  assert.doesNotMatch(draft.text, MODEL_LINE);
+  if (!draft) expect.unreachable();
+  expect(draft.text).not.toMatch(MODEL_LINE);
 });

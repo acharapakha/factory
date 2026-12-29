@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
 import { modelProfiles, parseWorkerProfiles } from "../src/api/index.ts";
 
@@ -27,25 +26,25 @@ const chosen = (found: Parameters<typeof modelProfiles>[0]) =>
   Object.values(modelProfiles(found)).map((p) => `${p.modelClass}: ${p.provider} ${p.model}`);
 
 test("every provider offers one model for each kind of work, and none beyond the plan", () => {
-  assert.deepEqual(chosen([claude, codex]), [
+  expect(chosen([claude, codex])).toStrictEqual([
     "coding: claude strong-1",
     "coding: codex strong-2",
     "review: claude strong-1",
     "review: codex strong-2",
     "research: codex deep-2",
   ]);
-  assert.deepEqual(chosen([claude]), [
+  expect(chosen([claude])).toStrictEqual([
     "coding: claude strong-1",
     "review: claude strong-1",
     "research: claude strong-1",
   ]);
-  assert.deepEqual(chosen([]), []);
+  expect(chosen([])).toStrictEqual([]);
 });
 
 test("the same model keeps its profile name, and what one program hands over the next one reads", () => {
   const profiles = modelProfiles([claude, codex]);
-  assert.deepEqual(Object.keys(modelProfiles([codex, claude])).sort(), Object.keys(profiles).sort());
-  assert.deepEqual(parseWorkerProfiles(JSON.stringify(profiles)), profiles);
+  expect(Object.keys(modelProfiles([codex, claude])).sort()).toStrictEqual(Object.keys(profiles).sort());
+  expect(parseWorkerProfiles(JSON.stringify(profiles))).toStrictEqual(profiles);
   for (const text of ["", "{}", "null", '{"a":{"provider":"claude"}}'])
-    assert.equal(parseWorkerProfiles(text), undefined);
+    expect(parseWorkerProfiles(text)).toBe(undefined);
 });

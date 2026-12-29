@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   classifyProbe,
   finalCheckEvent,
@@ -18,7 +17,7 @@ const settled = { lastDispatchAt: T0, observedAt: instant(T0 + 5 * MINUTE) };
 // probe failure, a class that declares `never`, or a probe before the settle time has passed must not, or a
 // slow or eventually consistent read would publish twice.
 test("only an authoritative absence after the settle time is classified authoritative", () => {
-  assert.equal(classifyProbe(absent(true), fiveMinutes, settled), "probe_absent_authoritative");
+  expect(classifyProbe(absent(true), fiveMinutes, settled)).toBe("probe_absent_authoritative");
   const early = { lastDispatchAt: T0, observedAt: instant(T0 + 5 * MINUTE - 1) };
   const failure = { code: "timeout", retryable: true };
   for (const [result, declaration, timing] of [
@@ -27,7 +26,7 @@ test("only an authoritative absence after the settle time is classified authorit
     [absent(true), fiveMinutes, early],
     [failure, fiveMinutes, settled],
   ] as const) {
-    assert.equal(classifyProbe(result, declaration, timing), "probe_absent_nonauth_or_unavailable");
+    expect(classifyProbe(result, declaration, timing)).toBe("probe_absent_nonauth_or_unavailable");
   }
 });
 
@@ -53,28 +52,28 @@ function reconcilingAfter(attempts: number): OperationPlan {
 test("mayRedispatch holds the budgets, the cancel and the receipt, whatever the probe says", () => {
   const yes = absent(true);
   const settledAt = instant(T0 + 5 * MINUTE);
-  assert.equal(mayRedispatch(reconcilingAfter(2), "a", yes, fiveMinutes, settledAt), true);
-  assert.equal(mayRedispatch(reconcilingAfter(3), "a", yes, fiveMinutes, settledAt), false);
-  assert.equal(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR - 1)), true);
-  assert.equal(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR)), false);
-  assert.equal(mayRedispatch(reconcilingAfter(1), "a", absent(false), fiveMinutes, settledAt), false);
+  expect(mayRedispatch(reconcilingAfter(2), "a", yes, fiveMinutes, settledAt)).toBe(true);
+  expect(mayRedispatch(reconcilingAfter(3), "a", yes, fiveMinutes, settledAt)).toBe(false);
+  expect(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR - 1))).toBe(true);
+  expect(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR))).toBe(false);
+  expect(mayRedispatch(reconcilingAfter(1), "a", absent(false), fiveMinutes, settledAt)).toBe(false);
 
   const cancelled = operationTransition(reconcilingAfter(1), { type: "item_cancelled" });
-  assert.ok(cancelled.ok);
-  assert.equal(mayRedispatch(cancelled.value.state, "a", yes, fiveMinutes, settledAt), false);
+  if (!cancelled.ok) expect.unreachable();
+  expect(mayRedispatch(cancelled.value.state, "a", yes, fiveMinutes, settledAt)).toBe(false);
 
   const observed = drive(plan("op", [["a", []]]), [
     ["a", { type: "final_check_allowed" }],
     ["a", { type: "dispatch_started", at: T0 }],
     ["a", { type: "call_succeeded" }],
   ]).plan;
-  assert.equal(mayRedispatch(observed, "a", yes, fiveMinutes, settledAt), false);
+  expect(mayRedispatch(observed, "a", yes, fiveMinutes, settledAt)).toBe(false);
 });
 
 // Why: a settle time in months has no fixed length; reading it as any number of milliseconds could
 // allow a redispatch too early, so the declaration is refused by name.
 test("a settle time in months is refused", () => {
-  assert.throws(() => classifyProbe(absent(true), { absenceAuthoritativeAfter: "1mo" }, settled), /"1mo"/);
+  expect(() => classifyProbe(absent(true), { absenceAuthoritativeAfter: "1mo" }, settled)).toThrow(/"1mo"/);
 });
 
 const ALL_HOLD = {
@@ -90,15 +89,13 @@ const ALL_HOLD = {
 // Why: condition_unmet keeps the approval and reroutes, so it must be derived only when conditionsSatisfied is
 // the one false field; a denial with every field true (a replay at the invocation limit) is a plain denial.
 test("finalCheckEvent derives exactly one event from the fields", () => {
-  assert.equal(finalCheckEvent({ ...ALL_HOLD, result: "allowed" }), "final_check_allowed");
-  assert.equal(finalCheckEvent({ ...ALL_HOLD, result: "reassessment_required" }), "final_check_reassessment_required");
-  assert.equal(
-    finalCheckEvent({ ...ALL_HOLD, result: "denied", conditionsSatisfied: false }),
+  expect(finalCheckEvent({ ...ALL_HOLD, result: "allowed" })).toBe("final_check_allowed");
+  expect(finalCheckEvent({ ...ALL_HOLD, result: "reassessment_required" })).toBe("final_check_reassessment_required");
+  expect(finalCheckEvent({ ...ALL_HOLD, result: "denied", conditionsSatisfied: false })).toBe(
     "final_check_condition_unmet",
   );
-  assert.equal(
-    finalCheckEvent({ ...ALL_HOLD, result: "denied", conditionsSatisfied: false, digestMatches: false }),
+  expect(finalCheckEvent({ ...ALL_HOLD, result: "denied", conditionsSatisfied: false, digestMatches: false })).toBe(
     "final_check_denied",
   );
-  assert.equal(finalCheckEvent({ ...ALL_HOLD, result: "denied" }), "final_check_denied");
+  expect(finalCheckEvent({ ...ALL_HOLD, result: "denied" })).toBe("final_check_denied");
 });

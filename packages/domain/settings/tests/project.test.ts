@@ -1,7 +1,6 @@
 // The project lifecycle through the package entry: setup, owner controls and the guarded archive.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type ProjectEvent, type ProjectState, projectTransition } from "../src/index.ts";
 import { accept, projectId, refusal } from "./fixtures.ts";
 
@@ -23,14 +22,14 @@ const archiveEffects = [
 test("a project is provisioned, suspended, resumed and archived", () => {
   let state: ProjectState = { tag: "provisioning", projectId: P };
   state = accept(projectTransition, state, { type: "all_scopes_self_checked" }).state;
-  assert.equal(state.tag, "active");
+  if (state.tag !== "active") expect.unreachable();
   state = accept(projectTransition, state, { type: "owner_suspend" }).state;
-  assert.equal(state.tag, "suspended");
+  if (state.tag !== "suspended") expect.unreachable();
   state = accept(projectTransition, state, { type: "owner_resume" }).state;
-  assert.equal(state.tag, "active");
+  if (state.tag !== "active") expect.unreachable();
   const archived = accept(projectTransition, state, archive());
-  assert.deepEqual(archived.state, { tag: "archived", projectId: P });
-  assert.deepEqual(archived.effects, archiveEffects);
+  expect(archived.state).toStrictEqual({ tag: "archived", projectId: P });
+  expect<unknown>(archived.effects).toStrictEqual(archiveEffects);
 });
 
 // Why: a failed isolation or identity check names its safe step, the same project can be retried, and the
@@ -41,9 +40,9 @@ test("a failed setup check keeps its step and a retry returns to provisioning", 
     { tag: "provisioning", projectId: P },
     { type: "self_check_failed", step: "nats_account" },
   );
-  assert.deepEqual(failed.state, { tag: "provisioning_failed", projectId: P, step: "nats_account" });
+  expect(failed.state).toStrictEqual({ tag: "provisioning_failed", projectId: P, step: "nats_account" });
   const retried = accept(projectTransition, failed.state, { type: "provision_retried" });
-  assert.deepEqual(retried.state, { tag: "provisioning", projectId: P });
+  expect(retried.state).toStrictEqual({ tag: "provisioning", projectId: P });
 });
 
 // Why: guard archive_ready, each condition alone. Busy work, a stale proof or a changed project version
@@ -51,13 +50,13 @@ test("a failed setup check keeps its step and a retry returns to provisioning", 
 test("archive is refused while work is outstanding, the proof is stale or the version moved", () => {
   const active: ProjectState = { tag: "active", projectId: P };
   const busy = archive({ outstanding: ["run", "dispatch"] });
-  assert.deepEqual(refusal(projectTransition, active, busy), {
+  expect(refusal(projectTransition, active, busy)).toStrictEqual({
     rejected: "invalid_transition",
     state: active,
     event: busy,
   });
   for (const event of [archive({ proofFresh: false }), archive({ versionMatches: false })]) {
-    assert.equal(refusal(projectTransition, active, event)?.rejected, "invalid_transition");
+    if (refusal(projectTransition, active, event)?.rejected !== "invalid_transition") expect.unreachable();
   }
 });
 
@@ -65,18 +64,14 @@ test("archive is refused while work is outstanding, the proof is stale or the ve
 // a failed scope is retired and never reassigned; the same guard applies there.
 test("archive is accepted from every state that allows it and refused from the rest", () => {
   for (const tag of ["active", "suspended"] as const) {
-    assert.equal(accept(projectTransition, { tag, projectId: P }, archive()).state.tag, "archived");
+    if (accept(projectTransition, { tag, projectId: P }, archive()).state.tag !== "archived") expect.unreachable();
   }
   const failed: ProjectState = { tag: "provisioning_failed", projectId: P, step: "storage_root" };
-  assert.equal(accept(projectTransition, failed, archive()).state.tag, "archived");
-  assert.equal(
-    refusal(projectTransition, failed, archive({ outstanding: ["provisioning"] }))?.rejected,
-    "invalid_transition",
-  );
-  assert.equal(
-    refusal(projectTransition, { tag: "provisioning", projectId: P }, archive())?.rejected,
-    "invalid_transition",
-  );
+  if (accept(projectTransition, failed, archive()).state.tag !== "archived") expect.unreachable();
+  if (refusal(projectTransition, failed, archive({ outstanding: ["provisioning"] }))?.rejected !== "invalid_transition")
+    expect.unreachable();
+  if (refusal(projectTransition, { tag: "provisioning", projectId: P }, archive())?.rejected !== "invalid_transition")
+    expect.unreachable();
 });
 
 // Why: archived is final: a retry, a resume or a second archive is refused and changes nothing, so a terminal
@@ -91,7 +86,7 @@ test("an archived project accepts no event", () => {
     archive(),
   ];
   for (const event of events) {
-    assert.deepEqual(refusal(projectTransition, archived, event), {
+    expect(refusal(projectTransition, archived, event)).toStrictEqual({
       rejected: "invalid_transition",
       state: archived,
       event,

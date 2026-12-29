@@ -1,8 +1,6 @@
-// A change that is reviewed, and then joined with a target branch that moved or sent back by the owner. In a process of
-// its own for the reason that ship-stage.test.ts gives.
+// A change that is reviewed, and then joined with a target branch that moved or sent back by the owner.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -10,10 +8,10 @@ import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from
 
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const reviewed = (profile = "default") => ({
@@ -31,7 +29,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
       heldTurnSlots === 1 &&
       (edgeCounters.ship_sent_back ?? 0) + (edgeCounters.ship_review_again ?? 0) === pass - 1;
     const { runs } = await item.until(`review ${pass} runs`, at);
-    return Object.keys(runs)[0] ?? assert.fail("the review has no run");
+    return Object.keys(runs)[0] ?? expect.unreachable("the review has no run");
   };
   const cancelsOf = async (item: Item, runId: string) =>
     (await item.sent()).filter(
@@ -44,10 +42,10 @@ describe("the shipped type with a review, beside a join and a return", () => {
     await lab.item(reviewed(), fakes, async (item) => {
       await approve(item, "appr-1.2");
       const { item: ended, edgeCounters } = await item.result();
-      assert.equal(ended.tag, "closed");
-      assert.deepEqual(host.sent, MERGED("1.2"));
-      assert.deepEqual(edgeCounters, { impl_passed: 1, review_passed: 1, ship_passed: 1 });
-      assert.equal((await item.runStarts()).length, 2);
+      if (ended.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(MERGED("1.2"));
+      expect(edgeCounters).toStrictEqual({ impl_passed: 1, review_passed: 1, ship_passed: 1 });
+      if ((await item.runStarts()).length !== 2) expect.unreachable();
     });
   });
 
@@ -57,7 +55,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     const { host, fakes } = restless(0, "gate");
     const assess = fakes["gate.assess.v1"];
     const dispatch = fakes["effect.dispatch.v1"];
-    assert.ok(assess && dispatch);
+    if (!(assess && dispatch)) expect.unreachable();
     let joined = false;
     const calls: Fakes = {
       ...fakes,
@@ -90,7 +88,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     test(`the joined change is reviewed and approved automatically, push before join ${pushed}`, async () => {
       const { host, calls } = moving(1, pushed ? "after push" : undefined);
       const open = calls["approval.request.v1"];
-      assert.ok(open);
+      if (!open) expect.unreachable();
       const desk: Fakes = {
         ...calls,
         // The broker voids the first approval when it refuses the merge on a moved target.
@@ -109,7 +107,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
             : { variant: "none" },
         "approval.request.v1": async (request) => {
           const result = await open(request);
-          assert.ok(request.variant === "open");
+          if (!(request.variant === "open")) expect.unreachable();
           const { approvalId, scopeDigest } = request.approvalScope;
           await lab.env.client.workflow
             .getHandle(`wi/${request.scope.itemId}`)
@@ -119,11 +117,16 @@ describe("the shipped type with a review, beside a join and a return", () => {
       };
       await lab.item({ ...reviewed(), historySoftLimit: 1 }, desk, async (item) => {
         const end = await item.result();
-        assert.equal(end.item.tag, "closed");
-        assert.deepEqual(end.edgeCounters, { impl_passed: 1, review_passed: 2, ship_review_again: 1, ship_passed: 1 });
-        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
-        assert.equal(item.inputs("approval.request.v1").length, pushed ? 2 : 1);
-        assert.deepEqual(host.sent, [...(pushed ? MERGED("1").slice(0, 2) : []), ...MERGED("1.2")]);
+        if (end.item.tag !== "closed") expect.unreachable();
+        expect(end.edgeCounters).toStrictEqual({
+          impl_passed: 1,
+          review_passed: 2,
+          ship_review_again: 1,
+          ship_passed: 1,
+        });
+        if (item.inputs("gate.joinBase.v1").length !== 1) expect.unreachable();
+        expect(item.inputs("approval.request.v1").length).toBe(pushed ? 2 : 1);
+        expect(host.sent).toStrictEqual([...(pushed ? MERGED("1").slice(0, 2) : []), ...MERGED("1.2")]);
       });
     });
 
@@ -132,10 +135,10 @@ describe("the shipped type with a review, beside a join and a return", () => {
     const { host, calls } = moving(1, "doubt");
     await lab.item(reviewed(), calls, async (item) => {
       const end = await item.result();
-      assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "review_objected" });
-      assert.equal(end.edgeCounters.review_passed, 2);
-      assert.deepEqual(item.inputs("approval.request.v1"), []);
-      assert.deepEqual(host.sent, []);
+      expect(end.item).toMatchObject({ tag: "failed", reasonRef: "review_objected" });
+      if (end.edgeCounters.review_passed !== 2) expect.unreachable();
+      expect(item.inputs("approval.request.v1")).toStrictEqual([]);
+      expect(host.sent).toStrictEqual([]);
     });
   });
 
@@ -155,13 +158,13 @@ describe("the shipped type with a review, beside a join and a return", () => {
         };
       await lab.item(start, calls, async (item) => {
         const state = await item.until("approval waits", approvalPending);
-        assert.equal(state.edgeCounters.review_passed, returns + 1);
+        expect(state.edgeCounters.review_passed).toBe(returns + 1);
         // The state says "waiting" just before the request is sent.
         await item.called("approval.request.v1");
-        assert.equal(item.inputs("approval.request.v1").length, 1);
-        assert.deepEqual(host.sent, []);
+        if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
+        expect(host.sent).toStrictEqual([]);
         await approve(item, `appr-1.${moves + 1}`);
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -173,21 +176,20 @@ describe("the shipped type with a review, beside a join and a return", () => {
         await reviewRun(item, 1);
         await item.finishRun("review-1");
         const second = await reviewRun(item, 2);
-        assert.equal(item.inputs("approval.request.v1").length, 0);
+        if (item.inputs("approval.request.v1").length !== 0) expect.unreachable();
         if (cancel) await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
         else {
           await item.resolveApproval("denied");
           await item.finishRun("review-1");
           const { approval } = await item.until("joined request", approvalPending);
-          assert.ok(approval);
+          if (!approval) expect.unreachable();
           await item.resolveApproval("denied", { approvalId: approval.approvalId, scopeDigest: approval.scopeDigest });
         }
-        assert.partialDeepStrictEqual(
-          (await item.result()).item,
+        expect((await item.result()).item).toMatchObject(
           cancel ? { tag: "cancelled" } : { tag: "failed", reasonRef: "rejected" },
         );
-        assert.equal(await item.child(`run/${second}`), "COMPLETED");
-        assert.deepEqual(host.sent, []);
+        expect(await item.child(`run/${second}`)).toBe("COMPLETED");
+        expect(host.sent).toStrictEqual([]);
       });
     });
 
@@ -204,19 +206,16 @@ describe("the shipped type with a review, beside a join and a return", () => {
         const { item: ended, edgeCounters } = await item.result();
         const rounds = { impl_passed: 3, review_passed: 3 };
         if (third === "approved") {
-          assert.equal(ended.tag, "closed");
-          assert.deepEqual(edgeCounters, { ...rounds, ship_sent_back: 2, ship_passed: 1 });
-          assert.deepEqual(back.host.sent, MERGED("3.2"));
+          if (ended.tag !== "closed") expect.unreachable();
+          expect(edgeCounters).toStrictEqual({ ...rounds, ship_sent_back: 2, ship_passed: 1 });
+          expect(back.host.sent).toStrictEqual(MERGED("3.2"));
         } else {
-          assert.partialDeepStrictEqual(ended, { tag: "failed", reasonRef: "sent_back" });
-          assert.deepEqual(back.host.sent, []);
+          expect(ended).toMatchObject({ tag: "failed", reasonRef: "sent_back" });
+          expect(back.host.sent).toStrictEqual([]);
         }
         const round = ["implement", "review"];
-        assert.deepEqual(
-          passes(item).filter((stageId) => stageId !== "ship"),
-          [...round, ...round, ...round],
-        );
-        assert.equal((await item.runStarts()).length, 6);
+        expect(passes(item).filter((stageId) => stageId !== "ship")).toStrictEqual([...round, ...round, ...round]);
+        if ((await item.runStarts()).length !== 6) expect.unreachable();
       });
     }
   });
@@ -229,23 +228,23 @@ describe("the shipped type with a review, beside a join and a return", () => {
       const first = await reviewRun(item, 1);
       await item.sleep("29 minutes");
       await item.sleep("2 minutes");
-      assert.equal(await cancelsOf(item, first), 1);
+      expect(await cancelsOf(item, first)).toBe(1);
       await sendBack(item, back, "appr-1", 0);
       const second = await reviewRun(item, 2);
-      assert.notEqual(second, first);
+      expect(second).not.toBe(first);
       await item.command({ variant: "pause" });
       await item.sleep("29 minutes");
-      assert.equal(await cancelsOf(item, second), 0);
+      expect(await cancelsOf(item, second)).toBe(0);
       await item.sleep("2 minutes");
-      assert.equal(await cancelsOf(item, second), 1);
+      expect(await cancelsOf(item, second)).toBe(1);
       await item.until("the run ended", ({ runs }) => !Object.keys(runs).length);
       await item.command({ variant: "resume" });
       await approve(item, "appr-1-next");
       const { item: ended, edgeCounters } = await item.result();
-      assert.equal(ended.tag, "closed");
-      assert.deepEqual([edgeCounters.review_failed, edgeCounters.review_passed], [2, undefined]);
-      assert.deepEqual(back.host.sent, MERGED("2"));
-      assert.equal(await cancelsOf(item, first), 1);
+      if (ended.tag !== "closed") expect.unreachable();
+      expect([edgeCounters.review_failed, edgeCounters.review_passed]).toStrictEqual([2, undefined]);
+      expect(back.host.sent).toStrictEqual(MERGED("2"));
+      expect(await cancelsOf(item, first)).toBe(1);
     });
   });
 
@@ -267,10 +266,10 @@ describe("the shipped type with a review, beside a join and a return", () => {
       // A repeat about the first run can come late. It must not end the review that is at work now.
       await give(first);
       await item.sleep("10 minutes");
-      assert.equal(await item.child(`run/${second}`), "RUNNING");
+      expect(await item.child(`run/${second}`)).toBe("RUNNING");
       await give(second);
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -280,15 +279,15 @@ describe("the shipped type with a review, beside a join and a return", () => {
       const first = await reviewRun(item, 1);
       await item.sleep("29 minutes");
       await item.sleep("2 minutes");
-      assert.equal(await item.child(`run/${first}`), "COMPLETED");
+      expect(await item.child(`run/${first}`)).toBe("COMPLETED");
       await sendBack(item, back, "appr-1", 0);
       const second = await reviewRun(item, 2);
       await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
       const { item: ended } = await item.result();
-      assert.equal(ended.tag, "cancelled");
-      assert.equal(await item.child(`run/${second}`), "COMPLETED");
-      assert.equal(approvalPending(await item.state()), false);
-      assert.deepEqual(back.host.sent, []);
+      if (ended.tag !== "cancelled") expect.unreachable();
+      expect(await item.child(`run/${second}`)).toBe("COMPLETED");
+      expect(approvalPending(await item.state())).toBe(false);
+      expect(back.host.sent).toStrictEqual([]);
     });
   });
 });

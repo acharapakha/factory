@@ -1,14 +1,14 @@
 import { createInterface } from "node:readline";
 import { validateCommandId } from "@acharapakha/factory-contracts";
-import { isScenario, type Router, startStandIn } from "./server.ts";
+import { isScenario, type Router, standIn } from "./server.ts";
 
 const latestTime = Date.parse("9999-12-31T23:54:59.999Z");
 
 const WITHOUT = "--without=";
 const REMOVABLE = ["ListInstanceProjects", "RequestProject", "ControlProjectLifecycle"];
 
-export async function run(
-  router: Router & { nameOf: (repository: string) => string | undefined },
+export function launcher(
+  router: Pick<Router, "OperationProblem"> & { nameOf: (repository: string) => string | undefined },
   args: readonly string[],
 ) {
   const projects = args.includes("--projects");
@@ -21,21 +21,12 @@ export async function run(
     throw new Error("Expected a scenario and optional --no-tracker");
   let at: number | undefined;
   const now = () => at ?? Date.now();
-  const world = await startStandIn(router, {
+  const world = standIn(router.OperationProblem, {
     scenario,
     now,
     ...(args.includes("--no-tracker") && { queue: () => ({ projectId: "proj-1", asking: false }) }),
     ...(projects && { projects: { nameOf: router.nameOf, without } }),
   });
-  console.log(`API ${world.baseUrl}`);
-
-  const lines = process.send ? undefined : createInterface({ input: process.stdin });
-  function stop() {
-    lines?.close();
-    if (process.connected) process.disconnect?.();
-    if (world.server.listening) world.server.close();
-  }
-
   function change(control: unknown) {
     if (typeof control === "string" && isScenario(control, projects)) world.setScenario(control);
     else if (control && typeof control === "object" && Object.keys(control).length === 1) {
@@ -56,11 +47,8 @@ export async function run(
     } else return "invalid control";
     return "changed";
   }
-  if (process.send) {
-    process.on("message", (control: unknown) => process.send?.(change(control)));
-    process.once("disconnect", stop);
-  }
-  lines?.on("line", (line) => {
+
+  function lineControl(line: string) {
     const [verb, value, extra, code, ...rest] = line.trim().split(/\s+/);
     let control: unknown;
     if (verb === "project" && !rest.length)
@@ -72,8 +60,32 @@ export async function run(
       if ((verb === "now" || verb === "advance") && /^\d+$/.test(value))
         control = { now: Number(value) + (verb === "advance" ? now() : 0) };
     }
-    console.log(change(control));
-  });
+    return change(control);
+  }
+  return { ...world, change, lineControl };
+}
+
+export async function run(
+  router: Router & { nameOf: (repository: string) => string | undefined },
+  args: readonly string[],
+) {
+  const { options, bindings, change, lineControl } = launcher(router, args);
+  const server = await router.startHttp(options, bindings);
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback listener");
+  console.log(`API http://127.0.0.1:${address.port}`);
+
+  const lines = process.send ? undefined : createInterface({ input: process.stdin });
+  function stop() {
+    lines?.close();
+    if (process.connected) process.disconnect?.();
+    if (server.listening) server.close();
+  }
+  if (process.send) {
+    process.on("message", (control: unknown) => process.send?.(change(control)));
+    process.once("disconnect", stop);
+  }
+  lines?.on("line", (line) => console.log(lineControl(line)));
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 }

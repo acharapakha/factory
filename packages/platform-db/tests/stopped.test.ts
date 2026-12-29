@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { type AddressInfo, createServer, type Server } from "node:net";
-import { type TestContext, test } from "node:test";
 import { migrationPlan } from "../src/migrate.ts";
 
 async function listen(server: Server) {
@@ -11,7 +10,7 @@ async function listen(server: Server) {
 }
 
 /** Answers the start message with an error of this SQLSTATE, as PostgreSQL does, and hangs up. */
-async function refusing(t: TestContext, code: string) {
+async function refusing(code: string) {
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.once("data", () => {
@@ -22,7 +21,7 @@ async function refusing(t: TestContext, code: string) {
       socket.end(Buffer.concat([head, fields]));
     });
   });
-  t.after(() => void server.close());
+  onTestFinished(() => void server.close());
   return listen(server);
 }
 
@@ -39,14 +38,14 @@ test("names a database that can't be reached", async () => {
   const port = await listen(server);
   server.close();
   await once(server, "close");
-  assert.equal(await run(port), "unreachable");
+  expect(await run(port)).toBe("unreachable");
 });
 
-test("names a refused login", async (t) => {
-  for (const code of ["28P01", "28000"]) assert.equal(await run(await refusing(t, code)), "refused login");
+test("names a refused login", async () => {
+  for (const code of ["28P01", "28000"]) expect(await run(await refusing(code))).toBe("refused login");
 });
 
 // Only the named causes get a name of their own.
-test("stops without a name on any other refusal", async (t) => {
-  assert.equal(await run(await refusing(t, "53300")), "stopped");
+test("stops without a name on any other refusal", async () => {
+  expect(await run(await refusing("53300"))).toBe("stopped");
 });

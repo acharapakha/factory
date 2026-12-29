@@ -2,8 +2,7 @@
 // temporary workspace, judged by its exit code, its output, and what the compiler says about the
 // files it wrote.
 
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -15,12 +14,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { FIXTURES, sim, withWorkspace } from "./harness.ts";
+import { typecheck } from "./typecheck.ts";
 
 const UNIT = "packages/domain/runs";
 const MACHINES = `${UNIT}/machines`;
@@ -38,8 +36,6 @@ function placeMachine(root: string, folder: string, name: string, body?: unknown
 }
 
 function tsc(root: string, files: readonly string[]): { status: number | null; out: string } {
-  const require = createRequire(import.meta.url);
-  const pkg = require.resolve("typescript/package.json");
   const base = join(import.meta.dirname, "../../../../tsconfig.base.json");
   const config = join(root, "tsconfig.json");
   writeFileSync(
@@ -50,21 +46,21 @@ function tsc(root: string, files: readonly string[]): { status: number | null; o
       files: files.map((f) => join(root, f)),
     }),
   );
-  const run = spawnSync(process.execPath, [join(dirname(pkg), "bin/tsc"), "-p", config], { encoding: "utf8" });
-  return { status: run.status, out: run.stdout + run.stderr };
+  const generated = readdirSync(join(root, UNIT, "src/machines")).map((file) => join(root, UNIT, "src/machines", file));
+  return typecheck(config, [...files.map((file) => join(root, file)), ...generated], base);
 }
 
 // Why: the generated table is what every domain builds its transition function on; if it does not
 // compile under the repo's strict settings, or its types do not narrow ids to their states, no
 // domain can use it. The consumer file is the shape a domain writes.
 test("sim gen turns a unit's machine files into tables that typecheck and narrow", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, MACHINES, "logical_turn");
     placeMachine(root, MACHINES, "run");
-    const run = sim("gen", "--root", root);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /wrote packages\/domain\/runs\/src\/machines\/logical_turn\.generated\.ts/);
-    assert.match(run.stdout, /wrote packages\/domain\/runs\/src\/machines\/run\.generated\.ts/);
+    const run = await sim("gen", "--root", root);
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/wrote packages\/domain\/runs\/src\/machines\/logical_turn\.generated\.ts/);
+    expect(run.stdout).toMatch(/wrote packages\/domain\/runs\/src\/machines\/run\.generated\.ts/);
     writeFileSync(
       join(root, UNIT, "src/use.ts"),
       [
@@ -82,7 +78,7 @@ test("sim gen turns a unit's machine files into tables that typecheck and narrow
       ].join("\n"),
     );
     const typed = tsc(root, [`${UNIT}/src/use.ts`]);
-    assert.equal(typed.status, 0, typed.out);
+    expect(typed.status, typed.out).toBe(0);
   });
 });
 
@@ -101,105 +97,96 @@ test("the generated step function follows the file's order and guards", async ()
         { from: "open", event: "close", to: "shut", guard: "asked" },
       ],
     });
-    assert.equal(sim("gen", "--root", root).status, 0);
+    if ((await sim("gen", "--root", root)).status !== 0) expect.unreachable();
     const url = (name: string): string => pathToFileURL(join(root, UNIT, `src/machines/${name}.generated.ts`)).href;
     const lt: unknown = await import(url("logical_turn"));
     const pair: unknown = await import(url("pair"));
     type StepFn = (tag: string, type: string, guard: (g: string) => boolean) => { id: string; to: string } | null;
     const step = (mod: unknown, name: string): StepFn => {
-      assert.ok(typeof mod === "object" && mod !== null && name in mod);
+      if (!(typeof mod === "object" && mod !== null && name in mod)) expect.unreachable();
       const fn: unknown = Reflect.get(mod, name);
-      assert.ok(typeof fn === "function");
+      if (!(typeof fn === "function")) expect.unreachable();
       return (tag, type, guard) => Reflect.apply(fn, undefined, [tag, type, guard]);
     };
     const ltStep = step(lt, "logicalTurnStep");
-    assert.deepEqual(
-      ltStep("reserved", "commit", () => true),
-      { id: "reserved.commit.committed", to: "committed" },
-    );
-    assert.deepEqual(
-      ltStep("reserved", "commit", () => false),
-      { id: "reserved.commit.reserved", to: "reserved" },
-    );
-    assert.equal(
-      ltStep("committed", "commit", () => true),
-      null,
-    );
+    expect(ltStep("reserved", "commit", () => true)).toStrictEqual({
+      id: "reserved.commit.committed",
+      to: "committed",
+    });
+    expect(ltStep("reserved", "commit", () => false)).toStrictEqual({ id: "reserved.commit.reserved", to: "reserved" });
+    expect(ltStep("committed", "commit", () => true)).toBe(null);
     const pairStep = step(pair, "pairStep");
-    assert.deepEqual(
-      pairStep("open", "close", (g) => g === "asked"),
-      { id: "open.close.shut.when_asked", to: "shut" },
-    );
-    assert.equal(
-      pairStep("open", "close", () => false),
-      null,
-    );
+    expect(pairStep("open", "close", (g) => g === "asked")).toStrictEqual({
+      id: "open.close.shut.when_asked",
+      to: "shut",
+    });
+    expect(pairStep("open", "close", () => false)).toBe(null);
   });
 });
 
 // Why: freshness is what keeps the committed table equal to the validated file; an edited machine
 // file that nobody regenerated must stop the gate, not ship a stale table.
 test("editing a machine file without regenerating fails sim check and sim gen --check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, MACHINES, "logical_turn");
-    assert.equal(sim("gen", "--root", root).status, 0);
-    assert.equal(sim("check", "--root", root).status, 0);
+    if ((await sim("gen", "--root", root)).status !== 0) expect.unreachable();
+    if ((await sim("check", "--root", root)).status !== 0) expect.unreachable();
     const file = join(root, UNIT, "machines/logical_turn.machine.json");
     writeFileSync(file, readFileSync(file, "utf8").replaceAll('"nothing_presented"', '"nothing_shown"'));
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(
-      checked.stdout,
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(
       /packages\/domain\/runs\/src\/machines\/logical_turn\.generated\.ts: fresh: differs from its machine file; run `sim gen`/,
     );
-    assert.equal(sim("gen", "--check", "--root", root).status, 1);
+    if ((await sim("gen", "--check", "--root", root)).status !== 1) expect.unreachable();
   });
 });
 
 // Why: machine files and scenarios go into a public repo; a description that still points at
 // private planning material must fail the gate before it is merged.
 test("a machine file that names a private design document fails sim check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, MACHINES, "logical_turn");
     const file = join(root, UNIT, "machines/logical_turn.machine.json");
     const body: unknown = JSON.parse(readFileSync(file, "utf8"));
-    assert.ok(typeof body === "object" && body !== null);
+    if (!(typeof body === "object" && body !== null)) expect.unreachable();
     placeMachine(root, MACHINES, "logical_turn", {
       ...body,
       description: "Logical turn, as A9.md \u00a72 designs it.",
     });
-    assert.equal(sim("gen", "--root", root).status, 0);
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /logical_turn\.machine\.json: public-text: remove .*"A9"/);
+    if ((await sim("gen", "--root", root)).status !== 0) expect.unreachable();
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/logical_turn\.machine\.json: public-text: remove .*"A9"/);
   });
 });
 
 // Why: units may share a package; a folder there that sim did not see would keep a stale table and
 // hide a staged copy of its machine.
 test("a folder with a charter inside a package is a unit with machines of its own", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, "packages/tooling/sim/machines/feature-ship", "run");
     placeMachine(root, "packages/features/ship/machines", "logical_turn");
-    assert.match(sim("gen", "--root", root).stdout, /wrote packages\/features\/ship\/src\/machines\/logical_turn\.gen/);
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /move it to packages\/features\/ship\/machines\/run\.machine\.json/);
+    expect((await sim("gen", "--root", root)).stdout).toMatch(
+      /wrote packages\/features\/ship\/src\/machines\/logical_turn\.gen/,
+    );
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/move it to packages\/features\/ship\/machines\/run\.machine\.json/);
   });
 });
 
 // Why: a staged file left behind once its owner unit exists becomes a second, unchecked copy of
 // the machine; the check names where it belongs.
 test("a staged machine file whose owner unit exists fails sim check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, STAGED, "logical_turn");
-    assert.equal(sim("check", "--root", root).status, 0);
+    if ((await sim("check", "--root", root)).status !== 0) expect.unreachable();
     mkdirSync(join(root, UNIT), { recursive: true });
     writeFileSync(join(root, UNIT, "CHARTER.md"), "");
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(
-      checked.stdout,
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(
       /logical_turn\.machine\.json: staged-placement: its owner exists; move it to packages\/domain\/runs\/machines\/logical_turn\.machine\.json/,
     );
   });
@@ -207,7 +194,7 @@ test("a staged machine file whose owner unit exists fails sim check", async () =
 
 // Why: a machine file the statechart tool rejects is not a validated model; check must say so.
 test("a machine file that does not validate fails sim check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, STAGED, "orphan", {
       initial: "a",
       states: ["a", "b", "c"],
@@ -215,9 +202,9 @@ test("a machine file that does not validate fails sim check", async () => {
       events: ["go"],
       transitions: [{ from: "a", event: "go", to: "b" }],
     });
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /orphan\.machine\.json: validate: .*"c"/);
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/orphan\.machine\.json: validate: .*"c"/);
   });
 });
 
@@ -225,7 +212,7 @@ test("a machine file that does not validate fails sim check", async () => {
 // would redirect those writes and removals outside the unit, so gen must refuse before touching anything.
 test("sim gen refuses a symlinked src/machines or a symlinked ancestor, and writes nothing", async () => {
   for (const linked of ["src/machines", "src"]) {
-    await withWorkspace((root) => {
+    await withWorkspace(async (root) => {
       placeMachine(root, MACHINES, "logical_turn");
       const outside = mkdtempSync(join(tmpdir(), "sim-outside-"));
       try {
@@ -235,15 +222,15 @@ test("sim gen refuses a symlinked src/machines or a symlinked ancestor, and writ
         writeFileSync(join(machinesDir, "stale.generated.ts"), "export {};\n");
         mkdirSync(dirname(join(root, UNIT, linked)), { recursive: true });
         symlinkSync(outside, join(root, UNIT, linked));
-        const run = sim("gen", "--root", root);
-        assert.equal(run.status, 1, run.stdout);
-        assert.match(run.stdout, new RegExp(`packages/domain/runs/${linked}: symlink: `));
-        assert.ok(existsSync(join(machinesDir, "stale.generated.ts")), "a file outside the unit was removed");
-        assert.deepEqual(
+        const run = await sim("gen", "--root", root);
+        expect(run.status, run.stdout).toBe(1);
+        expect(run.stdout).toMatch(new RegExp(`packages/domain/runs/${linked}: symlink: `));
+        if (!existsSync(join(machinesDir, "stale.generated.ts")))
+          expect.unreachable("a file outside the unit was removed");
+        expect(
           readdirSync(machinesDir).filter((f) => f.endsWith(".generated.ts")),
-          ["stale.generated.ts"],
           "gen wrote through the symlink",
-        );
+        ).toStrictEqual(["stale.generated.ts"]);
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }
@@ -254,52 +241,52 @@ test("sim gen refuses a symlinked src/machines or a symlinked ancestor, and writ
 // Why: a unit folder name with a backslash reads as two path segments on some systems, so the
 // symlink walk could miss a link under it; gen refuses such a unit before writing anything.
 test("sim gen refuses a unit whose folder name holds a backslash", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, "packages/foo\\bar/machines", "logical_turn");
-    const run = sim("gen", "--root", root);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /packages\/foo\\bar: unit-name: /);
-    assert.equal(existsSync(join(root, "packages/foo\\bar/src")), false);
+    const run = await sim("gen", "--root", root);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/packages\/foo\\bar: unit-name: /);
+    expect(existsSync(join(root, "packages/foo\\bar/src"))).toBe(false);
   });
 });
 
 // Why: the public-text rule reads what a JSON parser reads; an escaped reference in the raw text
 // is the same text once decoded and must not slip past.
 test("an escaped private reference in a machine file fails sim check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, MACHINES, "logical_turn");
     const file = join(root, MACHINES, "logical_turn.machine.json");
     const raw = readFileSync(file, "utf8").replace(/"description": "[^"]*"/, '"description": "see \\u0041\\u0039.md"');
     writeFileSync(file, raw);
-    assert.equal(sim("gen", "--root", root).status, 0);
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /logical_turn\.machine\.json: public-text: remove .*"A9"/);
+    if ((await sim("gen", "--root", root)).status !== 0) expect.unreachable();
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/logical_turn\.machine\.json: public-text: remove .*"A9"/);
   });
 });
 
 // Why: a scenario that is not JSON cannot be scanned for private text; check must fail on it.
 test("a scenario that is not valid JSON fails sim check", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     mkdirSync(join(root, "packages/tooling/sim/scenarios"), { recursive: true });
     writeFileSync(join(root, "packages/tooling/sim/scenarios/broken.json"), "{ not json");
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /broken\.json: scenario-file: not valid JSON/);
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/broken\.json: scenario-file: not valid JSON/);
   });
 });
 
 // Why: a JSON parser keeps only the last of two equal keys, so text in the earlier one would be
 // neither checked nor used; a machine file with a repeated key is refused.
 test("a machine file with a repeated key fails sim check and sim gen", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     placeMachine(root, MACHINES, "logical_turn");
     const file = join(root, MACHINES, "logical_turn.machine.json");
     const raw = readFileSync(file, "utf8").replace('"description": ', '"description": "see A9.md",\n  "description": ');
     writeFileSync(file, raw);
-    const checked = sim("check", "--root", root);
-    assert.equal(checked.status, 1);
-    assert.match(checked.stdout, /logical_turn\.machine\.json: machine-file: repeated key "description"/);
-    assert.equal(sim("gen", "--root", root).status, 1);
+    const checked = await sim("check", "--root", root);
+    if (checked.status !== 1) expect.unreachable();
+    expect(checked.stdout).toMatch(/logical_turn\.machine\.json: machine-file: repeated key "description"/);
+    if ((await sim("gen", "--root", root)).status !== 1) expect.unreachable();
   });
 });

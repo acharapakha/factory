@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type ApprovalChange, approvalFact } from "../src/activities/index.ts";
 
 const owner = { instanceId: "local", actorId: "owner", kind: "human" } as ApprovalChange["actor"];
@@ -20,7 +19,7 @@ const statement = (change: Partial<ApprovalChange>) => {
     labelCursor: 0,
     ...change,
   });
-  assert.ok("body" in entry);
+  if (!("body" in entry)) expect.unreachable();
   return entry.body.statement;
 };
 
@@ -29,42 +28,38 @@ const byProgram = (name: string) =>
   `, without the owner, by the program ${name} with its own login, because no rule calls the change critical`;
 
 test("an approval by the review names the run that approved", () => {
-  assert.equal(
-    statement({ actor: review, reviewRunId: "run-7" }),
+  expect(statement({ actor: review, reviewRunId: "run-7" })).toBe(
     `${approved}, without the owner, because the review run run-7 approved this exact version and no rule calls the change critical`,
   );
 });
 
 // The reviewer approved a commit. Only the gate named the rules.
 test("a review of a critical change names its rules without claiming the reviewer checked them", () => {
-  assert.equal(
-    statement({ actor: review, reviewRunId: "run-7", reviewRules: ["mode_guard", "stored_data"] }),
+  expect(statement({ actor: review, reviewRunId: "run-7", reviewRules: ["mode_guard", "stored_data"] })).toBe(
     `${approved}, without the owner, because the review run run-7 approved this exact version, which these rules call critical: mode_guard, stored_data`,
   );
 });
 
 test("an approval by a program names the program", () => {
-  assert.equal(statement({ actor: program }), `${approved}${byProgram("helper")}`);
+  expect(statement({ actor: program })).toBe(`${approved}${byProgram("helper")}`);
 });
 
 test("an approval by the owner says how it was confirmed", () => {
-  assert.equal(statement({ method: "totp" }), `${approved}, confirmed by a one-time code`);
-  assert.equal(statement({}), approved);
+  expect(statement({ method: "totp" })).toBe(`${approved}, confirmed by a one-time code`);
+  expect(statement({})).toBe(approved);
 });
 
 test("nothing claims a review approval that is not known", () => {
-  assert.equal(statement({ actor: review }), `${approved}${byProgram("agent-review")}`);
-  assert.equal(
-    statement({ actor: review, reviewRunId: "run-7", state: "sent_back" }),
+  expect(statement({ actor: review })).toBe(`${approved}${byProgram("agent-review")}`);
+  expect(statement({ actor: review, reviewRunId: "run-7", state: "sent_back" })).toBe(
     `Approval a1 sent back to the agent for d1${byProgram("agent-review")}`,
   );
 });
 
 test("only the service can attribute an approval to the publication rule", () => {
   const via = "publication-rule";
-  assert.equal(
-    statement({ actor: { ...review, via } }),
+  expect(statement({ actor: { ...review, via } })).toBe(
     `${approved}, without the owner, because the publication rule allowed the push and the pull request. The merge still needs approval.`,
   );
-  assert.equal(statement({ actor: { ...program, via } }), `${approved}${byProgram(via)}`);
+  expect(statement({ actor: { ...program, via } })).toBe(`${approved}${byProgram(via)}`);
 });

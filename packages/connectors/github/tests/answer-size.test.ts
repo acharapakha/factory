@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { githubCodeHost, type HttpTransport } from "@acharapakha/factory-connectors/github";
 
@@ -45,9 +44,9 @@ function endless(status = 200, headers: Record<string, string> = {}) {
 }
 
 function assertDropped({ seen }: ReturnType<typeof endless>, result: unknown) {
-  assert.equal(seen.cancelled, true);
-  assert.ok(seen.sent <= LIMIT + 2 * CHUNK, `${seen.sent} bytes were asked for`);
-  assert.ok(!JSON.stringify(result).includes(token));
+  if (seen.cancelled !== true) expect.unreachable();
+  if (!(seen.sent <= LIMIT + 2 * CHUNK)) expect.unreachable(`${seen.sent} bytes were asked for`);
+  if (JSON.stringify(result).includes(token)) expect.unreachable();
 }
 
 /** A login whose account and repository are in order, apart from the requests that `route` answers. */
@@ -83,7 +82,7 @@ describe("the largest answer from GitHub", () => {
     test(`drops an answer over the limit with ${name}`, async () => {
       const big = endless(200, headers);
       const result = await open((r) => (r.url === root ? big.response : undefined)).checkAccess(repo, "read");
-      assert.deepEqual(result, tooLarge);
+      expect<unknown>(result).toStrictEqual(tooLarge);
       assertDropped(big, result);
     });
   }
@@ -91,21 +90,21 @@ describe("the largest answer from GitHub", () => {
   test("reads an answer exactly at the limit and drops one byte more", async () => {
     const read = (size: number) =>
       open((r) => (r.url.endsWith("/user") ? account(size) : undefined)).checkAccess(repo, "read");
-    assert.equal((await read(LIMIT)).ok, true);
-    assert.deepEqual(await read(LIMIT + 1), tooLarge);
+    if ((await read(LIMIT)).ok !== true) expect.unreachable();
+    expect<unknown>(await read(LIMIT + 1)).toStrictEqual(tooLarge);
   });
 
   // Why: a small compressed answer can unpack to any size.
-  test("counts the bytes after decompression", async (t) => {
+  test("counts the bytes after decompression", async () => {
     const packed = gzipSync(Buffer.alloc(LIMIT + 1, " "));
     const server = createServer((_request, response) => {
       response.writeHead(200, { "content-encoding": "gzip", "content-length": packed.length }).end(packed);
     });
-    t.after(() => server.close());
+    onTestFinished(() => server.close());
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    assert.deepEqual(await open(() => fetch(url)).checkAccess(repo, "read"), tooLarge);
+    expect<unknown>(await open(() => fetch(url)).checkAccess(repo, "read")).toStrictEqual(tooLarge);
   });
 
   // Why: an error answer that is read must stop at the limit too.
@@ -117,8 +116,8 @@ describe("the largest answer from GitHub", () => {
       return big.response;
     });
     const result = await host.getChecks(repo, sha);
-    assert.equal(result.ok, false);
-    assert.ok(big);
+    if (result.ok !== false) expect.unreachable();
+    if (!big) expect.unreachable();
     assertDropped(big, result);
   });
 
@@ -147,7 +146,7 @@ describe("the largest answer from GitHub", () => {
         proposerLabels: { untrusted: false, sensitive: false },
         payload: { kind: "pr", ...text },
       });
-      assert.ok(rendered.ok);
+      if (!rendered.ok) expect.unreachable();
       const result = await host.openPr({
         repo,
         ...text,
@@ -155,11 +154,11 @@ describe("the largest answer from GitHub", () => {
         expectedHeadSha: sha,
         expectedRepresentationDigest: rendered.value.digest,
       });
-      assert.deepEqual(result, {
+      expect(result).toStrictEqual({
         ok: false,
         error: { kind: "ambiguous", operation: "open_pr", reason: "GitHub write outcome unknown" },
       });
-      assert.equal(sent, 1);
+      if (sent !== 1) expect.unreachable();
       assertDropped(big, result);
     });
   }

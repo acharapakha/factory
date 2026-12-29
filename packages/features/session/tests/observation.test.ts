@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { turnObservation } from "../src/activities/host/index.ts";
 
 const started = { type: "session.started", nativeSessionId: "private meeting", cliVersion: "draft" } as const;
@@ -13,22 +12,22 @@ const answer = (callId: string, tool = read) => ({ type: "tool.completed", callI
 test("only exact, enabled tools have names and no provider text reaches the rows", () => {
   const foreign = ["customer", "mcp__factory__customer", "mcp__factory__read_file", `customer_${read}`];
   const { observe } = turnObservation([read, ...foreign], 1000, 0);
-  assert.deepEqual(observe(started, 0), {
+  expect(observe(started, 0)).toStrictEqual({
     rows: [{ sequence: 1, elapsedMs: 0, phase: "turn", status: "working", tool: null, call: null, callCount: 0 }],
   });
-  assert.deepEqual(observe({ type: "assistant.text", text: "private notes" }, 1), { rows: [] });
+  expect(observe({ type: "assistant.text", text: "private notes" }, 1)).toStrictEqual({ rows: [] });
   for (const [i, tool] of [...foreign, pipeline].entries()) {
     const call = i + 1;
     const id = `private invoice ${call}`;
     const common = { phase: "tool", tool: null, call, callCount: call };
-    assert.deepEqual(observe(request(id, tool), call), {
+    expect<unknown>(observe(request(id, tool), call)).toStrictEqual({
       rows: [{ ...common, sequence: 2 * call, elapsedMs: call, status: "working" }],
     });
-    assert.deepEqual(observe({ ...answer(id, tool), status: "denied" }, call), {
+    expect<unknown>(observe({ ...answer(id, tool), status: "denied" }, call)).toStrictEqual({
       rows: [{ ...common, sequence: 2 * call + 1, elapsedMs: call, status: "denied" }],
     });
   }
-  assert.deepEqual(observe({ type: "error", errorClass: "fatal", detail: "private reason" }, 6), {
+  expect(observe({ type: "error", errorClass: "fatal", detail: "private reason" }, 6)).toStrictEqual({
     rows: [{ sequence: 12, elapsedMs: 6, phase: "turn", status: "error", tool: null, call: null, callCount: 5 }],
     timing: { startMs: 1000, endMs: 1006, toolMs: 0, callCount: 5, incomplete: false },
   });
@@ -46,22 +45,21 @@ test("calls keep their numbers and timing excludes startup, gaps and cleanup", (
     observe(request("last", pipeline), 150),
     observe(answer("last", pipeline), 154),
   ].flatMap((update) => update.rows);
-  assert.deepEqual(
+  expect(
     rows.map(({ elapsedMs, tool, status, call, callCount }) => [elapsedMs, tool, status, call, callCount]),
-    [
-      [20, "read_file", "working", 1, 1],
-      [22, "read_file", "working", 2, 2],
-      [26, "read_file", "error", 2, 2],
-      [30, "read_file", "finished", 1, 2],
-      [50, "pipeline_read", "working", 3, 3],
-      [54, "pipeline_read", "finished", 3, 3],
-    ],
-  );
-  assert.deepEqual(observe(finished, 160), {
+  ).toStrictEqual([
+    [20, "read_file", "working", 1, 1],
+    [22, "read_file", "working", 2, 2],
+    [26, "read_file", "error", 2, 2],
+    [30, "read_file", "finished", 1, 2],
+    [50, "pipeline_read", "working", 3, 3],
+    [54, "pipeline_read", "finished", 3, 3],
+  ]);
+  expect(observe(finished, 160)).toStrictEqual({
     rows: [{ sequence: 8, elapsedMs: 60, phase: "turn", status: "finished", tool: null, call: null, callCount: 3 }],
     timing: { startMs: 1010, endMs: 1060, toolMs: 14, callCount: 3, incomplete: false },
   });
-  assert.deepEqual(interrupt(200), { rows: [] });
+  expect(interrupt(200)).toStrictEqual({ rows: [] });
 });
 
 // Why: cancellation can end the iterator without an answer or even a terminal event.
@@ -71,7 +69,7 @@ test("interrupt closes every open call and finishes the turn once", () => {
   observe(request("a"), 2);
   observe(request("b", pipeline), 4);
   const common = { elapsedMs: 9, status: "interrupted", callCount: 2 };
-  assert.deepEqual(interrupt(9), {
+  expect<unknown>(interrupt(9)).toStrictEqual({
     rows: [
       { ...common, sequence: 4, phase: "tool", tool: "read_file", call: 1 },
       { ...common, sequence: 5, phase: "tool", tool: null, call: 2 },
@@ -79,8 +77,8 @@ test("interrupt closes every open call and finishes the turn once", () => {
     ],
     timing: { startMs: 1000, endMs: 1009, toolMs: 7, callCount: 2, incomplete: true },
   });
-  assert.deepEqual(observe(answer("a"), 11), { rows: [] });
-  assert.deepEqual(interrupt(12), { rows: [] });
+  expect(observe(answer("a"), 11)).toStrictEqual({ rows: [] });
+  expect(interrupt(12)).toStrictEqual({ rows: [] });
 });
 
 // Why: two different tools can both be displayed as unknown. Compare their original names.
@@ -88,10 +86,10 @@ test("only the matching answer closes a call and a conflict leaves timing incomp
   const { observe } = turnObservation([], 1000, 0);
   observe(started, 0);
   observe(request("a"), 1);
-  assert.deepEqual(observe(answer("b"), 2), { rows: [] });
-  assert.deepEqual(observe(answer("a", pipeline), 3), { rows: [] });
-  assert.equal(observe(answer("a"), 6).rows[0]?.call, 1);
-  assert.deepEqual(observe(finished, 8).timing, {
+  expect(observe(answer("b"), 2)).toStrictEqual({ rows: [] });
+  expect(observe(answer("a", pipeline), 3)).toStrictEqual({ rows: [] });
+  if (observe(answer("a"), 6).rows[0]?.call !== 1) expect.unreachable();
+  expect(observe(finished, 8).timing).toStrictEqual({
     startMs: 1000,
     endMs: 1008,
     toolMs: 5,
@@ -106,20 +104,17 @@ test("a terminal event closes an unanswered call and marks the measurement incom
   observe(started, 0);
   observe(request("a"), 1);
   const end = observe(finished, 8);
-  assert.deepEqual(
-    end.rows.map(({ status, call }) => [status, call]),
-    [
-      ["interrupted", 1],
-      ["finished", null],
-    ],
-  );
-  assert.deepEqual(end.timing, { startMs: 1000, endMs: 1008, toolMs: 7, callCount: 1, incomplete: true });
+  expect(end.rows.map(({ status, call }) => [status, call])).toStrictEqual([
+    ["interrupted", 1],
+    ["finished", null],
+  ]);
+  expect(end.timing).toStrictEqual({ startMs: 1000, endMs: 1008, toolMs: 7, callCount: 1, incomplete: true });
 });
 
 // Why: a provider can refuse before the session opens. Startup is never model time.
 test("a limit alone ends the turn with no measured session", () => {
   const { observe } = turnObservation([], 1000, 30);
-  assert.deepEqual(observe({ type: "turn.limit", kind: "quota", resetsAt: null, detail: "private" }, 70), {
+  expect(observe({ type: "turn.limit", kind: "quota", resetsAt: null, detail: "private" }, 70)).toStrictEqual({
     rows: [{ sequence: 1, elapsedMs: 40, phase: "turn", status: "limit", tool: null, call: null, callCount: 0 }],
     timing: { startMs: 1040, endMs: 1040, toolMs: 0, callCount: 0, incomplete: true },
   });
@@ -130,8 +125,8 @@ test("invalid readings leave the last good elapsed time in place", () => {
   const { observe } = turnObservation([read], 1000, 0);
   observe(started, 1);
   observe(request("a"), 5);
-  assert.equal(observe(answer("a"), 4).rows[0]?.elapsedMs, 5);
-  assert.deepEqual(observe(finished, Number.NaN).timing, {
+  if (observe(answer("a"), 4).rows[0]?.elapsedMs !== 5) expect.unreachable();
+  expect(observe(finished, Number.NaN).timing).toStrictEqual({
     startMs: 1001,
     endMs: 1005,
     toolMs: 0,

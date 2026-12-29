@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
@@ -70,6 +70,6 @@ export function createFactsHost(
 }
 
 export function okValue<T>(result: CodeHostResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }

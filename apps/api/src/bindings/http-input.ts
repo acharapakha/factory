@@ -1,6 +1,12 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
+import type { Readable } from "node:stream";
 import { checkRules, validateContract, validateId } from "@acharapakha/factory-contracts";
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
+
+export type HttpRequest = Readable &
+  Pick<IncomingMessage, "headers" | "headersDistinct" | "trailers" | "method" | "url"> & {
+    socket: Pick<IncomingMessage["socket"], "localAddress" | "localPort">;
+  };
 
 type Params = Readonly<Record<string, string>>;
 type Input = { readonly value: unknown };
@@ -20,7 +26,10 @@ const STEP_UP = new Map<string, "optional" | "required">([
   ["VerifyInstanceSettingsChallenge", "required"],
 ]);
 
-export function readStepUp(request: IncomingMessage, operation: string): { readonly stepUp?: StepUp } | undefined {
+export function readStepUp(
+  request: Pick<HttpRequest, "headersDistinct">,
+  operation: string,
+): { readonly stepUp?: StepUp } | undefined {
   const mode = STEP_UP.get(operation);
   const challenge = request.headersDistinct[CHALLENGE];
   const proofHeaders = request.headersDistinct[PROOF];
@@ -93,7 +102,7 @@ function decodeCommand(
   return { value };
 }
 
-function readBody(request: IncomingMessage, timeout: number, limit: number): Promise<Buffer | undefined> {
+function readBody(request: HttpRequest, timeout: number, limit: number): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -148,8 +157,8 @@ export async function readInput(
   route: HttpOperation,
   params: Params,
   query: string | undefined,
-  request: IncomingMessage,
-  response: ServerResponse,
+  request: HttpRequest,
+  response: { writeContinue(): void },
   timeout: number,
   stepUp: StepUp | undefined,
 ): Promise<Input | undefined> {

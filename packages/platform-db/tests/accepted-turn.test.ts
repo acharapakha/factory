@@ -1,12 +1,23 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { Pool } from "pg";
 import { keepShipRecord, openRepositories } from "../src/index.ts";
 
+afterEach(() => {
+  mock.restore();
+});
+
 const projectId = "10000000-0000-4000-8000-000000000001";
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
-async function session(t: TestContext, respond: (sql: string, params: readonly unknown[]) => unknown[]) {
-  t.mock.method(Pool.prototype, "connect", async () => ({
+async function session(respond: (sql: string, params: readonly unknown[]) => unknown[]) {
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -27,26 +38,26 @@ async function session(t: TestContext, respond: (sql: string, params: readonly u
     ready: { open: true },
     max: 1,
   });
-  t.after(() => db.close());
+  onTestFinished(() => db.close());
   const scope = await db.resolveScope(worker, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   return scope.value;
 }
 
 for (const scenario of ["settled", "open approval", "unfinished step", "agent", "missing", "repeat"]) {
-  test(`recording acceptance releases only a settled delivery turn (${scenario})`, async (t) => {
+  test(`recording acceptance releases only a settled delivery turn (${scenario})`, async () => {
     const turn = { itemId: "item", traversalId: "pass" };
     let saved = false;
     let released = false;
-    const ctx = await session(t, (sql, params) => {
+    const ctx = await session((sql, params) => {
       if (sql.startsWith("select body")) return scenario === "repeat" ? [{ body: "prior" }] : [];
       if (sql.startsWith("insert into public.ship_records")) {
         saved = true;
         return [{}];
       }
-      assert.ok(saved);
+      if (!saved) expect.unreachable();
       if (sql.startsWith("select case")) {
-        assert.deepEqual(params, ["item", "pass"]);
+        expect(params).toStrictEqual(["item", "pass"]);
         return scenario === "missing"
           ? []
           : [
@@ -62,16 +73,16 @@ for (const scenario of ["settled", "open approval", "unfinished step", "agent", 
       if (sql.startsWith("select operation_id"))
         return scenario === "unfinished step" ? [{ operation_id: "merge" }] : [];
       if (sql.startsWith("select approval_id")) return scenario === "open approval" ? [{ approval_id: "gate" }] : [];
-      assert.match(sql, /update public.stage_turns set active=false/);
-      assert.deepEqual(params, ["item", "pass"]);
+      expect(sql).toMatch(/update public.stage_turns set active=false/);
+      expect(params).toStrictEqual(["item", "pass"]);
       released = true;
       return [{ kind: "delivery" }];
     });
     const result = await keepShipRecord(ctx, "accepted", "merge", async () => {
-      assert.notEqual(scenario, "repeat");
+      expect(scenario).not.toBe("repeat");
       return { body: "new", turn };
     });
-    assert.equal(result, scenario === "repeat" ? "prior" : "new");
-    assert.equal(released, scenario === "settled");
+    expect(result).toBe(scenario === "repeat" ? "prior" : "new");
+    expect(released).toBe(scenario === "settled");
   });
 }

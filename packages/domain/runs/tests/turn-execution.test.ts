@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type Interrupt,
   type TurnExecutionEvent,
@@ -34,8 +33,8 @@ test("stop, cancel and fence end every non-final substate in stopping_handoff an
   for (const state of nonFinal) {
     for (const { event, interrupt } of interrupts) {
       const next: Accepted<TurnExecutionState> = accept(turnExecutionTransition, state, event);
-      assert.deepEqual(next.state, { tag: "stopping_handoff", ...base, interrupt }, `${state.tag} × ${event.type}`);
-      assert.deepEqual(next.effects, [{ type: "abandon_turn", turn: T1, reason: "stop_or_cancel" }]);
+      expect(next.state, `${state.tag} × ${event.type}`).toStrictEqual({ tag: "stopping_handoff", ...base, interrupt });
+      expect(next.effects).toStrictEqual([{ type: "abandon_turn", turn: T1, reason: "stop_or_cancel" }]);
     }
   }
 });
@@ -48,12 +47,12 @@ test("a bound batch is presented and run, and a completed turn is checkpointed",
     { tag: "binding_batch", ...base },
     { type: "batch_bound", batchId: BATCH },
   );
-  assert.deepEqual(bound.effects, [{ type: "run_turn", turn: T1, fence: F1, batchId: BATCH }]);
+  expect(bound.effects).toStrictEqual([{ type: "run_turn", turn: T1, fence: F1, batchId: BATCH }]);
   const started = accept(turnExecutionTransition, bound.state, { type: "adapter_turn_started" });
-  assert.equal(started.state.tag, "executing");
+  expect(started.state.tag).toBe("executing");
   const completed = accept(turnExecutionTransition, started.state, { type: "adapter_turn_completed" });
-  assert.deepEqual(completed.state, { tag: "committing", ...base });
-  assert.deepEqual(completed.effects, [{ type: "commit_turn", turn: T1, fence: F1 }]);
+  expect(completed.state).toStrictEqual({ tag: "committing", ...base });
+  expect(completed.effects).toStrictEqual([{ type: "commit_turn", turn: T1, fence: F1 }]);
 });
 
 // Why: the committed turn's outcome decides where the run goes next; a wrong handoff would leave the run
@@ -71,7 +70,7 @@ test("a committed turn hands off by its outcome", () => {
       type: "turn_committed",
       outcome,
     });
-    assert.equal(next.state.tag, tag, outcome);
+    expect(next.state.tag, outcome).toBe(tag);
   }
 });
 
@@ -81,10 +80,10 @@ test("an empty inbox abandons the reserved turn, waiting only when the objective
   const binding: TurnExecutionState = { tag: "binding_batch", ...base };
   const waiting = accept(turnExecutionTransition, binding, { type: "inbox_empty", objectiveWaiting: true });
   const done = accept(turnExecutionTransition, binding, { type: "inbox_empty", objectiveWaiting: false });
-  assert.equal(waiting.state.tag, "awaiting_input_handoff");
-  assert.equal(done.state.tag, "abandoned_handoff");
+  expect(waiting.state.tag).toBe("awaiting_input_handoff");
+  expect(done.state.tag).toBe("abandoned_handoff");
   for (const next of [waiting, done])
-    assert.deepEqual(next.effects, [{ type: "abandon_turn", turn: T1, reason: "nothing_presented" }]);
+    expect(next.effects).toStrictEqual([{ type: "abandon_turn", turn: T1, reason: "nothing_presented" }]);
 });
 
 // Why: a replacement attempt continues binding only when it adopted the turn or rehydrated; a fresh session after a
@@ -99,14 +98,14 @@ test("a replaced attempt binds again under its own fence, and only when it adopt
     fence: f2,
     continuation: "fresh_rehydration",
   });
-  assert.deepEqual(resumed.state, { tag: "binding_batch", turn: t2, fence: f2 });
+  expect(resumed.state).toStrictEqual({ tag: "binding_batch", turn: t2, fence: f2 });
   const refused = turnExecutionTransition(recovering, {
     type: "attempt_replaced",
     turn: t2,
     fence: f2,
     continuation: "failover_fresh_session",
   });
-  assert.equal(refused.ok ? "accepted" : refused.error.rejected, "invalid_transition");
+  expect(refused.ok ? "accepted" : refused.error.rejected).toBe("invalid_transition");
 });
 
 // Why: a completed journal already holds the turn's result; adopting it must go straight to the checkpoint under
@@ -120,15 +119,15 @@ test("a new attempt that adopts a completed journal checkpoints at once and neve
     fence: f2,
     continuation: "adopt_completed_journal",
   });
-  assert.deepEqual(adopted.state, { tag: "committing", turn: T1, fence: f2 });
-  assert.deepEqual(adopted.effects, [{ type: "commit_turn", turn: T1, fence: f2 }]);
+  expect(adopted.state).toStrictEqual({ tag: "committing", turn: T1, fence: f2 });
+  expect(adopted.effects).toStrictEqual([{ type: "commit_turn", turn: T1, fence: f2 }]);
 });
 
 // Why: once the result is stored, or while the database is down at the checkpoint, the commit is an ordinary retried
 // call: no new attempt and no fence bump, or a working turn would be superseded for nothing.
 test("a commit that has not finished is retried under the same fence", () => {
   const committing: TurnExecutionState = { tag: "committing", turn: T1, fence: F1 };
-  assert.deepEqual(accept(turnExecutionTransition, committing, { type: "commit_retry" }), {
+  expect(accept(turnExecutionTransition, committing, { type: "commit_retry" })).toStrictEqual({
     state: committing,
     effects: [{ type: "commit_turn", turn: T1, fence: F1 }],
   });
@@ -139,7 +138,7 @@ test("a commit that has not finished is retried under the same fence", () => {
 test("an event the substate does not accept is rejected", () => {
   const state: TurnExecutionState = { tag: "binding_batch", ...base };
   const event: TurnExecutionEvent = { type: "adapter_turn_completed" };
-  assert.deepEqual(turnExecutionTransition(state, event), {
+  expect(turnExecutionTransition(state, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state, event },
   });

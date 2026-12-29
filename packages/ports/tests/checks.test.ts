@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type CheckEntry, type CheckSuite, type ChecksRead, judgeChecks } from "@acharapakha/factory-ports/code-host";
 
 const run = (name: string, conclusion: CheckEntry["conclusion"] = "success", more: Partial<CheckEntry> = {}) =>
@@ -98,6 +97,7 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ["only skipped checks", { entries: [run("a", "skipped"), run("b", "neutral")] }, "pending ci_only_skipped"],
 ];
 for (const [name, read, expected] of CASES) {
+  // Why: The merge decision must reflect the complete required check set.
   test(`${name}: ${expected}`, () => {
     const { overall, awaited } = judgeChecks({
       entries: [run("a")],
@@ -106,14 +106,15 @@ for (const [name, read, expected] of CASES) {
       settled: true,
       ...read,
     });
-    assert.equal([overall, awaited].filter(Boolean).join(" "), expected);
+    expect([overall, awaited].filter(Boolean).join(" ")).toBe(expected);
   });
 }
 
+// Why: Truncation must leave an identifier the caller can still use.
 test("a long name still gives an identifier", () => {
   const long = "x".repeat(300);
   for (const read of [{ required: [long] }, { entries: [run(long, "failure")] }]) {
     const { awaited } = judgeChecks({ entries: [run("a")], suites: [], required: [], settled: true, ...read });
-    assert.equal(awaited?.length, 128);
+    expect(awaited?.length).toBe(128);
   }
 });

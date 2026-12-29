@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 
 const token = "ghs_synthetic_login";
@@ -53,7 +52,7 @@ function open(reply: (cursor: unknown) => unknown, apiHost = "github.com") {
         return Response.json({ full_name: "octo/widget", permissions: { pull: true, push: true } });
       }
       const body: { query: string; variables: Json } = await request.json();
-      assert.match(body.query, /reviewThreads/);
+      expect(body.query).toMatch(/reviewThreads/);
       requests.push({
         url: request.url,
         method: request.method,
@@ -72,7 +71,7 @@ async function read(reply: (cursor: unknown) => unknown) {
 
 async function threadsOf(comments: readonly unknown[]) {
   const result = await read(() => answer(connection([thread("T1", comments)])));
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value.flatMap((t) => t.comments);
 }
 
@@ -85,16 +84,15 @@ test("reads open, resolved and outdated threads over two pages", async () => {
     ),
   );
   const result = await host.listReviewThreads(repo, 5);
-  assert.ok(result.ok, JSON.stringify(result));
-  assert.deepEqual(
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
+  expect(
     result.value.map(({ threadId, resolved, outdated, path, line }) => [threadId, resolved, outdated, path, line]),
-    [
-      ["T1", false, false, "src/a.ts", 7],
-      ["T2", true, false, "src/a.ts", 7],
-      ["T3", false, true, "src/a.ts", null],
-    ],
-  );
-  assert.deepEqual(result.value[0]?.comments, [
+  ).toStrictEqual([
+    ["T1", false, false, "src/a.ts", 7],
+    ["T2", true, false, "src/a.ts", 7],
+    ["T3", false, true, "src/a.ts", null],
+  ]);
+  expect(result.value[0]?.comments).toStrictEqual([
     {
       commentId: "1",
       body: "text 1",
@@ -111,8 +109,9 @@ test("reads open, resolved and outdated threads over two pages", async () => {
       },
     },
   ]);
-  assert.deepEqual(
+  expect(
     requests.map(({ url, method, authorization, variables }) => [url, method, authorization, variables]),
+  ).toStrictEqual(
     [null, "next"].map((cursor) => [
       "https://api.github.com/graphql",
       "POST",
@@ -124,8 +123,8 @@ test("reads open, resolved and outdated threads over two pages", async () => {
 
 test("asks another host outside its REST path", async () => {
   const { host, requests } = open(() => answer(connection([])), "github.example.com");
-  assert.deepEqual(await host.listReviewThreads(repo, 5), { ok: true, value: [] });
-  assert.equal(requests[0]?.url, "https://github.example.com/api/graphql");
+  expect(await host.listReviewThreads(repo, 5)).toStrictEqual({ ok: true, value: [] });
+  if (requests[0]?.url !== "https://github.example.com/api/graphql") expect.unreachable();
 });
 
 test("knows the author only of a text that nobody else edited", async () => {
@@ -142,12 +141,12 @@ test("knows the author only of a text that nobody else edited", async () => {
     comment(7, { ...change, userContentEdits: null }),
     comment(8, { author: null }),
   ]);
-  assert.deepEqual(
-    comments.map(({ authorship }) => authorship.status),
-    ["proven", ...Array<string>(7).fill("unknown")],
-  );
-  assert.equal(comments[1]?.authorId, "github:user:123");
-  assert.equal(comments[7]?.authorId, null);
+  expect<unknown>(comments.map(({ authorship }) => authorship.status)).toStrictEqual([
+    "proven",
+    ...Array<string>(7).fill("unknown"),
+  ]);
+  if (comments[1]?.authorId !== "github:user:123") expect.unreachable();
+  if (comments[7]?.authorId !== null) expect.unreachable();
 });
 
 test("gives an error instead of a part of the threads", async () => {
@@ -170,7 +169,7 @@ test("gives an error instead of a part of the threads", async () => {
   };
   for (const [name, reply] of Object.entries(replies)) {
     const result = await read(reply);
-    assert.equal(result.ok, false, name);
-    assert.doesNotMatch(JSON.stringify(result), /upstream secret/);
+    expect(result.ok, name).toBe(false);
+    expect(JSON.stringify(result)).not.toMatch(/upstream secret/);
   }
 });

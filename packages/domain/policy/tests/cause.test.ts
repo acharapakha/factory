@@ -1,6 +1,5 @@
 // causeOf classifies why an item is untrusted for the taint-cost measurement: one class per single kind, else mixed.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { causeOf, type UntrustedCause } from "../src/index.ts";
 
 test("causeOf names the one kind of untrusted source, or mixed", () => {
@@ -11,9 +10,8 @@ test("causeOf names the one kind of untrusted source, or mixed", () => {
     ["third_party", "third_party_content"],
   ];
   for (const [kind, expected] of single) {
-    assert.equal(causeOf([kind]), expected);
-    assert.equal(causeOf([kind, kind, kind]), expected, "repeats of one kind are still that kind");
+    expect<unknown>(causeOf([kind])).toBe(expected);
+    expect<unknown>(causeOf([kind, kind, kind]), "repeats of one kind are still that kind").toBe(expected);
   }
-  for (const [a] of single)
-    for (const [b] of single) if (a !== b) assert.equal(causeOf([a, b]), "mixed", `${a} + ${b}`);
+  for (const [a] of single) for (const [b] of single) if (a !== b) expect(causeOf([a, b]), `${a} + ${b}`).toBe("mixed");
 });

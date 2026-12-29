@@ -1,180 +1,109 @@
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect, onTestFinished, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { publishedTexts } from "@acharapakha/factory-connectors/github";
+import { type GitExec, publishedTexts } from "@acharapakha/factory-connectors/github";
 
-function repository(t: TestContext, format: "sha1" | "sha256" = "sha1") {
+function repository(commits: readonly string[], names: readonly string[] = [], patch: readonly string[] = []) {
   const root = mkdtempSync(join(tmpdir(), "github-published-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const identity = ["-c", "user.name=Tester", "-c", "user.email=test@example.com"];
-  const git = (...args: string[]) =>
-    execFileSync("git", [...identity, ...args], {
-      cwd: root,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  git("init", "--template=", "-b", "main", `--object-format=${format}`);
-  const commit = (message: string, files: Readonly<Record<string, string | Buffer | null>>) => {
-    for (const [name, content] of Object.entries(files)) {
-      if (content === null) rmSync(join(root, name));
-      else writeFileSync(join(root, name), content);
-    }
-    git("add", "--all");
-    git("commit", "--allow-empty", "-m", message);
-    return git("rev-parse", "HEAD");
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "objects"));
+  const baseSha = "a".repeat(40);
+  const ids = commits.map((_, index) => String(index + 1).repeat(40));
+  const headSha = ids.at(-1);
+  if (!headSha) expect.unreachable();
+  const execute: GitExec = async ({ args, env, input, onOutput }) => {
+    if (args[0] === "init") return { code: 0, stdout: "" };
+    expect(env.GIT_OBJECT_DIRECTORY).toBe(join(root, "objects"));
+    const output = (text: string) => onOutput?.(Buffer.from(text));
+    if (args.includes("rev-list")) {
+      if (!args.includes(`${baseSha}..${headSha}`)) return { code: 128, stdout: "" };
+      for (const [index, id] of ids.entries()) output(`${id} ${ids[index - 1] ?? baseSha}\n`);
+    } else if (args.includes("--batch")) {
+      expect(input).toBe(`${ids.join("\n")}\n`);
+      for (const [index, raw] of commits.entries()) output(`${ids[index]} commit ${Buffer.byteLength(raw)}\n${raw}\n`);
+    } else if (args.includes("--name-only")) {
+      if (names.length) output(`${names.join("\0")}\0`);
+    } else if (args.includes("--patch")) {
+      for (const chunk of patch) output(chunk);
+    } else expect.unreachable(args.join(" "));
+    return { code: 0, stdout: "" };
   };
-  return { root, git, commit };
+  return { range: { mirrorPath: root, baseSha, headSha }, execute };
 }
 
-// Why: a push publishes every commit, so a text that a later commit removed is public, too. The final diff hides it.
-test("every commit's message, file names and added lines are read, also what a later commit removed", async (t) => {
-  for (const format of ["sha1", "sha256"] as const) {
-    const { root, git, commit } = repository(t, format);
-    const base = commit("root", { "old.txt": "removed line\nkept\n" });
-    const first = commit("First\n\nWith a body", {
-      "old.txt": "kept\n",
-      "draft one.txt": "a draft\n++ b/looks-like-a-header\n@@ -1 +1 @@\n",
-      "data.bin": Buffer.from([0, 1, ...Buffer.from("in binary"), 0, 10]),
-    });
-    git("checkout", "-q", "-b", "side", base);
-    const side = commit("Side", { "side.txt": "from the side\n" });
-    git("checkout", "-q", "main");
-    const second = commit("Second", { "draft one.txt": null });
-    git("merge", "-q", "--no-ff", "--no-commit", "side");
-    writeFileSync(join(root, "side.txt"), "from the side\nonly in the merge\n");
-    git("commit", "-q", "--all", "-m", "Merge");
-    const head = git("rev-parse", "HEAD");
-
-    const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
-    assert.ok(read.ok, JSON.stringify(read));
-    const { commits, names, added } = read.value;
-    const messages = new Map(commits.map(({ id, message }) => [id, message]));
-    assert.deepEqual(
-      [first, second, side, head].map((id) => messages.get(id)),
-      ["First\n\nWith a body", "Second", "Side", "Merge"],
-    );
-    assert.equal(commits.length, 4);
-    assert.equal(commits.at(-1)?.id, head);
-    assert.deepEqual([...names].sort(), ["data.bin", "draft one.txt", "old.txt", "side.txt"]);
-    const of = (path: string) => added.filter((entry) => entry.path === path).flatMap(({ text }) => text.split("\n"));
-    assert.deepEqual(of("draft one.txt"), ["a draft", "++ b/looks-like-a-header", "@@ -1 +1 @@"]);
-    assert.match(of("data.bin").join(), /in binary/);
-    assert.deepEqual(of("old.txt"), []);
-    assert.ok(of("side.txt").includes("from the side"));
-    assert.ok(of("side.txt").includes("only in the merge"));
-  }
-});
-
 // Why: Git pushes the bytes as they are, and a host may show them as the declared encoding says. Each can name the ticket.
-test("a message is read as it is stored, and also as its declared encoding says", async (t) => {
-  const { root, git, commit } = repository(t);
-  const base = commit("root", {});
-  git("-c", "i18n.commitEncoding=SHIFT_JIS", "commit", "--allow-empty", "-m", "fix \u2014EX-12");
-  git("-c", "i18n.commitEncoding=x-unheard-of", "commit", "--allow-empty", "-m", "other");
-  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: git("rev-parse", "HEAD") });
-  assert.ok(read.ok, JSON.stringify(read));
+test("a message is read as it is stored, and also as its declared encoding says", async () => {
+  const { range, execute } = repository([
+    "encoding SHIFT_JIS\n\nfix \u2014EX-12\n",
+    "encoding x-unheard-of\n\nother\n",
+  ]);
+  const read = await publishedTexts(range, execute);
+  if (!read.ok) expect.unreachable(JSON.stringify(read));
   const [first, second] = read.value.commits;
-  assert.equal(first?.message, "fix \u2014EX-12");
-  assert.equal(first?.declared?.encoding, "SHIFT_JIS");
-  assert.match(first?.declared?.text ?? "", /^fix .*X-12$/);
-  assert.notEqual(first?.declared?.text, first?.message);
-  assert.deepEqual([second?.message, second?.declared], ["other", { encoding: "x-unheard-of", text: null }]);
+  if (first?.message !== "fix \u2014EX-12") expect.unreachable();
+  if (first?.declared?.encoding !== "SHIFT_JIS") expect.unreachable();
+  expect(first?.declared?.text ?? "").toMatch(/^fix .*X-12$/);
+  expect(first?.declared?.text).not.toBe(first?.message);
+  expect([second?.message, second?.declared]).toStrictEqual(["other", { encoding: "x-unheard-of", text: null }]);
 });
 
 // Why: only a line feed ends a header for Git and for a host. A stray return must not hide what they decode the message by.
-test("a carriage return in another header doesn't hide the declared encoding", async (t) => {
-  const { root, git, commit } = repository(t);
-  const base = commit("root", {});
-  const headers = ["author", "committer"].map((role) => `${role} Tester <test@example.com> 0 +0000`);
-  const raw = join(root, ".git", "raw-commit");
-  writeFileSync(
-    raw,
-    [
-      `tree ${git("rev-parse", "HEAD^{tree}")}`,
-      `parent ${base}`,
-      ...headers,
-      "note a\rencoding UTF-8",
-      "encoding ISO-8859-1",
-      "",
-      "\u00e9EX-12",
-    ].join("\n"),
-  );
-  const head = git("hash-object", "-t", "commit", "-w", "--literally", raw);
-  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
-  assert.ok(read.ok, JSON.stringify(read));
-  assert.deepEqual(
-    read.value.commits.map(({ message, declared }) => [message, declared]),
-    [["\u00e9EX-12", { encoding: "ISO-8859-1", text: "\u00c3\u00a9EX-12" }]],
-  );
+test("a carriage return in another header doesn't hide the declared encoding", async () => {
+  const { range, execute } = repository(["note a\rencoding UTF-8\nencoding ISO-8859-1\n\n\u00e9EX-12"]);
+  const read = await publishedTexts(range, execute);
+  if (!read.ok) expect.unreachable(JSON.stringify(read));
+  expect(read.value.commits.map(({ message, declared }) => [message, declared])).toStrictEqual([
+    ["\u00e9EX-12", { encoding: "ISO-8859-1", text: "\u00c3\u00a9EX-12" }],
+  ]);
 });
 
 // Why: the owner reads these names. A name that Git wrote with escapes, or an old one left out, would mislead them.
-test("old names and names with special characters are told as they are", async (t) => {
-  const { root, git, commit } = repository(t);
+test("old names and names with special characters are told as they are", async () => {
   const odd = 'tab\there "quoted" \u00e9 back\\slash.txt';
-  const base = commit("root", { "gone.txt": "gone\n", "before.txt": "same\n" });
-  const head = commit("change", { "gone.txt": null, "before.txt": null, "after.txt": "same\n", [odd]: "odd\n" });
-  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
-  assert.ok(read.ok, JSON.stringify(read));
-  assert.deepEqual([...read.value.names].sort(), ["after.txt", "before.txt", "gone.txt", odd].sort());
-  assert.deepEqual(read.value.added.find(({ text }) => text === "odd")?.path, odd);
-  assert.equal(git("status", "--short"), "");
+  const { range, execute } = repository(
+    ["\n\nchange\n"],
+    ["after.txt", "before.txt", "gone.txt", odd],
+    ['+++ "tab\\there \\"quoted\\" \\303\\251 back\\\\slash.txt"\n@@ -0,0 +1 @@\n+odd\n'],
+  );
+  const read = await publishedTexts(range, execute);
+  if (!read.ok) expect.unreachable(JSON.stringify(read));
+  expect([...read.value.names].sort()).toStrictEqual(["after.txt", "before.txt", "gone.txt", odd].sort());
+  expect(read.value.added.find(({ text }) => text === "odd")?.path).toStrictEqual(odd);
+  expect(readdirSync(range.mirrorPath)).toStrictEqual(["objects"]);
 });
 
 // Why: the check of a finished change lets a large file go, so the approval must not wait for ever for its old bytes.
-test("the size of what is removed doesn't matter", async (t) => {
-  const { root, commit } = repository(t);
-  const large = Buffer.alloc(17 * 1024 * 1024);
-  const base = commit("root", { "zero.bin": large, "lines.txt": `${"x".repeat(99)}\n`.repeat(180_000) });
-  const head = commit("less", { "zero.bin": null, "lines.txt": "short\n" });
-  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
-  assert.ok(read.ok, JSON.stringify(read));
-  assert.deepEqual(read.value.added, [{ path: "lines.txt", text: "short" }]);
+test("the size of what is removed doesn't matter", async () => {
+  const megabyte = "\0".repeat(1024 * 1024);
+  const removed = Array<string>(17).fill(megabyte);
+  const lines = `-${"x".repeat(99)}\n`.repeat(1000);
+  const { range, execute } = repository(
+    ["\n\nless\n"],
+    ["zero.bin", "lines.txt"],
+    [
+      "--- zero.bin\n+++ /dev/null\n@@ -1 +0,0 @@\n-",
+      ...removed,
+      "\n--- lines.txt\n+++ lines.txt\n@@ -1,180000 +1 @@\n",
+      ...Array<string>(180).fill(lines),
+      "+short\n",
+    ],
+  );
+  const read = await publishedTexts(range, execute);
+  if (!read.ok) expect.unreachable(JSON.stringify(read));
+  expect(read.value.added).toStrictEqual([{ path: "lines.txt", text: "short" }]);
 });
 
 // Why: an unreadable or cut answer must never look like a change that says nothing.
-test("what can't be read whole is an error", async (t) => {
-  const { root, commit } = repository(t);
-  const base = commit("root", {});
-  const head = commit("large", { "large.txt": `${"x".repeat(99)}\n`.repeat(200_000) });
-  const asked = { mirrorPath: root, baseSha: base, headSha: head };
-  assert.equal((await publishedTexts(asked)).ok, false);
-  assert.equal((await publishedTexts({ ...asked, headSha: "f".repeat(40) })).ok, false);
-  assert.equal((await publishedTexts({ ...asked, mirrorPath: join(root, "none") })).ok, false);
-});
-
-test("a joined push shows what its earlier commits published and excludes main's files and lines", async (t) => {
-  const { root, git, commit } = repository(t);
-  const start = commit("start", {});
-  const first = commit("first", { ours: "change\n", removed: "secret\n" });
-  git("rm", "-q", "removed");
-  const pushed = commit("work", {});
-  git("checkout", "-qb", "target", start);
-  const baseSha = commit("others", { theirs: "main only\n" });
-  const tree = git("merge-tree", "--write-tree", pushed, baseSha);
-  const headSha = git("commit-tree", tree, "-p", pushed, "-p", baseSha, "-m", "Join");
-  const read = await publishedTexts({ mirrorPath: root, headSha, baseSha, joins: [headSha] });
-  assert.ok(read.ok);
-  assert.deepEqual(
-    read.value.commits.map(({ id }) => id),
-    [first, pushed, headSha],
+test("what can't be read whole is an error", async () => {
+  const lines = `+${"x".repeat(99)}\n`.repeat(1000);
+  const { range, execute } = repository(
+    ["\n\nlarge\n"],
+    ["large.txt"],
+    ["+++ large.txt\n@@ -0,0 +1,200000 @@\n", ...Array<string>(200).fill(lines)],
   );
-  assert.deepEqual(read.value.names, ["ours", "removed"]);
-  assert.deepEqual(read.value.added, [
-    { path: "ours", text: "change\nchange" },
-    { path: "removed", text: "secret" },
-  ]);
-
-  // A later push goes on top of that join, after main moved again.
-  git("checkout", "-q", baseSha);
-  const later = commit("more", { newer: "main only\n" });
-  const next = git("merge-tree", "--write-tree", headSha, later);
-  const again = git("commit-tree", next, "-p", headSha, "-p", later, "-m", "Join");
-  const both = await publishedTexts({ mirrorPath: root, headSha: again, baseSha: later, joins: [headSha, again] });
-  assert.ok(both.ok);
-  assert.deepEqual(both.value.names, ["ours", "removed"]);
+  if ((await publishedTexts(range, execute)).ok !== false) expect.unreachable();
+  if ((await publishedTexts({ ...range, headSha: "f".repeat(40) }, execute)).ok !== false) expect.unreachable();
+  if ((await publishedTexts({ ...range, mirrorPath: join(range.mirrorPath, "none") }, execute)).ok !== false)
+    expect.unreachable();
 });

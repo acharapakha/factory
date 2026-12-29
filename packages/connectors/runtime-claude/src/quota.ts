@@ -36,6 +36,7 @@ export async function readQuota(
   account: Id,
   timeoutMs: number,
   signal?: AbortSignal,
+  run = runBriefly,
 ): Promise<QuotaObservation> {
   const command = {
     path,
@@ -44,7 +45,7 @@ export async function readQuota(
     cwd: "/",
     input: "",
   };
-  const windows = windowsOf(await runBriefly(command, timeoutMs, signal));
+  const windows = windowsOf(await run(command, timeoutMs, signal));
   const about = { provider: "claude", providerAccountRef: account, observedAt: new Date().toISOString() };
   if (windows.length === 0) return { ...about, variant: "unavailable" };
   return {

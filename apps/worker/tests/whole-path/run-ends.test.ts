@@ -1,7 +1,6 @@
 // Every way in which the run of a review can end, with the real item and run workflows, and whether the item goes on.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { JournalRef, LogicalTurn, RunId } from "@acharapakha/factory-contracts";
 import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -20,7 +19,7 @@ const LIMIT_MS = 25_000;
 
 /** The item's second run is its review. The first has closed by then. */
 const reviewing = (world: World) => world.runs.size > 1;
-const lineOf = (name: ActivityName): Line => TABLE.find((line) => line.name === name) ?? assert.fail(name);
+const lineOf = (name: ActivityName): Line => TABLE.find((line) => line.name === name) ?? expect.unreachable(name);
 
 /** The activity as it is, but in the review it fails: for good, or each time it is tried again. */
 function fails(name: ActivityName, how: "for good" | "for ever" = "for good", when = (_: unknown) => true): Line {
@@ -48,7 +47,7 @@ const works: StandIn<"session.runTurn.v1"> = (world) => async (input) => {
   const done = await run.runTurn(world)(input);
   if (!reviewing(world) || done.variant !== "completed") return done;
   const row = world.turn(input.logicalTurn);
-  const { head: _, ...journal } = row.journal ?? assert.fail();
+  const { head: _, ...journal } = row.journal ?? expect.unreachable();
   row.journal = journal;
   row.review = "ask_owner";
   const { wipCommit: __, ...read } = done;
@@ -73,7 +72,7 @@ function turn(
   /** The plan of each turn, in the order in which they are handed out. A repeat of the last one has its plan, too. */
   const given = new Map<number, (typeof plans)[number]>();
   const planOf = ({ logicalTurnSeq }: LogicalTurn) => {
-    const plan = given.get(logicalTurnSeq) ?? plans[Math.min(given.size, plans.length - 1)] ?? assert.fail();
+    const plan = given.get(logicalTurnSeq) ?? plans[Math.min(given.size, plans.length - 1)] ?? expect.unreachable();
     given.set(logicalTurnSeq, plan);
     return plan;
   };
@@ -346,17 +345,17 @@ for (const [title, rows] of [
 ] as const)
   describe(title, () => {
     let lab: Lab;
-    before(async () => {
+    beforeAll(async () => {
       lab = await Lab.open();
     });
-    after(() => lab.close());
+    afterAll(() => lab.close());
 
     async function start(projectId: Parameters<typeof itemStart>[0]): Promise<WorkItemStart> {
       const itemId = checked("item-1", validateItemId);
       const usual = itemStart(projectId, itemId);
       const { implement, ship } = usual.stagePlans;
       const [task] = implement?.tasks ?? [];
-      assert.ok(implement && ship && task);
+      if (!(implement && ship && task)) expect.unreachable();
       const review = { gates: [], tasks: [{ ...task, taskId: checked(`review-${itemId}`, validateAssignmentId) }] };
       return {
         ...usual,
@@ -385,28 +384,28 @@ for (const [title, rows] of [
             let runId: RunId | undefined;
             for (const step of steps) {
               if (step === "turn") runId = await ticket.turnHeld();
-              else if (step === "pause the item") assert.equal(await ticket.skipping(ticket.command("pause")), null);
-              else if (step === "resume the item") assert.equal(await ticket.command("resume"), null);
-              else assert.equal(await ticket.command(step, runId), null, step);
+              else if (step === "pause the item") expect(await ticket.skipping(ticket.command("pause"))).toBe(null);
+              else if (step === "resume the item") expect(await ticket.command("resume")).toBe(null);
+              else expect(await ticket.command(step, runId), step).toBe(null);
               // A run that is given up at its stop never comes to that state.
               if (step === "stop" && (end !== SHOWN || steps.includes("resume"))) await ticket.runIs("stopped");
             }
             if (end === IN_TIME || end === WITHOUT) {
               const approval = await ticket.skipping(ticket.asked());
-              assert.equal(ticket.world.answered(ticket.itemId), end === IN_TIME ? "ask_owner" : undefined);
+              expect(ticket.world.answered(ticket.itemId)).toBe(end === IN_TIME ? "ask_owner" : undefined);
               if (rows === ENDLESS && !name.startsWith("context.recordSummary.v1"))
-                assert.equal(ticket.world.count("context.recordSummary.v1"), 2);
+                expect(ticket.world.count("context.recordSummary.v1")).toBe(2);
               await ticket.resolve(approval, "approved");
               const { item: ended, edgeCounters } = await ticket.end();
-              assert.deepEqual([ended.tag, edgeCounters[end]], ["closed", 1]);
+              expect([ended.tag, edgeCounters[end]]).toStrictEqual(["closed", 1]);
             } else {
               const { item: ended, lastEscalation } = await ticket.end();
-              assert.deepEqual([ended.tag, lastEscalation], ["failed", end]);
-              assert.equal(ticket.world.count("gate.planShip.v1"), 0);
-              if (name.endsWith(" failing")) assert.equal(ticket.world.count("context.recordSummary.v1"), 1);
+              expect([ended.tag, lastEscalation]).toStrictEqual(["failed", end]);
+              expect(ticket.world.count("gate.planShip.v1")).toBe(0);
+              if (name.endsWith(" failing")) expect(ticket.world.count("context.recordSummary.v1")).toBe(1);
             }
             if (named.has("session.meterTurn.v1"))
-              assert.equal(ticket.world.count("session.runTurn.v1"), ticket.world.runs.size - 1);
+              expect(ticket.world.count("session.runTurn.v1")).toBe(ticket.world.runs.size - 1);
           },
           start,
         );

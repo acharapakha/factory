@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { setTimeout } from "node:timers/promises";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { Client } from "pg";
@@ -20,15 +19,15 @@ const owner = {
 } as const;
 
 // A file can disappear after a start. Its intake must still prevent an update before the first item is stored.
-test("operator inventory waits for starts and checks every stored project", async (t) => {
+test("operator inventory waits for starts and checks every stored project", async () => {
   const at = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
   const password = process.env.FACTORY_MIGRATOR_PASSWORD;
-  assert.ok(password);
+  if (!password) expect.unreachable();
   const db = new Client({ ...at, user: "factory_migrator", password });
   await db.connect();
   const directory = openDirectory({ ...at, password: { revealText: () => password }, max: 1, ready: { open: true } });
   const key = Buffer.from(digest(owner.actor).slice(7), "hex");
-  t.after(async () => {
+  onTestFinished(async () => {
     await directory.close();
     try {
       await db.query("rollback");
@@ -51,15 +50,15 @@ test("operator inventory waits for starts and checks every stored project", asyn
 
   const other = { ...owner, actor: { ...owner.actor, actorId: crypto.randomUUID() } };
   const empty = { projects: [], idle: true, openKinds: [] };
-  assert.deepEqual(await directory.inventory(owner), empty);
+  expect(await directory.inventory(owner)).toStrictEqual(empty);
   await db.query("insert into public.principals values ($1,1,1)", [key]);
   await db.query("insert into public.project_grants values ($1,$2,1,1,3)", [key, instance]);
-  await t.test("the installation owner still decides when the last project is gone", async () => {
-    assert.deepEqual(await directory.inventory(owner), empty);
-    await assert.rejects(directory.inventory(other), { code: "not_owner" });
+  await (async () => {
+    expect(await directory.inventory(owner)).toStrictEqual(empty);
+    await expect(directory.inventory(other)).rejects.toMatchObject({ code: "not_owner" });
     await db.query("update public.project_grants set state=2 where principal_id=$1", [key]);
-    await assert.rejects(directory.inventory(owner), { code: "identity_closed" });
-  });
+    await expect(directory.inventory(owner)).rejects.toMatchObject({ code: "identity_closed" });
+  })();
   await db.query("update public.project_grants set state=1 where principal_id=$1", [key]);
   await db.query("insert into public.projects values ($1,1,2,7),($2,1,4,11),($3,2,2,1)", [
     active,
@@ -73,23 +72,25 @@ test("operator inventory waits for starts and checks every stored project", asyn
     { projectId: active, lifecycle: "active", version: 7, openWork: false, openKinds: [] },
     { projectId: archived, lifecycle: "archived", version: 11, openWork: false, openKinds: [] },
   ];
-  assert.deepEqual(await directory.inventory(owner), { ...empty, projects });
+  expect<unknown>(await directory.inventory(owner)).toStrictEqual({ ...empty, projects });
 
-  await t.test("only the verified owner of the installation and every project can inspect work", async () => {
+  await (async () => {
     const { channel: _, ...session } = owner;
-    await assert.rejects(directory.inventory({ ...session, verifiedOwnerChannel: false }), { code: "invalid" });
+    await expect(directory.inventory({ ...session, verifiedOwnerChannel: false })).rejects.toMatchObject({
+      code: "invalid",
+    });
     for (const id of [instance, archived]) {
       await db.query("update public.project_grants set state=2 where target_project_id=$1 and principal_id=$2", [
         id,
         key,
       ]);
-      await assert.rejects(directory.inventory(owner), { code: "identity_closed" });
+      await expect(directory.inventory(owner)).rejects.toMatchObject({ code: "identity_closed" });
       await db.query("update public.project_grants set state=1 where target_project_id=$1 and principal_id=$2", [
         id,
         key,
       ]);
     }
-  });
+  })();
 
   const start = `insert into public.intakes values
     ($1,'fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`;
@@ -97,28 +98,28 @@ test("operator inventory waits for starts and checks every stored project", asyn
   await db.query("begin");
   await db.query("select from public.projects where id=$1 for share", [active]);
   // An unrelated login must be refused even while the project row is held by a start.
-  await assert.rejects(directory.inventory(other), { code: "identity_closed" });
+  await expect(directory.inventory(other)).rejects.toMatchObject({ code: "identity_closed" });
   await db.query(start, [active]);
   const pending = directory.inventory(owner);
   const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
   const deadline = Date.now() + 3000;
   while (!(await db.query(blocked)).rows.length) {
-    assert.ok(Date.now() < deadline, "inventory did not wait for the start");
+    if (!(Date.now() < deadline)) expect.unreachable("inventory did not wait for the start");
     await setTimeout(5);
   }
   // An unrelated setup can still take the directory lock while the inventory waits.
   const lock = await db.query("select pg_try_advisory_xact_lock(hashtextextended('project-directory', 1)) as free");
   await db.query("commit");
   const openKinds = ["intakes"];
-  assert.deepEqual(await pending, {
+  expect<unknown>(await pending).toStrictEqual({
     projects: [{ ...projects[0], openWork: true, openKinds }, projects[1]],
     idle: false,
     openKinds,
   });
-  assert.equal(lock.rows[0]?.free, true);
+  if (lock.rows[0]?.free !== true) expect.unreachable();
 
   await db.query(`update public.intakes set record='{"disposition":"dismissed"}'`);
-  assert.deepEqual(await directory.inventory(owner), { ...empty, projects });
+  expect<unknown>(await directory.inventory(owner)).toStrictEqual({ ...empty, projects });
   // A dead dispatch still needs attention unless the exact start, receipt or target accounts for it.
   await db.query(
     `insert into public.command_receipts values
@@ -144,17 +145,17 @@ test("operator inventory waits for starts and checks every stored project", asyn
             ($1,gen_random_uuid(),1,'report','step','urn:factory:human-desk:HumanReportRef:1','{}',3,now(),now(),1)`,
     [active],
   );
-  assert.deepEqual((await directory.inventory(owner)).openKinds, ["deliveries"]);
+  expect((await directory.inventory(owner)).openKinds).toStrictEqual(["deliveries"]);
   await db.query(`insert into public.items_projection values ($1,'other','task','failed',0,'{}',null,'[]',1,'end')`, [
     active,
   ]);
-  assert.equal((await directory.inventory(owner)).idle, false);
+  if ((await directory.inventory(owner)).idle !== false) expect.unreachable();
   await db.query(
     `insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision,outcome)
      values ($1,'step','other','a',sha256('owner'::bytea),'{}','done','done',2,'{}')`,
     [active],
   );
-  assert.equal((await directory.inventory(owner)).idle, true);
+  if ((await directory.inventory(owner)).idle !== true) expect.unreachable();
   await db.query(`set app.project_id='${evaluation}'`);
   // An evaluation can have a run before there is an item or even an intake.
   await db.query(
@@ -162,5 +163,5 @@ test("operator inventory waits for starts and checks every stored project", asyn
     ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0)`,
     [evaluation],
   );
-  assert.deepEqual(await directory.inventory(owner), { projects, idle: false, openKinds: ["runs"] });
+  expect<unknown>(await directory.inventory(owner)).toStrictEqual({ projects, idle: false, openKinds: ["runs"] });
 });

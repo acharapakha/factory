@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
 
 const repo = { owner: "example", name: "shop" };
@@ -13,17 +12,16 @@ test("the login guide puts only validated repository names in the command", () =
     { repo: { ...repo, owner: "org/path" } },
     { repo: { ...repo, name: "shop;exit" } },
   ])
-    assert.equal(githubReadGuide({ ...place, ...change }), undefined);
+    expect(githubReadGuide({ ...place, ...change })).toBe(undefined);
   const reader = githubReadGuide(place);
-  assert.ok(reader);
-  assert.deepEqual(
+  if (!reader) expect.unreachable();
+  expect(
     reader.guide.describe(recipe, reader.binding).actions.map((action) => action.variant === "command" && action.text),
-    [
-      "gh auth login --hostname github.com --web",
-      "gh api --hostname github.com user --jq .login",
-      "gh api --hostname github.com repos/example/shop --jq '.full_name, .permissions.pull'",
-    ],
-  );
+  ).toStrictEqual([
+    "gh auth login --hostname github.com --web",
+    "gh api --hostname github.com user --jq .login",
+    "gh api --hostname github.com repos/example/shop --jq '.full_name, .permissions.pull'",
+  ]);
 });
 
 test("each check reopens the login and distinguishes denied access from an unreadable answer", async () => {
@@ -37,30 +35,30 @@ test("each check reopens the login and distinguishes denied access from an unrea
     },
     transport: async ({ url }) => (url.endsWith("/user") ? Response.json({ login }) : reply()),
   });
-  assert.ok(reader);
+  if (!reader) expect.unreachable();
   const check = () => reader.guide.observe(recipe, reader.binding);
-  assert.equal((await check()).variant, "met");
+  if ((await check()).variant !== "met") expect.unreachable();
   login = "other";
-  assert.deepEqual(await check(), { variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
+  expect(await check()).toStrictEqual({ variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
   login = place.account;
   reply = () => Response.json({ full_name: "example/shop", permissions: { pull: false } });
-  assert.deepEqual(await check(), {
+  expect(await check()).toStrictEqual({
     variant: "unmet",
     diagnosis: [{ code: "missing_permission", target: "contents:read" }],
   });
   reply = () => Response.json({ full_name: "else/shop", permissions: { pull: true } });
-  assert.equal((await check()).variant, "unavailable");
+  if ((await check()).variant !== "unavailable") expect.unreachable();
   for (const [status, code] of [
     [404, "repository_not_accessible"],
     [403, "missing_permission"],
   ] as const) {
     reply = () => Response.json({ message: "private_value" }, { status });
     const result = await check();
-    assert.ok(result.variant === "unmet");
-    assert.equal(result.diagnosis[0]?.code, code);
-    assert.doesNotMatch(JSON.stringify(result), /private_value/);
+    if (!(result.variant === "unmet")) expect.unreachable();
+    if (result.diagnosis[0]?.code !== code) expect.unreachable();
+    expect(JSON.stringify(result)).not.toMatch(/private_value/);
   }
-  assert.equal(loads, 6);
+  if (loads !== 6) expect.unreachable();
 });
 
 test("a missing login needs the owner while a local CLI failure leaves access unknown", async () => {
@@ -69,11 +67,11 @@ test("a missing login needs the owner while a local CLI failure leaves access un
     exec: async () => {
       throw failure;
     },
-    transport: async () => assert.fail("No token was available"),
+    transport: async () => expect.unreachable("No token was available"),
   });
-  assert.ok(reader);
+  if (!reader) expect.unreachable();
   const check = () => reader.guide.observe(recipe, reader.binding);
-  assert.deepEqual(await check(), { variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
+  expect(await check()).toStrictEqual({ variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
   for (failure of [{ code: 1, stderr: "Cannot read the keychain" }, { code: "ENOENT" }, { code: null }])
-    assert.equal((await check()).variant, "unavailable");
+    if ((await check()).variant !== "unavailable") expect.unreachable();
 });

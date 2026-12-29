@@ -73,13 +73,17 @@ Owns host-runner process startup, the check of its environment, and binding host
 | `FACTORY_SCANNER`                                                          | The pinned scanner.                                                                                                                                                                                                                 |
 | `FACTORY_ALLOWED_HOSTS`, `FACTORY_PROXY_ID_FILE`, `FACTORY_PROXY_SETTINGS` | The hosts a sandbox may reach, and the proxy that lets it. Without hosts a sandbox reaches nothing. The other two belong together and count without hosts, too: a run that a crash left behind may still be connected to the proxy. |
 
-The host can bind one local repository and a pinned sandbox image to `openTestRunner`. It runs a single Node test in a fresh read-only clone with no outgoing access and a 16 MiB temporary home. The caller supplies the protected values for scanning and keeps the reports. The unreleased bug route calls it through the session host. Run `node --test scripts/runner-reproduction.live.ts` with the local sandbox image.
+The host can bind one local repository and a pinned sandbox image to `openTestRunner`.
+It runs a single Node test in a fresh read-only clone with no outgoing access and a 16 MiB temporary home.
+The caller supplies the protected values for scanning and keeps the reports.
+The unreleased bug route calls it through the session host.
+Run `pnpm exec bun test ./scripts/runner-reproduction.test.ts` to check reproduction cleanup with stand-ins.
 
 - A report comes from untrusted code that can fabricate a pass or failure. Red may let the writer begin. Neither report replaces review of the whole diff or approval.
 - Only the test is sealed. A changed helper can change the expected value. Green lists every other changed path below the nearest package.json on the base, or in the repository if there is none. A helper outside that package can still affect the test. The host scans these untrusted paths and withholds unsafe text. A list too large to read in full (64 KiB) stops the run.
 - A reproduction has no session. Before cloning, the host records each run ID under `host/reproductions-<host ID>`. On startup it uses the same Docker instance and these IDs to remove leftover sandboxes, networks and clones. A failed cleanup leaves its marker for the next start.
 
-`scripts/runner-session.live.ts` runs one turn on real containers.
+`scripts/runner-session.test.ts` exercises runner turns with stand-ins for the host programs.
 
 - **Limits:** nothing records masked paths, contract tests, amended tests or exploratory branches yet, so the check of a push gets empty lists for them. The protected paths are always checked.
 - **Limit:** activities get no Temporal client, which guards against mistakes and is no security boundary. The runner's process holds a connection to Temporal. A Temporal server without authorization, such as the local one, lets any process that reaches it use every namespace. Only authorization at the server can close that.

@@ -1,8 +1,9 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import { type CheckLogs, githubCodeHost, type ObserveAttempts } from "@acharapakha/factory-connectors/github";
 import type { CheckEntry } from "@acharapakha/factory-ports/code-host";
+
+afterEach(() => jest.useRealTimers());
 
 const repo = { owner: "octo", name: "widget" };
 const root = "https://api.github.com/repos/octo/widget";
@@ -209,18 +210,14 @@ test("a repeated new failure wins in either order, even after an unreadable hist
       f.answers.delete(`${root}/check-runs/120`);
     } else f.earlier(index);
     const result = await f.readMain();
-    assert.equal(result.kind, "available");
-    assert.equal(result.failed.checkRunId, 100 + index);
-    assert.equal(result.passed?.checkRunId, 110 + index);
-    assert.deepEqual(
-      f.reports.map(([head]) => head.map((j) => j.checkRunId)),
-      [[100 + index, 120 + index]],
-    );
-    assert.deepEqual(
-      f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url),
-      [`${root}/actions/jobs/${100 + index}/steps/4/logs`],
-    );
-    if (index === 0) assert.ok(!f.calls.some((c) => c.url.endsWith("/check-runs/111")));
+    if (result.kind !== "available") expect.unreachable();
+    expect(result.failed.checkRunId).toBe(100 + index);
+    expect(result.passed?.checkRunId).toBe(110 + index);
+    expect(f.reports.map(([head]) => head.map((j) => j.checkRunId))).toStrictEqual([[100 + index, 120 + index]]);
+    expect(f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url)).toStrictEqual([
+      `${root}/actions/jobs/${100 + index}/steps/4/logs`,
+    ]);
+    if (index === 0) if (f.calls.some((c) => c.url.endsWith("/check-runs/111"))) expect.unreachable();
   }
 });
 
@@ -228,48 +225,48 @@ test("without a proved repeat the first new failure still needs a readable histo
   const f = failures("success", "success");
   f.earlier(0);
   f.answers.delete(`${root}/check-runs/120`);
-  assert.deepEqual(await f.readMain(), { kind: "unavailable", reason: "identity_unknown" });
-  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+  expect(await f.readMain()).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+  if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
 });
 
 test("a previous failure cannot hide a new failure on the target branch in either order", async () => {
   for (const index of [0, 1]) {
     const f = index === 0 ? failures("success", "failure") : failures("failure", "success");
     const result = await f.readMain();
-    assert.equal(result.kind, "available");
-    assert.equal(result.failed.checkRunId, 100 + index);
-    assert.equal(result.passed?.checkRunId, 110 + index);
-    assert.deepEqual(
-      f.reports.map(([head]) => head[0]?.checkRunId),
-      [100 + index],
-    );
-    assert.equal(f.calls.filter((c) => c.url.includes(`head_sha=${baseSha}`)).length, 1);
+    if (result.kind !== "available") expect.unreachable();
+    expect(result.failed.checkRunId).toBe(100 + index);
+    expect(result.passed?.checkRunId).toBe(110 + index);
+    expect(f.reports.map(([head]) => head[0]?.checkRunId)).toStrictEqual([100 + index]);
+    if (f.calls.filter((c) => c.url.includes(`head_sha=${baseSha}`)).length !== 1) expect.unreachable();
   }
 });
 
 test("only failures confirmed on the base count as broken before", async () => {
-  assert.deepEqual(await failures("failure", "failure").readMain(), {
+  expect(await failures("failure", "failure").readMain()).toStrictEqual({
     kind: "unavailable",
     reason: "base_failed",
     checkRunId: 100,
   });
-  assert.deepEqual(await failures("failure", "skipped").readMain(), { kind: "unavailable", reason: "base_unknown" });
-  assert.equal((await failures("skipped", "success").readMain()).kind, "available");
+  expect(await failures("failure", "skipped").readMain()).toStrictEqual({
+    kind: "unavailable",
+    reason: "base_unknown",
+  });
+  if ((await failures("skipped", "success").readMain()).kind !== "available") expect.unreachable();
 });
 
 test("a missing step or a sixth candidate leaves the base comparison incomplete", async () => {
   const unknown = { kind: "unavailable", reason: "base_unknown" };
   const f = fixture();
   f.head.job.steps = [];
-  assert.deepEqual(await f.read([entry], undefined, { preferNewFailure: true }), unknown);
+  expect<unknown>(await f.read([entry], undefined, { preferNewFailure: true })).toStrictEqual(unknown);
   const many = failures("failure", "failure", "failure", "failure", "failure", "success");
-  assert.deepEqual(await many.readMain(), unknown);
-  assert.ok(!many.calls.some((c) => c.url.endsWith("/check-runs/115")));
+  expect<unknown>(await many.readMain()).toStrictEqual(unknown);
+  if (many.calls.some((c) => c.url.endsWith("/check-runs/115"))) expect.unreachable();
 });
 
 test("a pull request still stops at the first failed step even with an observer", async () => {
   const f = failures("failure", "success");
-  assert.deepEqual(await f.read(f.entries, () => assert.fail()), {
+  expect(await f.read(f.entries, () => expect.unreachable())).toStrictEqual({
     kind: "unavailable",
     reason: "base_failed",
     checkRunId: 100,
@@ -281,9 +278,21 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
   const setup = "##[group]Run tests\nshell: bash\n##[endgroup]\n";
   const raw = `\ufeff${setup}\u001b[31mwrong\u001b[m\u202e\u0007\r\n##[error]failed\ncleanup`;
   answers.set(signed, () => new Response(raw));
+  // Bun's Request getter always reports "include", so capture the constructor's credential mode.
+  const NativeRequest = globalThis.Request;
+  const credentials = new WeakMap<Request, RequestCredentials>();
+  globalThis.Request = class extends NativeRequest {
+    constructor(input: ConstructorParameters<typeof NativeRequest>[0], init?: RequestInit) {
+      super(input, init);
+      if (init?.credentials) credentials.set(this, init.credentials);
+    }
+  };
+  onTestFinished(() => {
+    globalThis.Request = NativeRequest;
+  });
   const result = await read([aggregate, entry]);
-  assert.equal(result.kind, "available");
-  assert.deepEqual(result.failed, {
+  if (result.kind !== "available") expect.unreachable();
+  expect(result.failed).toStrictEqual({
     workflowId: 5,
     runId: 11,
     attempt: 2,
@@ -292,32 +301,32 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
     suiteId: 21,
     appId: 7,
   });
-  assert.equal(result.passed?.jobId, 42);
-  assert.equal(result.stepNumber, 4);
-  assert.deepEqual(JSON.parse(result.extract), {
+  if (result.passed?.jobId !== 42) expect.unreachable();
+  if (result.stepNumber !== 4) expect.unreachable();
+  expect(JSON.parse(result.extract)).toStrictEqual({
     job: name,
     step: step.name,
     others: ["ci-ok"],
     log: "wrong\n##[error]failed",
   });
-  assert.deepEqual(scans, [
+  expect(scans).toStrictEqual([
     raw,
     `${setup}wrong\n##[error]failed\ncleanup`,
     `${name}\n${step.name}\nci-ok`,
     result.extract,
   ]);
   const first = calls.at(-3);
-  assert.equal(first?.url, api);
-  assert.equal(first?.redirect, "manual");
-  assert.equal(first?.headers.get("X-GitHub-Api-Version"), "2026-03-10");
-  assert.equal(first?.headers.get("User-Agent"), "factory-connector-github/1");
-  assert.equal(first?.headers.get("authorization"), `Bearer ${token}`);
+  if (first?.url !== api) expect.unreachable();
+  if (first?.redirect !== "manual") expect.unreachable();
+  if (first?.headers.get("X-GitHub-Api-Version") !== "2026-03-10") expect.unreachable();
+  if (first?.headers.get("User-Agent") !== "factory-connector-github/1") expect.unreachable();
+  expect(first?.headers.get("authorization")).toBe(`Bearer ${token}`);
   const last = calls.at(-1);
-  assert.equal(last?.url, signed);
-  assert.equal(last?.credentials, "omit");
-  assert.equal(last?.redirect, "error");
-  assert.equal(last?.headers.has("authorization"), false);
-  assert.equal(last?.headers.has("cookie"), false);
+  if (last?.url !== signed) expect.unreachable();
+  if (!last || credentials.get(last) !== "omit") expect.unreachable();
+  if (last?.redirect !== "error") expect.unreachable();
+  if (last?.headers.has("authorization") !== false) expect.unreachable();
+  if (last?.headers.has("cookie") !== false) expect.unreachable();
 });
 
 test("incomplete or conflicting identities never reach a log", async () => {
@@ -338,19 +347,19 @@ test("incomplete or conflicting identities never reach a log", async () => {
   for (const change of changes) {
     const f = fixture();
     change(f);
-    assert.equal((await f.read()).kind, "unavailable", String(change));
-    assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+    expect((await f.read()).kind, String(change)).toBe("unavailable");
+    if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
   }
   const f = fixture();
   f.base.check.conclusion = "failure";
   f.base.job.conclusion = "failure";
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_failed" });
-  assert.deepEqual(await f.read([aggregate, entry], () => assert.fail()), {
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "base_failed" });
+  expect<unknown>(await f.read([aggregate, entry], () => expect.unreachable())).toStrictEqual({
     kind: "unavailable",
     reason: "base_failed",
     checkRunId: entry.checkRunId,
   });
-  assert.deepEqual(await fixture().read([aggregate]), { kind: "unavailable", reason: "no_failed_step" });
+  expect(await fixture().read([aggregate])).toStrictEqual({ kind: "unavailable", reason: "no_failed_step" });
 });
 
 test("binds carried-over jobs to the attempts that ran them", async () => {
@@ -362,11 +371,11 @@ test("binds carried-over jobs to the attempts that ran them", async () => {
     f.json(path.replace("/2/", "/1/"), { total_count: 1, jobs: [{ ...job, run_attempt: 1 }] });
   f.json(f.base.path, { total_count: 1, jobs: [{ ...f.base.job, name: "other" }] });
   const result = await f.read();
-  assert.equal(result.kind, "available");
-  assert.deepEqual([result.failed.attempt, result.passed?.attempt], [1, 1]);
+  if (result.kind !== "available") expect.unreachable();
+  expect([result.failed.attempt, result.passed?.attempt]).toStrictEqual([1, 1]);
 
   f.json(f.head.path, { total_count: 1, jobs: [{ ...f.head.job, run_attempt: 1 }] });
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
 });
 
 function rerun() {
@@ -392,36 +401,27 @@ test("reports the exact matrix job on each attempt that ran it and only its effe
   f.json(f.first, { total_count: 2, jobs: [other] }, { link: `<${f.first}&page=2>; rel="next"` });
   f.json(`${f.first}&page=2`, { total_count: 2, jobs: [f.job] });
   const result = await f.read();
-  assert.equal(result.kind, "available");
-  assert.ok(!("attempts" in result));
+  if (result.kind !== "available") expect.unreachable();
+  if ("attempts" in result) expect.unreachable();
   const latest = { ...result.failed, name, conclusion: "failure" };
   const earlier = { ...latest, attempt: 1, jobId: 40, checkRunId: 30 };
-  assert.deepEqual(f.reports, [[[latest, earlier], [{ ...result.passed, name, conclusion: "success" }]]]);
-  assert.deepEqual(
-    f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url),
-    [api],
-  );
+  expect<unknown>(f.reports).toStrictEqual([[[latest, earlier], [{ ...result.passed, name, conclusion: "success" }]]]);
+  expect(f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url)).toStrictEqual([api]);
 });
 
 test("an earlier attempt without the job adds no observation", async () => {
   const f = rerun();
   f.json(f.first, { total_count: 0, jobs: [] });
-  assert.equal((await f.read()).kind, "available");
-  assert.deepEqual(
-    f.reports.map(([head]) => head.map((j) => j.attempt)),
-    [[2]],
-  );
+  if ((await f.read()).kind !== "available") expect.unreachable();
+  expect(f.reports.map(([head]) => head.map((j) => j.attempt))).toStrictEqual([[2]]);
 });
 
 test("a previous success stays a success through a login retry", async () => {
   const f = rerun();
   f.check.conclusion = f.job.conclusion = "success";
   f.answers.set(api, () => (f.logins.length === 1 ? new Response(null, { status: 401 }) : Response.redirect(signed)));
-  assert.equal((await f.read()).kind, "available");
-  assert.deepEqual(
-    f.reports.map(([head]) => head.map((j) => j.conclusion)),
-    [["failure", "success"]],
-  );
+  if ((await f.read()).kind !== "available") expect.unreachable();
+  expect(f.reports.map(([head]) => head.map((j) => j.conclusion))).toStrictEqual([["failure", "success"]]);
 });
 
 test("incomplete or conflicting earlier attempts withhold the whole history before downloading", async () => {
@@ -443,9 +443,9 @@ test("incomplete or conflicting earlier attempts withhold the whole history befo
   for (const change of changes) {
     const f = rerun();
     change(f);
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" }, String(change));
-    assert.deepEqual(f.reports, []);
-    assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+    expect(await f.read(), String(change)).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+    expect(f.reports).toStrictEqual([]);
+    if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
   }
 });
 
@@ -453,8 +453,8 @@ test("a page from another attempt cannot prove that the matrix job was carried o
   const f = fixture();
   f.base.run.run_attempt = 3;
   f.json(f.base.path.replace("/2/", "/3/"), { total_count: 1, jobs: [{ ...f.base.job, name: "other" }] });
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
-  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "base_unknown" });
+  if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
 });
 
 test("only one redirect to a log host that GitHub publishes is allowed", async () => {
@@ -481,13 +481,13 @@ test("only one redirect to a log host that GitHub publishes is allowed", async (
   ]) {
     const f = fixture();
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
-    assert.ok(!f.calls.some((c) => new URL(c.url).hostname !== "api.github.com"), location);
+    expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
+    if (f.calls.some((c) => new URL(c.url).hostname !== "api.github.com")) expect.unreachable(location);
   }
   const f = fixture();
   f.answers.set(signed, () => Response.redirect(`https://${logHost}/again`));
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
-  assert.equal(f.calls.at(-1)?.url, signed);
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
+  if (f.calls.at(-1)?.url !== signed) expect.unreachable();
 });
 
 test("requires a printable ASCII redirect without nested percent escapes", async () => {
@@ -496,8 +496,8 @@ test("requires a printable ASCII redirect without nested percent escapes", async
     const f = fixture();
     const location = `${signed}&${query}`;
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
-    assert.ok(!f.calls.some((c) => new URL(c.url).hostname === logHost), query);
+    expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
+    if (f.calls.some((c) => new URL(c.url).hostname === logHost)) expect.unreachable(query);
   }
 });
 
@@ -505,8 +505,8 @@ test("rejects malformed or oversized streams before scanning or returning a pref
   for (const body of [Uint8Array.of(0xff), Buffer.alloc(8 * 1024 * 1024 + 1, 65)]) {
     const f = fixture();
     f.answers.set(signed, () => new Response(body, { headers: { "content-length": "1" } }));
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
-    assert.deepEqual(f.scans, []);
+    expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
+    expect(f.scans).toStrictEqual([]);
   }
 });
 
@@ -514,14 +514,14 @@ test("withholds secrets outside the tail, in a name, or joined by cleanup, and d
   for (const text of [`private\n${"line\n".repeat(201)}`, "pri\u001b[31mvate", "broken", token, signed]) {
     const f = fixture();
     f.answers.set(signed, () => new Response(text));
-    assert.deepEqual(await f.read(), {
+    expect(await f.read()).toStrictEqual({
       kind: "unavailable",
       reason: "log_withheld",
     });
   }
   const f = fixture();
   f.head.job.steps = [{ ...step, name: "private" }];
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
 });
 
 test("keeps at most 200 lines and 16 KiB including JSON escaping without splitting a character", async () => {
@@ -529,12 +529,12 @@ test("keeps at most 200 lines and 16 KiB including JSON escaping without splitti
     const f = fixture();
     f.answers.set(signed, () => new Response(`${line}\n`.repeat(300)));
     const result = await f.read();
-    assert.equal(result.kind, "available");
+    if (result.kind !== "available") expect.unreachable();
     const { log }: { log: string } = JSON.parse(result.extract);
-    assert.ok(log.isWellFormed() && log.endsWith(line));
-    if (line === "x") assert.equal(log.split("\n").length, 200);
-    else assert.ok(Buffer.byteLength(result.extract) > 16379);
-    assert.ok(Buffer.byteLength(result.extract) <= 16384);
+    if (!(log.isWellFormed() && log.endsWith(line))) expect.unreachable();
+    if (line === "x") expect(log.split("\n")).toHaveLength(200);
+    else expect(Buffer.byteLength(result.extract)).toBeGreaterThan(16379);
+    if (!(Buffer.byteLength(result.extract) <= 16384)) expect.unreachable();
   }
 });
 
@@ -553,12 +553,12 @@ test("matches held values before and after cleanup and in the quoted header", as
     const f = fixture();
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
     f.answers.set(signed, () => new Response(body));
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" }, body);
-    assert.ok(!f.scans.includes(body.replace("\u001b[31m", "").replace("\u200b", "")));
+    expect(await f.read(), body).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
+    if (f.scans.includes(body.replace("\u001b[31m", "").replace("\u200b", ""))) expect.unreachable();
   }
   const f = fixture();
   f.head.job.steps = [{ ...step, name: email }];
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
 });
 
 test("scans unescaped job, step and other check names", async () => {
@@ -581,7 +581,7 @@ test("scans unescaped job, step and other check names", async () => {
       f.summary.name = other;
       f.json(f.summary.check_run_url, { ...f.head.check, id: 33, url: f.summary.check_run_url, name: other });
     }
-    assert.deepEqual(await f.read(entries), { kind: "unavailable", reason: "log_withheld" }, field);
+    expect(await f.read(entries), field).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
   }
 });
 
@@ -590,38 +590,38 @@ test("matches addresses in any ASCII case, including after decoding", async () =
     const f = fixture();
     f.protection.values = [{ email: "Owner@Example.org" }];
     f.answers.set(signed, () => new Response(body));
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
-    assert.deepEqual(f.scans, []);
+    expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
+    expect(f.scans).toStrictEqual([]);
   }
   const f = fixture();
   f.protection.values = ["Owner@Example.org"];
   f.answers.set(signed, () => new Response("owner@example.org"));
-  assert.equal((await f.read()).kind, "available");
+  if ((await f.read()).kind !== "available") expect.unreachable();
 });
 
 test("a host without published log storage is refused at once", () => {
-  assert.throws(() => fixture(15000, "github.example").open(), /only on github\.com/);
+  expect(() => fixture(15000, "github.example").open()).toThrow(/only on github\.com/);
 });
 
 test("a login that is refused or runs out on the way is replaced once", async () => {
   const refused = fixture();
   let asked = 0;
   refused.answers.set(api, () => (asked++ ? Response.redirect(signed) : new Response(null, { status: 401 })));
-  assert.equal((await refused.read()).kind, "available");
-  assert.deepEqual(refused.logins, [token, "replacement_login"]);
+  if ((await refused.read()).kind !== "available") expect.unreachable();
+  expect(refused.logins).toStrictEqual([token, "replacement_login"]);
 
   const old = fixture();
   old.answers.set(`${old.head.path}&page=2`, () => {
     old.clock.late += old.logins.length === 1 ? 60_000 : 0;
     return Response.json({ total_count: 2, jobs: [old.head.job] });
   });
-  assert.equal((await old.read()).kind, "available");
-  assert.deepEqual(old.logins, [token, "replacement_login"]);
+  if ((await old.read()).kind !== "available") expect.unreachable();
+  expect(old.logins).toStrictEqual([token, "replacement_login"]);
 
   const never = fixture();
   never.answers.set(api, () => new Response(null, { status: 401 }));
-  assert.equal((await never.read()).kind, "unavailable");
-  assert.equal(never.logins.length, 2);
+  if ((await never.read()).kind !== "unavailable") expect.unreachable();
+  if (never.logins.length !== 2) expect.unreachable();
 });
 
 /** Two events for one commit: the older run is cancelled at once, and its summary fails. Only the newer one counts. */
@@ -675,7 +675,7 @@ function twice() {
     const host = f.open();
     try {
       const checks = await host.getChecks(repo, headSha);
-      assert.ok(checks.ok);
+      if (!checks.ok) expect.unreachable();
       return await host.readCheckEvidence({ repo, headSha, baseSha, checks: checks.value });
     } finally {
       await host.dispose();
@@ -686,9 +686,9 @@ function twice() {
 
 test("a run that a newer one replaced doesn't hide the failure of the newer one", async () => {
   const result = await twice().read();
-  assert.equal(result.kind, "available");
-  assert.equal(result.failed.runId, 11);
-  assert.deepEqual(JSON.parse(result.extract).others, ["ci-ok"]);
+  if (result.kind !== "available") expect.unreachable();
+  if (result.failed.runId !== 11) expect.unreachable();
+  expect(JSON.parse(result.extract).others).toStrictEqual(["ci-ok"]);
 
   const base = twice();
   const older = { ...base.base.run, id: 9, url: `${root}/actions/runs/9`, check_suite_id: 19, run_number: 9 };
@@ -696,7 +696,7 @@ test("a run that a newer one replaced doesn't hide the failure of the newer one"
     total_count: 2,
     workflow_runs: [base.base.run, { ...older, conclusion: "cancelled" }],
   });
-  assert.equal((await base.read()).kind, "available");
+  if ((await base.read()).kind !== "available") expect.unreachable();
 });
 
 // Why: a merge queue leaves two runs on every commit of the target branch, and the later one skips most jobs.
@@ -708,13 +708,13 @@ test("the merge queue's run of the base commit is compared, not the one after th
     f.json(`${root}/actions/runs?head_sha=${baseSha}&per_page=100`, { total_count: rows.length, workflow_runs: rows });
   listed(push, { ...run, event: "merge_group" });
   const result = await f.read();
-  assert.equal(result.kind, "available");
-  assert.equal(result.passed?.runId, run.id);
-  assert.partialDeepStrictEqual(await f.read(undefined, undefined, { preferNewFailure: true }), {
+  if (result.kind !== "available") expect.unreachable();
+  expect(result.passed?.runId).toBe(run.id);
+  expect(await f.read(undefined, undefined, { preferNewFailure: true })).toMatchObject({
     reason: "base_unknown",
   });
   listed(push, { ...run, event: "workflow_dispatch" });
-  assert.partialDeepStrictEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+  expect(await f.read()).toMatchObject({ kind: "unavailable", reason: "base_unknown" });
 });
 
 // Why: a change often fails in a package that the last commit of the target branch had no reason to test.
@@ -740,25 +740,25 @@ test("a job that never ran on the base commit or was skipped there still shows i
     change(f);
     const seen: Parameters<ObserveAttempts>[] = [];
     const result = await f.read(undefined, (...attempts) => seen.push(attempts));
-    assert.equal(result.kind, "available");
-    assert.equal(result.passed, undefined);
-    assert.deepEqual(seen[0]?.[1], []);
+    if (result.kind !== "available") expect.unreachable();
+    if (result.passed !== undefined) expect.unreachable();
+    expect(seen[0]?.[1]).toStrictEqual([]);
     // A failure on the target branch itself still needs the comparison.
-    assert.partialDeepStrictEqual(await f.read(undefined, undefined, { preferNewFailure: true }), {
+    expect(await f.read(undefined, undefined, { preferNewFailure: true })).toMatchObject({
       reason: "base_unknown",
     });
   }
   const unread = fixture();
   none(unread);
-  assert.partialDeepStrictEqual(await unread.read(), { reason: "base_unknown" }, "an attempt that can't be read");
+  expect(await unread.read(), "an attempt that can't be read").toMatchObject({ reason: "base_unknown" });
 });
 
 test("retains a failed suite with no check runs and refuses a partial diagnosis", async () => {
   const f = twice();
   const failed = f.suite(99, "startup_failure", 0);
   f.json(`${f.commit}/check-suites?per_page=100`, { total_count: 3, check_suites: [...f.suites, failed] });
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
-  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+  if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
 });
 
 test("refuses evidence when a failing run is absent from the supplied checks", async () => {
@@ -769,8 +769,8 @@ test("refuses evidence when a failing run is absent from the supplied checks", a
     total_count: 2,
     workflow_runs: [f.head.run, other.run],
   });
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
-  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+  if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
 });
 
 test("skipped and neutral workflows alongside a failure allow evidence", async () => {
@@ -781,7 +781,7 @@ test("skipped and neutral workflows alongside a failure allow evidence", async (
     total_count: 3,
     workflow_runs: [f.head.run, { ...skipped.run, workflow_id: 6 }, { ...neutral.run, workflow_id: 7 }],
   });
-  assert.equal((await f.read()).kind, "available");
+  if ((await f.read()).kind !== "available") expect.unreachable();
 });
 
 test("a cancelled check still refuses when nothing replaced its run", async () => {
@@ -798,8 +798,8 @@ test("a cancelled check still refuses when nothing replaced its run", async () =
       total_count: 2,
       workflow_runs: [f.head.run, f.older],
     });
-    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" }, JSON.stringify(change));
-    assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+    expect(await f.read(), JSON.stringify(change)).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+    if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
   }
 });
 
@@ -826,12 +826,11 @@ test("an unusual newer run cannot replace a cancelled run or be omitted", async 
       });
       const entries =
         previous === "cancelled" ? [entry, { ...entry, suiteId: 61, conclusion: "cancelled" as const }] : [entry];
-      assert.deepEqual(
-        await f.read(entries),
-        { kind: "unavailable", reason: "identity_unknown" },
-        `${status}/${conclusion}`,
-      );
-      assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+      expect(await f.read(entries), `${status}/${conclusion}`).toStrictEqual({
+        kind: "unavailable",
+        reason: "identity_unknown",
+      });
+      if (f.calls.some((c) => c.url.endsWith("/logs"))) expect.unreachable();
     }
   }
 
@@ -842,7 +841,7 @@ test("an unusual newer run cannot replace a cancelled run or be omitted", async 
     total_count: 2,
     workflow_runs: [f.base.run, { ...older, conclusion: "cancelled" }],
   });
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "base_unknown" });
 });
 
 test("duplicate workflow jobs are ambiguous even when one has no useful failed step", async () => {
@@ -853,7 +852,7 @@ test("duplicate workflow jobs are ambiguous even when one has no useful failed s
     total_count: 2,
     workflow_runs: [older.run, f.head.run],
   });
-  assert.deepEqual(await f.read([{ ...entry, suiteId: 20, checkRunId: 30 }, entry]), {
+  expect(await f.read([{ ...entry, suiteId: 20, checkRunId: 30 }, entry])).toStrictEqual({
     kind: "unavailable",
     reason: "identity_unknown",
   });
@@ -871,20 +870,19 @@ test("verifies every failure before selecting an ordered candidate and counts na
     entries.push({ ...entry, name, checkRunId: id });
   }
   f.json(f.head.path, { total_count: jobs.length, jobs });
-  assert.deepEqual(await f.read([...entries.slice(0, 5), { ...entry, suiteId: 999, checkRunId: 999 }]), {
+  expect(await f.read([...entries.slice(0, 5), { ...entry, suiteId: 999, checkRunId: 999 }])).toStrictEqual({
     kind: "unavailable",
     reason: "identity_unknown",
   });
   f.calls.length = 0;
   const unordered = [...entries].reverse();
   const result = await f.read(unordered);
-  assert.equal(result.kind, "available");
-  assert.equal(f.calls.filter((c) => c.url === f.head.path).length, 1);
-  assert.equal(
-    f.calls.filter((c) => c.url.includes("/check-runs/") && c.url !== f.base.check.url).length,
+  if (result.kind !== "available") expect.unreachable();
+  if (f.calls.filter((c) => c.url === f.head.path).length !== 1) expect.unreachable();
+  expect(f.calls.filter((c) => c.url.includes("/check-runs/") && c.url !== f.base.check.url).length).toBe(
     entries.length,
   );
-  assert.deepEqual(JSON.parse(result.extract), {
+  expect(JSON.parse(result.extract)).toStrictEqual({
     job: name,
     step: step.name,
     others: entries.slice(1, 11).map((e) => e.name),
@@ -894,23 +892,28 @@ test("verifies every failure before selecting an ordered candidate and counts na
 });
 
 test("one deadline covers the first access proof and every subsequent request", async () => {
+  jest.useFakeTimers();
   const f = fixture(20);
   const user = "https://api.github.com/user";
   const respond = f.answers.get(user);
-  assert.ok(respond);
+  if (!respond) expect.unreachable();
+  const started = Promise.withResolvers<void>();
   f.answers.set(user, async () => {
+    started.resolve();
     await new Promise((resolve) => setTimeout(resolve, 120));
     return respond();
   });
-  assert.equal((await f.read()).kind, "unavailable");
-  assert.ok(f.calls[0]?.signal.aborted);
-  assert.deepEqual(
-    f.calls.map((c) => c.url),
-    [user],
-  );
+  const result = f.read();
+  await started.promise;
+  jest.advanceTimersByTime(80);
+  if ((await result).kind !== "unavailable") expect.unreachable();
+  await jest.advanceTimersByTimeAsync(40);
+  if (!f.calls[0]?.signal.aborted) expect.unreachable();
+  expect(f.calls.map((c) => c.url)).toStrictEqual([user]);
 });
 
 test("does not start a second login after the deadline", async () => {
+  jest.useFakeTimers();
   const f = fixture(50);
   const started = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
@@ -922,12 +925,13 @@ test("does not start a second login after the deadline", async () => {
   try {
     const result = host.readCheckEvidence(f.input());
     await Promise.race([started.promise, result]);
-    assert.ok(f.calls.some((c) => c.url === f.head.path));
+    if (!f.calls.some((c) => c.url === f.head.path)) expect.unreachable();
     f.clock.late += 60_000;
-    assert.deepEqual(await result, { kind: "unavailable", reason: "log_unavailable" });
+    jest.advanceTimersByTime(200);
+    expect(await result).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
     response.resolve(new Response(null, { status: 404 }));
     await setImmediate();
-    assert.deepEqual(f.logins, [token]);
+    expect(f.logins).toStrictEqual([token]);
   } finally {
     response.resolve(new Response(null, { status: 404 }));
     await host.dispose();
@@ -940,15 +944,21 @@ test("a non-auth scan refusal is returned even if the login expired", async () =
   f.protection.onScan = () => {
     f.clock.late += 60_000;
   };
-  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
-  assert.deepEqual(f.logins, [token]);
+  expect(await f.read()).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
+  expect(f.logins).toStrictEqual([token]);
 });
 
 test("the whole read may take longer than one request", async () => {
+  jest.useFakeTimers();
   const f = fixture(1000);
+  const started = Promise.withResolvers<void>();
   f.answers.set(signed, async () => {
+    started.resolve();
     await new Promise((resolve) => setTimeout(resolve, 1200));
     return new Response("failure");
   });
-  assert.equal((await f.read()).kind, "available");
+  const result = f.read();
+  await started.promise;
+  await jest.advanceTimersByTimeAsync(1200);
+  if ((await result).kind !== "available") expect.unreachable();
 });

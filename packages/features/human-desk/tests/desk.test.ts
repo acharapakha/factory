@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type Citation,
   type Message,
@@ -21,7 +20,7 @@ import {
 } from "../src/activities/index.ts";
 
 function checked<T>(value: unknown, validate: (input: unknown) => input is T): T {
-  assert.ok(validate(value));
+  if (!validate(value)) expect.unreachable();
   return value;
 }
 const projectId = (id: string) => checked(id, validateProjectId);
@@ -128,7 +127,7 @@ function message(kind: "status" | "ack", actorId = "run-a", senderAssignment = "
 }
 function advance(state: DeskState, event: DeskEvent, canDisclose = true) {
   const result = deskTransition(state, event, canDisclose);
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   return result.value;
 }
 function begin(checksEnabled = true) {
@@ -171,51 +170,42 @@ test("answers a closed item with stored facts when neither interpretation nor a 
     needsInterpretation: false,
     requestsLiveCheck: false,
   });
-  assert.equal(result.state.tag, "answered");
-  assert.deepEqual(
-    result.effects.map((effect) => effect.type),
-    ["publish_result", "release"],
-  );
-  if (result.state.tag === "answered") assert.equal(result.state.result.checkState, "stored_only");
+  if (result.state.tag !== "answered") expect.unreachable();
+  expect(result.effects.map((effect) => effect.type)).toStrictEqual(["publish_result", "release"]);
+  if (result.state.tag === "answered") if (result.state.result.checkState !== "stored_only") expect.unreachable();
 });
 
 test("briefing failure has one unavailable outcome and releases the assignment", () => {
   const result = advance(begin(), { type: "briefing_failed", at: 12 });
-  assert.equal(result.state.tag, "unavailable");
-  assert.deepEqual(
-    result.effects.map((effect) => effect.type),
-    ["publish_result", "release"],
-  );
-  assert.equal(deskTransition(result.state, { type: "admitted", at: 13 }, true).ok, false);
+  if (result.state.tag !== "unavailable") expect.unreachable();
+  expect(result.effects.map((effect) => effect.type)).toStrictEqual(["publish_result", "release"]);
+  if (deskTransition(result.state, { type: "admitted", at: 13 }, true).ok !== false) expect.unreachable();
 });
 
 test("a saturated item falls back to the stored summary", () => {
   const { state } = advance(brief(), { type: "runtime_unavailable", at: 17 });
-  assert.equal(state.tag, "answered");
-  if (state.tag === "answered") assert.equal(state.result.checkState, "stored_only");
+  if (state.tag !== "answered") expect.unreachable();
+  if (state.tag === "answered") if (state.result.checkState !== "stored_only") expect.unreachable();
 });
 
 test("with checks disabled a batch is refused even when the runtime committed it", () => {
   const { state } = advance(composing(false), { type: "batch_committed", at: 20, recipients });
-  assert.equal(state.tag, "answered");
-  if (state.tag === "answered") assert.equal(state.result.checkState, "stored_only");
+  if (state.tag !== "answered") expect.unreachable();
+  if (state.tag === "answered") if (state.result.checkState !== "stored_only") expect.unreachable();
 });
 
 test("the active deadline wins over a batch committed exactly at the deadline", () => {
   const state = composing();
   const expired = advance(state, { type: "batch_committed", at: 30, recipients });
-  assert.equal(expired.state.tag, "answered");
-  assert.deepEqual(
-    expired.effects.map(({ type }) => type),
-    ["publish_result", "release"],
-  );
+  if (expired.state.tag !== "answered") expect.unreachable();
+  expect(expired.effects.map(({ type }) => type)).toStrictEqual(["publish_result", "release"]);
 });
 
 test("a full live window freezes only pre-cutoff replies and preserves the remaining active time", () => {
   const paused = waiting();
-  assert.equal("budgetDue" in paused, false);
+  if ("budgetDue" in paused !== false) expect.unreachable();
   const received = advance(paused, { type: "message_committed", at: 59, message: message("status") }).state;
-  assert.equal(
+  if (
     deskTransition(
       received,
       {
@@ -224,52 +214,48 @@ test("a full live window freezes only pre-cutoff replies and preserves the remai
         message: { ...message("status", "run-b", "assignment-b"), replyTo: "request-b" },
       },
       true,
-    ).ok,
-    false,
-  );
+    ).ok !== false
+  )
+    expect.unreachable();
   const { state, effects } = advance(received, { type: "live_window_elapsed", at: 60 });
-  assert.equal(state.tag, "composing_final");
-  assert.deepEqual(
-    effects.map((effect) => effect.type),
-    ["compose_final"],
-  );
+  if (state.tag !== "composing_final") expect.unreachable();
+  expect(effects.map((effect) => effect.type)).toStrictEqual(["compose_final"]);
   if (state.tag !== "composing_final") return;
-  assert.equal(state.budgetDue, 70);
-  assert.deepEqual(
-    state.recipients.map((recipient) => recipient.outcome?.type),
-    ["replied", undefined],
-  );
-  assert.equal(deskTransition(state, { type: "budget_elapsed", at: 69 }, true).ok, false);
+  if (state.budgetDue !== 70) expect.unreachable();
+  expect(state.recipients.map((recipient) => recipient.outcome?.type)).toStrictEqual(["replied", undefined]);
+  if (deskTransition(state, { type: "budget_elapsed", at: 69 }, true).ok !== false) expect.unreachable();
   const terminal = advance(state, { type: "budget_elapsed", at: 70 }).state;
-  assert.equal(terminal.tag, "answered");
+  if (terminal.tag !== "answered") expect.unreachable();
   if (terminal.tag !== "answered") return;
-  assert.deepEqual(terminal.result.pendingRunIds, ["run-b"]);
-  assert.deepEqual(terminal.result.claims, [{ text: "Working.", status: "reported", sourceRefs: ["reply"] }]);
+  expect<unknown>(terminal.result.pendingRunIds).toStrictEqual(["run-b"]);
+  expect(terminal.result.claims).toStrictEqual([{ text: "Working.", status: "reported", sourceRefs: ["reply"] }]);
 });
 
 test("an early all-terminal wait resumes at the last committed terminal time even on late recovery", () => {
   let state = advance(waiting(), { type: "delivery_failed", at: 21, requestRef: "request-a", reason: "bounced" }).state;
   state = advance(state, { type: "delivery_failed", at: 24, requestRef: "request-b", reason: "refused" }).state;
   const final = advance(state, { type: "all_recipients_terminal", at: 33 }).state;
-  assert.equal(final.tag, "composing_final");
-  if (final.tag === "composing_final") assert.equal(final.budgetDue, 34);
-  assert.equal(advance(state, { type: "all_recipients_terminal", at: 34 }).state.tag, "answered");
-  assert.equal(advance(state, { type: "live_window_elapsed", at: 60 }).state.tag, "answered");
+  if (final.tag !== "composing_final") expect.unreachable();
+  if (final.tag === "composing_final") if (final.budgetDue !== 34) expect.unreachable();
+  if (advance(state, { type: "all_recipients_terminal", at: 34 }).state.tag !== "answered") expect.unreachable();
+  if (advance(state, { type: "live_window_elapsed", at: 60 }).state.tag !== "answered") expect.unreachable();
 });
 
 test("an acknowledgement is not status, and a forged assignment or correlation cannot satisfy a wait", () => {
   const single = waiting(recipients.slice(0, 1));
   const { state } = advance(single, { type: "message_committed", at: 22, message: message("ack") });
-  assert.equal(deskTransition(state, { type: "all_recipients_terminal", at: 22 }, true).ok, false);
+  if (deskTransition(state, { type: "all_recipients_terminal", at: 22 }, true).ok !== false) expect.unreachable();
   for (const forged of [
     message("status", "run-a", "other"),
     { ...message("status"), correlationId: "other" },
     { ...message("status"), projectId: projectId("other") },
   ]) {
-    assert.equal(deskTransition(state, { type: "message_committed", at: 23, message: forged }, true).ok, false);
+    if (deskTransition(state, { type: "message_committed", at: 23, message: forged }, true).ok !== false)
+      expect.unreachable();
   }
   const replied = advance(state, { type: "message_committed", at: 23, message: message("status") }).state;
-  assert.equal(advance(replied, { type: "all_recipients_terminal", at: 23 }).state.tag, "composing_final");
+  if (advance(replied, { type: "all_recipients_terminal", at: 23 }).state.tag !== "composing_final")
+    expect.unreachable();
 });
 
 test("an authorized redirect moves the reply binding and cannot revisit a prior run", () => {
@@ -281,35 +267,33 @@ test("an authorized redirect moves the reply binding and cannot revisit a prior 
   } satisfies DeskEvent;
   const redirected = advance(waiting(), redirect).state;
   const replay = deskTransition(redirected, redirect, true);
-  assert.ok(!replay.ok);
-  assert.equal(replay.error.rejected, "invalid_transition");
-  assert.equal(replay.error.state, redirected);
-  assert.equal(
-    deskTransition(redirected, { type: "message_committed", at: 23, message: message("status") }, true).ok,
-    false,
-  );
+  if (replay.ok) expect.unreachable();
+  if (replay.error.rejected !== "invalid_transition") expect.unreachable();
+  if (replay.error.state !== redirected) expect.unreachable();
+  if (deskTransition(redirected, { type: "message_committed", at: 23, message: message("status") }, true).ok !== false)
+    expect.unreachable();
   const reply = advance(redirected, {
     type: "message_committed",
     at: 23,
     message: message("status", "run-next", "assignment-next"),
   }).state;
-  assert.equal(reply.tag, "waiting");
-  assert.equal(reply.recipients[0]?.outcome?.type, "replied");
+  if (reply.tag !== "waiting") expect.unreachable();
+  if (reply.recipients[0]?.outcome?.type !== "replied") expect.unreachable();
   const { state } = advance(redirected, {
     type: "redirected",
     at: 23,
     requestRef: "request-a",
     successor: { assignmentId: assignmentId("assignment-a"), runId: runId("run-a") },
   });
-  if (state.tag !== "waiting") assert.fail("expected wait");
-  assert.equal(state.recipients[0]?.outcome?.type, "missing");
+  if (state.tag !== "waiting") expect.unreachable("expected wait");
+  if (state.recipients[0]?.outcome?.type !== "missing") expect.unreachable();
 });
 
 test("the final composition cannot start another batch", () => {
   const { state } = advance(waiting(), { type: "live_window_elapsed", at: 60 });
   const result = advance(state, { type: "batch_committed", at: 61, recipients });
-  assert.equal(result.state.tag, "answered");
-  assert.ok(!result.effects.some((effect) => effect.type === "compose_final"));
+  if (result.state.tag !== "answered") expect.unreachable();
+  if (result.effects.some((effect) => effect.type === "compose_final")) expect.unreachable();
 });
 
 test("grant loss at publication and explicit cancellation both release without disclosing", () => {
@@ -318,8 +302,8 @@ test("grant loss at publication and explicit cancellation both release without d
     advance(state, { type: "interpretation_ready", at: 18, output: { selections: [] } }, false),
     advance(state, { type: "cancelled", at: 18 }),
   ]) {
-    assert.equal(result.state.tag, "cancelled");
-    assert.deepEqual(result.effects, [{ type: "release" }]);
+    if (result.state.tag !== "cancelled") expect.unreachable();
+    expect(result.effects).toStrictEqual([{ type: "release" }]);
   }
 });
 
@@ -339,19 +323,19 @@ test("the summary retains explicit coverage and publishes check-ins only as refe
     status: { ...status, tasks },
     context: { ...context, omitted, decisions: [ref] },
   });
-  assert.ok(result.ok);
-  assert.equal(result.value.checkState, "stored_only");
-  assert.deepEqual(result.value.status?.tasks, tasks);
-  assert.ok(result.value.gaps.includes("Additional visible tasks are omitted (2)."));
+  if (!result.ok) expect.unreachable();
+  if (result.value.checkState !== "stored_only") expect.unreachable();
+  expect(result.value.status?.tasks).toStrictEqual(tasks);
+  if (!result.value.gaps.includes("Additional visible tasks are omitted (2).")) expect.unreachable();
   for (const { section, count } of omitted)
-    assert.ok(result.value.gaps.includes(`Omitted from ${section} (${count}).`));
-  assert.deepEqual(result.value.context?.checkIns, [ref]);
-  assert.deepEqual(result.value.context?.summaryRefs, context.summaryRefs);
-  assert.deepEqual(result.value.context?.transcriptAvailability, context.transcriptAvailability);
-  assert.ok(result.value.gaps.includes("Check-in assessments and actions are unavailable."));
-  assert.ok(result.value.gaps.includes("Open steer coverage is unavailable."));
-  assert.ok(result.value.gaps.includes("Measured spend is unavailable."));
-  assert.ok(!result.value.gaps.includes("Task coverage is unavailable."));
+    if (!result.value.gaps.includes(`Omitted from ${section} (${count}).`)) expect.unreachable();
+  expect(result.value.context?.checkIns).toStrictEqual([ref]);
+  expect(result.value.context?.summaryRefs).toStrictEqual(context.summaryRefs);
+  expect(result.value.context?.transcriptAvailability).toStrictEqual(context.transcriptAvailability);
+  if (!result.value.gaps.includes("Check-in assessments and actions are unavailable.")) expect.unreachable();
+  if (!result.value.gaps.includes("Open steer coverage is unavailable.")) expect.unreachable();
+  if (!result.value.gaps.includes("Measured spend is unavailable.")) expect.unreachable();
+  if (result.value.gaps.includes("Task coverage is unavailable.")) expect.unreachable();
 });
 
 const emptyContext: WorkContext = {
@@ -366,20 +350,19 @@ const emptyContext: WorkContext = {
 for (const depth of ["summary", "decisions", "full"] as const) {
   test(`the ${depth} briefing distinguishes unloaded sections from loaded empty lists`, () => {
     const result = buildDeskSummary(scope, { context: { ...emptyContext, depth, humanSteps: [ref] } });
-    assert.ok(result.ok);
+    if (!result.ok) expect.unreachable();
     const { context: view, gaps } = result.value;
-    assert.ok(view);
-    assert.deepEqual(view.humanSteps, [ref]);
+    if (!view) expect.unreachable();
+    expect(view.humanSteps).toStrictEqual([ref]);
     const fullOnly = ["summaryRefs", "transcriptAvailability", "checkIns"] as const;
     const decisionsOnly = ["artifactRefs", "pullRequestRefs", "decisions"] as const;
-    for (const field of fullOnly) assert.deepEqual(view[field], depth === "full" ? [] : undefined, field);
-    for (const field of decisionsOnly) assert.deepEqual(view[field], depth === "summary" ? undefined : [], field);
+    for (const field of fullOnly) expect(view[field], field).toStrictEqual(depth === "full" ? [] : undefined);
+    for (const field of decisionsOnly) expect(view[field], field).toStrictEqual(depth === "summary" ? undefined : []);
     const unloaded = [
       ...(depth === "full" ? [] : [...fullOnly, "sessionRefs", "timelineRefs"]),
       ...(depth === "summary" ? [...decisionsOnly, "adrRefs", "knowledgeRefs", "closed human steps"] : []),
     ];
-    assert.deepEqual(
-      gaps.filter((gap) => gap.startsWith("Not loaded")).sort(),
+    expect(gaps.filter((gap) => gap.startsWith("Not loaded")).sort()).toStrictEqual(
       unloaded.map((name) => `Not loaded at ${depth} depth (${name}).`).sort(),
     );
   });
@@ -388,8 +371,8 @@ for (const depth of ["summary", "decisions", "full"] as const) {
 test("an unknown briefing without stored evidence requests admission instead of answering", () => {
   const facts = { status: unknownStatus, context: emptyContext };
   const summary = buildDeskSummary(scope, facts);
-  assert.ok(summary.ok);
-  assert.equal(summary.value.checkState, "unavailable");
+  if (!summary.ok) expect.unreachable();
+  if (summary.value.checkState !== "unavailable") expect.unreachable();
   const result = advance(begin(), {
     type: "briefing_ready",
     at: 12,
@@ -397,12 +380,12 @@ test("an unknown briefing without stored evidence requests admission instead of 
     needsInterpretation: false,
     requestsLiveCheck: false,
   });
-  assert.equal(result.state.tag, "requesting");
-  assert.deepEqual(result.effects, [{ type: "request_admission" }]);
+  if (result.state.tag !== "requesting") expect.unreachable();
+  expect(result.effects).toStrictEqual([{ type: "request_admission" }]);
   const partial = buildDeskSummary(scope, { context: { ...emptyContext, decisions: [ref] } });
-  assert.ok(partial.ok);
-  assert.equal(partial.value.checkState, "stored_only");
-  assert.deepEqual(partial.value.context?.decisions, [ref]);
+  if (!partial.ok) expect.unreachable();
+  if (partial.value.checkState !== "stored_only") expect.unreachable();
+  expect(partial.value.context?.decisions).toStrictEqual([ref]);
 });
 
 test("only complete, directly measured item spend supports a stored answer", () => {
@@ -434,11 +417,11 @@ test("only complete, directly measured item spend supports a stored answer", () 
   ];
   for (const spend of variants) {
     const result = buildDeskSummary(scope, { status: unknownStatus, context: { ...emptyContext, spend } });
-    assert.ok(result.ok);
+    if (!result.ok) expect.unreachable();
     const { context: view, gaps, checkState } = result.value;
-    assert.deepEqual(view?.spend, spend === own ? own : undefined);
-    assert.equal(gaps.includes("Measured spend is unavailable."), spend !== own);
-    assert.equal(checkState, spend === own ? "stored_only" : "unavailable");
+    expect(view?.spend).toStrictEqual(spend === own ? own : undefined);
+    expect(gaps.includes("Measured spend is unavailable.")).toBe(spend !== own);
+    expect(checkState).toBe(spend === own ? "stored_only" : "unavailable");
   }
 });
 
@@ -452,40 +435,41 @@ test("status revision and steer sequences must match the reviewed view", () => {
     omitted: 0,
   } satisfies WorkStatus["openSteers"];
   const reviewed = { ...status, openSteers };
-  assert.ok(buildDeskSummary(scope, { status: reviewed }).ok);
+  if (!buildDeskSummary(scope, { status: reviewed }).ok) expect.unreachable();
   for (const invalid of [
     withoutRevision,
     { ...unknownStatus, revision: "unexpected" },
     { ...status, openSteers: { ...openSteers, reviewedThrough: 1 } },
     { ...status, openSteers: { ...openSteers, items: [steer, { ...steer, messageId: "second" }] } },
   ])
-    assert.equal(buildDeskSummary(scope, { status: invalid }).ok, false);
+    if (buildDeskSummary(scope, { status: invalid }).ok !== false) expect.unreachable();
 });
 
 test("known zero spend and the last transition time are independent stored facts", () => {
   const zero = buildDeskSummary(scope, {
     status: { ...unknownStatus, spend: { variant: "known", totalsByCurrency: [] } },
   });
-  assert.ok(zero.ok);
-  assert.equal(zero.value.checkState, "stored_only");
-  assert.ok(!zero.value.gaps.includes("Measured spend is unavailable."));
+  if (!zero.ok) expect.unreachable();
+  if (zero.value.checkState !== "stored_only") expect.unreachable();
+  if (zero.value.gaps.includes("Measured spend is unavailable.")) expect.unreachable();
   const dated = buildDeskSummary(scope, { status: { ...unknownStatus, lastTransitionAt: "2026-01-02T03:04:05.000Z" } });
-  assert.ok(dated.ok);
-  assert.equal(dated.value.checkState, "stored_only");
+  if (!dated.ok) expect.unreachable();
+  if (dated.value.checkState !== "stored_only") expect.unreachable();
 });
 
 test("unknown or absent snapshots are unavailable and foreign snapshots are rejected", () => {
   const empty = buildDeskSummary(scope, {});
-  assert.ok(empty.ok);
-  assert.equal(empty.value.checkState, "unavailable");
+  if (!empty.ok) expect.unreachable();
+  if (empty.value.checkState !== "unavailable") expect.unreachable();
   const unknown = buildDeskSummary(scope, { status: unknownStatus });
-  assert.ok(unknown.ok);
-  assert.equal(unknown.value.checkState, "unavailable");
-  assert.equal(buildDeskSummary(scope, { status: { ...status, itemId: itemId("other") } }).ok, false);
-  assert.equal(
-    buildDeskSummary(scope, { context: { ...context, checkIns: [{ ...ref, projectId: projectId("other") }] } }).ok,
-    false,
-  );
+  if (!unknown.ok) expect.unreachable();
+  if (unknown.value.checkState !== "unavailable") expect.unreachable();
+  if (buildDeskSummary(scope, { status: { ...status, itemId: itemId("other") } }).ok !== false) expect.unreachable();
+  if (
+    buildDeskSummary(scope, { context: { ...context, checkIns: [{ ...ref, projectId: projectId("other") }] } }).ok !==
+    false
+  )
+    expect.unreachable();
 });
 
 test("interpretation keeps a run report reported and a hypothesis unverified", () => {
@@ -493,8 +477,8 @@ test("interpretation keeps a run report reported and a hypothesis unverified", (
     selections: ["reply"],
     hypotheses: [{ text: "May be blocked.", sourceRefs: ["reply"], verifyBy: "Check the task state." }],
   });
-  assert.ok(result.ok);
-  assert.deepEqual(result.value, [
+  if (!result.ok) expect.unreachable();
+  expect(result.value).toStrictEqual([
     { text: "Working.", status: "reported", sourceRefs: ["reply"] },
     { text: "May be blocked.", status: "unverified", sourceRefs: ["reply"], verifyBy: "Check the task state." },
   ]);
@@ -511,9 +495,9 @@ test("a full briefing can support a verified fact while a check-in remains refer
   } satisfies WorkContext["entries"][number];
   const facts = { ...context, entries: [fact, { ...fact, ref }] };
   const supported = validateInterpretation(scope, facts, [], { selections: ["build-fact"] });
-  assert.ok(supported.ok);
-  assert.deepEqual(supported.value, [{ text: fact.statement, status: "verified", sourceRefs: [fact.ref.id] }]);
-  assert.equal(validateInterpretation(scope, facts, [], { selections: [ref.id] }).ok, false);
+  if (!supported.ok) expect.unreachable();
+  expect(supported.value).toStrictEqual([{ text: fact.statement, status: "verified", sourceRefs: [fact.ref.id] }]);
+  if (validateInterpretation(scope, facts, [], { selections: [ref.id] }).ok !== false) expect.unreachable();
 });
 
 test("model output cannot invent references, factual text, verification or executable authority", () => {
@@ -527,13 +511,13 @@ test("model output cannot invent references, factual text, verification or execu
     },
     { selections: [], hypotheses: [{ text: "Done.", sourceRefs: [] }] },
   ])
-    assert.equal(validateInterpretation(scope, context, [message("status")], output).ok, false);
+    if (validateInterpretation(scope, context, [message("status")], output).ok !== false) expect.unreachable();
 });
 
 test("invalid interpretation falls back to committed facts", () => {
   const { state } = advance(composing(), { type: "interpretation_ready", at: 17, output: { selections: ["missing"] } });
-  assert.equal(state.tag, "answered");
-  if (state.tag === "answered") assert.equal(state.result.checkState, "stored_only");
+  if (state.tag !== "answered") expect.unreachable();
+  if (state.tag === "answered") if (state.result.checkState !== "stored_only") expect.unreachable();
 });
 
 const citation: Citation = {
@@ -562,13 +546,10 @@ const proposed = { text: "Rerun the checks.", quote: "rerun the checks" };
 test("malformed Unicode cannot appear in hypotheses or drafts", () => {
   const text = "bad\uD800text";
   const hypothesis = { text, sourceRefs: [], verifyBy: "Check." };
-  assert.deepEqual(
-    [
-      validateInterpretation(scope, context, [], { selections: [], hypotheses: [hypothesis] }).ok,
-      validateDraft({ ...scope, runId: basis.thread.runId }, basis, { ...proposed, text }).ok,
-    ],
-    [false, false],
-  );
+  expect([
+    validateInterpretation(scope, context, [], { selections: [], hypotheses: [hypothesis] }).ok,
+    validateDraft({ ...scope, runId: basis.thread.runId }, basis, { ...proposed, text }).ok,
+  ]).toStrictEqual([false, false]);
 });
 
 test("a draft rejects forged text, authority, and foreign citations", () => {
@@ -577,7 +558,7 @@ test("a draft rejects forged text, authority, and foreign citations", () => {
     { ...proposed, quote: "stop" },
     { ...proposed, state: "confirmed" },
   ]) {
-    assert.equal(validateDraft(target, basis, output).ok, false);
+    if (validateDraft(target, basis, output).ok !== false) expect.unreachable();
   }
   for (const source of [
     { ...citation, itemId: itemId("other") },
@@ -587,7 +568,7 @@ test("a draft rejects forged text, authority, and foreign citations", () => {
       labels: { ...labels, untrusted: true, uSources: ["provenance"] },
     },
   ])
-    assert.equal(validateDraft(target, { ...basis, citation: source }, proposed).ok, false);
+    if (validateDraft(target, { ...basis, citation: source }, proposed).ok !== false) expect.unreachable();
 });
 
 test("only a prompt explicitly requesting a steer draft can produce one", () => {
@@ -619,16 +600,17 @@ test("only a prompt explicitly requesting a steer draft can produce one", () => 
       output: { selections: [] },
       draft: { basis, output: proposed },
     }).state;
-    assert.equal(result.tag, "answered");
-    if (result.tag !== "answered") assert.fail("expected answer");
+    if (result.tag !== "answered") expect.unreachable();
+    if (result.tag !== "answered") expect.unreachable("expected answer");
     const draft = result.result.draft?.body;
-    if (intent === "question") assert.equal(draft, undefined);
-    else {
-      assert.equal(draft?.state, "drafted");
-      assert.deepEqual(draft.target, { variant: "run", runId: "run-a" });
-      assert.equal(draft.reviewedThrough, 4);
-      assert.equal(draft.citationRef, "citation");
-      assert.equal(draft.baseRevision, "revision");
+    if (intent === "question") {
+      if (draft !== undefined) expect.unreachable();
+    } else {
+      if (draft?.state !== "drafted") expect.unreachable();
+      expect(draft.target).toStrictEqual({ variant: "run", runId: runId("run-a") });
+      if (draft.reviewedThrough !== 4) expect.unreachable();
+      if (draft.citationRef !== "citation") expect.unreachable();
+      if (draft.baseRevision !== "revision") expect.unreachable();
     }
   }
 });

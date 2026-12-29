@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   ActivityContractError,
   validateAssignmentId,
@@ -12,19 +11,19 @@ import { assessCheckIn, checkInActivities, prepareCheckIn } from "@acharapakha/f
 import { ApplicationFailure } from "@temporalio/activity";
 
 function projectId(value: string) {
-  assert.ok(validateProjectId(value));
+  if (!validateProjectId(value)) expect.unreachable();
   return value;
 }
 function itemId(value: string) {
-  assert.ok(validateItemId(value));
+  if (!validateItemId(value)) expect.unreachable();
   return value;
 }
 function assignmentId(value: string) {
-  assert.ok(validateAssignmentId(value));
+  if (!validateAssignmentId(value)) expect.unreachable();
   return value;
 }
 function runId(value: string) {
-  assert.ok(validateRunId(value));
+  if (!validateRunId(value)) expect.unreachable();
   return value;
 }
 
@@ -50,8 +49,8 @@ test("checkIn.prepare.v1 returns no offer, preserves supplied triggerId, and der
     settingsRevision: "snap-1",
     evidenceCutRef: "cut-1",
   });
-  assert.deepEqual(withTrigger, { triggerId: "trig-explicit", revision: 0 });
-  assert.equal("offer" in withTrigger, false);
+  expect(withTrigger).toStrictEqual({ triggerId: "trig-explicit", revision: 0 });
+  if ("offer" in withTrigger !== false) expect.unreachable();
 
   const occurrence = {
     projectId: PROJECT_1,
@@ -66,10 +65,10 @@ test("checkIn.prepare.v1 returns no offer, preserves supplied triggerId, and der
   };
   const first = await checkInActivities["checkIn.prepare.v1"](occurrence);
   const second = prepareCheckIn(occurrence);
-  assert.deepEqual(first, second);
-  assert.equal(first.revision, 0);
-  assert.equal(first.offer, undefined);
-  assert.ok(validateContract("urn:factory:check-in:CheckInPreparation:1", first).ok);
+  expect(first).toStrictEqual(second);
+  if (first.revision !== 0) expect.unreachable();
+  if (first.offer !== undefined) expect.unreachable();
+  if (!validateContract("urn:factory:check-in:CheckInPreparation:1", first).ok) expect.unreachable();
 });
 
 // Why: routine triggers and intake depth refusals require checkIn.assess.v1 to answer continue without blocking the caller.
@@ -87,34 +86,32 @@ test("checkIn.assess.v1 answers continue for routine and depth_exceeded triggers
       triggerId: `trig-${trigger}`,
       trigger,
     });
-    assert.equal(outcome, "continue");
-    assert.equal(
+    if (outcome !== "continue") expect.unreachable();
+    expect(
       assessCheckIn({
         projectId: PROJECT_1,
         itemId: ITEM_1,
         triggerId: `trig-${trigger}`,
         trigger,
       }),
-      "continue",
-    );
+    ).toBe("continue");
   }
 });
 
 // Why: prohibited writes, lease deadlocks, and timed-out asks cannot honestly be waived as continue without storage.
 test("checkIn activities refuse unwaivable triggers and malformed inputs with non-retryable invalid_request", async () => {
-  await assert.rejects(
-    () =>
+  await expect(
+    (() =>
       checkInActivities["checkIn.assess.v1"]({
         projectId: PROJECT_1,
         itemId: ITEM_1,
         runId: RUN_1,
         triggerId: "trig-1",
         trigger: "forbidden_config_write",
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       checkInActivities["checkIn.assess.v1"]({
         projectId: PROJECT_1,
         itemId: ITEM_1,
@@ -122,11 +119,10 @@ test("checkIn activities refuse unwaivable triggers and malformed inputs with no
         triggerId: "trig-2",
         trigger: "wait_cycle",
         denialEvidenceId: "denial-1",
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       checkInActivities["checkIn.assess.v1"]({
         projectId: PROJECT_1,
         itemId: ITEM_1,
@@ -134,11 +130,10 @@ test("checkIn activities refuse unwaivable triggers and malformed inputs with no
         triggerId: "trig-3",
         trigger: "no_answer",
         askId: "ask-1",
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       checkInActivities["checkIn.prepare.v1"]({
         projectId: PROJECT_1,
         itemId: ITEM_1,
@@ -146,11 +141,10 @@ test("checkIn activities refuse unwaivable triggers and malformed inputs with no
         sourceId: "src-1",
         settingsRevision: "snap-1",
         evidenceCutRef: "cut-1",
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
-  await assert.rejects(
-    () =>
+      }))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  await expect(
+    (() =>
       Promise.resolve(
         Reflect.apply(checkInActivities["checkIn.assess.v1"], undefined, [
           {
@@ -161,7 +155,6 @@ test("checkIn activities refuse unwaivable triggers and malformed inputs with no
             askId: "unexpected-ask",
           },
         ]),
-      ),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
+      ))(),
+  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
 });

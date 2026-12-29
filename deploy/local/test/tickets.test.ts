@@ -1,7 +1,7 @@
 // The owner's short command from a research report to tickets: who may run it, what it takes from the project file and
 // where it keeps the report.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { linearAgentWorkSource } from "../../../packages/connectors/linear-agent/src/index.ts";
 import { agentOptions, FakeLinear, ORG, TEAM } from "../../../packages/connectors/linear-agent/tests/fake-agent.ts";
@@ -57,9 +56,9 @@ const projectFile = (teams: readonly string[]) =>
     .replace("<owner>:<repository>", "octo:repo")
     .replace("<organization ID>:<organization name>", `${ORG.id}:${ORG.slug}`);
 
-async function home(t: TestContext, teams: readonly string[] = [TEAM]) {
+async function home(teams: readonly string[] = [TEAM]) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-tickets-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
   const at = places(join(user, "trial"));
   for (const folder of [at.home, at.logins]) {
     mkdirSync(folder, { mode: 0o700 });
@@ -101,14 +100,15 @@ async function home(t: TestContext, teams: readonly string[] = [TEAM]) {
   };
   const digest = (out: string) => {
     const found = /--seen (sha256:[0-9a-f]{64})$/.exec(out)?.[1];
-    assert.ok(found, out);
+    if (!found) expect.unreachable(out);
     return found;
   };
   return { at, env, logins, fake, reads, opened, run, digest };
 }
 
-test("only the owner's own terminal login reaches the report", async (t) => {
-  const { env, logins, reads, run } = await home(t);
+// A chat login cannot authorize ticket creation on behalf of the owner.
+test("only the owner's own terminal login reaches the report", async () => {
+  const { env, logins, reads, run } = await home();
   const chat = (await logins.create("chat", undefined, undefined, true))();
   const program = (await logins.create("program", "helper"))();
   for (const refused of [
@@ -118,31 +118,33 @@ test("only the owner's own terminal login reaches the report", async (t) => {
     { ...env, FACTORY_TOKEN: "" },
     { ...env, FACTORY_TOKEN_FILE: "" },
   ]) {
-    assert.deepEqual(await run([ITEM], { env: refused }), {
+    expect(await run([ITEM], { env: refused })).toStrictEqual({
       code: 1,
       out: "Set FACTORY_TOKEN to the owner's own terminal login.",
     });
   }
-  assert.equal(reads.length, 0);
+  if (reads.length !== 0) expect.unreachable();
 });
 
-test("wrong options end with one line and 2", async (t) => {
-  const { reads, run } = await home(t);
+// A malformed request should fail before touching a tracker.
+test("wrong options end with one line and 2", async () => {
+  const { reads, run } = await home();
   for (const argv of [[], ["a.b"], ["../x"], [ITEM, "more"], [ITEM, "--unknown"], [ITEM, "--seen"]]) {
     const { code, out } = await run(argv);
-    assert.equal(code, 2, argv.join(" "));
-    assert.match(out, /^Use: pnpm factory:tickets [^\n]*$/);
+    expect(code, argv.join(" ")).toBe(2);
+    expect(out).toMatch(/^Use: pnpm factory:tickets [^\n]*$/);
   }
-  assert.equal(reads.length, 0);
+  if (reads.length !== 0) expect.unreachable();
 });
 
-test("the list is shown, and only its digest creates it", async (t) => {
-  const { env, fake, reads, opened, run, digest } = await home(t);
+// Ticket creation must use exactly the report the owner previewed.
+test("the list is shown, and only its digest creates it", async () => {
+  const { env, fake, reads, opened, run, digest } = await home();
   const shown = await run([ITEM]);
-  assert.equal(shown.code, 0, shown.out);
-  assert.match(shown.out, /## read: Ticket read/);
-  assert.deepEqual(reads[0]?.slice(0, 2), [PROJECT, ITEM]);
-  assert.deepEqual(reads[0]?.[2], {
+  expect(shown.code, shown.out).toBe(0);
+  expect(shown.out).toMatch(/## read: Ticket read/);
+  expect(reads[0]?.slice(0, 2)).toStrictEqual([PROJECT, ITEM]);
+  expect(reads[0]?.[2]).toStrictEqual({
     HOME: env.HOME,
     FACTORY_HOME: env.FACTORY_HOME,
     PATH: env.PATH,
@@ -151,15 +153,15 @@ test("the list is shown, and only its digest creates it", async (t) => {
   });
 
   const wrong = await run([ITEM, "--seen", `sha256:${"b".repeat(64)}`]);
-  assert.equal(wrong.code, 1);
-  assert.match(wrong.out, /has changed since it was shown/);
-  assert.equal(opened.length, 0);
-  assert.equal(fake.mutations, 0);
+  if (wrong.code !== 1) expect.unreachable();
+  expect(wrong.out).toMatch(/has changed since it was shown/);
+  if (opened.length !== 0) expect.unreachable();
+  if (fake.mutations !== 0) expect.unreachable();
 
   const created = await run([ITEM, "--seen", digest(shown.out)]);
-  assert.equal(created.code, 0, created.out);
-  assert.equal(fake.issues.size, 1);
-  assert.deepEqual(opened, [
+  expect(created.code, created.out).toBe(0);
+  if (fake.issues.size !== 1) expect.unreachable();
+  expect(opened).toStrictEqual([
     {
       HOME: env.HOME,
       PATH: env.PATH,
@@ -169,81 +171,85 @@ test("the list is shown, and only its digest creates it", async (t) => {
   ]);
 });
 
-test("with two teams one of them must be named", async (t) => {
-  const { run, digest, opened } = await home(t, [TEAM, OTHER_TEAM]);
+// A guessed team could receive another team's work.
+test("with two teams one of them must be named", async () => {
+  const { run, digest, opened } = await home([TEAM, OTHER_TEAM]);
   const needed = { code: 1, out: `Name the team with --team: ${TEAM}, ${OTHER_TEAM}` };
-  assert.deepEqual(await run([ITEM]), needed);
-  assert.deepEqual(await run([ITEM, "--team", "7ea00000-0000-4000-8000-000000000003"]), needed);
+  expect(await run([ITEM])).toStrictEqual(needed);
+  expect(await run([ITEM, "--team", "7ea00000-0000-4000-8000-000000000003"])).toStrictEqual(needed);
   const shown = await run([ITEM, "--team", OTHER_TEAM]);
-  assert.equal(shown.code, 0, shown.out);
-  assert.match(shown.out, new RegExp(`Team: ${OTHER_TEAM}`));
+  expect(shown.code, shown.out).toBe(0);
+  expect(shown.out).toMatch(new RegExp(`Team: ${OTHER_TEAM}`));
   digest(shown.out);
-  assert.equal(opened.length, 0);
+  if (opened.length !== 0) expect.unreachable();
 });
 
-test("the preview names the project file's Linear project, and its digest covers it", async (t) => {
-  const { at, fake, opened, run, digest } = await home(t);
+// A changed project file can redirect a previously reviewed request.
+test("the preview names the project file's Linear project, and its digest covers it", async () => {
+  const { at, fake, opened, run, digest } = await home();
   const without = await run([ITEM]);
-  assert.doesNotMatch(without.out, /^Project:/m);
+  expect(without.out).not.toMatch(/^Project:/m);
 
   const name = (project: string) =>
     writeFileSync(join(at.home, "project.yaml"), `${projectFile([TEAM])}\nlinearProjectId: ${project}\n`);
   name("linear-project");
   const shown = await run([ITEM]);
-  assert.equal(shown.code, 0, shown.out);
-  assert.match(shown.out, /^Project: "linear-project"$/m);
-  assert.notEqual(digest(shown.out), digest(without.out));
+  expect(shown.code, shown.out).toBe(0);
+  expect(shown.out).toMatch(/^Project: "linear-project"$/m);
+  expect(digest(shown.out)).not.toBe(digest(without.out));
 
   name("other-project");
   const stale = await run([ITEM, "--seen", digest(shown.out)]);
-  assert.equal(stale.code, 1);
-  assert.match(stale.out, /has changed since it was shown/);
-  assert.equal(opened.length, 0);
-  assert.equal(fake.mutations, 0);
+  if (stale.code !== 1) expect.unreachable();
+  expect(stale.out).toMatch(/has changed since it was shown/);
+  if (opened.length !== 0) expect.unreachable();
+  if (fake.mutations !== 0) expect.unreachable();
 });
 
 // Why: the ID of another tracker can look like Linear's. Its tickets must never go to Linear.
-test("a project that names another tracker after the preview gets no ticket in Linear", async (t) => {
-  const { at, fake, opened, run, digest } = await home(t);
+test("a project that names another tracker after the preview gets no ticket in Linear", async () => {
+  const { at, fake, opened, run, digest } = await home();
   const shown = await run([ITEM]);
   writeFileSync(
     join(at.home, "project.yaml"),
     projectFile([TEAM]).replace("connector: connector-linear", "connector: connector-other"),
   );
   const out = "This command creates tickets only in Linear. The project's tracker is connector-other.";
-  assert.deepEqual(await run([ITEM, "--seen", digest(shown.out)]), { code: 1, out });
-  assert.deepEqual(await run([ITEM]), { code: 1, out });
-  assert.equal(opened.length, 0);
-  assert.equal(fake.mutations, 0);
+  expect(await run([ITEM, "--seen", digest(shown.out)])).toStrictEqual({ code: 1, out });
+  expect(await run([ITEM])).toStrictEqual({ code: 1, out });
+  if (opened.length !== 0) expect.unreachable();
+  if (fake.mutations !== 0) expect.unreachable();
 });
 
-test("a second call finds the saved report and its journal in the same place", async (t) => {
-  const { at, fake, run, digest } = await home(t);
+// Retrying a lost response must not duplicate tickets.
+test("a second call finds the saved report and its journal in the same place", async () => {
+  const { at, fake, run, digest } = await home();
   const file = join(at.home, "plans", `${ITEM}.json`);
   const seen = digest((await run([ITEM])).out);
   const first = await run([ITEM, "--seen", seen]);
-  assert.equal(first.code, 0, first.out);
-  assert.equal(readFileSync(file, "utf8"), report());
-  assert.equal(statSync(join(at.home, "plans")).mode & 0o777, 0o700);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.ok(existsSync(`${file}.tickets.json`));
+  expect(first.code, first.out).toBe(0);
+  expect(readFileSync(file, "utf8")).toBe(report());
+  if ((statSync(join(at.home, "plans")).mode & 0o777) !== 0o700) expect.unreachable();
+  if ((statSync(file).mode & 0o777) !== 0o600) expect.unreachable();
+  if (!existsSync(`${file}.tickets.json`)) expect.unreachable();
 
   const written = fake.mutations;
-  assert.deepEqual(await run([ITEM, "--seen", seen]), first);
-  assert.equal(fake.mutations, written);
+  expect(await run([ITEM, "--seen", seen])).toStrictEqual(first);
+  if (fake.mutations !== written) expect.unreachable();
 });
 
-test("an item without a result is said to have none", async (t) => {
-  const { at, run } = await home(t);
+// The owner needs to distinguish unfinished research from a failed lookup.
+test("an item without a result is said to have none", async () => {
+  const { at, run } = await home();
   const none = JSON.stringify(contract("ResearchResult/none.json"));
   for (const answer of [
     { code: 0, stdout: none },
     { code: 1, stdout: report() },
   ]) {
-    assert.deepEqual(await run([ITEM], { readResult: async () => answer }), {
+    expect(await run([ITEM], { readResult: async () => answer })).toStrictEqual({
       code: 1,
       out: "No result was found for this item.",
     });
   }
-  assert.ok(!existsSync(join(at.home, "plans")));
+  if (existsSync(join(at.home, "plans"))) expect.unreachable();
 });

@@ -1,13 +1,7 @@
-import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { expect, test } from "bun:test";
+import { cli } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-
-const guide = async (...args: string[]) =>
-  (await promisify(execFile)(process.execPath, [MAIN, "guide", ...args], { env: {}, timeout: 10_000 })).stdout;
+const guide = async (...args: string[]) => (await cli({}, ["guide", ...args])).stdout;
 
 const SECTION = `## A ticket that the factory can build
 - Describe one change: what is wrong today, and what is true afterwards.
@@ -27,8 +21,8 @@ const RULE =
 // Why: a ticket without exact files, texts and commands comes back or fails.
 test("the guide says how to write a ticket, in a section and in its last rule", async () => {
   const text = await guide();
-  assert.ok(text.includes(`\n\n${SECTION}`), text);
+  expect(text.includes(`\n\n${SECTION}`), text).toBeTruthy();
   const [, rules] = text.split("\n## Rules\n");
-  assert.equal(rules?.split("\n\n")[0]?.split("\n").at(-1), RULE);
-  assert.equal(JSON.parse(await guide("--json")).guide, text.trimEnd());
+  expect(rules?.split("\n\n")[0]?.split("\n").at(-1)).toBe(RULE);
+  expect(JSON.parse(await guide("--json")).guide).toBe(text.trimEnd());
 });

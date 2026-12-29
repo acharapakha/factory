@@ -1,9 +1,8 @@
 // The secret-store conformance suite. A connector's test file calls `secretStoreConformance`
 // with a factory for a fresh, empty store; every case goes through the port and nothing else.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import assert from "node:assert/strict";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { inspect } from "node:util";
 import {
   SECRET_PLACEHOLDER,
@@ -47,16 +46,16 @@ const LEAKS = [...forms(encode(CANARY)), ...forms(BINARY)].filter((form) => form
 /** Fails when `text` holds either canary in any of its forms. */
 function assertNoLeak(text: string, what: string): void {
   const leak = LEAKS.find((form) => text.includes(form));
-  assert.equal(leak, undefined, `${what} holds a value: ${text.slice(0, 200)}`);
+  expect(leak, `${what} holds a value: ${text.slice(0, 200)}`).toBe(undefined);
 }
 
 function value<T>(result: SecretStoreResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
 function failure<T>(result: SecretStoreResult<T>): SecretStoreError {
-  if (result.ok) assert.fail("expected a failure, got success");
+  if (result.ok) expect.unreachable("expected a failure, got success");
   return result.error;
 }
 
@@ -129,8 +128,8 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const bytes = Uint8Array.from([0, 1, 2, 255, 10, 13]);
       value(await store.put("provider/x/binary", bytes));
       value(await store.put("totp-seed", "héllo wörld"));
-      assert.deepEqual(value(await store.get("provider/x/binary")).reveal(), bytes);
-      assert.equal(value(await store.get("totp-seed")).revealText(), "héllo wörld");
+      expect(value(await store.get("provider/x/binary")).reveal()).toStrictEqual(bytes);
+      expect(value(await store.get("totp-seed")).revealText()).toBe("héllo wörld");
     });
 
     // Why: put replaces; a rotated credential must not leave the old value readable.
@@ -138,24 +137,24 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const store = await fresh();
       value(await store.put("token", "old-value-that-is-longer"));
       value(await store.put("token", "new"));
-      assert.equal(value(await store.get("token")).revealText(), "new");
+      expect(value(await store.get("token")).revealText()).toBe("new");
     });
 
     // Why: a missing secret is a typed answer the caller can act on, not a crash or an empty value.
     test("get of an unknown name fails as not_found", async () => {
       const store = await fresh();
-      assert.deepEqual(failure(await store.get("nothing/here")), { kind: "not_found", name: "nothing/here" });
+      expect(failure(await store.get("nothing/here"))).toStrictEqual({ kind: "not_found", name: "nothing/here" });
     });
 
     // Why: list is how callers enumerate credentials; it must hold names and nothing that is a value.
     test("list returns every stored name, sorted, and no value", async () => {
       const store = await fresh();
-      assert.deepEqual(value(await store.list()), []);
+      expect(value(await store.list())).toStrictEqual([]);
       value(await store.put("b", CANARY));
       value(await store.put("a/two", CANARY));
       value(await store.put("a/one", CANARY));
       const names = value(await store.list());
-      assert.deepEqual(names, ["a/one", "a/two", "b"]);
+      expect(names).toStrictEqual(["a/one", "a/two", "b"]);
       for (const rendering of renderings(names)) assertNoLeak(rendering, "a rendering of list()");
     });
 
@@ -165,10 +164,10 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const long = "x".repeat(129);
       const names = ["", "/abs", "../up", "a/../b", "a//b", ".hidden", "a/.hidden", "a/", "Upper", "a b"];
       for (const name of [...names, "a\0b", "a\\b", "a\\..\\b", long, `ok/${long}`, "a\nb"]) {
-        assert.deepEqual(failure(await store.get(name)), { kind: "invalid_name", name }, `get ${name}`);
-        assert.deepEqual(failure(await store.put(name, CANARY)), { kind: "invalid_name", name }, `put ${name}`);
+        expect(failure(await store.get(name)), `get ${name}`).toStrictEqual({ kind: "invalid_name", name });
+        expect(failure(await store.put(name, CANARY)), `put ${name}`).toStrictEqual({ kind: "invalid_name", name });
       }
-      assert.deepEqual(value(await store.list()), []);
+      expect(value(await store.list())).toStrictEqual([]);
     });
 
     // Why: two writers racing (a refresh and a re-enrol) must leave one whole value, never a mix or a stray name.
@@ -180,14 +179,11 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const results = await Promise.all(candidates.map((candidate) => store.put("race/a/b", candidate)));
       for (const result of results) value(result);
       const stored = value(await store.get("race/a/b")).reveal();
-      assert.equal(stored.length, size);
+      if (stored.length !== size) expect.unreachable();
       const first = stored[0];
-      assert.ok(first !== undefined && first >= 1 && first <= candidates.length);
-      assert.ok(
-        stored.every((byte) => byte === first),
-        "the stored value mixes writers",
-      );
-      assert.deepEqual(value(await store.list()), ["race/a/b"]);
+      if (!(first !== undefined && first >= 1 && first <= candidates.length)) expect.unreachable();
+      if (!stored.every((byte) => byte === first)) expect.unreachable("the stored value mixes writers");
+      expect(value(await store.list())).toStrictEqual(["race/a/b"]);
     });
 
     // Why: a reader racing a writer (the proxy reading a token while it is refreshed) must get a whole value, old or new.
@@ -205,13 +201,14 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const seen: number[] = [];
       while (writing) {
         const read = value(await store.get("token")).reveal();
-        assert.equal(read.length, size, "a get saw a partial value");
+        expect(read.length, "a get saw a partial value").toBe(size);
         const first = read[0];
-        assert.ok((first === 1 || first === 2) && read.every((byte) => byte === first), "a get saw a mixed value");
+        if (!((first === 1 || first === 2) && read.every((byte) => byte === first)))
+          expect.unreachable("a get saw a mixed value");
         seen.push(first);
       }
       await writer;
-      assert.ok(seen.length > 0);
+      if (!(seen.length > 0)) expect.unreachable();
     });
 
     // Why: a secret that reaches a log line, an error or a serialised object must show the placeholder, not the value.
@@ -221,10 +218,10 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       value(await store.put("binary", BINARY));
       for (const name of ["canary", "binary"]) {
         const secret: Secret = value(await store.get(name));
-        assert.equal(String(secret), SECRET_PLACEHOLDER);
-        assert.equal(`${secret}`, SECRET_PLACEHOLDER);
-        assert.equal(JSON.stringify(secret), JSON.stringify(SECRET_PLACEHOLDER));
-        assert.equal(inspect(secret), SECRET_PLACEHOLDER);
+        expect(String(secret)).toBe(SECRET_PLACEHOLDER);
+        if (`${secret}` !== SECRET_PLACEHOLDER) expect.unreachable();
+        expect(JSON.stringify(secret)).toBe(JSON.stringify(SECRET_PLACEHOLDER));
+        expect(inspect(secret)).toBe(SECRET_PLACEHOLDER);
         for (const rendering of [...renderings(secret), ...renderings(new Error("wrapped", { cause: secret }))])
           assertNoLeak(rendering, `a rendering of ${name}`);
       }
@@ -234,15 +231,15 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     test("capabilities name the port and atomic put", async () => {
       const store = await fresh();
       const capabilities = store.capabilities();
-      assert.equal(capabilities.port, "secret-store");
-      assert.equal(capabilities.atomicPut, true);
-      assert.match(capabilities.connector, /^[a-z][a-z0-9-]*$/);
+      if (capabilities.port !== "secret-store") expect.unreachable();
+      if (capabilities.atomicPut !== true) expect.unreachable();
+      expect(capabilities.connector).toMatch(/^[a-z][a-z0-9-]*$/);
     });
 
     // Why: health is how the factory learns, before a run, that the store can serve; a fresh store can.
     test("a fresh store is healthy", async () => {
       const store = await fresh();
-      assert.deepEqual(await store.health(), { status: "ok" });
+      expect(await store.health()).toStrictEqual({ status: "ok" });
     });
 
     // Why: logs leave the process; no operation, failed or not, may write a value to them or into an error.

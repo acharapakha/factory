@@ -1,16 +1,19 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { type AddressInfo, createServer, type Socket } from "node:net";
-import { test } from "node:test";
 import { closeAll } from "../apps/worker/src/bindings/closing.ts";
 import { openRepositories } from "../packages/platform-db/src/index.ts";
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 // PostgreSQL's messages "authentication ok" and "ready for query".
 const WELCOME = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]);
 
 // Why: the pool waits for the answer to an open query. From a database that hangs none comes, and the owner would never
 // read why the worker failed. A normal stop may wait: nothing has failed, and the supervisor has a limit of its own.
-test("after a failure a database that doesn't answer can't hold the worker", { timeout: 10_000 }, async (t) => {
+test("after a failure a database that doesn't answer can't hold the worker", async () => {
   const asked = Promise.withResolvers<void>();
   const sockets: Socket[] = [];
   const server = createServer((socket) => {
@@ -25,7 +28,7 @@ test("after a failure a database that doesn't answer can't hold the worker", { t
     server.close();
     for (const socket of sockets) socket.destroy();
   };
-  t.after(hangUp);
+  onTestFinished(hangUp);
   const { port } = server.address() as AddressInfo;
   const login = { host: "127.0.0.1", port, database: "factory", password: { revealText: () => "unused" } };
   const store = openRepositories({ ...login, max: 1, ready: { open: true } });
@@ -34,23 +37,23 @@ test("after a failure a database that doesn't answer can't hold the worker", { t
   const query = store.resolveScope(actor, project).catch(() => {});
   await asked.promise;
 
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  jest.useFakeTimers();
   const closed: string[] = [];
   const watch = (name: string, closing: Promise<void>) => closing.then(() => void closed.push(name));
   const failed = watch("failed", closeAll([store.close], true));
   // The pool closes only once, so the normal stop waits for the query itself.
   const normal = watch("normal", closeAll([() => query], false));
-  t.mock.timers.tick(4_999);
+  jest.advanceTimersByTime(4_999);
   await new Promise(setImmediate);
-  assert.deepEqual(closed, []);
-  t.mock.timers.tick(1);
+  expect(closed).toStrictEqual([]);
+  jest.advanceTimersByTime(1);
   await failed;
-  t.mock.timers.tick(60_000);
+  jest.advanceTimersByTime(60_000);
   await new Promise(setImmediate);
-  assert.deepEqual(closed, ["failed"]);
+  expect(closed).toStrictEqual(["failed"]);
   hangUp();
   await normal;
-});
+}, 10_000);
 
 // Why: a step that fails, also at once, must neither replace the reason of the failure nor skip the steps after it.
 test("everything is closed, the last opened first, though steps fail", async () => {
@@ -64,5 +67,5 @@ test("everything is closed, the last opened first, though steps fail", async () 
   });
   const later = step("second", () => Promise.reject(new Error("later")));
   await closeAll([step("first"), later, atOnce, step("fourth")], true);
-  assert.deepEqual(closed, ["fourth", "third", "second", "first"]);
+  expect(closed).toStrictEqual(["fourth", "third", "second", "first"]);
 });

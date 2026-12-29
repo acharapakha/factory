@@ -1,7 +1,6 @@
 // Black-box tests for citation capture, verbatim quote matching, and producer authority.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { checkRules, validateCitation } from "@acharapakha/factory-contracts";
 import { authorityOf, cite, OWNER_CHANNELS, quoteOccurs } from "@acharapakha/factory-domain/ledger";
 import {
@@ -28,41 +27,41 @@ import {
 // Why: authority must come from the stored producer and citation kind, never from text; relayed
 // machine actors and unauthenticated or non-owner citations fail closed to agent authority.
 test("authorityOf classifies owner, trusted machine, and agent producers", () => {
-  assert.equal(authorityOf(OWNER_ACTOR, OWNER_CITATION), "owner");
-  assert.equal(authorityOf(OWNER_ACTOR), "agent");
-  assert.equal(authorityOf(OWNER_ACTOR, THIRD_PARTY_CITATION), "agent");
-  assert.equal(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, channel: "tracker" }), "agent");
-  assert.equal(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, actor: DELEGATED_HUMAN_ACTOR }), "agent");
-  assert.equal(authorityOf(DELEGATED_HUMAN_ACTOR, OWNER_CITATION), "agent");
-  assert.equal(authorityOf(OTHER_OWNER_ACTOR, OWNER_CITATION), "agent");
-  assert.equal(authorityOf(OTHER_INSTANCE_OWNER_ACTOR, OWNER_CITATION), "agent");
+  expect(authorityOf(OWNER_ACTOR, OWNER_CITATION)).toBe("owner");
+  expect(authorityOf(OWNER_ACTOR)).toBe("agent");
+  expect(authorityOf(OWNER_ACTOR, THIRD_PARTY_CITATION)).toBe("agent");
+  expect(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, channel: "tracker" })).toBe("agent");
+  expect(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, actor: DELEGATED_HUMAN_ACTOR })).toBe("agent");
+  expect(authorityOf(DELEGATED_HUMAN_ACTOR, OWNER_CITATION)).toBe("agent");
+  expect(authorityOf(OTHER_OWNER_ACTOR, OWNER_CITATION)).toBe("agent");
+  expect(authorityOf(OTHER_INSTANCE_OWNER_ACTOR, OWNER_CITATION)).toBe("agent");
 
-  assert.equal(authorityOf(SERVICE_ACTOR), "trusted");
-  assert.equal(authorityOf(CONNECTOR_ACTOR), "trusted");
-  assert.equal(authorityOf(INSTANCE_ACTOR), "trusted");
-  assert.equal(authorityOf(RELAYED_SERVICE_ACTOR), "agent");
-  assert.equal(authorityOf(VIA_SERVICE_ACTOR), "agent");
+  expect(authorityOf(SERVICE_ACTOR)).toBe("trusted");
+  expect(authorityOf(CONNECTOR_ACTOR)).toBe("trusted");
+  expect(authorityOf(INSTANCE_ACTOR)).toBe("trusted");
+  expect(authorityOf(RELAYED_SERVICE_ACTOR)).toBe("agent");
+  expect(authorityOf(VIA_SERVICE_ACTOR)).toBe("agent");
 
-  assert.equal(authorityOf(RUN_ACTOR), "agent");
-  assert.equal(authorityOf(CLIENT_ACTOR), "agent");
+  expect(authorityOf(RUN_ACTOR)).toBe("agent");
+  expect(authorityOf(CLIENT_ACTOR)).toBe("agent");
 });
 
 // Why: quotes must match the citation verbatim with no trimming, case folding, line-ending
 // conversion, or Unicode normalization, and an empty quote proves nothing.
 test("quoteOccurs requires exact non-empty substring without normalization", () => {
   const text = "  Cafe\u0301 line 1\r\nline 2  ";
-  assert.equal(quoteOccurs(text, "Cafe\u0301 line 1\r\nline 2"), true);
-  assert.equal(quoteOccurs(text, "  Cafe\u0301"), true);
-  assert.equal(quoteOccurs(text, "Caf\u00e9 line 1"), false);
-  assert.equal(quoteOccurs(text, "line 1\nline 2"), false);
-  assert.equal(quoteOccurs(text, "cafe\u0301"), false);
-  assert.equal(quoteOccurs(text, ""), false);
+  expect(quoteOccurs(text, "Cafe\u0301 line 1\r\nline 2")).toBe(true);
+  expect(quoteOccurs(text, "  Cafe\u0301")).toBe(true);
+  expect(quoteOccurs(text, "Caf\u00e9 line 1")).toBe(false);
+  expect(quoteOccurs(text, "line 1\nline 2")).toBe(false);
+  expect(quoteOccurs(text, "cafe\u0301")).toBe(false);
+  expect(quoteOccurs(text, "")).toBe(false);
   // Well-formed Unicode only: isolated or split surrogate pairs never match.
-  assert.equal(quoteOccurs("😀", "😀"), true);
-  assert.equal(quoteOccurs("😀", "\uD83D"), false);
-  assert.equal(quoteOccurs("😀", "\uDE00"), false);
-  assert.equal(quoteOccurs("😀😀", "\uDE00\uD83D"), false);
-  assert.equal(quoteOccurs("a\uD83Db", "a"), false);
+  expect(quoteOccurs("😀", "😀")).toBe(true);
+  expect(quoteOccurs("😀", "\uD83D")).toBe(false);
+  expect(quoteOccurs("😀", "\uDE00")).toBe(false);
+  expect(quoteOccurs("😀😀", "\uDE00\uD83D")).toBe(false);
+  expect(quoteOccurs("a\uD83Db", "a")).toBe(false);
 });
 
 // Why: cite preserves exact channel bytes (spaces, CRLF, combining marks) and produces a
@@ -82,10 +81,10 @@ test("cite builds a verbatim owner_verbatim citation without altering text", () 
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   });
-  assert.ok(result.ok);
-  assert.equal(result.value.text, raw);
-  assert.equal(validateCitation(result.value), true);
-  assert.deepEqual(checkRules(result.value, { projectId: PROJECT_ID }), []);
+  if (!result.ok) expect.unreachable();
+  if (result.value.text !== raw) expect.unreachable();
+  expect(validateCitation(result.value)).toBe(true);
+  expect(checkRules(result.value, { projectId: PROJECT_ID })).toStrictEqual([]);
 });
 
 // Why: every authenticated owner channel is accepted, while an unauthenticated channel, a
@@ -105,7 +104,7 @@ test("cite refuses owner_verbatim without an authenticated owner channel and hum
       labels: CLEAN_LABELS,
       provenanceRef: "prov-1",
     });
-    assert.ok(okResult.ok, `expected ${channel} to succeed`);
+    if (!okResult.ok) expect.unreachable(`expected ${channel} to succeed`);
   }
 
   const unauth = cite({
@@ -121,8 +120,8 @@ test("cite refuses owner_verbatim without an authenticated owner channel and hum
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   });
-  assert.equal(unauth.ok, false);
-  assert.equal(unauth.error.rule, "channel_not_authenticated");
+  if (unauth.ok !== false) expect.unreachable();
+  if (unauth.error.rule !== "channel_not_authenticated") expect.unreachable();
 
   const tracker = cite({
     citationId: "cit-tracker",
@@ -137,8 +136,8 @@ test("cite refuses owner_verbatim without an authenticated owner channel and hum
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   });
-  assert.equal(tracker.ok, false);
-  assert.equal(tracker.error.rule, "channel_not_authenticated");
+  if (tracker.ok !== false) expect.unreachable();
+  if (tracker.error.rule !== "channel_not_authenticated") expect.unreachable();
 
   const delegated = cite({
     citationId: "cit-del",
@@ -153,8 +152,8 @@ test("cite refuses owner_verbatim without an authenticated owner channel and hum
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   });
-  assert.equal(delegated.ok, false);
-  assert.equal(delegated.error.rule, "actor_not_owner");
+  if (delegated.ok !== false) expect.unreachable();
+  if (delegated.error.rule !== "actor_not_owner") expect.unreachable();
 });
 
 // Why: text with U+0000 cannot be stored verbatim in Postgres, and suspected secrets must be
@@ -173,8 +172,8 @@ test("cite refuses NUL bytes and suspected secrets without echoing values", () =
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   });
-  assert.equal(nul.ok, false);
-  assert.equal(nul.error.rule, "contains_nul");
+  if (nul.ok !== false) expect.unreachable();
+  if (nul.error.rule !== "contains_nul") expect.unreachable();
 
   const secret = cite({
     citationId: "cit-sec",
@@ -190,10 +189,10 @@ test("cite refuses NUL bytes and suspected secrets without echoing values", () =
     provenanceRef: "prov-1",
     secretFindings: [{ ruleId: "generic-token", location: "line 1, bytes 6-30" }],
   });
-  assert.equal(secret.ok, false);
-  assert.equal(secret.error.rule, "secret_suspected");
-  assert.deepEqual(secret.error.parts, [{ ruleId: "generic-token", location: "line 1, bytes 6-30" }]);
-  assert.equal(JSON.stringify(secret.error).includes("SUPER_SECRET_DO_NOT_ECHO"), false);
+  if (secret.ok !== false) expect.unreachable();
+  if (secret.error.rule !== "secret_suspected") expect.unreachable();
+  expect(secret.error.parts).toStrictEqual([{ ruleId: "generic-token", location: "line 1, bytes 6-30" }]);
+  expect(JSON.stringify(secret.error).includes("SUPER_SECRET_DO_NOT_ECHO")).toBe(false);
 });
 
 // Why: third-party and pasted citations must carry the untrusted label so downstream readers never
@@ -212,9 +211,9 @@ test("cite accepts untrusted quoted_third_party and refuses clean labels on it",
     labels: UNTRUSTED_LABELS,
     provenanceRef: "prov-third-party",
   });
-  assert.ok(okThird.ok);
-  assert.equal(validateCitation(okThird.value), true);
-  assert.deepEqual(checkRules(okThird.value, { projectId: PROJECT_ID }), []);
+  if (!okThird.ok) expect.unreachable();
+  expect(validateCitation(okThird.value)).toBe(true);
+  expect(checkRules(okThird.value, { projectId: PROJECT_ID })).toStrictEqual([]);
 
   const cleanThird = cite({
     citationId: "cit-3p-clean",
@@ -228,6 +227,6 @@ test("cite accepts untrusted quoted_third_party and refuses clean labels on it",
     labels: CLEAN_LABELS,
     provenanceRef: "prov-third-party",
   });
-  assert.equal(cleanThird.ok, false);
-  assert.equal(cleanThird.error.rule, "third_party_not_untrusted");
+  if (cleanThird.ok !== false) expect.unreachable();
+  if (cleanThird.error.rule !== "third_party_not_untrusted") expect.unreachable();
 });

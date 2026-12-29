@@ -7,6 +7,7 @@ import {
   type Ended,
   failure,
   HostProblem,
+  type launch,
   OutputProblem,
   openTurn,
   type Reading,
@@ -254,9 +255,10 @@ async function* readTurn(
 }
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
-export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
+export function openSession(plan: SessionPlan, start?: typeof launch): SessionHandle<ClaudeValues> {
   const { native, profile, runDir } = plan;
   return openTurn<Program, Event>({
+    ...(start && { launch: start }),
     // One message. Every part starts with a fixed line, so no text of a ticket stands where the program looks for a command.
     format: (parts) => {
       const content = parts.map((text) => ({ type: "text", text }));

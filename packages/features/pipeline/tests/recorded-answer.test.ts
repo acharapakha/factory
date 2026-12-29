@@ -1,7 +1,6 @@
 // The owner's answer as storage has it. Its signal can be late or lost, so each of these tests sends none. In a process
 // of its own for the reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ApprovalAnswer, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -22,15 +21,15 @@ const NOS = [
 
 describe("the stored answer of the owner", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
   const endsWith = async (item: Item, reason: string) =>
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: reason });
 
   // Why: a revoked runtime leaves the first request open while the stage goes on. The owner's words must reach the agent,
   // whatever becomes of the join meanwhile.
@@ -49,7 +48,7 @@ describe("the stored answer of the owner", () => {
           return answer();
         });
         const { "gate.assess.v1": assess } = fakes;
-        assert.ok(assess);
+        if (!assess) expect.unreachable();
         const slow: Fakes = {
           ...fakes,
           ...ANOTHER_RUNTIME,
@@ -72,14 +71,14 @@ describe("the stored answer of the owner", () => {
           answered.resolve();
           if (name === "return") {
             await approve(item, "appr-1-next");
-            assert.equal((await item.result()).item.tag, "closed");
-            assert.deepEqual(host.sent, ["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
-            assert.equal((await item.runStarts()).length, 2);
+            if ((await item.result()).item.tag !== "closed") expect.unreachable();
+            expect(host.sent).toStrictEqual(["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+            if ((await item.runStarts()).length !== 2) expect.unreachable();
           } else {
             await endsWith(item, "rejected");
-            assert.deepEqual(host.sent, []);
+            expect(host.sent).toStrictEqual([]);
           }
-          assert.equal(item.inputs("gate.joinBase.v1").length, joins);
+          if (item.inputs("gate.joinBase.v1").length !== joins) expect.unreachable();
         });
       });
 
@@ -90,8 +89,8 @@ describe("the stored answer of the owner", () => {
       await item.until("asked", approvalPending);
       item.storeAnswer("approved");
       await item.sleep("2 days");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(host.sent.length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (host.sent.length !== 3) expect.unreachable();
     });
   });
 
@@ -106,7 +105,7 @@ describe("the stored answer of the owner", () => {
     test(`a request that is refused after ${name} goes on as the owner said`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "approval.request.v1": request } = fakes;
-      assert.ok(request);
+      if (!request) expect.unreachable();
       const asking = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<void>();
       let asked = 0;
@@ -130,13 +129,13 @@ describe("the stored answer of the owner", () => {
         answered.resolve();
         if (reason) {
           await endsWith(item, reason);
-          assert.deepEqual(host.sent, []);
+          expect(host.sent).toStrictEqual([]);
           return;
         }
         await approve(item, "appr-1-next-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(host.sent.length, 3);
-        assert.equal((await item.runStarts()).length, state === "denied" ? 2 : 1);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (host.sent.length !== 3) expect.unreachable();
+        expect((await item.runStarts()).length).toBe(state === "denied" ? 2 : 1);
       });
     });
 
@@ -153,7 +152,7 @@ describe("the stored answer of the owner", () => {
         if (no) item.storeAnswer("denied", no);
         await item.signal("pipeline.runtimeRevoked.v1", revocation);
         await endsWith(item, reason);
-        assert.deepEqual(host.sent, []);
+        expect(host.sent).toStrictEqual([]);
       });
     });
 
@@ -171,7 +170,7 @@ describe("the stored answer of the owner", () => {
       working.resolve();
       await item.sleep("10 minutes");
       const { item: held, shipPhase } = await item.state();
-      assert.deepEqual([held.tag, shipPhase], ["paused", "joining"]);
+      expect([held.tag, shipPhase]).toStrictEqual(["paused", "joining"]);
       await item.command({ variant: "resume" });
       await endsWith(item, "join_failed");
     });
@@ -189,7 +188,7 @@ describe("the stored answer of the owner", () => {
       const wrong = async () => ({ variant: "refused", reason: "joined_anyway" }) as const;
       const { host, main, fakes } = restless(0, "broker", wrong);
       const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-      assert.ok(dispatch && probe);
+      if (!(dispatch && probe)) expect.unreachable();
       let lost = false;
       const dying: Fakes = {
         ...fakes,
@@ -208,8 +207,8 @@ describe("the stored answer of the owner", () => {
       await lab.item(given, dying, async (item) => {
         await approve(item, "appr-1");
         await endsWith(item, end);
-        assert.equal(item.inputs("gate.joinBase.v1").length, 0);
-        assert.deepEqual(host.sent, pushed ? ["op-key-1 push"] : []);
+        if (item.inputs("gate.joinBase.v1").length !== 0) expect.unreachable();
+        expect(host.sent).toStrictEqual(pushed ? ["op-key-1 push"] : []);
       });
     });
 
@@ -225,7 +224,7 @@ describe("the stored answer of the owner", () => {
         await item.until("asked", approvalPending);
         await item.sleep("2 days");
         await endsWith(item, "answer_unreadable");
-        assert.deepEqual(host.sent, []);
+        expect(host.sent).toStrictEqual([]);
       });
     });
 
@@ -259,7 +258,7 @@ describe("the stored answer of the owner", () => {
       );
       const { held, fakes: reads } = heldRead();
       const joinBase = fakes["gate.joinBase.v1"];
-      assert.ok(joinBase);
+      if (!joinBase) expect.unreachable();
       const all: Fakes = {
         ...fakes,
         ...reads,
@@ -280,7 +279,7 @@ describe("the stored answer of the owner", () => {
         held.go();
         await item.sleep("2 seconds");
         held.answers.push({ variant: "resolved", resolved });
-        assert.equal((await item.state()).item.tag, "paused");
+        if ((await item.state()).item.tag !== "paused") expect.unreachable();
         await item.command({ variant: "resume" });
         await endsWith(item, reason);
       });
@@ -333,8 +332,8 @@ describe("the stored answer of the owner", () => {
         told.resolve();
         await slept;
         if (end === "asked again") await approve(item, "appr-1-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(host.sent.length, 3);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (host.sent.length !== 3) expect.unreachable();
       });
     });
 
@@ -377,9 +376,9 @@ describe("the stored answer of the owner", () => {
         signalled.resolve();
         await approve(item, told === "the first" ? "appr-1-next" : "appr-1-next-next");
         await slept;
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(host.sent.length, 3);
-        assert.ok(failed);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (host.sent.length !== 3) expect.unreachable();
+        if (!failed) expect.unreachable();
       });
     });
 
@@ -388,7 +387,7 @@ describe("the stored answer of the owner", () => {
     const { host, fakes } = restless(1, "broker");
     const { held, fakes: reads } = heldRead();
     const { "gate.joinBase.v1": joinBase } = fakes;
-    assert.ok(joinBase);
+    if (!joinBase) expect.unreachable();
     const all: Fakes = {
       ...fakes,
       ...reads,
@@ -403,11 +402,11 @@ describe("the stored answer of the owner", () => {
       await item.command({ variant: "pause" });
       held.go();
       await item.sleep("10 minutes");
-      assert.equal(item.inputs("gate.planShip.v1").length, 1);
+      if (item.inputs("gate.planShip.v1").length !== 1) expect.unreachable();
       await item.command({ variant: "resume" });
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(host.sent.length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (host.sent.length !== 3) expect.unreachable();
     });
   });
 
@@ -423,7 +422,7 @@ describe("the stored answer of the owner", () => {
       await item.until("parked or over", (s) => s.item.tag !== "running" && s.item.tag !== "ready");
       await item.sleep("10 minutes");
       const { item: ended } = await item.state();
-      assert.partialDeepStrictEqual(ended, { tag: "failed", reasonRef: "runtime_revoked" });
+      expect(ended).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
     });
   });
 
@@ -431,7 +430,7 @@ describe("the stored answer of the owner", () => {
   test("withdrawals that only the broker and storage know of cost nothing", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     const withdrawn = new Set<string>();
     const all: Fakes = {
       ...fakes,
@@ -454,8 +453,8 @@ describe("the stored answer of the owner", () => {
         } else item.storeAnswer("approved", { approvalId, scopeDigest });
         await item.signal("pipeline.approvalResolved.v1", yes);
       }
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(host.sent.length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (host.sent.length !== 3) expect.unreachable();
     });
   });
 
@@ -479,7 +478,7 @@ describe("the stored answer of the owner", () => {
       host.head += 1;
       await item.resolveApproval("denied", { approvalId, scopeDigest: digest, sentBack: true });
       await approve(item, await pending(21));
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 });

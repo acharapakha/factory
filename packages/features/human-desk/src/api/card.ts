@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { type ChangeSummary, type StepScopeFacts, validateDigest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
-import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
+import type { Reads } from "@acharapakha/factory-platform-db";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { agentReview, hitLines, type Mark, markOf, ownerLine, shownMark, storedMark } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
@@ -394,14 +394,7 @@ function describe(
 }
 
 /** All facts of one card come from the same commit. */
-export const card = (
-  ctx: ProjectContext,
-  stored: StoredApproval,
-  programs: boolean,
-  paths: readonly string[],
-): Promise<Card> => readTogether(ctx, (read) => buildCard(read, stored, programs, paths));
-
-async function buildCard(
+export async function card(
   read: Reads,
   stored: StoredApproval,
   programs: boolean,

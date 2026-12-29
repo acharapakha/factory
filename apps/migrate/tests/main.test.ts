@@ -1,22 +1,20 @@
-import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { text } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
 import "@acharapakha/factory-testkit/leftovers";
 
-// Not spawnSync: the server that the program talks to runs in this process.
+import { migrate as runMigration } from "../src/bindings/migration.ts";
+
 async function migrate(env: Record<string, string>, ...args: string[]) {
-  const child = spawn(process.execPath, ["src/main.ts", ...args], {
-    cwd: new URL("../", import.meta.url),
-    env: { PGPASSWORD: "private-canary", ...env },
-  });
-  const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);
-  return { status, stdout, stderr };
+  const result = await runMigration(args, { PGPASSWORD: "private-canary", ...env });
+  return {
+    status: result.failed ? 1 : 0,
+    stdout: result.output ? `${result.output}\n` : "",
+    stderr: result.error ? `${result.error}\n` : "",
+  };
 }
 
 /** The whole output, so no path, value or driver message can be in it. */
@@ -26,9 +24,9 @@ const stopped = (reason?: string) => ({
   stderr: `Migration stopped.${reason ? ` ${reason}` : ""}\n`,
 });
 
-function secretsRoot(t: TestContext, password?: string) {
+function secretsRoot(password?: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "migrate-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   chmodSync(root, 0o700);
   if (password !== undefined) {
     const folder = join(root, "postgres");
@@ -48,7 +46,7 @@ async function listen(server: Server) {
 }
 
 /** Answers the start message with an error of this SQLSTATE, as PostgreSQL does, and hangs up. */
-async function refusing(t: TestContext, code: string) {
+async function refusing(code: string) {
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.once("data", () => {
@@ -59,7 +57,7 @@ async function refusing(t: TestContext, code: string) {
       socket.end(Buffer.concat([head, fields]));
     });
   });
-  t.after(() => void server.close());
+  onTestFinished(() => void server.close());
   return listen(server);
 }
 
@@ -71,55 +69,51 @@ const database = (root: string, port: number) => ({
 });
 
 // A missing credential must stop startup without falling back to ambient driver credentials or logging them.
-test("says that the secrets folder can't be used", async (t) => {
-  const open = secretsRoot(t);
+test("says that the secrets folder can't be used", async () => {
+  const open = secretsRoot();
   chmodSync(open, 0o755);
-  for (const root of ["relative-canary", join(secretsRoot(t), "missing-canary"), open]) {
-    assert.deepEqual(
-      await migrate({ FACTORY_SECRETS_ROOT: root }),
+  for (const root of ["relative-canary", join(secretsRoot(), "missing-canary"), open]) {
+    expect(await migrate({ FACTORY_SECRETS_ROOT: root })).toStrictEqual(
       stopped("FACTORY_SECRETS_ROOT must be an absolute folder of this user with mode 0700, without links."),
     );
   }
 });
 
-test("names the role without a usable password", async (t) => {
+test("names the role without a usable password", async () => {
   for (const password of [undefined, ""]) {
-    assert.deepEqual(
-      await migrate(database(secretsRoot(t, password), 5432)),
+    expect(await migrate(database(secretsRoot(password), 5432))).toStrictEqual(
       stopped("No usable password for factory_migrator in FACTORY_SECRETS_ROOT."),
     );
   }
 });
 
-test("says that the database can't be reached", async (t) => {
+test("says that the database can't be reached", async () => {
   const server = createServer();
   const port = await listen(server);
   server.close();
   await once(server, "close");
-  assert.deepEqual(
-    await migrate(database(secretsRoot(t, "password-canary"), port)),
+  expect(await migrate(database(secretsRoot("password-canary"), port))).toStrictEqual(
     stopped("The database at PGHOST and PGPORT can't be reached."),
   );
 });
 
-test("says that the database refused the password", async (t) => {
-  const root = secretsRoot(t, "password-canary");
+test("says that the database refused the password", async () => {
+  const root = secretsRoot("password-canary");
   for (const code of ["28P01", "28000"]) {
-    assert.deepEqual(
-      await migrate(database(root, await refusing(t, code))),
+    expect(await migrate(database(root, await refusing(code)))).toStrictEqual(
       stopped("The database refused the password of factory_migrator."),
     );
   }
 });
 
-test("gives no reason for any other failure", async (t) => {
-  const root = secretsRoot(t, "password-canary");
-  assert.deepEqual(await migrate(database(root, await refusing(t, "53300"))), stopped());
+test("gives no reason for any other failure", async () => {
+  const root = secretsRoot("password-canary");
+  expect(await migrate(database(root, await refusing("53300")))).toStrictEqual(stopped());
 });
 
 test("refuses an unrecognized command before binding migration credentials", async () => {
   const error = stopped("Expected no arguments, verify, inventory, directory or check.");
-  assert.deepEqual(await migrate({}, "verfiy"), error);
+  expect(await migrate({}, "verfiy")).toStrictEqual(error);
   for (const command of ["verify", "inventory", "directory", "check"])
-    assert.deepEqual(await migrate({}, command, "extra"), error);
+    expect(await migrate({}, command, "extra")).toStrictEqual(error);
 });

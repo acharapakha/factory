@@ -1,12 +1,8 @@
-import assert from "node:assert/strict";
-import { once } from "node:events";
+import { expect, onTestFinished, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -52,11 +48,8 @@ const WORK = workPage([
 ]);
 
 /** The tools of a chat against a service whose list of work answers or fails. */
-async function chat(
-  t: TestContext,
-  { work = "answers", padding = "" }: { work?: "answers" | "fails"; padding?: string } = {},
-) {
-  const server = createServer((request, response) => {
+async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fails"; padding?: string } = {}) {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown, status = 200) =>
       response
@@ -88,67 +81,62 @@ async function chat(
     if (itemId) return send({ ...fixture("work/WorkStatus/waiting"), itemId, status: "failed" });
     return response.writeHead(404).end();
   });
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   const file = join(env.FACTORY_STATE_DIR, "login");
   await writeFile(file, "synthetic-chat\n", { mode: 0o600 });
   const client = await toolClient({ ...env, FACTORY_TOKEN_FILE: file });
-  t.after(() => client.close());
+  onTestFinished(() => client.close());
   return client;
 }
 
 // Why: without them a chat starts a ticket again without knowing that it failed, or that nothing of it is run.
-test("the first page of a ticket gives its commands and how the last try ended", async (t) => {
-  const { call } = await chat(t);
+test("the first page of a ticket gives its commands and how the last try ended", async () => {
+  const { call } = await chat();
   const { isError, json } = await call("ticket", { ticket: "EX-1" });
-  assert.equal(isError, false, JSON.stringify(json));
-  assert.deepEqual(json.commands, [COMMAND]);
-  assert.equal(json.lastTry.itemId, "item-3");
-  assert.match(json.lastTry.now, /^Failed/);
+  expect(isError, JSON.stringify(json)).toBe(false);
+  expect(json.commands).toStrictEqual([COMMAND]);
+  expect(json.lastTry.itemId).toBe("item-3");
+  expect(json.lastTry.now).toMatch(/^Failed/);
 });
 
-test("a later page of a long ticket has neither commands nor the last try", async (t) => {
-  const { call } = await chat(t, { padding: "x".repeat(18_000) });
+// Why: A partial page cannot authorize a start.
+test("a later page of a long ticket has neither commands nor the last try", async () => {
+  const { call } = await chat({ padding: "x".repeat(18_000) });
   const { json: first } = await call("ticket", { ticket: "EX-1" });
-  assert.deepEqual([first.commands, first.lastTry.itemId], [[COMMAND], "item-3"]);
+  expect([first.commands, first.lastTry.itemId]).toStrictEqual([[COMMAND], "item-3"]);
   const { isError, json } = await call("ticket", { ticket: "EX-1", from: first.next, revision: first.revision });
-  assert.equal(isError, false, JSON.stringify(json));
-  assert.equal(json.digest, REVISION);
-  assert.deepEqual(["commands" in json, "lastTry" in json], [false, false]);
+  expect(isError, JSON.stringify(json)).toBe(false);
+  expect(json.digest).toBe(REVISION);
+  expect(["commands" in json, "lastTry" in json]).toStrictEqual([false, false]);
 });
 
-test("the queue gives each ticket the last try that has ended", async (t) => {
-  const { call } = await chat(t);
+// Why: A chat should see earlier failures before attempting a ticket again.
+test("the queue gives each ticket the last try that has ended", async () => {
+  const { call } = await chat();
   const { json } = await call("queue");
   const tries = [...json.ready, ...json.waiting].map(({ key, lastTry }) => [key, lastTry]);
-  assert.deepEqual(tries, [
+  expect(tries).toStrictEqual([
     ["EX-1", { itemId: "item-3", ended: "Failed" }],
     ["EX-2", undefined],
     ["EX-3", { itemId: "item-2", ended: "Cancelled" }],
   ]);
-  assert.equal("lastTries" in json, false);
+  expect("lastTries" in json).toBe(false);
 });
 
 // Why: silence must not be taken for "never tried".
-test("the queue says that the past tries are unknown when the work can't be read", async (t) => {
-  const { call } = await chat(t, { work: "fails" });
+test("the queue says that the past tries are unknown when the work can't be read", async () => {
+  const { call } = await chat({ work: "fails" });
   const { isError, json } = await call("queue");
-  assert.equal(isError, false, JSON.stringify(json));
-  assert.deepEqual([json.ready.length, json.waiting.length, json.lastTries], [2, 1, "unknown"]);
-  assert.equal(
-    [...json.ready, ...json.waiting].some((ticket) => "lastTry" in ticket),
-    false,
-  );
+  expect(isError, JSON.stringify(json)).toBe(false);
+  expect([json.ready.length, json.waiting.length, json.lastTries]).toStrictEqual([2, 1, "unknown"]);
+  expect([...json.ready, ...json.waiting].some((ticket) => "lastTry" in ticket)).toBe(false);
 });
 
-test("status takes a ticket's key and gives the state of its newest item", async (t) => {
-  const { call } = await chat(t);
+// Why: Agents often know only the tracker key.
+test("status takes a ticket's key and gives the state of its newest item", async () => {
+  const { call } = await chat();
   const { isError, json } = await call("status", { item: "EX-1" });
-  assert.equal(isError, false, JSON.stringify(json));
-  assert.deepEqual([json.itemId, json.status], ["item-3", "failed"]);
+  expect(isError, JSON.stringify(json)).toBe(false);
+  expect([json.itemId, json.status]).toStrictEqual(["item-3", "failed"]);
 });

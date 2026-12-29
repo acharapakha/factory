@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
 import { createServer, STATUS_CODES } from "node:http";
-import { BlockList, connect, type Socket } from "node:net";
+import { BlockList, connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -25,6 +25,12 @@ export type Entry =
   | { readonly host: string | null; readonly sent: number; readonly received: number; readonly answer: Ending }
   | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number; readonly ready?: true };
 
+type Wire = Duplex & {
+  readonly bytesRead: number;
+  readonly bytesWritten: number;
+  setTimeout(ms: number, callback?: () => void): unknown;
+};
+
 export interface ProxyOptions {
   /** Absolute path of a settings folder or a single settings file. */
   readonly settingsFile: string;
@@ -34,9 +40,10 @@ export interface ProxyOptions {
   /** Own addresses where no run can arrive. A connection to one is closed at once and takes no place. */
   readonly closedAddresses?: readonly string[];
   readonly resolve?: (host: string) => Promise<readonly string[]>;
-  readonly dial?: (address: string) => Socket;
+  readonly dial?: (address: string) => Wire;
   /** How long a connection may take until it is open. */
   readonly openingMs?: number;
+  readonly now?: () => number;
 }
 
 /**
@@ -71,16 +78,26 @@ const isProjectFile = (name: string) =>
 type Document = { stamp: string; text: string };
 type Snapshot = ReadonlyMap<string, Document | undefined> | undefined;
 
+const settingsFiles = {
+  open: (path: string, flags: number) => openSync(path, flags),
+  measure: (fd: number) => fstatSync(fd, { bigint: true }),
+  read: (fd: number, bytes: Buffer) => readSync(fd, bytes),
+};
 /** Reads one regular file without following links or blocking on pipes. Anything else fails closed. */
-function readRegularFile(path: string, budget: { left: number }, previous?: Document): Document | undefined {
+function readRegularFile(
+  files: typeof settingsFiles,
+  path: string,
+  budget: { left: number },
+  previous?: Document,
+): Document | undefined {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return undefined;
   }
   try {
-    const info = fstatSync(fd, { bigint: true });
+    const info = files.measure(fd);
     const size = Number(info.size);
     if (!info.isFile() || size > maxSettingsBytes) return undefined;
     budget.left -= size;
@@ -89,7 +106,7 @@ function readRegularFile(path: string, budget: { left: number }, previous?: Docu
     const stamp = `${info.dev}/${info.ino}/${info.ctimeNs}/${info.mtimeNs}/${size}`;
     if (previous?.stamp === stamp) return previous;
     const bytes = Buffer.alloc(size + 1);
-    if (readSync(fd, bytes) !== size) return undefined;
+    if (files.read(fd, bytes) !== size) return undefined;
     return { stamp, text: utf8.decode(bytes.subarray(0, size)) };
   } catch {
     return undefined;
@@ -107,9 +124,9 @@ function isFolder(path: string) {
 }
 
 /** A partial scan could miss a conflicting grant. Leave room for one pending rename per project. */
-function readSnapshot(path: string, folder: boolean, previous: Snapshot | null): Snapshot {
+function readSnapshot(io: typeof settingsFiles, path: string, folder: boolean, previous: Snapshot | null): Snapshot {
   const budget = { left: 4 * maxSettingsBytes };
-  if (!folder) return new Map([[path, readRegularFile(path, budget, previous?.get(path))]]);
+  if (!folder) return new Map([[path, readRegularFile(io, path, budget, previous?.get(path))]]);
   if (!isFolder(path)) return undefined;
   try {
     const dir = opendirSync(path);
@@ -121,7 +138,7 @@ function readSnapshot(path: string, folder: boolean, previous: Snapshot | null):
         const { name } = entry;
         if (!isProjectFile(name)) continue;
         if (files.size === maxFiles) return undefined;
-        files.set(name, readRegularFile(join(path, name), budget, previous?.get(name)));
+        files.set(name, readRegularFile(io, join(path, name), budget, previous?.get(name)));
         if (budget.left < 0) return undefined;
       }
     } finally {
@@ -156,8 +173,16 @@ function sameNetwork(address: string, caller: string): boolean {
   });
 }
 
-export async function startProxy(options: ProxyOptions) {
-  const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
+export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, files?: Partial<typeof settingsFiles>) {
+  const {
+    settingsFile,
+    log,
+    resolve = publicDns,
+    dial = dialTls,
+    openingMs = 15_000,
+    now = () => performance.now(),
+  } = options;
+  const io = { ...settingsFiles, ...files };
   const folder = isFolder(settingsFile);
   const tunnels = new Set<Tunnel>();
   /** Connections whose login the last snapshot doesn't have. The next one decides about them. */
@@ -168,7 +193,7 @@ export async function startProxy(options: ProxyOptions) {
   /** Takes over changed settings and closes what they no longer allow. Unreadable settings allow nothing. */
   function refresh() {
     const initial = previous === null;
-    const next = readSnapshot(settingsFile, folder, previous);
+    const next = readSnapshot(io, settingsFile, folder, previous);
     if (sameSnapshot(previous, next)) return;
     previous = next;
     let settings: "applied" | "refused" = next === undefined ? "refused" : "applied";
@@ -216,10 +241,10 @@ export async function startProxy(options: ProxyOptions) {
     log({ host, sent: 0, received: 0, answer });
   }
 
-  async function open(client: Socket, head: Buffer, id: Omit<Tunnel, "close">) {
+  async function open(client: Wire, head: Buffer, id: Omit<Tunnel, "close">) {
     const { host } = id;
     let phase: Phase = "checking";
-    let upstream: Socket | undefined;
+    let upstream: Wire | undefined;
     const closed = Promise.withResolvers<void>();
     const end = (answer: Ending, answered = false) => {
       if (phase === "closed") return closed.promise;
@@ -286,15 +311,8 @@ export async function startProxy(options: ProxyOptions) {
     if (head.length > 0) listen(head);
   }
 
-  const server = createServer(
-    { connectionsCheckingInterval: 1_000, headersTimeout: 5_000, maxHeaderSize: 4096 },
-    (request) => refuse(request.socket, null, "not_connect"),
-  );
-  server.maxConnections = maxConnections;
-  server.setTimeout(5_000); // Also close sockets that never send a first byte.
   const connections = new Map<string, number>();
-  server.on("connection", (socket) => {
-    const { localAddress: address, remoteAddress: caller } = socket;
+  function connection(socket: Duplex, address: string | undefined, caller: string | undefined) {
     if (!address || !caller || options.closedAddresses?.includes(address) || !sameNetwork(address, caller))
       return socket.destroy();
     const count = connections.get(address) ?? 0;
@@ -308,15 +326,19 @@ export async function startProxy(options: ProxyOptions) {
       if (remaining === 0) connections.delete(address);
       else connections.set(address, remaining);
     });
-  });
-  server.on("clientError", (_error, socket) => socket.destroy());
-  server.on("connect", (request, _duplex, head) => {
-    const client = request.socket;
+  }
+  function tunnel(
+    client: Wire,
+    localAddress: string | undefined,
+    url: string | undefined,
+    authorization: string | undefined,
+    head: Buffer,
+  ) {
     client.setTimeout(0);
-    const { localAddress } = client;
-    const [, name = "", port] = /^([^:]+):(\d+)$/.exec(request.url?.toLowerCase() ?? "") ?? [];
+
+    const [, name = "", port] = /^([^:]+):(\d+)$/.exec(url?.toLowerCase() ?? "") ?? [];
     const host = isHostName(name) ? name : null;
-    const digest = tokenDigest(request.headers["proxy-authorization"]);
+    const digest = tokenDigest(authorization);
     if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
     const answer = (run: Run | undefined) => {
       if (!run) return refuse(client, host, "no_run");
@@ -327,7 +349,7 @@ export async function startProxy(options: ProxyOptions) {
     if (run || undecided.size >= maxWaiting) return answer(run);
 
     // A new run may connect just before the poll reads its file. Never scan on a client's behalf.
-    const deadline = performance.now() + waitMs;
+    const deadline = now() + waitMs;
     const check = () => finish(findRun(runs, digest, localAddress));
     const cancel = () => finish(undefined);
     const finish = (found: Run | undefined) => {
@@ -336,31 +358,69 @@ export async function startProxy(options: ProxyOptions) {
       client.off("close", cancel);
       if (client.destroyed) return log({ host, sent: 0, received: 0, answer: "broken" });
       // A synchronous scan can finish after the deadline but before the timer fires.
-      answer(performance.now() < deadline ? found : undefined);
+      answer(now() < deadline ? found : undefined);
     };
     const timer = setTimeout(cancel, waitMs);
     client.on("error", () => client.destroy());
     client.once("close", cancel);
     undecided.add(check);
-  });
+  }
+  function poll() {
+    refresh();
+    decide();
+  }
 
+  return {
+    connection,
+    tunnel,
+    notConnect: (client: Duplex) => refuse(client, null, "not_connect"),
+    refresh,
+    poll,
+    startPolling() {
+      const timer = setInterval(poll, pollMs);
+      return () => clearInterval(timer);
+    },
+    decide,
+    async close() {
+      await Promise.all([...tunnels].map((tunnel) => tunnel.close("stopped")));
+    },
+  };
+}
+
+export async function startProxy(options: ProxyOptions) {
+  const handlers = proxyHandlers(options);
+  const server = createServer(
+    { connectionsCheckingInterval: 1_000, headersTimeout: 5_000, maxHeaderSize: 4096 },
+    (request) => handlers.notConnect(request.socket),
+  );
+  server.maxConnections = maxConnections;
+  server.setTimeout(5_000); // Also close sockets that never send a first byte.
+
+  server.on("connection", (socket) => handlers.connection(socket, socket.localAddress, socket.remoteAddress));
+  server.on("clientError", (_error, socket) => socket.destroy());
+  server.on("connect", (request, _duplex, head) =>
+    handlers.tunnel(
+      request.socket,
+      request.socket.localAddress,
+      request.url,
+      request.headers["proxy-authorization"],
+      head,
+    ),
+  );
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(options.port, options.host, listening.resolve);
   await listening.promise;
-  refresh();
-  const poll = setInterval(() => {
-    refresh();
-    decide();
-  }, pollMs);
+  handlers.refresh();
+  const stopPolling = handlers.startPolling();
   return {
     address: () => server.address(),
     async stop() {
-      clearInterval(poll);
-      decide();
+      stopPolling();
+      handlers.decide();
       server.close();
       server.closeAllConnections();
-      await Promise.all([...tunnels].map((tunnel) => tunnel.close("stopped")));
+      await handlers.close();
     },
   };
 }

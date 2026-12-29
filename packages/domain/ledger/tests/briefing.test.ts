@@ -1,8 +1,7 @@
 // Black-box tests for work-context briefing selection, depths, budgets, omission order,
 // protected survival, shuffle invariance, Unicode limits, label retention, and fail-closed inputs.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type ActorRef,
   type Citation,
@@ -42,7 +41,7 @@ import {
 
 const ITEM_ID = "item-alpha" as ItemId;
 const LINKED_ITEM_ID = "item-beta" as ItemId;
-assert.ok(validateItemId(ITEM_ID) && validateItemId(LINKED_ITEM_ID));
+if (!(validateItemId(ITEM_ID) && validateItemId(LINKED_ITEM_ID))) expect.unreachable();
 const SENS: Labels = { sensitive: true, untrusted: false, sSources: ["prov-sensitive-1"], uSources: [] };
 const BODY_SCHEMA = "urn:factory:evidence:EvidenceBody:1";
 const TEXT_SCHEMA = "urn:factory:common:Text:1";
@@ -262,52 +261,38 @@ test("selectBriefing and assembleBriefing produce contract-valid briefings acros
 
   const checkDepth = (depth: BriefingDepth, budget: number, ids: string[], steps: string[], decs: string[]) => {
     const sel = selectBriefing({ ...shared, depth });
-    assert.equal(sel.ok, true, `depth=${depth}`);
+    expect(sel.ok, `depth=${depth}`).toBe(true);
     if (!sel.ok) return;
     const full = depth === "full";
-    assert.equal(sel.value.budgetBytes, budget);
-    assert.equal(BRIEFING_BUDGET_BYTES[depth], budget);
-    assert.equal(sel.value.byteLength, Buffer.byteLength(JSON.stringify(sel.value.context), "utf8"));
-    assert.equal(sel.value.context.latestSummary?.ref.id, "sum-lead-latest");
-    assert.equal(sel.value.context.latestSummary?.entriesSince, 1);
-    assert.deepEqual(
-      sel.value.context.entries.map((e) => e.ref.id),
-      ids,
-    );
-    assert.deepEqual(
-      sel.value.context.humanSteps.map((r) => r.id),
-      steps,
-    );
-    assert.deepEqual(
-      sel.value.context.decisions.map((r) => r.id),
-      decs,
-    );
-    assert.equal(sel.value.context.adrRefs.length, depth === "summary" ? 0 : 1);
-    assert.equal(sel.value.context.summaryRefs.length, full ? 3 : 0);
-    assert.equal(sel.value.context.transcriptAvailability.length, full ? 4 : 0);
-    assert.deepEqual(
-      sel.value.context.checkIns.map((r) => r.id),
-      full ? ["ev-checkin-1"] : [],
-    );
-    assert.deepEqual(
-      sel.value.context.timelineRefs.map((r) => r.id),
+    if (sel.value.budgetBytes !== budget) expect.unreachable();
+    if (BRIEFING_BUDGET_BYTES[depth] !== budget) expect.unreachable();
+    expect(sel.value.byteLength).toBe(Buffer.byteLength(JSON.stringify(sel.value.context), "utf8"));
+    if (sel.value.context.latestSummary?.ref.id !== "sum-lead-latest") expect.unreachable();
+    if (sel.value.context.latestSummary?.entriesSince !== 1) expect.unreachable();
+    expect(sel.value.context.entries.map((e) => e.ref.id)).toStrictEqual(ids);
+    expect(sel.value.context.humanSteps.map((r) => r.id)).toStrictEqual(steps);
+    expect(sel.value.context.decisions.map((r) => r.id)).toStrictEqual(decs);
+    expect(sel.value.context.adrRefs.length).toBe(depth === "summary" ? 0 : 1);
+    expect(sel.value.context.summaryRefs.length).toBe(full ? 3 : 0);
+    expect(sel.value.context.transcriptAvailability.length).toBe(full ? 4 : 0);
+    expect(sel.value.context.checkIns.map((r) => r.id)).toStrictEqual(full ? ["ev-checkin-1"] : []);
+    expect(sel.value.context.timelineRefs.map((r) => r.id)).toStrictEqual(
       full ? ["ev-owner-confirm", "ev-disputed-claim", "ev-checkin-1", "ev-claim-unverified", "ev-post-summary"] : [],
     );
     const curDec = sel.value.context.entries.find((e) => e.ref.id === "ev-cur-dec");
-    assert.equal(curDec?.standing, "user_confirmed");
-    assert.equal(curDec?.confirmedBy?.quote, "keep append-only standings");
+    if (curDec?.standing !== "user_confirmed") expect.unreachable();
+    if (curDec?.confirmedBy?.quote !== "keep append-only standings") expect.unreachable();
 
     const joined = mergeLabels(sel.value.selectedLabels);
-    assert.equal(joined.sensitive, full);
-    assert.equal(joined.untrusted, true);
+    if (joined.sensitive !== full) expect.unreachable();
+    if (joined.untrusted !== true) expect.unreachable();
     const assembled = assembleBriefing(sel.value, joined);
-    assert.equal(assembled.ok, true);
+    if (assembled.ok !== true) expect.unreachable();
     if (assembled.ok) {
-      assert.equal(validateWorkContext(assembled.value), true);
-      assert.deepEqual(
+      expect(validateWorkContext(assembled.value)).toBe(true);
+      expect(
         checkRules(assembled.value, { projectId: PROJECT_ID, schemaId: "urn:factory:evidence:WorkContext:1" }),
-        [],
-      );
+      ).toStrictEqual([]);
     }
   };
 
@@ -363,19 +348,13 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
     const res = selectBriefing(
       baseInput({ entries, followUps: fu, citations: [OWNER_CITATION], summaries: [summaryOf("sum-1", text, 0)] }),
     );
-    assert.equal(res.ok, true);
+    if (res.ok !== true) expect.unreachable();
     if (!res.ok) return;
-    assert.ok(res.value.byteLength <= BRIEFING_BUDGET_BYTES.summary);
-    assert.deepEqual(
-      res.value.context.omitted,
-      Object.entries(om).map(([section, count]) => ({ section, count })),
-    );
-    assert.equal(res.value.context.latestSummary?.text, expectedSum);
-    assert.deepEqual(
-      res.value.context.decisions.map((r) => r.id),
-      decs,
-    );
-    assert.ok(res.value.context.entries.some((e) => e.ref.id === "ev-dec-owner"));
+    if (!(res.value.byteLength <= BRIEFING_BUDGET_BYTES.summary)) expect.unreachable();
+    expect(res.value.context.omitted).toStrictEqual(Object.entries(om).map(([section, count]) => ({ section, count })));
+    if (res.value.context.latestSummary?.text !== expectedSum) expect.unreachable();
+    expect(res.value.context.decisions.map((r) => r.id)).toStrictEqual(decs);
+    if (!res.value.context.entries.some((e) => e.ref.id === "ev-dec-owner")) expect.unreachable();
   };
 
   checkShrink([tl1, tl2, sup1, dec1, decOwner], [], twoP, { timeline: 1 }, twoP);
@@ -397,12 +376,12 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
   );
 
   const cjk = selectBriefing(baseInput({ summaries: [summaryOf("sum-cjk", "界".repeat(6000), 0, "lead", NOW, SENS)] }));
-  assert.equal(cjk.ok, true);
+  if (cjk.ok !== true) expect.unreachable();
   if (cjk.ok) {
-    assert.ok(cjk.value.byteLength <= BRIEFING_BUDGET_BYTES.summary);
-    assert.equal(cjk.value.context.latestSummary, undefined);
-    assert.deepEqual(cjk.value.context.omitted, [{ section: "latestSummary", count: 1 }]);
-    assert.equal(mergeLabels(cjk.value.selectedLabels).sensitive, false);
+    if (!(cjk.value.byteLength <= BRIEFING_BUDGET_BYTES.summary)) expect.unreachable();
+    if (cjk.value.context.latestSummary !== undefined) expect.unreachable();
+    expect(cjk.value.context.omitted).toStrictEqual([{ section: "latestSummary", count: 1 }]);
+    if (mergeLabels(cjk.value.selectedLabels).sensitive !== false) expect.unreachable();
   }
 
   const firstCI = checkIn("ev-bulk-1", 1, `Check-in 1 ${pad("k", 3500)}`, UNTRUSTED_LABELS);
@@ -417,18 +396,12 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
       citations: [OWNER_CITATION],
     }),
   );
-  assert.equal(fullOver.ok, true);
+  if (fullOver.ok !== true) expect.unreachable();
   if (fullOver.ok) {
-    assert.ok(fullOver.value.byteLength <= BRIEFING_BUDGET_BYTES.full);
-    assert.equal(
-      fullOver.value.context.checkIns.some((r) => r.id === "ev-bulk-1"),
-      false,
-    );
-    assert.equal(
-      fullOver.value.context.timelineRefs.some((r) => r.id === "ev-ref-2"),
-      false,
-    );
-    assert.equal(mergeLabels(fullOver.value.selectedLabels).untrusted, false);
+    if (!(fullOver.value.byteLength <= BRIEFING_BUDGET_BYTES.full)) expect.unreachable();
+    expect(fullOver.value.context.checkIns.some((r) => r.id === "ev-bulk-1")).toBe(false);
+    expect(fullOver.value.context.timelineRefs.some((r) => r.id === "ev-ref-2")).toBe(false);
+    if (mergeLabels(fullOver.value.selectedLabels).untrusted !== false) expect.unreachable();
   }
 
   // Unprotected interpretations and corrections after coversThrough are demoted in step 4.
@@ -460,15 +433,12 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
   const demoteNonDec = selectBriefing(
     baseInput({ citations: [OWNER_CITATION], entries: demoteEntries, summaries: [summaryOf("sum-0", "Short.", 0)] }),
   );
-  assert.equal(demoteNonDec.ok, true);
+  if (demoteNonDec.ok !== true) expect.unreachable();
   if (demoteNonDec.ok) {
     const d = demoteNonDec.value;
-    assert.ok(d.byteLength <= BRIEFING_BUDGET_BYTES.summary);
-    assert.deepEqual(
-      d.context.decisions.map((r) => r.id),
-      ["ev-i1", "ev-c1"],
-    );
-    assert.deepEqual(d.context.omitted, [
+    if (!(d.byteLength <= BRIEFING_BUDGET_BYTES.summary)) expect.unreachable();
+    expect(d.context.decisions.map((r) => r.id)).toStrictEqual(["ev-i1", "ev-c1"]);
+    expect(d.context.omitted).toStrictEqual([
       { section: "latestSummary", count: 1 },
       { section: "decisions", count: 2 },
     ]);
@@ -515,28 +485,30 @@ test("protected items survive every depth, summary ties break by ref identity, a
         approvals: [approvalOf("appr-keep", "pending", "ship")],
       }),
     );
-    assert.equal(res.ok, true, `depth=${depth}`);
+    expect(res.ok, `depth=${depth}`).toBe(true);
     if (!res.ok) continue;
     const ids = res.value.context.entries.map((e) => e.ref.id);
     for (const id of ["ev-owner-dec", "ev-agent-dec", "ev-disputed", "ev-off-dispute", "ev-off-dispute-2"]) {
-      assert.equal(ids.includes(id), true, `${id} at depth=${depth}`);
+      expect(ids.includes(id), `${id} at depth=${depth}`).toBe(true);
     }
-    assert.equal(res.value.context.entries.find((e) => e.ref.id === "ev-owner-dec")?.confirmedBy?.quote, emojiText);
-    assert.equal(res.value.context.openThreads.length, 1);
-    assert.equal(res.value.context.humanSteps.length, 1);
-    assert.equal(res.value.context.approvals.length, 1);
-    assert.equal(res.value.context.latestSummary?.ref.id, "sum-cov");
+    if (res.value.context.entries.find((e) => e.ref.id === "ev-owner-dec")?.confirmedBy?.quote !== emojiText)
+      expect.unreachable();
+    if (res.value.context.openThreads.length !== 1) expect.unreachable();
+    if (res.value.context.humanSteps.length !== 1) expect.unreachable();
+    if (res.value.context.approvals.length !== 1) expect.unreachable();
+    if (res.value.context.latestSummary?.ref.id !== "sum-cov") expect.unreachable();
     if (depth === "full")
-      assert.equal(res.value.context.entries.find((e) => e.ref.id === "ev-sug")?.confirmedBy?.entryId, "ev-accept-sug");
-    assert.equal(assembleBriefing(res.value, mergeLabels(res.value.selectedLabels)).ok, true);
+      if (res.value.context.entries.find((e) => e.ref.id === "ev-sug")?.confirmedBy?.entryId !== "ev-accept-sug")
+        expect.unreachable();
+    if (assembleBriefing(res.value, mergeLabels(res.value.selectedLabels)).ok !== true) expect.unreachable();
   }
 
   const sumA = summaryOf("sum-a", "A.", 5);
   const sumB = summaryOf("sum-b", "B.", 5);
   const r1 = selectBriefing(baseInput({ summaries: [sumA, sumB] }));
   const r2 = selectBriefing(baseInput({ summaries: [sumB, sumA] }));
-  assert.equal(r1.ok && r2.ok, true);
-  if (r1.ok && r2.ok) assert.equal(r1.value.context.latestSummary?.ref.id, r2.value.context.latestSummary?.ref.id);
+  if ((r1.ok && r2.ok) !== true) expect.unreachable();
+  if (r1.ok && r2.ok) expect(r1.value.context.latestSummary?.ref.id).toBe(r2.value.context.latestSummary?.ref.id);
 
   // Protected entries alone may exceed the 16 KiB budget without any omission.
   const overProtected = selectBriefing(
@@ -547,11 +519,11 @@ test("protected items survive every depth, summary ties break by ref identity, a
       ),
     }),
   );
-  assert.equal(overProtected.ok, true);
+  if (overProtected.ok !== true) expect.unreachable();
   if (overProtected.ok) {
-    assert.ok(overProtected.value.byteLength > BRIEFING_BUDGET_BYTES.summary);
-    assert.deepEqual(overProtected.value.context.omitted, []);
-    assert.equal(overProtected.value.context.entries.length, 5);
+    if (!(overProtected.value.byteLength > BRIEFING_BUDGET_BYTES.summary)) expect.unreachable();
+    expect(overProtected.value.context.omitted).toStrictEqual([]);
+    if (overProtected.value.context.entries.length !== 5) expect.unreachable();
   }
 });
 
@@ -591,10 +563,10 @@ test("selectBriefing produces identical output when inputs are shuffled and dedu
       transcriptAvailability: [...transcripts].reverse(),
     }),
   );
-  assert.equal(ordered.ok && shuffled.ok, true);
+  if ((ordered.ok && shuffled.ok) !== true) expect.unreachable();
   if (ordered.ok && shuffled.ok) {
-    assert.deepEqual(shuffled.value.context, ordered.value.context);
-    assert.deepEqual(shuffled.value.selectedLabels, ordered.value.selectedLabels);
+    expect(shuffled.value.context).toStrictEqual(ordered.value.context);
+    expect(shuffled.value.selectedLabels).toStrictEqual(ordered.value.selectedLabels);
   }
 });
 
@@ -602,16 +574,16 @@ test("selectBriefing produces identical output when inputs are shuffled and dedu
 // conflicting duplicates, and dropped confirmation/citation labels must all fail closed.
 test("selectBriefing and assembleBriefing fail closed on bad inputs, conflicting duplicates, and dropped labels", () => {
   const instCit: Citation = { ...OWNER_CITATION, citationId: "cit-inst", projectId: "_instance", text: "Pin runtime." };
-  assert.equal(
+  if (
     selectBriefing(
       baseInput({
         depth: "decisions",
         citations: [instCit],
         entries: [{ ...decision("ev-m", 1, "Pin.", "Host.", instCit.citationId), machineScope: true }],
       }),
-    ).ok,
-    true,
-  );
+    ).ok !== true
+  )
+    expect.unreachable();
 
   const target = claim("ev-c", 1);
   const sensConfirm = followUp("ev-fu", 2, "ev-c", "confirms", OWNER_CITATION.citationId, undefined, SENS);
@@ -641,8 +613,8 @@ test("selectBriefing and assembleBriefing fail closed on bad inputs, conflicting
     });
   const fail = (overrides: Partial<BriefingInput>, rule: string) => {
     const res = selectBriefing(baseInput(overrides));
-    assert.equal(res.ok, false, rule);
-    if (!res.ok) assert.equal(res.error.rule, rule);
+    expect(res.ok, rule).toBe(false);
+    if (!res.ok) if (res.error.rule !== rule) expect.unreachable();
   };
   const fuOpts = (second: BriefingEntryInput): Partial<BriefingInput> => ({
     citations: [OWNER_CITATION],
@@ -684,16 +656,16 @@ test("selectBriefing and assembleBriefing fail closed on bad inputs, conflicting
       followUps: [followUp("ev-conf", 3, "ev-clean", "confirms", sensCit.citationId, undefined, entrySens)],
     }),
   );
-  assert.equal(sel.ok, true);
+  if (sel.ok !== true) expect.unreachable();
   if (sel.ok) {
     const joined = mergeLabels(sel.value.selectedLabels);
-    assert.deepEqual(joined.sSources, ["prov-confirm-cit", "prov-confirm-entry"]);
-    assert.equal(joined.untrusted, false);
+    expect(joined.sSources).toStrictEqual(["prov-confirm-cit", "prov-confirm-entry"]);
+    if (joined.untrusted !== false) expect.unreachable();
     for (const partial of [CLEAN_LABELS, entrySens, citSens]) {
       const bad = assembleBriefing(sel.value, partial);
-      assert.equal(bad.ok, false);
-      if (!bad.ok) assert.equal(bad.error.rule, "labels_not_retained");
+      if (bad.ok !== false) expect.unreachable();
+      if (!bad.ok) if (bad.error.rule !== "labels_not_retained") expect.unreachable();
     }
-    assert.equal(assembleBriefing(sel.value, joined).ok, true);
+    if (assembleBriefing(sel.value, joined).ok !== true) expect.unreachable();
   }
 });

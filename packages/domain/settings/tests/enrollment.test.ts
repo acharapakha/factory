@@ -1,8 +1,7 @@
 // The connector enrollment through the package entry: one machine per candidate generation, from a
 // prepared binding through uploads and checks to selection, rotation's retirement and cancellation.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type EnrollmentEffect,
   type EnrollmentEvent,
@@ -55,41 +54,38 @@ test("two required uploads, a passing check, selection and disabling", () => {
     type: "prepared",
     installationPresent: true,
   });
-  assert.equal(step.state.tag, "waiting");
+  expect(step.state.tag).toBe("waiting");
   step = accept(enrollmentTransition, step.state, claim("client_secret"));
-  assert.equal(step.state.tag, "writing");
-  assert.deepEqual(step.effects, [
+  expect(step.state.tag).toBe("writing");
+  expect(step.effects).toStrictEqual([
     { type: "consume_slot", instanceId: "inst-1", generation: 2, purpose: "client_secret" },
   ]);
   step = accept(enrollmentTransition, step.state, { type: "put_confirmed", purpose: "client_secret" });
-  assert.equal(step.state.tag, "waiting");
+  expect(step.state.tag).toBe("waiting");
   step = accept(enrollmentTransition, step.state, claim("webhook_secret"));
   step = accept(enrollmentTransition, step.state, { type: "put_confirmed", purpose: "webhook_secret" });
-  assert.equal(step.state.tag, "checking");
-  assert.deepEqual(step.effects, [{ type: "start_check", instanceId: "inst-1", generation: 2, attempt: 1 }]);
+  expect(step.state.tag).toBe("checking");
+  expect(step.effects).toStrictEqual([{ type: "start_check", instanceId: "inst-1", generation: 2, attempt: 1 }]);
   step = accept(enrollmentTransition, step.state, checked(1));
-  assert.equal(step.state.tag, "verified");
+  expect(step.state.tag).toBe("verified");
   step = accept(enrollmentTransition, step.state, published());
-  assert.equal(step.state.tag, "selected");
-  assert.deepEqual(step.effects, [{ type: "select_generation", instanceId: "inst-1", generation: 2 }]);
+  expect(step.state.tag).toBe("selected");
+  expect(step.effects).toStrictEqual([{ type: "select_generation", instanceId: "inst-1", generation: 2 }]);
   step = accept(enrollmentTransition, step.state, { type: "disabled" });
-  assert.equal(step.state.tag, "retired");
-  assert.deepEqual(step.effects, [{ type: "invalidate_access", instanceId: "inst-1", generation: 2 }]);
+  expect(step.state.tag).toBe("retired");
+  expect(step.effects).toStrictEqual([{ type: "invalidate_access", instanceId: "inst-1", generation: 2 }]);
 });
 
 // Why: guard on prepared; a binding that needs no upload and has its installation checks at once, one that
 // still lacks either waits for the human step, and the check never starts before then.
 test("prepared goes to checking only when nothing is missing", () => {
-  assert.equal(
-    accept(enrollmentTransition, fresh([]), { type: "prepared", installationPresent: true }).state.tag,
+  expect(accept(enrollmentTransition, fresh([]), { type: "prepared", installationPresent: true }).state.tag).toBe(
     "checking",
   );
-  assert.equal(
-    accept(enrollmentTransition, fresh([]), { type: "prepared", installationPresent: false }).state.tag,
+  expect(accept(enrollmentTransition, fresh([]), { type: "prepared", installationPresent: false }).state.tag).toBe(
     "waiting",
   );
-  assert.equal(
-    accept(enrollmentTransition, fresh(["k"]), { type: "prepared", installationPresent: true }).state.tag,
+  expect(accept(enrollmentTransition, fresh(["k"]), { type: "prepared", installationPresent: true }).state.tag).toBe(
     "waiting",
   );
 });
@@ -102,7 +98,7 @@ test("an upload claim needs an unused required purpose, the nonce, the owner ses
     claim("a"),
     { type: "put_confirmed", purpose: "a" },
   ]).state;
-  assert.equal(waiting.tag, "waiting");
+  expect(waiting.tag).toBe("waiting");
   const bad = [
     claim("c"),
     claim("a"),
@@ -111,19 +107,18 @@ test("an upload claim needs an unused required purpose, the nonce, the owner ses
     claim("b", { generation: 1 }),
   ];
   for (const event of bad)
-    assert.deepEqual(refusal(enrollmentTransition, waiting, event), {
+    expect(refusal(enrollmentTransition, waiting, event)).toStrictEqual({
       rejected: "invalid_transition",
       state: waiting,
       event,
     });
-  assert.equal(accept(enrollmentTransition, waiting, claim("b")).state.tag, "writing");
+  expect(accept(enrollmentTransition, waiting, claim("b")).state.tag).toBe("writing");
 });
 
 // Why: a confirmation for any purpose but the claimed one is refused, so one claim writes one slot.
 test("a put confirmation must name the claimed purpose", () => {
   const writing = run(fresh(["a", "b"]), [{ type: "prepared", installationPresent: true }, claim("a")]).state;
-  assert.equal(
-    refusal(enrollmentTransition, writing, { type: "put_confirmed", purpose: "b" })?.rejected,
+  expect(refusal(enrollmentTransition, writing, { type: "put_confirmed", purpose: "b" })?.rejected).toBe(
     "invalid_transition",
   );
 });
@@ -137,24 +132,26 @@ test("an uncertain write is settled by read-back and never reopened", () => {
     claim("a"),
     { type: "put_uncertain" },
   ]);
-  assert.equal(uncertain.state.tag, "write_uncertain");
-  assert.deepEqual(uncertain.effects, [{ type: "read_back_slot", instanceId: "inst-1", generation: 2, purpose: "a" }]);
-  assert.equal(refusal(enrollmentTransition, uncertain.state, claim("a"))?.rejected, "invalid_transition");
+  expect(uncertain.state.tag).toBe("write_uncertain");
+  expect(uncertain.effects).toStrictEqual([
+    { type: "read_back_slot", instanceId: "inst-1", generation: 2, purpose: "a" },
+  ]);
+  expect(refusal(enrollmentTransition, uncertain.state, claim("a"))?.rejected).toBe("invalid_transition");
 
   const present = accept(enrollmentTransition, uncertain.state, { type: "read_back", outcome: "present" });
-  assert.equal(present.state.tag, "waiting");
+  expect(present.state.tag).toBe("waiting");
   const last = run(fresh(["a"]), [
     { type: "prepared", installationPresent: true },
     claim("a"),
     { type: "put_uncertain" },
     { type: "read_back", outcome: "present" },
   ]);
-  assert.equal(last.state.tag, "checking");
+  expect(last.state.tag).toBe("checking");
 
   for (const outcome of ["missing", "inconclusive"] as const) {
     const lost: ReturnType<typeof run> = accept(enrollmentTransition, uncertain.state, { type: "read_back", outcome });
-    assert.equal(lost.state.tag, "retired");
-    assert.deepEqual(lost.effects, [{ type: "start_fresh_generation", instanceId: "inst-1", generation: 2 }]);
+    expect(lost.state.tag).toBe("retired");
+    expect(lost.effects).toStrictEqual([{ type: "start_fresh_generation", instanceId: "inst-1", generation: 2 }]);
   }
 });
 
@@ -163,8 +160,7 @@ test("an uncertain write is settled by read-back and never reopened", () => {
 // reason so the same read-only check can be requested again under a new attempt.
 test("a failed check waits with its reason and a retry is a new attempt; a late result is refused", () => {
   const waiting = run(fresh(["a"]), [{ type: "prepared", installationPresent: false }]).state;
-  assert.equal(
-    refusal(enrollmentTransition, waiting, { type: "verification_requested" })?.rejected,
+  expect(refusal(enrollmentTransition, waiting, { type: "verification_requested" })?.rejected).toBe(
     "invalid_transition",
   );
 
@@ -173,20 +169,19 @@ test("a failed check waits with its reason and a retry is a new attempt; a late 
     claim("a"),
     { type: "put_confirmed", purpose: "a" },
   ]);
-  assert.equal(uploaded.state.tag, "checking");
+  expect(uploaded.state.tag).toBe("checking");
   const failed = accept(enrollmentTransition, uploaded.state, checked(1, "wrong_identity"));
-  assert.equal(failed.state.tag, "waiting");
-  assert.equal(failed.state.tag === "waiting" ? failed.state.reason : undefined, "wrong_identity");
+  expect(failed.state.tag).toBe("waiting");
+  expect(failed.state.tag === "waiting" ? failed.state.reason : undefined).toBe("wrong_identity");
   const again = accept(enrollmentTransition, failed.state, { type: "verification_requested" });
-  assert.equal(again.state.tag, "checking");
-  assert.deepEqual(again.effects, [{ type: "start_check", instanceId: "inst-1", generation: 2, attempt: 2 }]);
-  assert.equal(refusal(enrollmentTransition, again.state, checked(1))?.rejected, "invalid_transition");
-  assert.equal(accept(enrollmentTransition, again.state, checked(2)).state.tag, "verified");
+  expect(again.state.tag).toBe("checking");
+  expect(again.effects).toStrictEqual([{ type: "start_check", instanceId: "inst-1", generation: 2, attempt: 2 }]);
+  expect(refusal(enrollmentTransition, again.state, checked(1))?.rejected).toBe("invalid_transition");
+  expect(accept(enrollmentTransition, again.state, checked(2)).state.tag).toBe("verified");
   const withoutInstallation = run(waiting, [claim("a"), { type: "put_confirmed", purpose: "a" }]);
-  assert.equal(withoutInstallation.state.tag, "waiting");
-  assert.deepEqual(withoutInstallation.effects, []);
-  assert.equal(
-    accept(enrollmentTransition, withoutInstallation.state, { type: "verification_requested" }).state.tag,
+  expect(withoutInstallation.state.tag).toBe("waiting");
+  expect(withoutInstallation.effects).toStrictEqual([]);
+  expect(accept(enrollmentTransition, withoutInstallation.state, { type: "verification_requested" }).state.tag).toBe(
     "checking",
   );
 });
@@ -195,22 +190,22 @@ test("a failed check waits with its reason and a retry is a new attempt; a late 
 // Stale evidence goes back to checking; a pure revision conflict is a refusal with no transition.
 test("publication needs fresh evidence, matching revisions and a live target", () => {
   const verified = run(fresh([]), [{ type: "prepared", installationPresent: true }, checked(1)]).state;
-  assert.equal(verified.tag, "verified");
+  expect(verified.tag).toBe("verified");
   const stale = accept(enrollmentTransition, verified, published({ evidenceFresh: false }));
-  assert.equal(stale.state.tag, "checking");
-  assert.deepEqual(stale.effects, [
+  expect(stale.state.tag).toBe("checking");
+  expect(stale.effects).toStrictEqual([
     { type: "refuse_publication", instanceId: "inst-1", generation: 2, reason: "stale_evidence" },
     { type: "start_check", instanceId: "inst-1", generation: 2, attempt: 2 },
   ]);
   for (const event of [published({ revisionsMatch: false }), published({ targetLive: false })]) {
-    assert.deepEqual(refusal(enrollmentTransition, verified, event), {
+    expect(refusal(enrollmentTransition, verified, event)).toStrictEqual({
       rejected: "invalid_transition",
       state: verified,
       event,
     });
   }
-  assert.equal(accept(enrollmentTransition, verified, { type: "evidence_changed" }).state.tag, "checking");
-  assert.equal(refusal(enrollmentTransition, stale.state, published())?.rejected, "invalid_transition");
+  expect(accept(enrollmentTransition, verified, { type: "evidence_changed" }).state.tag).toBe("checking");
+  expect(refusal(enrollmentTransition, stale.state, published())?.rejected).toBe("invalid_transition");
 });
 
 // Why: cancellation retires every nonterminal generation except the selected one, which only a disable
@@ -223,21 +218,25 @@ test("cancel retires every unselected generation, disable the selected one, and 
   const checking = run(fresh([]), [{ type: "prepared", installationPresent: true }]).state;
   const verified = run(checking, [checked(1)]).state;
   const open = [draft, waiting, writing, uncertain, checking, verified];
-  assert.deepEqual(
-    open.map((state) => state.tag),
-    ["draft", "waiting", "writing", "write_uncertain", "checking", "verified"],
-  );
+  expect(open.map((state) => state.tag)).toStrictEqual([
+    "draft",
+    "waiting",
+    "writing",
+    "write_uncertain",
+    "checking",
+    "verified",
+  ]);
   for (const state of open) {
     const cancelled = accept(enrollmentTransition, state, { type: "cancelled" });
-    assert.equal(cancelled.state.tag, "retired");
+    expect(cancelled.state.tag).toBe("retired");
   }
-  assert.deepEqual(accept(enrollmentTransition, writing, { type: "cancelled" }).effects, [
+  expect(accept(enrollmentTransition, writing, { type: "cancelled" }).effects).toStrictEqual([
     { type: "isolate_orphaned_bytes", instanceId: "inst-1", generation: 2, purpose: "a" },
   ]);
 
   const selected = run(verified, [published()]).state;
-  assert.equal(refusal(enrollmentTransition, selected, { type: "cancelled" })?.rejected, "invalid_transition");
-  assert.equal(refusal(enrollmentTransition, verified, { type: "disabled" })?.rejected, "invalid_transition");
+  expect(refusal(enrollmentTransition, selected, { type: "cancelled" })?.rejected).toBe("invalid_transition");
+  expect(refusal(enrollmentTransition, verified, { type: "disabled" })?.rejected).toBe("invalid_transition");
 
   const retired = run(selected, [{ type: "disabled" }]).state;
   for (const event of [
@@ -246,7 +245,7 @@ test("cancel retires every unselected generation, disable the selected one, and 
     { type: "evidence_changed" },
     published(),
   ] as const) {
-    assert.deepEqual(refusal(enrollmentTransition, retired, event), {
+    expect(refusal(enrollmentTransition, retired, event)).toStrictEqual({
       rejected: "invalid_transition",
       state: retired,
       event,

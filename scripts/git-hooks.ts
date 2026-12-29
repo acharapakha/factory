@@ -59,6 +59,9 @@ function install(): void {
   }
 }
 
+export function stagedFiles(staged: readonly string[], unstaged: ReadonlySet<string>) {
+  return { whole: staged.filter((file) => !unstaged.has(file)), partial: staged.filter((file) => unstaged.has(file)) };
+}
 function preCommit(): boolean {
   const staged = names("--cached", "--diff-filter=ACMR").filter(isFile);
   if (staged.length === 0 || !installed("pre-commit", "biome")) return true;
@@ -69,8 +72,7 @@ function preCommit(): boolean {
   // A file with unstaged changes is only checked: writing and staging it would commit them.
   const unstaged = new Set(temporary ? staged : names());
   const check = ["check", "--no-errors-on-unmatched", "--files-ignore-unknown=true"];
-  const whole = staged.filter((file) => !unstaged.has(file));
-  const partial = staged.filter((file) => unstaged.has(file));
+  const { whole, partial } = stagedFiles(staged, unstaged);
   const before = whole.map((file) => [file, readFileSync(file)] as const);
   let passed = whole.length === 0 || tool("biome", [...check, "--write", ...whole]);
   if (partial.length > 0) passed = tool("biome", [...check, ...partial]) && passed;
@@ -82,15 +84,16 @@ function preCommit(): boolean {
   return passed;
 }
 
-async function prePush(): Promise<boolean> {
+export function pushesBranch(input: string) {
   // One line per ref: local ref, local object, remote ref, remote object. A deletion has a zero object.
   // Tags alone don't check: the checkout need not be what they point to.
-  const branch = readFileSync(0, "utf8")
-    .split("\n")
-    .some((line) => {
-      const [, object = "", ref = ""] = line.split(" ");
-      return ref.startsWith("refs/heads/") && !/^0+$/.test(object);
-    });
+  return input.split("\n").some((line) => {
+    const [, object = "", ref = ""] = line.split(" ");
+    return ref.startsWith("refs/heads/") && !/^0+$/.test(object);
+  });
+}
+async function prePush(): Promise<boolean> {
+  const branch = pushesBranch(readFileSync(0, "utf8"));
   if (!branch || !installed("pre-push", "turbo")) return true;
   // Git's own variables would point the tools' git calls at the hook's repository.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
@@ -107,19 +110,21 @@ async function prePush(): Promise<boolean> {
   return passed;
 }
 
-const [mode] = process.argv.slice(2);
-if (mode === "install") {
-  try {
-    install();
-  } catch {
-    // No git, no checkout or a config that can't be written: an install must not fail for hooks.
-    console.warn("git hooks not installed (no git checkout here, or its config can't be written).");
+if (import.meta.main) {
+  const [mode] = process.argv.slice(2);
+  if (mode === "install") {
+    try {
+      install();
+    } catch {
+      // No git, no checkout or a config that can't be written: an install must not fail for hooks.
+      console.warn("git hooks not installed (no git checkout here, or its config can't be written).");
+    }
+  } else if (mode === "pre-commit") {
+    process.exitCode = preCommit() ? 0 : 1;
+  } else if (mode === "pre-push") {
+    process.exitCode = (await prePush()) ? 0 : 1;
+  } else {
+    console.error("Usage: node scripts/git-hooks.ts install | pre-commit | pre-push");
+    process.exitCode = 2;
   }
-} else if (mode === "pre-commit") {
-  process.exitCode = preCommit() ? 0 : 1;
-} else if (mode === "pre-push") {
-  process.exitCode = (await prePush()) ? 0 : 1;
-} else {
-  console.error("Usage: node scripts/git-hooks.ts install | pre-commit | pre-push");
-  process.exitCode = 2;
 }

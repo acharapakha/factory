@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ExternalObservation, HumanReportRef } from "@acharapakha/factory-contracts";
 import { AT, Desk, run, START, scoped, setup, stepId, teardown } from "./harness.ts";
 
-before(setup);
-after(teardown);
+beforeAll(setup);
+afterAll(teardown);
 
 const day = 86_400_000;
 const report = "humanDesk.reportReceived.v1";
@@ -40,11 +39,13 @@ function done(lastSeq: number, count: number, reports: number) {
   };
 }
 function checkClosure(desk: Desk, outcome: unknown) {
-  for (const [i, request] of desk.checks.entries()) assert.deepEqual(request, { ...START, observationSeq: i + 1 });
-  for (const [i, request] of desk.notices.entries()) assert.equal(request.noticeSeq, i + 1);
-  assert.deepEqual(desk.records, [{ ...START, workflowId: `hs/${stepId}`, effectSeq: desk.progress + 1, outcome }]);
-  assert.deepEqual(desk.events.slice(-2), ["record", "outcome"]);
-  assert.deepEqual(desk.notices.at(-1), { ...START, notice: "outcome", noticeSeq: desk.notices.length });
+  for (const [i, request] of desk.checks.entries()) expect(request).toStrictEqual({ ...START, observationSeq: i + 1 });
+  for (const [i, request] of desk.notices.entries()) expect(request.noticeSeq).toBe(i + 1);
+  expect<unknown>(desk.records).toStrictEqual([
+    { ...START, workflowId: `hs/${stepId}`, effectSeq: desk.progress + 1, outcome },
+  ]);
+  expect(desk.events.slice(-2)).toStrictEqual(["record", "outcome"]);
+  expect(desk.notices.at(-1)).toStrictEqual({ ...START, notice: "outcome", noticeSeq: desk.notices.length });
 }
 function failsWith(type: string) {
   return (error: unknown) =>
@@ -58,9 +59,9 @@ test("a met entry check closes directly and reports racing the closing transacti
     if (event === "record" || event === "outcome") await send(report, desk.store(claim(event === "record" ? 1 : 2)));
   };
   const outcome = await run(desk);
-  assert.deepEqual(outcome, done(1, 1, 0));
-  assert.deepEqual(desk.events, ["open", "check 1", "check 1", "record", "record", "outcome"]);
-  assert.deepEqual(desk.opens, [START]);
+  expect(outcome).toStrictEqual(done(1, 1, 0));
+  expect(desk.events).toStrictEqual(["open", "check 1", "check 1", "record", "record", "outcome"]);
+  expect(desk.opens).toStrictEqual([START]);
   checkClosure(desk, outcome);
 });
 
@@ -77,8 +78,8 @@ test("a new judgment must be consecutive and match the proposal before proceedin
       if (event === "instructions") await send(report, desk.store(claim(1)));
       if (checking && event === "check 2") await send(report, desk.store(claim(2)));
     };
-    await assert.rejects(run(desk), failsWith("contract_violation"));
-    assert.deepEqual(desk.records, []);
+    await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
+    expect(desk.records).toStrictEqual([]);
   }
 });
 
@@ -88,8 +89,8 @@ test("an overdue check precedes an overdue reminder after an instruction retry",
   desk.schedule.reconcileIntervalMs = 500;
   desk.loseAnswers.add("instructions");
   const outcome = await run(desk);
-  assert.deepEqual(outcome, done(2, 2, 0));
-  assert.deepEqual(desk.events, [...handover, "instructions", "check 2", "record", "outcome"]);
+  expect(outcome).toStrictEqual(done(2, 2, 0));
+  expect(desk.events).toStrictEqual([...handover, "instructions", "check 2", "record", "outcome"]);
   checkClosure(desk, outcome);
 });
 
@@ -101,8 +102,8 @@ test("a 90-day human wait repeats the last reminder delay across continuations",
   desk.schedule.remindAfterMs = [10 * day, 17 * day];
   desk.schedule.reconcileIntervalMs = 30 * day;
   const outcome = await run(desk, "continue-reminder");
-  assert.deepEqual(outcome, done(4, 4, 0));
-  assert.deepEqual(desk.events, [
+  expect(outcome).toStrictEqual(done(4, 4, 0));
+  expect(desk.events).toStrictEqual([
     ...handover,
     "reminder",
     "reminder",
@@ -115,16 +116,13 @@ test("a 90-day human wait repeats the last reminder delay across continuations",
     "record",
     "outcome",
   ]);
-  assert.deepEqual(desk.notices.slice(0, -1), [
+  expect<unknown>(desk.notices.slice(0, -1)).toStrictEqual([
     { ...START, notice: "instructions", noticeSeq: 1, observation: absent },
     ...[2, 3, 4, 5, 6].map((noticeSeq) => ({ ...START, notice: "reminder", noticeSeq })),
   ]);
-  assert.equal(desk.runs.length, 6);
+  if (desk.runs.length !== 6) expect.unreachable();
   // Reminders on days 10, 27, 44, 61 and 78. Polls stay on days 30, 60 and 90.
-  assert.deepEqual(
-    desk.timers.map(toMinute),
-    [10, 17, 3, 14, 16, 1, 17, 12].map((days) => days * 86400),
-  );
+  expect(desk.timers.map(toMinute)).toStrictEqual([10, 17, 3, 14, 16, 1, 17, 12].map((days) => days * 86400));
   checkClosure(desk, outcome);
 });
 
@@ -132,8 +130,8 @@ test("only a changed finding starts verification and a final absence restarts re
   const desk = new Desk(unmet, unmet, outage, absent, changed, absent, met);
   desk.schedule.reconcileIntervalMs = 95000;
   const outcome = await run(desk);
-  assert.deepEqual(outcome, done(7, 6, 0));
-  assert.deepEqual(desk.events, [
+  expect(outcome).toStrictEqual(done(7, 6, 0));
+  expect(desk.events).toStrictEqual([
     ...handover,
     "reminder",
     "check 2",
@@ -149,11 +147,13 @@ test("only a changed finding starts verification and a final absence restarts re
     "record",
     "outcome",
   ]);
-  assert.deepEqual(
-    desk.notices.find((n) => n.notice === "diagnosis"),
-    { ...START, notice: "diagnosis", noticeSeq: 5, observation: absent },
-  );
-  assert.deepEqual(desk.timers.slice(-3).map(Math.round), [10, 60, 35]);
+  expect(desk.notices.find((n) => n.notice === "diagnosis")).toStrictEqual({
+    ...START,
+    notice: "diagnosis",
+    noticeSeq: 5,
+    observation: absent,
+  });
+  expect(desk.timers.slice(-3).map(Math.round)).toStrictEqual([10, 60, 35]);
   checkClosure(desk, outcome);
 });
 
@@ -169,8 +169,8 @@ test("an outage restores reminders and lets a new report start verification desp
     if (event === "reminder") await send(report, desk.store(claim(3)));
   };
   const outcome = await run(desk, "continue-verification_delayed");
-  assert.deepEqual(outcome, done(5, 1, 3));
-  assert.deepEqual(desk.events, [
+  expect(outcome).toStrictEqual(done(5, 1, 3));
+  expect(desk.events).toStrictEqual([
     ...handover,
     "judge r1",
     "judge r1",
@@ -186,22 +186,22 @@ test("an outage restores reminders and lets a new report start verification desp
     "record",
     "outcome",
   ]);
-  assert.deepEqual(
-    desk.reports.map((r) => r.disposition),
-    ["accepted", "accepted", "report_while_checking", "accepted", "report_while_checking"],
-  );
-  assert.deepEqual(desk.notices.slice(0, -1), [
+  expect(desk.reports.map((r) => r.disposition)).toStrictEqual([
+    "accepted",
+    "accepted",
+    "report_while_checking",
+    "accepted",
+    "report_while_checking",
+  ]);
+  expect(desk.notices.slice(0, -1)).toStrictEqual([
     { ...START, notice: "instructions", noticeSeq: 1, observation: outage },
     { ...START, notice: "verification_delayed", noticeSeq: 2, observation: outage },
     { ...START, notice: "reminder", noticeSeq: 3 },
   ]);
-  assert.equal(desk.runs.length, 3);
-  assert.equal(desk.runs[0]?.at(-1), "humanDesk.notifyStep.v1");
-  assert.equal(desk.runs[1]?.at(-1), "humanDesk.recordReport.v1");
-  assert.deepEqual(
-    desk.timers.map(toMinute),
-    [2, 1, 2].map((days) => days * 86400),
-  );
+  if (desk.runs.length !== 3) expect.unreachable();
+  if (desk.runs[0]?.at(-1) !== "humanDesk.notifyStep.v1") expect.unreachable();
+  if (desk.runs[1]?.at(-1) !== "humanDesk.recordReport.v1") expect.unreachable();
+  expect(desk.timers.map(toMinute)).toStrictEqual([2, 1, 2].map((days) => days * 86400));
   checkClosure(desk, outcome);
 });
 
@@ -212,9 +212,9 @@ test("after a diagnosis an old accepted report cannot restart verification and t
     if (event === "instructions" || event === "diagnosis") await send(report, desk.store(claim(1)));
   };
   const outcome = await run(desk, "continue-diagnosis");
-  assert.deepEqual(outcome, done(5, 5, 1));
+  expect(outcome).toStrictEqual(done(5, 5, 1));
   checkClosure(desk, outcome);
-  assert.deepEqual(desk.events, [
+  expect(desk.events).toStrictEqual([
     ...handover,
     "judge r1",
     "check 2",
@@ -226,8 +226,8 @@ test("after a diagnosis an old accepted report cannot restart verification and t
     "record",
     "outcome",
   ]);
-  assert.deepEqual(desk.timers.map(Math.round), [10, 300, 300]);
-  assert.equal(desk.runs.length, 2);
+  expect(desk.timers.map(Math.round)).toStrictEqual([10, 300, 300]);
+  if (desk.runs.length !== 2) expect.unreachable();
 });
 
 test("foreign and malformed signals have no effect and only the final withdrawal closes a shared step", async () => {
@@ -248,12 +248,9 @@ test("foreign and malformed signals have no effect and only the final withdrawal
     if (event === "reminder") await send(withdraw, { ...scoped, assignmentId: "last" });
   };
   const outcome = await run(desk);
-  assert.deepEqual(outcome, { variant: "cancelled", stepId, reason: "item_cancelled" });
-  assert.deepEqual(
-    desk.withdrawals,
-    ["first", "last"].map((assignmentId) => ({ ...scoped, assignmentId })),
-  );
-  assert.deepEqual(desk.events, [
+  expect(outcome).toStrictEqual({ variant: "cancelled", stepId, reason: "item_cancelled" });
+  expect(desk.withdrawals).toStrictEqual(["first", "last"].map((assignmentId) => ({ ...scoped, assignmentId })));
+  expect(desk.events).toStrictEqual([
     ...handover,
     "withdraw first",
     "withdraw first",
@@ -273,11 +270,11 @@ test("a withdrawal during opening leaves the other waiter to finish on a report 
   };
   desk.resumeReport = desk.store(claim(1));
   const outcome = await run(desk, "continue-instructions");
-  assert.deepEqual(outcome, done(2, 2, 1));
-  assert.deepEqual([...desk.waiters], ["last"]);
-  assert.equal(desk.runs.length, 2);
-  assert.equal(desk.runs[1]?.[0], "humanDesk.recordReport.v1");
-  assert.deepEqual(desk.events, [
+  expect(outcome).toStrictEqual(done(2, 2, 1));
+  expect([...desk.waiters]).toStrictEqual(["last"]);
+  if (desk.runs.length !== 2) expect.unreachable();
+  if (desk.runs[1]?.[0] !== "humanDesk.recordReport.v1") expect.unreachable();
+  expect(desk.events).toStrictEqual([
     "open",
     "withdraw first",
     "check 1",
@@ -307,33 +304,33 @@ test("an owner decline during an activity drains a judged report before cancella
       }
     };
     const outcome = await run(desk);
-    assert.deepEqual(outcome, { variant: "cancelled", stepId, reason: "owner_cancelled" });
-    assert.deepEqual(desk.events, [...expected, "record", "outcome"], during);
+    expect(outcome).toStrictEqual({ variant: "cancelled", stepId, reason: "owner_cancelled" });
+    expect(desk.events, during).toStrictEqual([...expected, "record", "outcome"]);
     checkClosure(desk, outcome);
   }
 });
 
 test("a caller cannot inject continuation state to bypass opening the step", async () => {
   const desk = new Desk(met);
-  await assert.rejects(run(desk, "control", [START, { tag: "done" }]), failsWith("invalid_request"));
-  assert.deepEqual(desk.events, []);
+  await expect(run(desk, "control", [START, { tag: "done" }])).rejects.toSatisfy(failsWith("invalid_request"));
+  expect(desk.events).toStrictEqual([]);
 });
 
 test("a met observation for another step cannot be used to close this one", async () => {
   const desk = new Desk({ ...met, stepId: "other" });
-  await assert.rejects(run(desk), failsWith("contract_violation"));
-  assert.deepEqual(desk.events, ["open", "check 1"]);
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
+  expect(desk.events).toStrictEqual(["open", "check 1"]);
 });
 
 test("a receipt for another step cannot authorize an outcome notice or return", async () => {
   const desk = new Desk(met);
   desk.recordedStep = "other";
-  await assert.rejects(run(desk), failsWith("contract_violation"));
-  assert.deepEqual(desk.events, ["open", "check 1", "record"]);
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
+  expect(desk.events).toStrictEqual(["open", "check 1", "record"]);
 });
 
 test("an identifier rejected by the handover domain cannot reach an instruction notice", async () => {
   const desk = new Desk({ ...unmet, diagnosis: [{ code: "missing_permission", target: "https://example.org" }] }, met);
-  await assert.rejects(run(desk), failsWith("contract_violation"));
-  assert.deepEqual(desk.events, ["open", "check 1"]);
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
+  expect(desk.events).toStrictEqual(["open", "check 1"]);
 });

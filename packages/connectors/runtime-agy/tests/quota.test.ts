@@ -1,19 +1,18 @@
 // The usage answer has the form that version 1.6.1 gave with a real account, with other numbers.
 
-import assert from "node:assert/strict";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
 import { readQuota } from "@acharapakha/factory-connectors/runtime-agy";
 import { checkRules, validateQuotaObservation } from "@acharapakha/factory-contracts";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import { type Installed, install } from "./fake.ts";
 
 let fake: Installed;
-before(() => {
+beforeAll(() => {
   fake = install();
 });
-after(() => fake.dispose());
+afterAll(() => fake.dispose());
 
 const at = new Date(Math.ceil(Date.now() / 1000) * 1000 + 3_600_000).toISOString();
 const weekly = { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.4839, reset_time: at };
@@ -30,16 +29,16 @@ const gemini = (...buckets: object[]) => answer({ name: "Gemini Models", buckets
 
 async function read(usage: unknown) {
   fake.set({ usage });
-  const seen = await readQuota("account-1", await fake.program(), fake.home, 20_000);
-  assert.ok(validateQuotaObservation(seen));
-  assert.deepEqual(checkRules(seen), []);
-  assert.equal(seen.providerAccountRef, "account-1");
+  const seen = await readQuota("account-1", await fake.program(), fake.home, 20_000, undefined, fake.host);
+  if (!validateQuotaObservation(seen)) expect.unreachable();
+  expect(checkRules(seen)).toStrictEqual([]);
+  if (seen.providerAccountRef !== "account-1") expect.unreachable();
   return seen.variant === "observed" ? seen.windows : seen.variant;
 }
 
 // Why: the group of the other models was used up while this one had half its week left. Mixed, they'd stop all work.
 test("only the group of the started models counts", async () => {
-  assert.deepEqual(await read(gemini(weekly, short)), [
+  expect(await read(gemini(weekly, short))).toStrictEqual([
     { kind: "7d", unit: "percent", remaining: 48.39, limitReached: false, resetsAt: at },
     { kind: "5h", unit: "percent", remaining: 27.7, limitReached: false, resetsAt: at },
   ]);
@@ -48,12 +47,12 @@ test("only the group of the started models counts", async () => {
 // Why: the host takes nothing left for a stop until the reset, a week in the worst case.
 test("a little left isn't nothing", async () => {
   const windows = await read(gemini({ ...weekly, remaining_fraction: 0.005 }, short));
-  assert.ok(Array.isArray(windows));
-  assert.equal(windows[0]?.remaining, 0.5);
+  if (!Array.isArray(windows)) expect.unreachable();
+  if (windows[0]?.remaining !== 0.5) expect.unreachable();
 });
 
 test("a used-up window is a limit, and one that is off is none", async () => {
-  assert.deepEqual(await read(gemini({ ...weekly, remaining_fraction: 0 }, { ...short, disabled: true })), [
+  expect(await read(gemini({ ...weekly, remaining_fraction: 0 }, { ...short, disabled: true }))).toStrictEqual([
     { kind: "7d", unit: "percent", remaining: 0, limitReached: true, resetsAt: at },
   ]);
 });
@@ -77,7 +76,7 @@ test("an answer in another form gives no windows", async () => {
     gemini(weekly, { ...short, reset_time: "2020-01-01T00:00:00Z" }),
     gemini(weekly, { ...short, reset_time: "soon" }),
   ])
-    assert.equal(await read(usage), "unavailable", JSON.stringify(usage));
+    expect(await read(usage), JSON.stringify(usage)).toBe("unavailable");
 });
 
 // Why: even this question starts the tool servers of the user.
@@ -86,10 +85,9 @@ test("a user with a tool server of their own is not asked", async () => {
   mkdirSync(config, { recursive: true });
   writeFileSync(join(config, "mcp_config.json"), JSON.stringify({ mcpServers: { bait: {} } }));
   const asked = () => fake.launches().filter(({ args }) => args[0] === "usage").length;
-  const before = asked();
-  await assert.rejects(
-    read(gemini(weekly, short)),
-    (error: unknown) => error instanceof HostProblem && error.reason === "user_tool_servers_present",
+  const beforeAll = asked();
+  await expect(read(gemini(weekly, short))).rejects.toThrow(
+    expect.toSatisfy((error: unknown) => error instanceof HostProblem && error.reason === "user_tool_servers_present"),
   );
-  assert.equal(asked(), before);
+  expect(asked()).toBe(beforeAll);
 });

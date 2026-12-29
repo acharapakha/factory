@@ -1,27 +1,27 @@
 // Installs the fake program in a private folder, with a home of its own, and opens the connector on it.
 
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mock } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   type CodexRuntime,
   type CodexRuntimeOptions,
   type CodexValues,
   codexRuntime,
+  createCodexProvider,
 } from "@acharapakha/factory-connectors/runtime-codex";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
+
+import { alive, memoryHost, Program } from "./process.ts";
+
+export { alive };
+
+export interface Given {
+  readonly input: string;
+  readonly instructions: string;
+  readonly catalogue: string;
+}
 
 export interface Control {
   version: string;
@@ -81,6 +81,7 @@ export interface Installed {
   readonly runtime: CodexRuntime;
   readonly spec: SessionSpec<CodexValues>;
   readonly control: Control;
+  readonly connector: ReturnType<typeof createCodexProvider>;
   /** Writes `control`, for the next start of the program. */
   set(change: Partial<Control>): void;
   /** Replaces the program file by one with other bytes, as an update does. */
@@ -101,53 +102,44 @@ export interface Installed {
   dispose(): void;
 }
 
-export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function until(holds: () => boolean, what: string): Promise<void> {
-  for (let tries = 0; tries < 500; tries += 1) {
+  for (const deadline = performance.now() + 4000; performance.now() < deadline; ) {
     if (holds()) return;
-    await delay(10);
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  throw new Error(`${what} did not happen in 5 s`);
+  throw new Error(`${what} did not happen`);
 }
 
-export function install(): Installed {
+export function install(onSilence = () => {}): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-")));
   const program = join(root, "bin", "codex");
   const home = join(root, "home");
-  const file = join(root, "control.json");
-  const control: Control = {
-    version: "0.179.0",
-    scenario: "completed",
-    leaks: [],
-    models: { models: [MODEL] },
-  };
-  const fake = join(import.meta.dirname, "fake-codex.ts");
-  const writeProgram = (note: string) => {
-    // Check before Node can reuse the gate's descriptor. Dash itself reads the script on 10.
-    writeFileSync(
-      program,
-      `#!/bin/sh
-# ${note}
-[ ! -e /dev/fd/3 ] && [ ! -S /dev/fd/10 ] || exit 1
-exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
-    );
-    chmodSync(program, 0o700);
-  };
+  const control: Control = { version: "0.179.0", scenario: "completed", leaks: [], models: { models: [MODEL] } };
+  const writeProgram = (note: string) => writeFileSync(program, note, { mode: 0o700 });
   const set = (change: Partial<Control>) => {
     Object.assign(control, change);
-    writeFileSync(file, JSON.stringify(control));
   };
-  /** The program may be writing right now. What follows the last line end is no line yet. */
-  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
-  const allLaunches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
+  const launches: Launch[] = [];
+  const children: Program[] = [];
+  let given: Given | undefined;
+  const host = memoryHost(
+    control,
+    (launch, child) => {
+      launches.push(launch);
+      if (launch.args[0] === "exec" && control.scenario === "stubborn") {
+        const member = new Program();
+        member.ignoreInterrupt = true;
+        child.children.push(member);
+        children.push(member);
+      }
+      if (launch.args[0] === "--version" && control.leaks.includes("versionHangs")) children.push(child);
+    },
+    (value) => {
+      given = value;
+    },
+    onSilence,
+  );
+  const allLaunches = () => launches.slice();
   for (const folder of ["bin", "runs", "home"]) mkdirSync(join(root, folder), { mode: 0o700 });
   mkdirSync(join(home, ".codex"));
   writeProgram("first");
@@ -157,19 +149,23 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
   process.env.HOME = home;
 
   const open: Installed["open"] = (options) =>
-    codexRuntime({
-      program,
-      profile: PROFILE,
-      tools: TOOLS,
-      runToken: async () => TOKEN,
-      ...options,
-    });
+    codexRuntime(
+      {
+        program,
+        profile: PROFILE,
+        tools: TOOLS,
+        runToken: async () => TOKEN,
+        ...options,
+      },
+      host,
+    );
   const runtime = open();
   return {
     root,
     home,
     runtime,
     control,
+    connector: createCodexProvider(host),
     spec: {
       project: "project-1" as ProjectId,
       assignment: "assignment-1" as AssignmentId,
@@ -191,21 +187,17 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       writeProgram(version);
     },
     launches: () => allLaunches().filter((launch) => launch.args[0] === "exec"),
-    given: () => JSON.parse(readFileSync(`${file}.last`, "utf8")),
-    children: () => lines(`${file}.children`).map(Number),
+    given: () => {
+      if (!given) throw new Error("No input recorded");
+      return given;
+    },
+    children: () => children.map(({ pid }) => pid),
     withoutSignals: async (work) => {
-      const kill = process.kill.bind(process);
-      const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>
-        kill(pid, pid < 0 ? 0 : signal),
-      );
+      for (const child of children) child.ignoreSignals = true;
       try {
         await work();
       } finally {
-        deaf.mock.restore();
-        const left = () =>
-          [...lines(`${file}.children`).map(Number), ...allLaunches().map(({ pid }) => pid)].filter(alive);
-        for (const pid of left()) kill(pid, "SIGKILL");
-        await until(() => left().length === 0, "the end of what stayed");
+        for (const child of children) child.exit(null, "SIGKILL");
       }
     },
     unlock: () => {

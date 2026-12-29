@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { validateWorkStatus } from "@acharapakha/factory-contracts";
 import { runTransition } from "../src/index.ts";
 import { accept, RUN, T1 } from "./fixtures.ts";
@@ -26,7 +25,7 @@ test("a committed turn's approval wait round trips through work status", () => {
       spend: { variant: "unknown" },
     }),
   );
-  assert.ok(validateWorkStatus(decoded));
-  assert.equal(decoded.tasks.variant, "known");
-  assert.deepEqual(decoded.tasks.items[0]?.run, { runId: RUN, phase: "awaiting_approval" });
+  if (!validateWorkStatus(decoded)) expect.unreachable();
+  if (decoded.tasks.variant !== "known") expect.unreachable();
+  expect(decoded.tasks.items[0]?.run).toStrictEqual({ runId: RUN, phase: "awaiting_approval" });
 });

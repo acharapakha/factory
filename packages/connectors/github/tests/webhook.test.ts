@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { test } from "node:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { WebhookVerifyInput } from "@acharapakha/factory-ports/code-host";
 
@@ -63,10 +62,13 @@ test("maps all subscribed events and ignores other signed deliveries", async () 
   ] as const;
   for (const [kind, fields, expected] of examples) {
     const input = signed(kind, { repository, action, ...fields });
-    assert.deepEqual(await host.verifyWebhook(input), { ok: true, value: { kind, ...common, ...expected } });
+    expect<unknown>(await host.verifyWebhook(input)).toStrictEqual({
+      ok: true,
+      value: { kind, ...common, ...expected },
+    });
   }
   const input = signed("ping", {});
-  assert.deepEqual(await host.verifyWebhook({ ...input, rawBody: Buffer.from(input.rawBody).toString() }), {
+  expect(await host.verifyWebhook({ ...input, rawBody: Buffer.from(input.rawBody).toString() })).toStrictEqual({
     ok: true,
     value: { kind: "ignored", event: "ping", deliveryId: "delivery-1" },
   });
@@ -87,10 +89,10 @@ test("refuses tampering, malformed or repeated headers and absent or failing sec
     { "x-github-delivery": undefined },
   ]) {
     const result = await host.verifyWebhook({ ...input, headers: { ...input.headers, ...headers } });
-    assert.ok(!result.ok && result.error.kind === "webhook_invalid");
+    if (!(!result.ok && result.error.kind === "webhook_invalid")) expect.unreachable();
   }
   const changed = await host.verifyWebhook({ ...input, rawBody: "{} " });
-  assert.ok(!changed.ok && changed.error.kind === "webhook_invalid");
+  if (!(!changed.ok && changed.error.kind === "webhook_invalid")) expect.unreachable();
   for (const auth of [
     { getPrivateKey: options.auth.getPrivateKey },
     {
@@ -101,7 +103,8 @@ test("refuses tampering, malformed or repeated headers and absent or failing sec
     },
   ]) {
     const result = await githubCodeHost({ ...options, auth }).verifyWebhook(input);
-    assert.ok(!result.ok && result.error.kind === "webhook_invalid" && !JSON.stringify(result).includes(key));
+    if (!(!result.ok && result.error.kind === "webhook_invalid" && !JSON.stringify(result).includes(key)))
+      expect.unreachable();
   }
 });
 
@@ -120,6 +123,6 @@ test("rejects malformed signed payloads instead of guessing missing fields", asy
     ["pull_request_review", { pull_request: pr, review: { id: 1, state: "unknown", user: null, submitted_at: null } }],
   ] as const) {
     const result = await host.verifyWebhook(signed(event, { repository, action, ...data }));
-    assert.ok(!result.ok && result.error.kind === "webhook_invalid");
+    if (!(!result.ok && result.error.kind === "webhook_invalid")) expect.unreachable();
   }
 });

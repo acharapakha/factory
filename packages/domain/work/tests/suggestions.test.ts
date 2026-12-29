@@ -1,6 +1,5 @@
 // The one block of suggestions that a retro report holds in its findings.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { readSuggestions } from "../src/index.ts";
 
 const suggestion = {
@@ -17,9 +16,9 @@ const block = (text: string) => `\`\`\`json\n${text}\n\`\`\``;
 const report = (...suggestions: unknown[]) => `Found:\n\n${block(JSON.stringify({ version: 1, suggestions }))}\n`;
 
 test("reads a list of none and of three, one with its own file", () => {
-  assert.deepEqual(readSuggestions(report()), []);
+  expect(readSuggestions(report())).toStrictEqual([]);
   const three = [suggestion, { ...suggestion, kind: "setting" }, { ...suggestion, kind: "factory", own }];
-  assert.deepEqual(readSuggestions(report(...three)), three);
+  expect<unknown>(readSuggestions(report(...three))).toStrictEqual(three);
 });
 
 test("gives nothing for any other form", () => {
@@ -38,5 +37,5 @@ test("gives nothing for any other form", () => {
     "own on another kind": report({ ...suggestion, own }),
     "unknown own kind": report({ ...suggestion, kind: "factory", own: { ...own, kind: "tool" } }),
   };
-  for (const [name, findings] of Object.entries(refused)) assert.equal(readSuggestions(findings), undefined, name);
+  for (const [name, findings] of Object.entries(refused)) expect(readSuggestions(findings), name).toBe(undefined);
 });

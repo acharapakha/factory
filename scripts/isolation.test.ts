@@ -1,114 +1,180 @@
-import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
-import { required } from "@acharapakha/factory-testkit/isolation-manifest";
-import { select } from "./ci-jobs.ts";
+import { isolationProofs, loadProof, required } from "@acharapakha/factory-testkit/isolation-manifest";
+import { ciJobs } from "./ci-jobs.ts";
+import { isolationReport } from "./isolation-report.ts";
+import { postgresTestFiles } from "./postgres-test-files.ts";
 
-// Why: a successful Node process can have omitted or skipped a required proof.
-test("requires every registered isolation proof to pass", async (t) => {
-  const [first, ...remaining] = required;
-  assert.ok(first);
-  const label = JSON.stringify(first);
-  const otherProofs = remaining.map((name) => `test(${JSON.stringify(name)}, () => {});`).join("\n");
-  const dir = mkdtempSync(join(tmpdir(), "isolation-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "proofs.mjs");
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  delete env.GITHUB_STEP_SUMMARY;
-  for (const [mode, proof, status, outcome] of [
-    ["pass", `test(${label}, async (t) => { await t.test("child", () => {}); });`, 0, "PASSED"],
-    ["missing", "", 1, "MISSING"],
-    ["skip", `test.skip(${label}, () => {});`, 1, "SKIPPED"],
-    ["empty skip reason", `test(${label}, (t) => t.skip(""));`, 1, "SKIPPED"],
-    ["empty todo reason", `test(${label}, (t) => t.todo(""));`, 1, "SKIPPED"],
-    [
-      "skipped subtest",
-      `test(${label}, async (t) => { await t.test("child", (c) => c.skip("skipped")); });`,
-      1,
-      "INCOMPLETE",
-    ],
-    [
-      "todo subtest",
-      `test(${label}, async (t) => {
-        await t.test("child", { todo: "later" }, () => { throw Error("failed"); });
-      });`,
-      1,
-      "INCOMPLETE",
-    ],
-    ["fail", `test(${label}, () => { throw Error("failed"); });`, 1, "FAILED"],
+const root = join(import.meta.dirname, "..");
+const script = readFileSync(join(root, "packages/platform-db/tests/postgres.sh"), "utf8");
+const files = postgresTestFiles(script, root);
+
+// Why: a successful test run can have omitted or skipped a required proof.
+test("requires every registered isolation proof to pass", () => {
+  const cases = required.map(
+    (name) => `<testcase name="${name.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}" />`,
+  );
+  const [first = "", ...remaining] = cases;
+  const withStatus = (body: string) => first.replace(" />", `>${body}</testcase>`);
+  const skippedChild = '<testcase name="child"><skipped /></testcase>';
+  for (const [proof, child, complete, outcome] of [
+    [first, '<testcase name="child" />', true, "PASSED"],
+    ["", "", false, "MISSING"],
+    [withStatus('<skipped message="later" />'), "", false, "SKIPPED"],
+    [withStatus('<skipped message="" />'), "", false, "SKIPPED"],
+    [withStatus("<skipped />"), "", false, "SKIPPED"],
+    [first, skippedChild, false, "PASSED"],
+    [first, '<testcase name="child"><skipped message="later" /></testcase>', false, "PASSED"],
+    [withStatus("<failure />"), "", false, "FAILED"],
   ] as const) {
-    await t.test(mode, () => {
-      writeFileSync(file, `import { test } from "node:test";\n${proof}\n${otherProofs}`);
-      const result = spawnSync(process.execPath, ["--test", "--test-reporter=./scripts/isolation-reporter.ts", file], {
-        encoding: "utf8",
-        env,
-      });
-      assert.equal(result.status, status, result.stdout || result.stderr);
-      assert.ok(result.stdout.includes(`Isolation proof: ${outcome} — ${first}`), result.stdout || result.stderr);
-    });
+    const result = isolationReport(
+      `<testsuites><testsuite>${[proof, child, ...remaining].join("")}</testsuite></testsuites>`,
+    );
+    expect(result.complete).toBe(complete);
+    expect(result.lines).toContain(`Isolation proof: ${outcome} — ${required[0]}`);
   }
 });
 
 // Why: a proof that belongs to no part, or a part that CI doesn't start, would be left out without a word.
 test("CI runs every part, and every database proof belongs to exactly one", () => {
-  const run = (command: string, ...args: string[]) => {
-    const result = spawnSync(command, args, { encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim().split("\n");
-  };
-  const rows = run("bash", "packages/platform-db/tests/postgres.sh", "--files").map((line) => line.split(" "));
-  const started = select("push", []).isolation?.map(({ part }) => part);
-  assert.deepEqual(started?.sort(), [...new Set(rows.map(([part]) => part))].sort());
-  // A proof says in its first lines who starts it, or by its name.
-  const proofs = run(
-    "git",
-    "ls-files",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "apps/*.ts",
-    "packages/*.ts",
-  ).filter(
+  const rows = files.map((line) => line.split(" "));
+  const workflow = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  expect(workflow).toMatch(/include: .*outputs.jobs\)\.isolation/);
+  const started = ciJobs(
+    {
+      files: () => [
+        ".github/workflows/ci.yml",
+        ...globSync("{apps,packages}/*/package.json", { cwd: root }),
+        "packages/platform-db/tests/postgres.sh",
+        ...rows.map((row) => row[1] ?? ""),
+      ],
+      proofs: () => files,
+      before: () => undefined,
+    },
+    (path) => join(root, path),
+  );
+  expect(
+    started
+      .select("push", [], false)
+      .isolation?.map(({ part }) => part)
+      .sort(),
+  ).toStrictEqual([...new Set(rows.map(([part]) => part))].sort());
+  const proofs = globSync("{apps,packages}/**/{tests,test}/**/*.ts", {
+    cwd: root,
+    exclude: ["**/node_modules/**", "**/fixtures/**"],
+  }).filter(
     (file) =>
       !file.includes("/fixtures/") &&
-      (file.endsWith(".postgres.ts") || /^(\/\/.*\n)*\/\/.*tests\/postgres\.sh/.test(readFileSync(file, "utf8"))),
+      (file.endsWith(".postgres.ts") ||
+        /^(\/\/.*\n)*\/\/.*tests\/postgres\.sh/.test(readFileSync(join(root, file), "utf8"))),
   );
-  // These halves of one file run in two parts.
-  const divided = "apps/api/tests/projects.postgres.ts";
-  const both = rows.filter(([, file]) => file === divided).map(([part]) => part);
-  assert.deepEqual(both, ["setup", "projects"]);
-  const named = rows.filter(([part, file]) => part !== "projects" || file !== divided).map(([, file]) => file);
-  for (const file of proofs) assert.equal(named.filter((name) => name === file).length, 1, file);
-  assert.equal(new Set(named).size, named.length);
-  for (const file of named) assert.ok(readFileSync(file ?? "", "utf8").includes("test("), file);
+  // Every split file has a fixed set of parts, and every other file has exactly one.
+  const split = new Map([
+    [
+      "apps/api/tests/projects.postgres.ts",
+      ["setup", "settings", "projects", "projects_archive", "projects_other", "projects_reads"],
+    ],
+    ["packages/platform-db/tests/postgres.ts", ["storage", "load"]],
+  ]);
+  for (const [file, parts] of split) {
+    expect(rows.filter(([, path]) => path === file).map(([part]) => part)).toStrictEqual(parts);
+  }
+  const named = rows.map(([, file]) => file).filter((file) => !split.has(file ?? ""));
+  named.push(...split.keys());
+  for (const file of proofs) expect(named.filter((name) => name === file).length, file).toBe(1);
+  expect(new Set(named).size).toBe(named.length);
+  for (const file of named)
+    if (!readFileSync(join(root, file ?? ""), "utf8").includes("test(")) expect.unreachable(file);
 });
 
 // Why: one half skips by name, and that also skips a test inside another one. Then neither half would run it.
 test("no test inside another one has a name that divides the halves", () => {
-  const script = readFileSync("packages/platform-db/tests/postgres.sh", "utf8");
   const patterns = new Map(
     [...script.matchAll(/^ *(?:half=|(\w+)\) halves )'([^']+)'/gm)].map(([, part = "projects", names = ""]) => [
       part,
       names,
     ]),
   );
-  assert.deepEqual([...patterns.keys()], ["projects", "approvals", "items"]);
-  const first = script.match(/^first='([^']+)'/m)?.[1];
-  assert.ok(first);
-  // One half skips exactly what the other one runs.
-  assert.match(script, /--test-skip-pattern="\$half\|\$first" "\$projects"/);
-  assert.match(script, /--test-skip-pattern="\$half" --test-name-pattern="\$first" "\$projects"/);
-  const files = execFileSync("bash", ["packages/platform-db/tests/postgres.sh", "--files"], { encoding: "utf8" });
-  for (const [, part = "", file = ""] of files.matchAll(/^(\w+) (.+)$/gm)) {
+  expect([...patterns.keys()]).toStrictEqual(["projects", "approvals", "items"]);
+  const projectPatterns = [...script.matchAll(/^(?:first|archive|settings|reads)='([^']+)'/gm)].map(
+    ([, pattern = ""]) => pattern,
+  );
+  expect(projectPatterns).toHaveLength(4);
+  // Another case always runs the complement, so new tests still have a home.
+  for (const command of [
+    'only=(-t "^(?!$settings)$half")',
+    'proofs -t "$settings" "$projects"',
+    'proofs -t "^(?!($half|$archive))$first" "$projects"',
+    'proofs -t "^(?!$half)(?=$first)$archive" "$projects"',
+    'proofs -t "^(?!($half|$first|$reads))" "$projects"',
+    'proofs -t "^(?!($half|$first))$reads" "$projects"',
+  ])
+    expect(script).toContain(command);
+  for (const row of files) {
+    const [part = "", file = ""] = row.split(" ");
     const names = patterns.get(part);
     if (names === undefined) continue;
-    for (const [, name = ""] of readFileSync(file, "utf8").matchAll(/\w+\.test\(\s*["'`]([^"'`]+)/g)) {
-      assert.doesNotMatch(name, new RegExp(names), file);
-      if (part === "projects") assert.doesNotMatch(name, new RegExp(first), file);
+    for (const [, name = ""] of readFileSync(join(root, file), "utf8").matchAll(/\w+\.test\(\s*["'`]([^"'`]+)/g)) {
+      expect(name, file).not.toMatch(new RegExp(names));
+      if (part === "projects") {
+        for (const pattern of projectPatterns) expect(name, file).not.toMatch(new RegExp(pattern));
+      }
     }
   }
+});
+
+// Why: every registered proof must have one runner part, including files shared by storage and load.
+test("registered proofs belong to exactly one runner part and source file", () => {
+  expect(new Set(required).size).toBe(required.length);
+  const sourceFiles = [...new Set(files.map((row) => row.split(" ")[1] ?? ""))].map(
+    (path) => [path, readFileSync(join(root, path), "utf8")] as const,
+  );
+  for (const [part, sources] of Object.entries(isolationProofs)) {
+    expect(files.filter((row) => row.startsWith(`${part} `))).toStrictEqual(
+      Object.keys(sources).map((file) => `${part} ${file}`),
+    );
+    for (const [file, names] of Object.entries(sources)) {
+      for (const name of names) {
+        const holders = sourceFiles
+          .filter(([, source]) =>
+            name === "step-up conformance: PostgreSQL"
+              ? source.includes("postgresStepUpConformance(async")
+              : source.includes(JSON.stringify(name)),
+          )
+          .map(([path]) => path);
+        expect(holders, name).toStrictEqual([file]);
+      }
+    }
+  }
+  expect(script).toContain('ISOLATION_PART="$part" proofs --reporter=junit');
+  expect(script).toContain('node scripts/isolation-report.ts "$scratch/isolation.xml" "$part"');
+  expect(script).toContain(`if [[ $part == load ]]; then files=("\${isolation[0]}"); fi`);
+  const storageSource = readFileSync(join(root, "packages/platform-db/tests/postgres.ts"), "utf8");
+  expect(storageSource).toContain('if (isolationPart !== "storage") {');
+  expect(storageSource).toContain("if (!loadOnly) bunTest(name, run, timeout)");
+});
+
+test("the load and storage parts require disjoint proofs", () => {
+  const cases = (sources: Record<string, readonly string[]>) =>
+    Object.entries(sources)
+      .flatMap(([file, names]) =>
+        names.map((name) =>
+          name === "step-up conformance: PostgreSQL"
+            ? `<testsuite name="${name}" file="${file}" tests="1" failures="0" skipped="0"><testcase name="conformance case" /></testsuite>`
+            : `<testcase name="${name}" file="${file}" />`,
+        ),
+      )
+      .join("");
+  const xml = (body: string) => `<testsuites><testsuite>${body}</testsuite></testsuites>`;
+  const load = cases(isolationProofs.load);
+  const storage = cases(isolationProofs.storage);
+  expect(isolationReport(xml(load), "load").complete).toBe(true);
+  expect(isolationReport(xml(storage), "storage").complete).toBe(true);
+  expect(isolationReport(xml(storage + load), "load").complete).toBe(false);
+  expect(isolationReport(xml(storage + load), "storage").complete).toBe(false);
+  expect(isolationReport(xml(""), "load").complete).toBe(false);
+  expect(isolationReport(xml(load + load), "load").lines).toContain(`Isolation proof: DUPLICATE — ${loadProof}`);
+  expect(isolationReport(xml(load.replace("postgres.ts", "inventory.postgres.ts")), "load").complete).toBe(false);
+  expect(isolationReport(xml(storage.replace('tests="1"', 'tests="0"')), "storage").complete).toBe(false);
 });

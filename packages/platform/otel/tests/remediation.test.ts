@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-import { buildTelemetryRemediationRecord as record } from "../src/index.ts";
+import { expect, test } from "bun:test";
+import { buildTelemetryRemediationRecord as record } from "@acharapakha/factory-platform/otel";
 
 const detectedAt = "2026-01-30T00:00:00.000Z";
 const traceIds = ["a".repeat(32)];
@@ -14,17 +13,17 @@ test("verified deletion and purge identify exactly the copies handled", async ()
     seen.push([...ids]);
     return true;
   };
-  assert.deepEqual(await record({ ...incident, backendDelete: verify, rotateAndPurge: verify }), {
+  expect(await record({ ...incident, backendDelete: verify, rotateAndPurge: verify })).toStrictEqual({
     traces: { traceIds, outcome: "deleted" },
     logs: { streamIds, outcome: "rotated_and_purged" },
     requiresDisclosure: false,
   });
-  assert.deepEqual(seen, [traceIds, streamIds]);
+  expect(seen).toStrictEqual([traceIds, streamIds]);
 });
 
 // Without backend support an incident stays disclosable until its residual copies are accounted for.
 test("unsupported deletion records retention and unsupported purge records residual logs", async () => {
-  assert.deepEqual(await record(incident), {
+  expect(await record(incident)).toStrictEqual({
     traces: { traceIds, outcome: "expires_at", expiresAt: "2026-02-06T00:00:00.000Z" },
     logs: { streamIds, outcome: "unremediable_recorded", errorCode: "purge_unsupported" },
     requiresDisclosure: true,
@@ -33,7 +32,7 @@ test("unsupported deletion records retention and unsupported purge records resid
 
 // Never persist a backend error message, or skip log handling because trace deletion threw.
 test("failed deletion uses configured retention and an unverified purge fails closed", async () => {
-  assert.deepEqual(
+  expect(
     await record({
       ...incident,
       traceRetentionMs: 1000,
@@ -42,23 +41,22 @@ test("failed deletion uses configured retention and an unverified purge fails cl
       },
       rotateAndPurge: async () => false,
     }),
-    {
-      traces: {
-        traceIds,
-        outcome: "delete_failed_disclosed",
-        expiresAt: "2026-01-30T00:00:01.000Z",
-        errorCode: "delete_failed",
-      },
-      logs: { streamIds, outcome: "unremediable_recorded", errorCode: "purge_failed" },
-      requiresDisclosure: true,
+  ).toStrictEqual({
+    traces: {
+      traceIds,
+      outcome: "delete_failed_disclosed",
+      expiresAt: "2026-01-30T00:00:01.000Z",
+      errorCode: "delete_failed",
     },
-  );
+    logs: { streamIds, outcome: "unremediable_recorded", errorCode: "purge_failed" },
+    requiresDisclosure: true,
+  });
 });
 
 // No side effects on a partially invalid request.
 test("rejects malformed copy references before deletion", async () => {
   let called = false;
-  await assert.rejects(
+  await expect(
     record({
       ...incident,
       streamIds: ["private text"],
@@ -67,7 +65,6 @@ test("rejects malformed copy references before deletion", async () => {
         return true;
       },
     }),
-    /invalid/,
-  );
-  assert.equal(called, false);
+  ).rejects.toThrow(/invalid/);
+  expect(called).toBe(false);
 });

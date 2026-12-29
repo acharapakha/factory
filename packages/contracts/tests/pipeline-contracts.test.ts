@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import * as contracts from "../src/index.ts";
 import {
-  type ActivityHandler,
   type CheckInInput,
   type CheckInReport,
   implementActivity,
@@ -11,6 +10,7 @@ import {
   validateToolInput,
 } from "../src/index.ts";
 import type { ActivityName } from "../src/temporal.ts";
+import { checked } from "./values.ts";
 
 // Why: resolving a sparse report must leave omitted answers unknown, including when another answer
 // is explicitly false. The assessed occurrence passes through history by ID only.
@@ -22,11 +22,11 @@ test("a sparse check-in uses the existing wire and stored shapes and keeps the r
     evidenceRefs: [{ kind: "artifact", id: "ev-1" }],
     requestHandle: "retry-1",
   } satisfies CheckInInput;
-  assert.equal(validateToolInput("check_in", submitted).ok, true);
+  if (validateToolInput("check_in", submitted).ok !== true) expect.unreachable();
   const { evidenceRefs, requestHandle, ...answers } = submitted;
-  assert.equal(requestHandle, "retry-1");
+  if (requestHandle !== "retry-1") expect.unreachable();
   const projectId = "proj-1";
-  assert.ok(validateProjectId(projectId));
+  if (!validateProjectId(projectId)) expect.unreachable();
   const report: CheckInReport = {
     ...answers,
     evidenceRefs: evidenceRefs.map((ref) => ({
@@ -37,15 +37,15 @@ test("a sparse check-in uses the existing wire and stored shapes and keeps the r
       provenanceRef: "prov-1",
     })),
   };
-  assert.equal(validateContract("urn:factory:tools:CheckInReport:1", report, { projectId }).ok, true);
-  assert.equal(report.onTrack, false);
+  if (validateContract("urn:factory:tools:CheckInReport:1", report, { projectId }).ok !== true) expect.unreachable();
+  if (report.onTrack !== false) expect.unreachable();
   for (const field of ["blocked", "looping", "alternativesTried", "summaryRef", "requestHandle"]) {
-    assert.equal(Object.hasOwn(report, field), false, field);
+    expect(Object.hasOwn(report, field), field).toBe(false);
   }
   const input = { projectId, itemId: "item-1", triggerId: submitted.triggerId, trigger: "every_turns" };
   const schema = "urn:factory:check-in:AssessmentInput:1";
-  assert.equal(validateContract(schema, input).ok, true);
-  assert.equal(validateContract(schema, { ...input, report }).ok, false);
+  if (validateContract(schema, input).ok !== true) expect.unreachable();
+  if (validateContract(schema, { ...input, report }).ok !== false) expect.unreachable();
 });
 
 function fixture(path: string): Record<string, unknown> {
@@ -95,10 +95,36 @@ for (const [name, input, result, change, field] of [
     "offer",
   ],
 ] as const satisfies readonly [ActivityName, object, object, object, string][]) {
+  // Why: A valid result from a different request cannot authorize this one.
   test(`${name} rejects a mismatched ${field}`, async () => {
-    const handler = (async () => result) as unknown as ActivityHandler<typeof name>;
-    const run = implementActivity(name, handler).run as (value: unknown) => Promise<unknown>;
-    assert.deepEqual(await run(input), result);
-    await assert.rejects(run({ ...input, ...change }), { code: "contract_violation", message: new RegExp(field) });
+    const run = (value: unknown) => {
+      switch (name) {
+        case "messaging.bindBatch.v1":
+          return implementActivity(name, async () => checked(contracts.validateBoundBatch, result)).run(
+            checked(contracts.validateBatchRequest, value),
+          );
+        case "messaging.present.v1":
+          return implementActivity(name, async () => checked(contracts.validatePresentationDisposition, result)).run(
+            checked(contracts.validatePresentationRequest, value),
+          );
+        case "messaging.publishOwner.v1":
+          return implementActivity(name, async () => checked(contracts.validatePublishOwnerDisposition, result)).run(
+            checked(contracts.validatePublishOwnerRequest, value),
+          );
+        case "messaging.resolveWait.v1":
+          return implementActivity(name, async () => checked(contracts.validateWaitDisposition, result)).run(
+            checked(contracts.validateResolveWaitRequest, value),
+          );
+        case "checkIn.prepare.v1":
+          return implementActivity(name, async () => checked(contracts.validateCheckInPreparation, result)).run(
+            checked(contracts.validateCheckInOccurrence, value),
+          );
+      }
+    };
+    expect<unknown>(await run(input)).toStrictEqual(result);
+    await expect(run({ ...input, ...change })).rejects.toMatchObject({
+      code: "contract_violation",
+      message: expect.stringMatching(new RegExp(field)),
+    });
   });
 }

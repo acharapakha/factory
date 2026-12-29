@@ -10,10 +10,13 @@ const PLACE = 16;
  * The port before them stays bound until this process ends, so that another test on this machine takes other ones.
  * A hook would release it too early: hooks run in the order they were added, so the stack and the programs stop later.
  */
-export async function freePorts(count: number): Promise<number> {
+export async function freePorts(
+  count: number,
+  draw: (min: number, max: number) => number = randomInt,
+): Promise<number> {
   for (let tries = 0; tries < 100; tries += 1) {
     const held = createServer();
-    const place = randomInt(20_000 / PLACE, 32_768 / PLACE) * PLACE;
+    const place = draw(20_000 / PLACE, 32_768 / PLACE) * PLACE;
     if (!(await listens(held, place))) continue;
     const first = place + 1;
     const free = await Promise.all(Array.from({ length: count }, (_, next) => isFree(first + next)));

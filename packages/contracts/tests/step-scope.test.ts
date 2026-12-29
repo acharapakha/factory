@@ -2,10 +2,9 @@
 // vectors in fixtures/digest/step-scope. Expected strings and digests come from an independent
 // reference implementation, never from this package.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { checkRules, validateApprovalStepScope } from "@acharapakha/factory-contracts";
 import {
   type ApprovalStepScope,
@@ -84,27 +83,24 @@ function expected(name: string): Digest {
 // Why: the vectors are the cross-language contract for the one stepScopeDigest rule; each
 // accepted vector must hash to exactly its listed digest, and each rejected one must not hash.
 test("all ten step-scope vectors give their expected digest or are rejected", () => {
-  assert.deepEqual(
-    [...vectors.keys()],
-    [
-      "v01-base",
-      "v02-artifact-revision",
-      "v03-artifact-revision-null",
-      "v04-changed-evidence",
-      "v05-key-order",
-      "v06-conditions-order",
-      "v07-view-mapped",
-      "v08-view-hashed-directly",
-      "v09-includes-own-digest",
-      "v10-unicode-audience",
-    ],
-  );
+  expect([...vectors.keys()]).toStrictEqual([
+    "v01-base",
+    "v02-artifact-revision",
+    "v03-artifact-revision-null",
+    "v04-changed-evidence",
+    "v05-key-order",
+    "v06-conditions-order",
+    "v07-view-mapped",
+    "v08-view-hashed-directly",
+    "v09-includes-own-digest",
+    "v10-unicode-audience",
+  ]);
   for (const v of vectors.values()) {
     if ("rejected" in v.expect) {
-      assert.throws(() => run(v), InvalidStepScope, v.vector);
+      expect(() => run(v), v.vector).toThrow(InvalidStepScope);
     } else {
-      assert.equal(run(v), v.expect.digest, v.vector);
-      if (v.function === "stepScopeDigest") assert.equal(canonicalJson(input(v.vector)), v.expect.canonical, v.vector);
+      expect(run(v), v.vector).toBe(v.expect.digest);
+      if (v.function === "stepScopeDigest") expect(canonicalJson(input(v.vector)), v.vector).toBe(v.expect.canonical);
     }
   }
 });
@@ -114,8 +110,8 @@ test("all ten step-scope vectors give their expected digest or are rejected", ()
 // change with key order or the view's field names, and hashing the view directly must not collide.
 test("the vectors relate as the rule requires", () => {
   const d1 = expected("v01-base");
-  assert.equal(expected("v05-key-order"), d1);
-  assert.equal(expected("v07-view-mapped"), d1);
+  expect(expected("v05-key-order")).toBe(d1);
+  expect(expected("v07-view-mapped")).toBe(d1);
   for (const differs of [
     "v02-artifact-revision",
     "v04-changed-evidence",
@@ -123,19 +119,19 @@ test("the vectors relate as the rule requires", () => {
     "v08-view-hashed-directly",
     "v10-unicode-audience",
   ]) {
-    assert.notEqual(expected(differs), d1, differs);
+    expect(expected(differs), differs).not.toBe(d1);
   }
-  assert.match(canonicalJson(input("v10-unicode-audience")), /"note":"Zoë approves – €😀"/);
+  expect(canonicalJson(input("v10-unicode-audience"))).toMatch(/"note":"Zoë approves – €😀"/);
 });
 
 // Why: broker and human-desk trust a stored stepScopeDigest only after recomputing it; a stale
 // or edited entry must be caught, and a malformed one must fail loudly rather than read as false.
 test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale one", () => {
   const stored: ApprovalStepScope = { ...entry("v01-base"), stepScopeDigest: expected("v01-base") };
-  assert.equal(verifyStepScopeDigest(stored), true);
-  assert.equal(verifyStepScopeDigest({ ...stored, conditions: [] }), false);
+  expect(verifyStepScopeDigest(stored)).toBe(true);
+  expect(verifyStepScopeDigest({ ...stored, conditions: [] })).toBe(false);
   // @ts-expect-error: not a Digest; the runtime check matters for untyped callers.
-  assert.throws(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" }), InvalidStepScope);
+  expect(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" })).toThrow(InvalidStepScope);
 });
 
 // Why: the entry type itself refuses an entry that carries its own digest, so a caller cannot
@@ -143,7 +139,7 @@ test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale
 test("the entry type refuses a stepScopeDigest field", () => {
   const stale = expected("v01-base");
   // @ts-expect-error: stepScopeDigest is not part of the hashed entry.
-  assert.throws(() => stepScopeDigest({ ...entry("v01-base"), stepScopeDigest: stale }), InvalidStepScope);
+  expect(() => stepScopeDigest({ ...entry("v01-base"), stepScopeDigest: stale })).toThrow(InvalidStepScope);
 });
 
 // Why: an input that names two step identities (a view field and the entry field it maps to), or
@@ -152,12 +148,12 @@ test("ambiguous or undefined fields are refused with InvalidStepScope", () => {
   const v07 = vectors.get("v07-view-mapped");
   if (v07?.function !== "toApprovalStepScope+stepScopeDigest") throw new Error("v07 is not a view vector");
   const twoIds = { ...v07.input, stepId: "deploy" };
-  assert.throws(() => toApprovalStepScope(twoIds), /stepId/);
+  expect(() => toApprovalStepScope(twoIds)).toThrow(/stepId/);
   const withUndefined = { ...entry("v02-artifact-revision"), artifactRevision: undefined };
   // @ts-expect-error: undefined is not an absent field; the runtime check matters for untyped callers.
-  assert.throws(() => stepScopeDigest(withUndefined), InvalidStepScope);
+  expect(() => stepScopeDigest(withUndefined)).toThrow(InvalidStepScope);
   const withExtra = { ...entry("v01-base"), extra: "x" };
-  assert.throws(() => stepScopeDigest(withExtra), /must NOT have additional properties: extra/);
+  expect(() => stepScopeDigest(withExtra)).toThrow(/must NOT have additional properties: extra/);
 });
 
 // Why: verification must check the same data it hashes; a hidden toJSON that serializes the old
@@ -168,11 +164,11 @@ test("verification and hashing see one plain snapshot, and nested faults are Inv
   const changedTarget = { system: "vcs", object: "example-org/other-repo#1" };
   Object.defineProperty(changedTarget, "toJSON", { value: () => original.targetRef, enumerable: false });
   const stored: ApprovalStepScope = { ...original, targetRef: changedTarget, stepScopeDigest: expected("v01-base") };
-  assert.throws(() => verifyStepScopeDigest(stored), InvalidStepScope);
+  expect(() => verifyStepScopeDigest(stored)).toThrow(InvalidStepScope);
 
   const nestedUndefined = { ...original, targetRef: { ...original.targetRef, revision: undefined } };
   // @ts-expect-error: undefined is not an absent field; the runtime check matters for untyped callers.
-  assert.throws(() => stepScopeDigest(nestedUndefined), InvalidStepScope);
+  expect(() => stepScopeDigest(nestedUndefined)).toThrow(InvalidStepScope);
 });
 
 // Why: a stored entry edited after approval (here retargeted at another pull request) keeps a
@@ -182,11 +178,11 @@ test("nx-step-scope-digest-mismatch fails verifyStepScopeDigest alone", () => {
   const file = resolve(DIR, "..", "..", "negative", "step-scope", "nx-step-scope-digest-mismatch.json");
   const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
   const value = typeof parsed === "object" && parsed !== null && "value" in parsed ? parsed.value : undefined;
-  assert.ok(validateApprovalStepScope(value));
-  assert.deepEqual(checkRules(value), []);
-  assert.equal(verifyStepScopeDigest(value), false);
+  if (!validateApprovalStepScope(value)) expect.unreachable();
+  expect(checkRules(value)).toStrictEqual([]);
+  expect(verifyStepScopeDigest(value)).toBe(false);
   const { stepScopeDigest: _stale, ...entryOnly } = value;
-  assert.equal(verifyStepScopeDigest({ ...value, stepScopeDigest: stepScopeDigest(entryOnly) }), true);
+  expect(verifyStepScopeDigest({ ...value, stepScopeDigest: stepScopeDigest(entryOnly) })).toBe(true);
 });
 
 /** True only when A and B are the same type, neither wider (the usual mutual-assignability trick). */
@@ -198,5 +194,5 @@ test("the ./digest entry types spell their digests as Digest, not string", () =>
   const branded: Same<ApprovalStepScope["stepScopeDigest"], Digest> = true;
   // @ts-expect-error a plain string is not a Digest
   const plain: ApprovalStepScope["evidenceDigest"] = "not-a-digest" as string;
-  assert.deepEqual([branded, typeof plain], [true, "string"]);
+  expect([branded, typeof plain]).toStrictEqual([true, "string"]);
 });

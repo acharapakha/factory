@@ -1,11 +1,10 @@
 // Runs the port's conformance suite against a real Docker Engine. It needs the image from
 // images/build.sh.
 // Every object carries a label or instance name unique to its fixture, and only those are removed.
-import assert from "node:assert/strict";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, type TestContext, test } from "node:test";
 import { type EngineTransport, httpTransport } from "@acharapakha/factory-connectors/container-docker";
 import {
   type ConformanceRuntime,
@@ -43,7 +42,7 @@ function faulty(faults: Faults): EngineTransport {
 // The image itself has no template, so the suite runs one that adds this file, for the hook to restore.
 const settings = ".agent/settings.json";
 const templated = `factory-conformance-${randomUUID()}`;
-before(async () => {
+beforeAll(async () => {
   const id = idOf(
     await daemon("POST", "/containers/create", {
       Image: "sandbox-base:local",
@@ -59,13 +58,13 @@ before(async () => {
   try {
     await daemon("POST", `/containers/${id}/start`);
     const end = await daemon("POST", `/containers/${id}/wait`);
-    assert.ok(isRecord(end) && end.StatusCode === 0);
+    if (!(isRecord(end) && end.StatusCode === 0)) expect.unreachable();
     await daemon("POST", `/commit?container=${id}&repo=${templated}&tag=local`);
   } finally {
     await daemon("DELETE", `/containers/${id}?force=1`);
   }
 });
-after(() => daemon("DELETE", `/images/${templated}:local`));
+afterAll(() => daemon("DELETE", `/images/${templated}:local`));
 
 async function open(): Promise<ConformanceRuntime> {
   const id = randomUUID();
@@ -131,7 +130,7 @@ async function open(): Promise<ConformanceRuntime> {
         if (String(await daemon("GET", `/containers/${container}/logs?stdout=1`)).includes(marker)) return;
         await new Promise((done) => setTimeout(done, 50));
       }
-      assert.fail("the resource never logged its marker");
+      expect.unreachable("the resource never logged its marker");
     },
     faults: {
       failNextCreateWithUnknownOutcome: () => {
@@ -155,15 +154,15 @@ async function open(): Promise<ConformanceRuntime> {
 
 containerRuntimeConformance("Docker Engine", open);
 
-async function started(t: TestContext) {
+async function started() {
   const { runtime, dispose } = await docker();
-  t.after(dispose);
+  onTestFinished(dispose);
   const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
   const net = await runtime.createNetwork({
     operationId: "net",
     scope: { kind: "sandbox-network", projectId: "p", runId: "r" },
   });
-  assert.ok(net.ok);
+  if (!net.ok) expect.unreachable();
   const box = await runtime.createSandbox({
     operationId: "box",
     scope,
@@ -174,43 +173,43 @@ async function started(t: TestContext) {
     networkId: net.value.id,
     env: {},
   });
-  assert.ok(box.ok, JSON.stringify(box));
-  assert.deepEqual(await runtime.start(box.value.id, scope), { ok: true, value: undefined });
+  if (!box.ok) expect.unreachable(JSON.stringify(box));
+  expect(await runtime.start(box.value.id, scope)).toStrictEqual({ ok: true, value: undefined });
   return { runtime, id: box.value.id, scope, network: net.value };
 }
 
 // Why: the suite runs an image made for it. This is the one that agents get.
-test("sandbox-base becomes ready with every setting read back", async (t) => {
-  const { runtime, id, scope } = await started(t);
+test("sandbox-base becomes ready with every setting read back", async () => {
+  const { runtime, id, scope } = await started();
   // A stop signal sent before the keeper listens is lost, and the kill that follows exits with 137.
   const stopped = await runtime.stop(id, scope);
-  assert.deepEqual(stopped, { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } });
+  expect(stopped).toStrictEqual({ ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } });
 });
 
 // Why: a command reads its input until end of file, and may also exit without reading any of it.
-test("input reaches the process with an end of file, and an unread input does no harm", async (t) => {
-  const { runtime, id, scope } = await started(t);
+test("input reaches the process with an end of file, and an unread input does no harm", async () => {
+  const { runtime, id, scope } = await started();
   const stdin = Buffer.alloc(3_000_000, "x");
   for (const [argv, expected] of [
     [["wc", "-c"], "3000000\n"],
     [["echo", "done"], "done\n"],
   ] as const) {
     const exec = await runtime.exec(id, scope, { argv, stdin });
-    assert.ok(exec.ok);
+    if (!exec.ok) expect.unreachable();
     let text = "";
     for await (const chunk of exec.value.stdout) text += Buffer.from(chunk).toString();
-    assert.equal(text, expected);
-    assert.deepEqual(await exec.value.wait(), { ok: true, value: { exitCode: 0, oomKilledDuringExec: false } });
+    if (text !== expected) expect.unreachable();
+    expect(await exec.value.wait()).toStrictEqual({ ok: true, value: { exitCode: 0, oomKilledDuringExec: false } });
   }
 });
 
 // Why: the suite never waits for an exit, mounts resource data or publishes a port, and the engine
 // echoes each of these in its own form.
-test("a resource with read-only data and a port reports its exit to every waiter", async (t) => {
+test("a resource with read-only data and a port reports its exit to every waiter", async () => {
   const { runtime, dataRoot, dispose } = await docker();
-  t.after(dispose);
+  onTestFinished(dispose);
   const net = await runtime.createNetwork({ operationId: "net", scope: { kind: "resource-network", projectId: "p" } });
-  assert.ok(net.ok);
+  if (!net.ok) expect.unreachable();
   const scope = { kind: "resource", projectId: "p", resourceId: "db" } as const;
   const source = join(dataRoot, "projects/p/resources/db/data");
   mkdirSync(source, { recursive: true, mode: 0o700 });
@@ -224,27 +223,27 @@ test("a resource with read-only data and a port reports its exit to every waiter
     loopbackPorts: [{ containerPort: 5432 }],
     limits: { pids: 32, memoryBytes: 64 * 1024 * 1024, cpus: 0.5, shmBytes: 1024 * 1024 },
   });
-  assert.ok(box.ok, JSON.stringify(box));
+  if (!box.ok) expect.unreachable(JSON.stringify(box));
   const { id } = box.value;
-  assert.deepEqual(await runtime.start(id, scope), { ok: true, value: undefined });
+  expect(await runtime.start(id, scope)).toStrictEqual({ ok: true, value: undefined });
   const info = await runtime.inspect(id, scope);
-  assert.ok(info.ok);
-  assert.deepEqual(info.value.mounts, [{ source, target: "/data", readOnly: true }]);
+  if (!info.ok) expect.unreachable();
+  expect(info.value.mounts).toStrictEqual([{ source, target: "/data", readOnly: true }]);
   const interrupted = await runtime.wait(id, scope, { signal: AbortSignal.timeout(50) });
-  assert.equal(interrupted.ok, false);
+  if (interrupted.ok !== false) expect.unreachable();
   const exit = { ok: true, value: { exitCode: 7, oomKillSeen: false, error: null } };
-  assert.deepEqual(await runtime.wait(id, scope), exit);
-  assert.deepEqual(await runtime.wait(id, scope), exit);
+  expect<unknown>(await runtime.wait(id, scope)).toStrictEqual(exit);
+  expect<unknown>(await runtime.wait(id, scope)).toStrictEqual(exit);
 });
 
 // Why: the engine hides a container that never started from its network filter and deletes the network
 // under it, and the container's next start then fails.
-test("a container that never started still keeps its network in use", async (t) => {
+test("a container that never started still keeps its network in use", async () => {
   const { runtime, dispose } = await docker();
-  t.after(dispose);
+  onTestFinished(dispose);
   const scope = { kind: "resource-network", projectId: "p" } as const;
   const net = await runtime.createNetwork({ operationId: "net", scope });
-  assert.ok(net.ok);
+  if (!net.ok) expect.unreachable();
   const box = await runtime.createResource({
     operationId: "db",
     scope: { kind: "resource", projectId: "p", resourceId: "db" },
@@ -252,9 +251,12 @@ test("a container that never started still keeps its network in use", async (t) 
     networkId: net.value.id,
     limits: { pids: 32, memoryBytes: 64 * 1024 * 1024, cpus: 0.5, shmBytes: 1024 * 1024 },
   });
-  assert.ok(box.ok, JSON.stringify(box));
+  if (!box.ok) expect.unreachable(JSON.stringify(box));
   const refused = await runtime.removeNetwork(net.value.id, scope);
-  assert.ok(!refused.ok);
-  assert.equal(refused.error.kind, "network_in_use");
-  assert.deepEqual(await runtime.removeNetwork(net.value.id, scope, { force: true }), { ok: true, value: undefined });
+  if (refused.ok) expect.unreachable();
+  if (refused.error.kind !== "network_in_use") expect.unreachable();
+  expect(await runtime.removeNetwork(net.value.id, scope, { force: true })).toStrictEqual({
+    ok: true,
+    value: undefined,
+  });
 });

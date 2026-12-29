@@ -1,12 +1,11 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { readRunState, readTogether, recordTurnUsage, recoverStageTurns } from "../src/index.ts";
 import { openProject, startRun } from "./live-run.ts";
 
 // A run can store its failure and die before giving back the turn. Its stage can already be gone.
 for (const active of [true, false])
-  test(`a closed run gives back its turn with a ${active ? "held" : "released"} claim`, async (t) => {
-    const project = await openProject(t);
+  test(`a closed run gives back its turn with a ${active ? "held" : "released"} claim`, async () => {
+    const project = await openProject();
     const { context, projectId, asOwner } = project;
     const { runId, itemId, logicalTurn, fence } = await startRun(project, "lost");
     await recordTurnUsage(context, {
@@ -29,7 +28,7 @@ for (const active of [true, false])
     const state = () => readRunState(context, runId);
     const usage = () => readTogether(context, (read) => read.itemAttemptUsage(itemId));
     const before = await state();
-    assert.deepEqual(before?.turn, { logicalTurn, fence });
+    expect(before?.turn).toStrictEqual({ logicalTurn, fence });
     const counts = await usage();
     const inspected: string[] = [];
     await recoverStageTurns(context, {
@@ -40,18 +39,20 @@ for (const active of [true, false])
       canAbandon: async () => true,
       clean: async () => true,
       signal: new AbortController().signal,
-      probe: async () => assert.fail(),
-      report: (line) => assert.fail(line),
+      probe: async () => expect.unreachable(),
+      report: (line) => expect.unreachable(line),
     });
-    assert.deepEqual(inspected, active ? ["work_item", "run"] : ["run"]);
-    assert.deepEqual(await state(), { ...before, turn: null });
-    assert.deepEqual(await usage(), counts);
-    assert.deepEqual(await asOwner("select abandon_reason from public.turns"), [{ abandon_reason: "stop_or_cancel" }]);
+    expect(inspected).toStrictEqual(active ? ["work_item", "run"] : ["run"]);
+    expect<unknown>(await state()).toStrictEqual({ ...before, turn: null });
+    expect(await usage()).toStrictEqual(counts);
+    expect(await asOwner("select abandon_reason from public.turns")).toStrictEqual([
+      { abandon_reason: "stop_or_cancel" },
+    ]);
   });
 
 // Inspection is outside the transaction. An adoption can seal the journal before recovery locks the fence.
-test("a journal sealed during inspection keeps its reservation", async (t) => {
-  const project = await openProject(t);
+test("a journal sealed during inspection keeps its reservation", async () => {
+  const project = await openProject();
   const { context, asOwner } = project;
   const { runId } = await startRun(project, "sealing");
   await asOwner("update public.run_fences set run_state=$1", [JSON.stringify({ runId, tag: "cancelled" })]);
@@ -70,14 +71,14 @@ test("a journal sealed during inspection keeps its reservation", async (t) => {
       },
       signal: new AbortController().signal,
       clean: async () => true,
-      probe: async () => assert.fail(),
+      probe: async () => expect.unreachable(),
       report: (line) => reports.push(line),
     });
   await sweep();
   await sweep();
   await sweep();
-  assert.equal(inspected, 1);
-  assert.equal(reports.length, 1);
-  assert.ok(reports[0]?.includes(runId));
-  assert.deepEqual(await readRunState(context, runId), before);
+  if (inspected !== 1) expect.unreachable();
+  if (reports.length !== 1) expect.unreachable();
+  if (!reports[0]?.includes(runId)) expect.unreachable();
+  expect(await readRunState(context, runId)).toStrictEqual(before);
 });

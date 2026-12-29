@@ -146,6 +146,7 @@ export async function prepare(
       runToken: Buffer.from(token),
     });
     const output = {
+      runGit: sink.runGit,
       store: sink.store,
       scanner: sink.scanner,
       // Everything that is withheld comes through here: answers, the agent's text, its commits and the result.

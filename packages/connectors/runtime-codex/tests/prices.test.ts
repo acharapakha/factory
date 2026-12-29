@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
 
 test("publishes the standard model prices", () => {
-  assert.deepEqual(codexProvider.prices, {
+  expect(codexProvider.prices).toStrictEqual({
     source: "https://developers.openai.com/api/docs/pricing",
     checkedOn: "2026-12-29",
     models: [

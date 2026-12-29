@@ -5,6 +5,13 @@ purpose: Generate typed transition tables from machine files, check the files, a
 owner: core
 imports: []
 external:
+  - { name: typescript, verdict: direct, dev: true, reason: "typechecks generated tables in tests" }
+  - {
+      name: "@typescript/typescript-wasip1-wasm",
+      verdict: direct,
+      dev: true,
+      reason: "in-process TypeScript for tests",
+    }
   - {
       name: "@acharapakha/statechart",
       verdict: direct,

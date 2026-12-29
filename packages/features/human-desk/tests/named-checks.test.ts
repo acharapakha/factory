@@ -1,6 +1,5 @@
 // What the card says about the commands that were run on the commit.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ChangeSummary, CheckEnd } from "@acharapakha/factory-contracts";
 import { checkLines } from "../src/api/index.ts";
 
@@ -22,7 +21,7 @@ test("each command says how it ended, in the order of the commands", () => {
     { command: "d", end: unfinished("output_limit") },
     { command: "e", end: unfinished("sandbox_failed") },
   ];
-  assert.deepEqual(lines(checks), [
+  expect(lines(checks)).toStrictEqual([
     HEADING,
     '  passed: "a"',
     '  FAILED with exit code 2: "b"',
@@ -39,7 +38,7 @@ test("a result on the old code adds a sentence to the command's line", () => {
     { command: "b", end: passed, oldCode: passed },
     { command: "c", end: failed, oldCode: unfinished("time_limit") },
   ];
-  assert.deepEqual(lines(checks), [
+  expect(lines(checks)).toStrictEqual([
     HEADING,
     '  passed: "a". On the old code it failed, as it should.',
     '  passed: "b". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change.',
@@ -49,8 +48,8 @@ test("a result on the old code adds a sentence to the command's line", () => {
 
 test("a commit without commands that were run says so", () => {
   const none = ["The factory ran none of the ticket's commands on this commit."];
-  assert.deepEqual(lines(undefined), none);
-  assert.deepEqual(lines([]), none);
+  expect(lines(undefined)).toStrictEqual(none);
+  expect(lines([])).toStrictEqual(none);
 });
 
 // Why: a command is text from outside and must not pass for a line of the card.
@@ -62,11 +61,8 @@ test("every command is written by the given quoting", () => {
     { command: "three", end: unfinished("time_limit") },
   ];
   const written = checkLines(checks, (text) => `<${given.push(text)}>`);
-  assert.deepEqual(
-    given,
-    checks.map(({ command }) => command),
-  );
-  assert.deepEqual(written.slice(1), [
+  expect(given).toStrictEqual(checks.map(({ command }) => command));
+  expect(written.slice(1)).toStrictEqual([
     "  passed: <1>",
     "  FAILED with exit code 1: <2>. On the old code it failed, as it should.",
     "  NOT FINISHED (time limit): <3>",
@@ -79,14 +75,14 @@ test("results from before a join say so, and without results the line stays the 
     { command: "a", end: passed },
     { command: "b", end: failed },
   ];
-  assert.deepEqual(checkLines(checks, quoted, true), [
+  expect(checkLines(checks, quoted, true)).toStrictEqual([
     "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
     '  passed: "a"',
     '  FAILED with exit code 1: "b"',
   ]);
   const none = ["The factory ran none of the ticket's commands on this commit."];
-  assert.deepEqual(checkLines(undefined, quoted, true), none);
-  assert.deepEqual(checkLines([], quoted, true), none);
+  expect(checkLines(undefined, quoted, true)).toStrictEqual(none);
+  expect(checkLines([], quoted, true)).toStrictEqual(none);
 });
 
 // Why: the approval card needs the failure tail, while public pull request text must never carry command output.
@@ -99,7 +95,7 @@ test("failed command output is quoted when requested, noted when absent, and omi
     { command: "d", end: failed, output: "" },
     { command: "e", end: unfinished("time_limit") },
   ];
-  assert.deepEqual(lines(checks), [
+  expect(lines(checks)).toStrictEqual([
     HEADING,
     '  passed: "a". On the old code it failed, as it should.',
     '  FAILED with exit code 2: "b"',
@@ -107,19 +103,16 @@ test("failed command output is quoted when requested, noted when absent, and omi
     '  FAILED with exit code 1: "d"',
     '  NOT FINISHED (time limit): "e"',
   ]);
-  assert.deepEqual(
-    checkLines(checks, (text) => `<${given.push(text)}:${text}>`, false, true),
-    [
-      HEADING,
-      "  passed: <1:a>. On the old code it failed, as it should.",
-      "  FAILED with exit code 2: <2:b>",
-      "    <3:first>",
-      "    <4:second>",
-      "  FAILED with exit code 1: <5:c>. On the old code it failed, as it should.",
-      "    Its output is not shown.",
-      "  FAILED with exit code 1: <6:d>",
-      "  NOT FINISHED (time limit): <7:e>",
-    ],
-  );
-  assert.deepEqual(given, ["a", "b", "first", "second", "c", "d", "e"]);
+  expect(checkLines(checks, (text) => `<${given.push(text)}:${text}>`, false, true)).toStrictEqual([
+    HEADING,
+    "  passed: <1:a>. On the old code it failed, as it should.",
+    "  FAILED with exit code 2: <2:b>",
+    "    <3:first>",
+    "    <4:second>",
+    "  FAILED with exit code 1: <5:c>. On the old code it failed, as it should.",
+    "    Its output is not shown.",
+    "  FAILED with exit code 1: <6:d>",
+    "  NOT FINISHED (time limit): <7:e>",
+  ]);
+  expect(given).toStrictEqual(["a", "b", "first", "second", "c", "d", "e"]);
 });

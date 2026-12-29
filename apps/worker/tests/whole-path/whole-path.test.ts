@@ -1,7 +1,6 @@
 // The item and run workflows together, from intake to a merged change, on the activities of table.ts.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
 import { mergeOf, takeTurn } from "./item-stand-ins.ts";
@@ -12,21 +11,21 @@ import { commit } from "./world.ts";
 
 /** Nothing was refused on the way, and the run gave everything back. */
 function clean({ world }: Ticket): void {
-  assert.deepEqual(world.problems, []);
-  assert.deepEqual(world.leftovers(), []);
+  expect(world.problems).toStrictEqual([]);
+  expect(world.leftovers()).toStrictEqual([]);
 }
 
 function nothingShipped({ world }: Ticket): void {
-  assert.equal(world.count("effect.dispatch.v1"), 0);
-  assert.deepEqual(world.codeHost, { main: commit("0"), branch: null, pullRequest: "none" });
+  expect(world.count("effect.dispatch.v1")).toBe(0);
+  expect(world.codeHost).toStrictEqual({ main: commit("0"), branch: null, pullRequest: "none" });
 }
 
 describe("the whole path", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.close());
+  afterAll(() => lab.close());
 
   // Why: this is the product. The commit the run made, and no other, is merged once, after the owner approved it.
   test("a ticket goes from its start to a merged change", async () => {
@@ -37,18 +36,15 @@ describe("the whole path", () => {
       nothingShipped(ticket);
       await ticket.resolve(approval, "approved");
       const { item, lastEscalation } = await ticket.end();
-      assert.deepEqual([item.tag, lastEscalation], ["closed", null]);
-      assert.deepEqual(world.codeHost, { main: mergeOf(commit("a")), branch: commit("a"), pullRequest: "merged" });
+      expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
+      expect(world.codeHost).toStrictEqual({ main: mergeOf(commit("a")), branch: commit("a"), pullRequest: "merged" });
       // Three steps, and one more ask for the merge: CI was not finished at the first.
-      assert.equal(world.count("effect.dispatch.v1"), 4);
-      assert.equal(world.count("gate.verifyMain.v1"), 1);
-      assert.equal(world.count("session.runTurn.v1"), 1);
+      expect(world.count("effect.dispatch.v1")).toBe(4);
+      expect(world.count("gate.verifyMain.v1")).toBe(1);
+      expect(world.count("session.runTurn.v1")).toBe(1);
       // The control worker accepts a real child of this item in the project namespace.
-      assert.deepEqual(
-        world.intervals.map((i) => i.kind),
-        ["slot", "preparation", "slot", "run_turn"],
-      );
-      assert.partialDeepStrictEqual(world.intervals.at(-1), {
+      expect(world.intervals.map((i) => i.kind)).toStrictEqual(["slot", "preparation", "slot", "run_turn"]);
+      expect(world.intervals.at(-1)).toMatchObject({
         itemId: ticket.itemId,
         fence: world.turns[0]?.fence,
         logicalTurnSeq: world.turns[0]?.turn.logicalTurnSeq,
@@ -63,11 +59,11 @@ describe("the whole path", () => {
       await ticket.start();
       const approval = await ticket.asked();
       const [old] = world.traversals.keys();
-      assert.ok(old);
+      if (!old) expect.unreachable();
       const claim = (traversalId: string) =>
         takeTurn(world)({ projectId: world.projectId, itemId, traversalId, claimId: "one" });
-      await assert.rejects(claim("unknown"), /traversal/);
-      await assert.rejects(claim(old), /traversal/);
+      await expect(claim("unknown")).rejects.toThrow(/traversal/);
+      await expect(claim(old)).rejects.toThrow(/traversal/);
       await ticket.resolve(approval, "denied");
       await ticket.end();
     });
@@ -81,8 +77,8 @@ describe("the whole path", () => {
         await ticket.start();
         await ticket.resolve(await ticket.asked(), "approved");
         const { item, lastEscalation } = await ticket.end();
-        assert.deepEqual([item.tag, lastEscalation], ["closed", null]);
-        assert.equal(ticket.world.codeHost.main, mergeOf(commit("a")));
+        expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
+        expect(ticket.world.codeHost.main).toBe(mergeOf(commit("a")));
         clean(ticket);
       },
       startFromTicket,
@@ -139,16 +135,13 @@ describe("the whole path", () => {
         await ticket.start();
         const approval = await ticket.asked();
         nothingShipped(ticket);
-        assert.deepEqual(providers, ["claude", "codex"]);
-        assert.deepEqual(
-          world.turns.map((t) => t.state),
-          ["abandoned", "committed"],
-        );
-        assert.equal(new Set([...world.sessions.values()].map((s) => s.tokenHash)).size, 2);
+        expect(providers).toStrictEqual(["claude", "codex"]);
+        expect(world.turns.map((t) => t.state)).toStrictEqual(["abandoned", "committed"]);
+        if (new Set([...world.sessions.values()].map((s) => s.tokenHash)).size !== 2) expect.unreachable();
         await ticket.resolve(approval, "approved");
-        assert.equal((await ticket.end()).item.tag, "closed");
-        assert.deepEqual([world.runs.size, world.approvals.size, world.count("effect.dispatch.v1")], [2, 1, 4]);
-        assert.equal(world.codeHost.main, mergeOf(commit("a")));
+        if ((await ticket.end()).item.tag !== "closed") expect.unreachable();
+        expect([world.runs.size, world.approvals.size, world.count("effect.dispatch.v1")]).toStrictEqual([2, 1, 4]);
+        expect(world.codeHost.main).toBe(mergeOf(commit("a")));
         clean(ticket);
       },
       async (projectId) => {
@@ -158,7 +151,7 @@ describe("the whole path", () => {
           profiles: { [run.PROFILE]: { ...profile, provider: "claude" }, second: { ...profile, provider: "codex" } },
         });
         const start = source.build(1);
-        assert.ok(start.ok);
+        if (!start.ok) expect.unreachable();
         return start.value;
       },
     );
@@ -174,7 +167,7 @@ describe("the whole path", () => {
         await ticket.start();
         await ticket.resolve(await ticket.asked(), state);
         const { item, lastEscalation } = await ticket.end();
-        assert.deepEqual([item.tag, lastEscalation], ["failed", escalation]);
+        expect([item.tag, lastEscalation]).toStrictEqual(["failed", escalation]);
         nothingShipped(ticket);
         clean(ticket);
       });
@@ -189,17 +182,14 @@ describe("the whole path", () => {
       await ticket.start();
       await ticket.resolve(await ticket.asked(), "approved");
       const { item } = await ticket.end();
-      assert.equal(item.tag, "closed");
-      assert.equal(world.codeHost.main, mergeOf(commit("a")));
-      assert.deepEqual([world.count("session.runTurn.v1"), world.runs.size], [2, 1]);
+      if (item.tag !== "closed") expect.unreachable();
+      expect(world.codeHost.main).toBe(mergeOf(commit("a")));
+      expect([world.count("session.runTurn.v1"), world.runs.size]).toStrictEqual([2, 1]);
       // No session is resumed: the lost turn is given up and its work is done under a new number.
-      assert.deepEqual(
-        world.turns.map(({ turn, state }) => [turn.logicalTurnSeq, state]),
-        [
-          [1, "abandoned"],
-          [2, "committed"],
-        ],
-      );
+      expect<unknown>(world.turns.map(({ turn, state }) => [turn.logicalTurnSeq, state])).toStrictEqual([
+        [1, "abandoned"],
+        [2, "committed"],
+      ]);
       clean(ticket);
     });
   });
@@ -213,23 +203,20 @@ describe("the whole path", () => {
       await ticket.start();
       const { fence } = await world.turnBegun.next();
       const { runId } = fence;
-      assert.equal(await ticket.command("resume", runId), "invalid_request", "nothing is stopped yet");
-      assert.equal(await ticket.command("stop", runId), null);
+      expect(await ticket.command("resume", runId), "nothing is stopped yet").toBe("invalid_request");
+      expect(await ticket.command("stop", runId)).toBe(null);
       await ticket.runIs("stopped");
       // The test server can't take the end of a turn and the wish to cancel it at once.
       world.hold.resolve();
-      assert.equal(world.count("session.runTurn.v1"), 1);
-      assert.equal(await ticket.command("stop", runId), null, "a second stop changes nothing");
-      assert.equal(await ticket.command("resume", runId), null);
-      assert.equal(await ticket.command("resume", runId), "invalid_request", "it goes on already");
+      expect(world.count("session.runTurn.v1")).toBe(1);
+      expect(await ticket.command("stop", runId), "a second stop changes nothing").toBe(null);
+      expect(await ticket.command("resume", runId)).toBe(null);
+      expect(await ticket.command("resume", runId), "it goes on already").toBe("invalid_request");
       await ticket.resolve(await ticket.asked(), "approved");
       const { item } = await ticket.end();
-      assert.equal(item.tag, "closed");
-      assert.deepEqual(
-        world.turns.map(({ state }) => state),
-        ["abandoned", "committed"],
-      );
-      assert.deepEqual([world.runs.size, world.opened.length, new Set(world.opened).size], [1, 2, 2]);
+      if (item.tag !== "closed") expect.unreachable();
+      expect(world.turns.map(({ state }) => state)).toStrictEqual(["abandoned", "committed"]);
+      expect([world.runs.size, world.opened.length, new Set(world.opened).size]).toStrictEqual([1, 2, 2]);
       clean(ticket);
     });
   });
@@ -241,7 +228,7 @@ describe("the whole path", () => {
       world.losses = Number.POSITIVE_INFINITY;
       await ticket.start();
       const { item, lastEscalation } = await ticket.end();
-      assert.deepEqual([item.tag, lastEscalation], ["failed", "task_failed_after_retries"]);
+      expect([item.tag, lastEscalation]).toStrictEqual(["failed", "task_failed_after_retries"]);
       nothingShipped(ticket);
       clean(ticket);
     });
@@ -258,8 +245,8 @@ describe("the whole path", () => {
       await ticket.mail();
       await ticket.resolve(await ticket.asked(), "approved");
       const { item } = await ticket.end();
-      assert.equal(item.tag, "closed");
-      assert.equal(world.count("session.runTurn.v1"), 2);
+      if (item.tag !== "closed") expect.unreachable();
+      expect(world.count("session.runTurn.v1")).toBe(2);
       clean(ticket);
     });
   });
@@ -273,7 +260,7 @@ describe("the whole path", () => {
       world.providerGone = true;
       await ticket.start();
       const { item, lastEscalation } = await ticket.end();
-      assert.deepEqual([item.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
+      expect([item.tag, lastEscalation]).toStrictEqual(["failed", "run_needs_another_provider"]);
       nothingShipped(ticket);
       clean(ticket);
     });
@@ -286,12 +273,12 @@ describe("the whole path", () => {
       const first = await ticket.start();
       const approval = await ticket.asked();
       const second = await ticket.start();
-      assert.deepEqual(second, first);
+      expect(second).toStrictEqual(first);
       await ticket.resolve(approval, "approved");
       const { item } = await ticket.end();
-      assert.equal(item.tag, "closed");
-      assert.deepEqual([world.items.size, world.runs.size, world.approvals.size], [1, 1, 1]);
-      assert.equal(world.count("effect.dispatch.v1"), 4);
+      if (item.tag !== "closed") expect.unreachable();
+      expect([world.items.size, world.runs.size, world.approvals.size]).toStrictEqual([1, 1, 1]);
+      expect(world.count("effect.dispatch.v1")).toBe(4);
       clean(ticket);
     });
   });
@@ -304,7 +291,7 @@ describe("the whole path", () => {
       await ticket.end();
       // Both a refused start and one that finds the ended item are right.
       await Promise.allSettled([ticket.start().then(() => ticket.end())]);
-      assert.equal(ticket.world.count("intake.prepareAdmission.v1"), 1);
+      expect(ticket.world.count("intake.prepareAdmission.v1")).toBe(1);
     });
   });
 
@@ -317,7 +304,7 @@ describe("the whole path", () => {
         await ticket.start();
         // The item fails on the refused call, or handles it: the world has noted it either way.
         await Promise.allSettled([ticket.end()]);
-        assert.deepEqual(ticket.world.problems, [`${missing} was called, but has no line`]);
+        expect(ticket.world.problems).toStrictEqual([`${missing} was called, but has no line`]);
       },
     );
   });

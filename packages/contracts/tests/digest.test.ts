@@ -2,10 +2,9 @@
 // Expected strings and digests in the fixtures come from the RFC text and from an independent
 // reference implementation, never from this package.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { validateDigest, validatePackManifest, validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
 import {
   type CommandReceiptKey,
@@ -74,27 +73,26 @@ function float64(hex: string): number {
 test("RFC 8785 section 3.2.2 sample canonicalizes to the RFC's output", () => {
   const sample = readJson(join(FIXTURES, "rfc8785", "sample.json"));
   const input: JsonValue = JSON.parse(text(field(sample, "inputText")));
-  assert.equal(canonicalJson(input), text(field(field(sample, "expect"), "canonical")));
+  expect(canonicalJson(input)).toBe(text(field(field(sample, "expect"), "canonical")));
 });
 
 // Why: numbers are where serializers differ most; NaN and Infinity have no JSON form and must be
 // refused, not written as null.
 test("RFC 8785 Appendix B number vectors serialize as the RFC lists, and NaN and Infinity are refused", () => {
   const vectors = field(readJson(join(FIXTURES, "rfc8785", "numbers.json")), "vectors");
-  assert.ok(Array.isArray(vectors) && vectors.length === 26);
+  if (!(Array.isArray(vectors) && vectors.length === 26)) expect.unreachable();
   for (const v of vectors) {
     const n = float64(text(field(v, "ieee754")));
     const e = expectOf(v);
-    if ("rejected" in e) assert.throws(() => canonicalJson(n), /not a JSON number/);
-    else assert.equal(canonicalJson(n), e.canonical);
+    if ("rejected" in e) expect(() => canonicalJson(n)).toThrow(/not a JSON number/);
+    else expect(canonicalJson(n)).toBe(e.canonical);
   }
 });
 
 // Why: digests are "sha256:" plus lowercase hex over the bytes; a different encoding or case
 // would never compare equal to a stored digest.
 test("digestBytes is sha256: and lowercase hex over the raw bytes", () => {
-  assert.equal(
-    digestBytes(new TextEncoder().encode("abc")),
+  expect(digestBytes(new TextEncoder().encode("abc"))).toBe(
     "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
   );
 });
@@ -107,19 +105,19 @@ test("absent and null give the expected, different digests, and undefined is ref
     .map((name) => {
       const v = readJson(join(FIXTURES, "absent-null", name));
       const e = expectOf(v);
-      assert.ok(!("rejected" in e));
+      if ("rejected" in e) expect.unreachable();
       const input = field(v, "input");
-      assert.equal(canonicalJson(input), e.canonical);
-      assert.equal(digest(input), e.digest);
+      expect(canonicalJson(input)).toBe(e.canonical);
+      expect<unknown>(digest(input)).toBe(e.digest);
       return e.digest;
     });
-  assert.equal(digests.length, 2);
-  assert.notEqual(digests[0], digests[1]);
+  if (digests.length !== 2) expect.unreachable();
+  expect(digests[0]).not.toBe(digests[1]);
 
   const leaked: { readonly id: string; readonly revision?: string } = JSON.parse('{"id":"x-1"}');
   const withUndefined = { ...leaked, revision: undefined };
   // @ts-expect-error: undefined is not a JSON value; the runtime check matters for untyped callers.
-  assert.throws(() => digest(withUndefined), /\$\.revision is undefined/);
+  expect(() => digest(withUndefined)).toThrow(/\$\.revision is undefined/);
 });
 
 // Why: an x-factory-set carries no order, so two producers listing the same members differently
@@ -130,26 +128,26 @@ test("set-order vectors: sortSet then digest gives the expected digest whatever 
     .map((name) => {
       const v = readJson(join(FIXTURES, "set-order", name));
       const input = field(v, "input");
-      assert.ok(Array.isArray(input));
+      if (!Array.isArray(input)) expect.unreachable();
       const e = expectOf(v);
-      assert.ok(!("rejected" in e));
+      if ("rejected" in e) expect.unreachable();
       const sorted = sortSet(input);
-      assert.equal(canonicalJson(sorted), e.canonical);
-      assert.equal(digest(sorted), e.digest);
+      expect(canonicalJson(sorted)).toBe(e.canonical);
+      expect<unknown>(digest(sorted)).toBe(e.digest);
       return e.digest;
     });
-  assert.deepEqual(digests.slice(0, 2), [digests[0], digests[0]]);
-  assert.throws(() => sortSet(["a", "b", "a"]), /duplicate element "a"/);
+  expect(digests.slice(0, 2)).toStrictEqual([digests[0], digests[0]]);
+  expect(() => sortSet(["a", "b", "a"])).toThrow(/duplicate element "a"/);
 });
 
 // Why: one instant must have one wire spelling, or the same moment hashes two ways; a value the
 // spelling cannot carry is refused rather than written in an expanded-year or truncated form.
 test("canonicalInstant spells an instant as toISOString does, and refuses what has no such spelling", () => {
   const at = (ms: number): Instant => JSON.parse(String(ms));
-  assert.equal(canonicalInstant(at(1767323045006)), "2026-01-02T03:04:05.006Z");
-  assert.equal(canonicalInstant(at(-62167219200000)), "0000-01-01T00:00:00.000Z");
-  assert.throws(() => canonicalInstant(at(253402300800000)), /outside years 0000–9999/);
-  assert.throws(() => canonicalInstant(at(1.5)), /not whole milliseconds/);
+  expect(canonicalInstant(at(1767323045006))).toBe("2026-01-02T03:04:05.006Z");
+  expect(canonicalInstant(at(-62167219200000))).toBe("0000-01-01T00:00:00.000Z");
+  expect(() => canonicalInstant(at(253402300800000))).toThrow(/outside years 0000–9999/);
+  expect(() => canonicalInstant(at(1.5))).toThrow(/not whole milliseconds/);
 });
 
 // Why: RFC 8785 sorts keys by UTF-16 code units; a port that sorts by code point would put
@@ -157,9 +155,9 @@ test("canonicalInstant spells an instant as toISOString does, and refuses what h
 test("key-order vector: keys sort by UTF-16 code units, not code points", () => {
   const v = readJson(join(FIXTURES, "key-order", "v01-utf16-order.json"));
   const e = expectOf(v);
-  assert.ok(!("rejected" in e));
-  assert.equal(canonicalJson(field(v, "input")), e.canonical);
-  assert.equal(digest(field(v, "input")), e.digest);
+  if ("rejected" in e) expect.unreachable();
+  expect(canonicalJson(field(v, "input"))).toBe(e.canonical);
+  expect<unknown>(digest(field(v, "input"))).toBe(e.digest);
 });
 
 // Why: what is hashed must be exactly the plain data a reader sees; a toJSON hook, an accessor or
@@ -174,7 +172,7 @@ test("values with serialization hooks, accessors or hidden properties are refuse
     ["getter", withGetter],
     ["hidden", withHidden],
   ] as const) {
-    assert.throws(() => canonicalJson({ nested: [value] }), /\$\.nested\[0\]/, name);
+    expect(() => canonicalJson({ nested: [value] }), name).toThrow(/\$\.nested\[0\]/);
   }
 });
 
@@ -189,19 +187,19 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
   );
   const dir = join(FIXTURES, "command-key");
   const files = readdirSync(dir).sort();
-  assert.equal(files.length, 11);
+  if (files.length !== 11) expect.unreachable();
   const keys = new Set<string>();
   for (const file of files) {
     const vector: KeyVector = JSON.parse(readFileSync(join(dir, file), "utf8"));
     if ("rejected" in vector) {
-      assert.throws(() => commandKey(vector.input), InvalidReceiptKey, file);
+      expect(() => commandKey(vector.input), file).toThrow(InvalidReceiptKey);
       continue;
     }
-    assert.equal(canonicalJson(field(readJson(join(dir, file)), "input")), vector.canonical, file);
-    assert.equal(commandKey(vector.input), vector.commandKey, file);
+    expect(canonicalJson(field(readJson(join(dir, file)), "input")), file).toBe(vector.canonical);
+    expect(commandKey(vector.input), file).toBe(vector.commandKey);
     keys.add(vector.commandKey);
   }
-  assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
+  expect(keys.size, "v01 and v05 share a key; every other vector has its own").toBe(7);
 });
 
 // Why: evidenceKey allocates the durable evidenceId and comparison digest for record_evidence before any
@@ -222,57 +220,55 @@ test("evidenceKey matches the frozen evidence-key vectors, ignores clock/attempt
     | { readonly rejected: true }
   );
 
-  assert.equal(EVIDENCE_NAMESPACE, "e5341b66-3dd0-5e09-9283-35a764db7134");
+  if (EVIDENCE_NAMESPACE !== "e5341b66-3dd0-5e09-9283-35a764db7134") expect.unreachable();
 
   const dir = join(FIXTURES, "evidence-key");
   const files = readdirSync(dir).sort();
-  assert.equal(files.length, 12);
+  if (files.length !== 12) expect.unreachable();
 
   const results = new Map<string, EvidenceKey>();
   for (const file of files) {
     const vector: EvidenceVector = JSON.parse(readFileSync(join(dir, file), "utf8"));
     if ("rejected" in vector) {
-      assert.throws(() => evidenceKey(vector.input), InvalidEvidenceKey, file);
+      expect(() => evidenceKey(vector.input), file).toThrow(InvalidEvidenceKey);
       continue;
     }
     const got = evidenceKey(vector.input);
-    assert.equal(got.evidenceId, vector.evidenceId, `${file}: evidenceId`);
-    assert.equal(got.digest, vector.digest, `${file}: digest`);
+    expect(got.evidenceId, `${file}: evidenceId`).toBe(vector.evidenceId);
+    expect<unknown>(got.digest, `${file}: digest`).toBe(vector.digest);
     results.set(file, got);
   }
 
   const base = results.get("v01-content-key.json");
-  assert.ok(base !== undefined);
+  if (!(base !== undefined)) expect.unreachable();
   for (const same of [
     "v02-changed-clock.json",
     "v03-changed-attempt.json",
     "v04-changed-labels.json",
     "v05-key-order-minimal.json",
   ]) {
-    assert.deepEqual(results.get(same), base, same);
+    expect(results.get(same), same).toStrictEqual(base);
   }
   const changedWords = results.get("v06-changed-words.json");
-  assert.ok(changedWords !== undefined);
-  assert.notEqual(changedWords.evidenceId, base.evidenceId);
-  assert.notEqual(changedWords.digest, base.digest);
+  if (!(changedWords !== undefined)) expect.unreachable();
+  expect(changedWords.evidenceId).not.toBe(base.evidenceId);
+  expect(changedWords.digest).not.toBe(base.digest);
 
   const clientCall = results.get("v07-client-call-id.json");
   const clientConflict = results.get("v08-client-call-id-conflict.json");
-  assert.ok(clientCall !== undefined && clientConflict !== undefined);
-  assert.equal(clientConflict.evidenceId, clientCall.evidenceId);
-  assert.notEqual(clientConflict.digest, clientCall.digest);
+  if (!(clientCall !== undefined && clientConflict !== undefined)) expect.unreachable();
+  expect(clientConflict.evidenceId).toBe(clientCall.evidenceId);
+  expect(clientConflict.digest).not.toBe(clientCall.digest);
 
   const v01: EvidenceVector = JSON.parse(readFileSync(join(dir, "v01-content-key.json"), "utf8"));
   const withExtra = { ...v01.input, extraField: "unexpected" };
-  assert.throws(() => evidenceKey(withExtra), InvalidEvidenceKey);
-  assert.throws(
-    () =>
-      evidenceKey({
-        ...v01.input,
-        labels: { untrusted: false, sensitive: true, uSources: [], sSources: [] },
-      }),
-    InvalidEvidenceKey,
-  );
+  expect(() => evidenceKey(withExtra)).toThrow(InvalidEvidenceKey);
+  expect(() =>
+    evidenceKey({
+      ...v01.input,
+      labels: { untrusted: false, sensitive: true, uSources: [], sSources: [] },
+    }),
+  ).toThrow(InvalidEvidenceKey);
 });
 
 function contentVector() {
@@ -280,10 +276,10 @@ function contentVector() {
   const input = field(v, "input");
   const manifest = field(input, "manifest");
   const files = field(input, "files");
-  assert.ok(validatePackManifest(manifest) && Array.isArray(files));
+  if (!(validatePackManifest(manifest) && Array.isArray(files))) expect.unreachable();
   const entries = files.map((item: JsonValue) => {
     const value = field(item, "value");
-    assert.ok(validateWorkTypePackEntry(value));
+    if (!validateWorkTypePackEntry(value)) expect.unreachable();
     return { path: text(field(item, "path")), value };
   });
   return { manifest, entries, expected: field(field(v, "expect"), "digest") };
@@ -292,22 +288,23 @@ function contentVector() {
 // Why: filesystem enumeration and set order must not change the digest shared by pack authors.
 test("pack content hashes the manifest and parsed files in path order", () => {
   const { manifest, entries, expected } = contentVector();
-  assert.equal(packContentDigest(manifest, entries), expected);
+  expect<unknown>(packContentDigest(manifest, entries)).toBe(expected);
   manifest.contents.workTypes.reverse();
-  assert.equal(packContentDigest(manifest, entries), expected);
+  expect<unknown>(packContentDigest(manifest, entries)).toBe(expected);
   for (const { value } of entries) value.defaultBudget.warnPercent.reverse();
-  assert.equal(packContentDigest(manifest, entries), expected);
-  assert.throws(() => packContentDigest(manifest, [...entries, ...entries]));
-  assert.throws(() => packContentDigest(manifest, entries.slice(1)));
+  expect<unknown>(packContentDigest(manifest, entries)).toBe(expected);
+  expect(() => packContentDigest(manifest, [...entries, ...entries])).toThrow();
+  expect(() => packContentDigest(manifest, entries.slice(1))).toThrow();
 });
 
+// Why: Including the manifest would make its digest depend on itself.
 test("pack.yaml cannot be one of its own files", () => {
   const { manifest, entries } = contentVector();
   const first = entries[0];
-  assert.ok(first);
+  if (!first) expect.unreachable();
   first.path = "pack.yaml";
   manifest.contents.workTypes[0] = first.path;
-  assert.throws(() => packContentDigest(manifest, entries), /invalid pack file list/);
+  expect(() => packContentDigest(manifest, entries)).toThrow(/invalid pack file list/);
 });
 
 // Why: changing either archive or a resolved override must invalidate an admission record.
@@ -317,30 +314,32 @@ test("the effective digest binds both archive pins and the entire effective entr
   const packArchiveDigest = field(input, "packArchiveDigest");
   const corePackArchiveDigest = field(input, "corePackArchiveDigest");
   const effectiveEntry: unknown = field(input, "effectiveEntry");
-  assert.ok(
-    validateDigest(packArchiveDigest) &&
+  if (
+    !(
+      validateDigest(packArchiveDigest) &&
       validateDigest(corePackArchiveDigest) &&
-      validateWorkTypePackEntry(effectiveEntry),
-  );
+      validateWorkTypePackEntry(effectiveEntry)
+    )
+  )
+    expect.unreachable();
   const record = { packArchiveDigest, corePackArchiveDigest, effectiveEntry };
   const expected = field(field(v, "expect"), "digest");
-  assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  expect<unknown>(effectiveWorkDefinitionDigest(record)).toBe(expected);
   effectiveEntry.defaultBudget.warnPercent.reverse();
-  assert.equal(effectiveWorkDefinitionDigest(record), expected);
-  assert.deepEqual(effectiveEntry.defaultBudget.warnPercent, [200, 100, 50]);
+  expect<unknown>(effectiveWorkDefinitionDigest(record)).toBe(expected);
+  expect(effectiveEntry.defaultBudget.warnPercent).toStrictEqual([200, 100, 50]);
   const chain = ["a", "b"];
   const bound = { ...effectiveEntry, settingsDefaults: { "project.bindings.{role}": { lead: { chain } } } };
   const ordered = effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound });
   chain.reverse();
-  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound }), ordered);
-  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: corePackArchiveDigest }), expected);
-  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, corePackArchiveDigest: packArchiveDigest }), expected);
-  assert.notEqual(
+  expect(effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound })).not.toBe(ordered);
+  expect(effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: corePackArchiveDigest })).not.toBe(expected);
+  expect(effectiveWorkDefinitionDigest({ ...record, corePackArchiveDigest: packArchiveDigest })).not.toBe(expected);
+  expect(
     effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, mergePolicy: "human_only" } }),
-    expected,
-  );
-  assert.throws(() => effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: "sha256:bad" }));
-  assert.throws(() =>
+  ).not.toBe(expected);
+  expect(() => effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: "sha256:bad" })).toThrow();
+  expect(() =>
     effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, stageBindings: [] } }),
-  );
+  ).toThrow();
 });

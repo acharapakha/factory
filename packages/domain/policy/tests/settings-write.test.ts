@@ -1,7 +1,6 @@
 // checkSettingsWrite: the settings write checks the contract cannot make because they need stored state (the
 // layer's prior values, the layers below, the pack preset baseline) or the proofs behind the command's references.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { PolicyWidenDelta, SettingsWriteCommand } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -30,7 +29,7 @@ function verified(
     proof: { ...binding, method: "totp", timeStep: 1 },
     at: verifiedAt,
   });
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   return result.value.state;
 }
 
@@ -74,30 +73,33 @@ const delta = (over: Partial<Extract<PolicyWidenDelta, { targetKey: "policy.pres
 // Why: a project may tighten its pack preset freely, but a direct write looser than the preset would widen policy
 // with no explicit, cited delta; it is refused (supervised to standard is the design's example).
 test("a direct project write looser than the baseline needs a matching widen delta", () => {
-  assert.deepEqual(checkSettingsWrite(project({ "policy.preset": "restricted" }), CTX), []);
-  assert.deepEqual(checkSettingsWrite(project({ "policy.preset": "supervised" }), CTX), []);
-  assert.deepEqual(checkSettingsWrite(project({ "policy.preset": "standard" }), CTX), [
+  expect(checkSettingsWrite(project({ "policy.preset": "restricted" }), CTX)).toStrictEqual([]);
+  expect(checkSettingsWrite(project({ "policy.preset": "supervised" }), CTX)).toStrictEqual([]);
+  expect(checkSettingsWrite(project({ "policy.preset": "standard" }), CTX)).toStrictEqual([
     { rule: "loosened_without_widen", key: "policy.preset" },
   ]);
-  assert.deepEqual(checkSettingsWrite(project({ "project.boundary": ["sys-a", "sys-b"] }), CTX), [
+  expect(checkSettingsWrite(project({ "project.boundary": ["sys-a", "sys-b"] }), CTX)).toStrictEqual([
     { rule: "loosened_without_widen", key: "project.boundary" },
   ]);
-  assert.deepEqual(checkSettingsWrite(project({ "project.boundary": [] }), CTX), []);
+  expect(checkSettingsWrite(project({ "project.boundary": [] }), CTX)).toStrictEqual([]);
   const widened = project({ "policy.preset": "standard", "policy.widen.{ruleId}": { "trusted-repo": delta() } });
-  assert.deepEqual(checkSettingsWrite(widened, CTX), []);
+  expect(checkSettingsWrite(widened, CTX)).toStrictEqual([]);
   const stored = { ...CTX, prior: { "policy.widen.{ruleId}": { "trusted-repo": delta() } } };
-  assert.deepEqual(checkSettingsWrite(project({ "policy.preset": "standard" }), stored), [], "a stored delta counts");
+  expect(checkSettingsWrite(project({ "policy.preset": "standard" }), stored), "a stored delta counts").toStrictEqual(
+    [],
+  );
   const stale = {
     ...CTX,
     prior: { "policy.widen.{ruleId}": { "trusted-repo": delta({ fromBaseline: "restricted" }) } },
   };
-  assert.deepEqual(
+  expect(
     rules(checkSettingsWrite(project({ "policy.preset": "standard" }), stale)),
-    ["loosened_without_widen"],
     "a delta from an older baseline does not",
-  );
+  ).toStrictEqual(["loosened_without_widen"]);
   const removed = project({ "policy.preset": "standard", "policy.widen.{ruleId}": { "trusted-repo": null } });
-  assert.deepEqual(rules(checkSettingsWrite(removed, stored)), ["loosened_without_widen"], "a removed one does not");
+  expect(rules(checkSettingsWrite(removed, stored)), "a removed one does not").toStrictEqual([
+    "loosened_without_widen",
+  ]);
 });
 
 // Why: two values that restrict in different ways have no order, so switching between them gives up a restriction and
@@ -112,17 +114,19 @@ test("a project write to an independent restriction needs a widen delta", () => 
     },
   } as const;
   const loosened = ["loosened_without_widen"];
-  assert.deepEqual(rules(checkSettingsWrite(project({ "ci.tainted_mode": "restricted_runner" }), ctx)), loosened);
-  assert.deepEqual(rules(checkSettingsWrite(project({ "research.sensitive_web": "trusted_origins" }), ctx)), loosened);
-  assert.deepEqual(checkSettingsWrite(project({ "ci.tainted_mode": "deny" }), ctx), []);
-  assert.deepEqual(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), ctx), []);
+  expect(rules(checkSettingsWrite(project({ "ci.tainted_mode": "restricted_runner" }), ctx))).toStrictEqual(loosened);
+  expect(rules(checkSettingsWrite(project({ "research.sensitive_web": "trusted_origins" }), ctx))).toStrictEqual(
+    loosened,
+  );
+  expect(checkSettingsWrite(project({ "ci.tainted_mode": "deny" }), ctx)).toStrictEqual([]);
+  expect(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), ctx)).toStrictEqual([]);
   const codeOnly = { ...ctx, baseline: { "policy.research.mode": "code_only" } } as const;
-  assert.deepEqual(rules(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), codeOnly)), loosened);
+  expect(rules(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), codeOnly))).toStrictEqual(loosened);
 });
 
 // Why: an unknown baseline cannot show a write is not a loosening, so it fails closed.
 test("a widenable key without a baseline counts as loosened", () => {
-  assert.deepEqual(rules(checkSettingsWrite(project({ "taint.pinned_dependencies": "untrusted" }), CTX)), [
+  expect(rules(checkSettingsWrite(project({ "taint.pinned_dependencies": "untrusted" }), CTX))).toStrictEqual([
     "loosened_without_widen",
   ]);
 });
@@ -131,11 +135,11 @@ test("a widenable key without a baseline counts as loosened", () => {
 // something the owner never saw.
 test("a widen delta must name the stored baseline", () => {
   const wrong = project({ "policy.widen.{ruleId}": { r: delta({ fromBaseline: "restricted" }) } });
-  assert.deepEqual(checkSettingsWrite(wrong, CTX), [
+  expect(checkSettingsWrite(wrong, CTX)).toStrictEqual([
     { rule: "widen_baseline_mismatch", key: "policy.widen.{ruleId}", ruleId: "r" },
   ]);
   const noBaseline = { ...CTX, baseline: {} };
-  assert.deepEqual(rules(checkSettingsWrite(project({ "policy.widen.{ruleId}": { r: delta() } }), noBaseline)), [
+  expect(rules(checkSettingsWrite(project({ "policy.widen.{ruleId}": { r: delta() } }), noBaseline))).toStrictEqual([
     "widen_baseline_mismatch",
   ]);
 });
@@ -150,12 +154,14 @@ test("a write above the project layer may not loosen an ordered key", () => {
     patch: { "leases.max_wait_hold": hold },
   });
   const ctx = { ...CTX, below: { "leases.max_wait_hold": "4h" } };
-  assert.deepEqual(checkSettingsWrite(stage("2h"), ctx), []);
-  assert.deepEqual(checkSettingsWrite(stage("240m"), ctx), []);
-  assert.deepEqual(checkSettingsWrite(stage("1d"), ctx), [
+  expect(checkSettingsWrite(stage("2h"), ctx)).toStrictEqual([]);
+  expect(checkSettingsWrite(stage("240m"), ctx)).toStrictEqual([]);
+  expect(checkSettingsWrite(stage("1d"), ctx)).toStrictEqual([
     { rule: "loosened_above_project", key: "leases.max_wait_hold" },
   ]);
-  assert.deepEqual(rules(checkSettingsWrite(stage("2h"), CTX)), ["loosened_above_project"], "nothing below to compare");
+  expect(rules(checkSettingsWrite(stage("2h"), CTX)), "nothing below to compare").toStrictEqual([
+    "loosened_above_project",
+  ]);
 });
 
 // Why: deny entries are only ever added; a replacement list that leaves one out would silently remove a denial.
@@ -169,8 +175,8 @@ test("a union_deny replacement list may not drop a stored entry", () => {
     patch: { "policy.hard_deny": list },
     stepUpProof: "su-1",
   });
-  assert.deepEqual(checkSettingsWrite(write(["deny-a", "deny-b", "deny-c"]), ctx), []);
-  assert.deepEqual(checkSettingsWrite(write(["deny-b"]), ctx), [
+  expect(checkSettingsWrite(write(["deny-a", "deny-b", "deny-c"]), ctx)).toStrictEqual([]);
+  expect(checkSettingsWrite(write(["deny-b"]), ctx)).toStrictEqual([
     { rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["deny-a"] },
   ]);
 });
@@ -180,20 +186,19 @@ test("a gated write accepts a recovery proof from the challenge machine", () => 
   const proof = { challengeId: "su-1", approvalId: "ap-1", aggregateDigest: DIGEST, method: "recovery" } as const;
   const issued = issueChallenge({ ...proof, issuedAt: at(1000) });
   const result = stepUpTransition(issued, { type: "proof_received", proof, at: at(1000) });
-  assert.ok(result.ok);
-  assert.deepEqual(
+  if (!result.ok) expect.unreachable();
+  expect(
     checkSettingsWrite(project({ "policy.preset": "restricted" }), { ...CTX, stepUp: result.value.state }),
-    [],
-  );
+  ).toStrictEqual([]);
 });
 
 // Why: the contract only checks that a step-up reference is present; it must name a verified challenge bound to this
 // very write, or any old or foreign proof would authorize a T3 change.
 test("a gated write needs a verified step-up for this write's digest", () => {
   const write = project({ "policy.preset": "restricted" });
-  assert.deepEqual(checkSettingsWrite(write, CTX), []);
+  expect(checkSettingsWrite(write, CTX)).toStrictEqual([]);
   const stored = verified("su-1", DIGEST);
-  assert.ok(stored.tag === "verified");
+  if (!(stored.tag === "verified")) expect.unreachable();
   const { timeStep: _step, ...ref } = { timeStep: 1, ...stored.proof };
   const bad: [string, Partial<SettingsWriteContext>][] = [
     ["a yes, which counts for a merge only", { stepUp: { ...stored, proof: { ...ref, method: "yes" } } }],
@@ -205,9 +210,9 @@ test("a gated write needs a verified step-up for this write's digest", () => {
     ],
   ];
   for (const [what, over] of bad)
-    assert.deepEqual(rules(checkSettingsWrite(write, { ...CTX, ...over })), ["step_up_invalid"], what);
+    expect(rules(checkSettingsWrite(write, { ...CTX, ...over })), what).toStrictEqual(["step_up_invalid"]);
   const { stepUp: _, ...noStepUp } = CTX;
-  assert.deepEqual(rules(checkSettingsWrite(write, noStepUp)), ["step_up_invalid"], "missing");
+  expect(rules(checkSettingsWrite(write, noStepUp)), "missing").toStrictEqual(["step_up_invalid"]);
 });
 
 // Why: a verified step-up is not an open-ended capability: it authorizes its write only within the challenge's own
@@ -216,41 +221,35 @@ test("a verified step-up authorizes a gated write only within the challenge's li
   const write = project({ "policy.preset": "restricted" });
   const issuedMs = 1_000;
   const expiresMs = 1_000 + 5 * 60_000;
-  assert.deepEqual(checkSettingsWrite(write, { ...CTX, now: at(issuedMs) }), [], "at issue");
-  assert.deepEqual(checkSettingsWrite(write, { ...CTX, now: at(expiresMs - 1) }), [], "1ms before expiry");
-  assert.deepEqual(
-    rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs) })),
-    ["step_up_invalid"],
-    "at exact expiry",
-  );
-  assert.deepEqual(
-    rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs + 1) })),
-    ["step_up_invalid"],
-    "after expiry",
-  );
-  assert.deepEqual(
+  expect(checkSettingsWrite(write, { ...CTX, now: at(issuedMs) }), "at issue").toStrictEqual([]);
+  expect(checkSettingsWrite(write, { ...CTX, now: at(expiresMs - 1) }), "1ms before expiry").toStrictEqual([]);
+  expect(rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs) })), "at exact expiry").toStrictEqual([
+    "step_up_invalid",
+  ]);
+  expect(rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs + 1) })), "after expiry").toStrictEqual([
+    "step_up_invalid",
+  ]);
+  expect(
     rules(checkSettingsWrite(write, { ...CTX, now: at(issuedMs - 1) })),
-    ["step_up_invalid"],
     "challenge issued in the future",
-  );
+  ).toStrictEqual(["step_up_invalid"]);
   const proof = CTX.stepUp;
-  assert.ok(proof?.tag === "verified");
+  if (!(proof?.tag === "verified")) expect.unreachable();
   const shorter: StepUpState = { ...proof, challenge: { ...proof.challenge, expiresAt: at(2_000) } };
-  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(1_999) }), [], "before shorter expiry");
-  assert.deepEqual(
-    rules(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(2_000) })),
-    ["step_up_invalid"],
-    "at shorter expiry",
+  expect(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(1_999) }), "before shorter expiry").toStrictEqual(
+    [],
   );
+  expect(
+    rules(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(2_000) })),
+    "at shorter expiry",
+  ).toStrictEqual(["step_up_invalid"]);
   const { now: _, ...noNow } = CTX;
-  assert.deepEqual(rules(checkSettingsWrite(write, noNow)), ["step_up_invalid"], "missing time");
+  expect(rules(checkSettingsWrite(write, noNow)), "missing time").toStrictEqual(["step_up_invalid"]);
   const nowKey: string = "now";
   for (const bad of [null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, -1, "1000"])
-    assert.deepEqual(
-      rules(checkSettingsWrite(write, { ...CTX, [nowKey]: bad })),
-      ["step_up_invalid"],
-      `unreadable time ${bad}`,
-    );
+    expect(rules(checkSettingsWrite(write, { ...CTX, [nowKey]: bad })), `unreadable time ${bad}`).toStrictEqual([
+      "step_up_invalid",
+    ]);
 });
 
 // Why: a `now` getter must be read once per decision, or distinct readings across validation and window bounds can
@@ -266,34 +265,33 @@ test("checkSettingsWrite reads ctx.now once per decision", () => {
       },
     };
   };
-  assert.deepEqual(
+  expect(
     rules(checkSettingsWrite(write, clock([at(301_000), at(301_000), at(999)]))),
-    ["step_up_invalid"],
     "every reading outside [1000, 301000)",
+  ).toStrictEqual(["step_up_invalid"]);
+  expect(checkSettingsWrite(write, clock([at(1_000), at(301_000)])), "valid at the single decision read").toStrictEqual(
+    [],
   );
-  assert.deepEqual(checkSettingsWrite(write, clock([at(1_000), at(301_000)])), [], "valid at the single decision read");
 });
 
 // Why: a challenge verified after `now` must not authorize an earlier write (`issuedAt <= verifiedAt <= now < expiresAt`).
 test("a gated write requires issuedAt <= verifiedAt <= now < expiresAt", () => {
   const write = project({ "policy.preset": "restricted" });
   const stepUp = verified("su-1", DIGEST, at(1_000), at(2_000));
-  assert.deepEqual(
-    rules(checkSettingsWrite(write, { ...CTX, stepUp, now: at(1_999) })),
-    ["step_up_invalid"],
-    "before verification",
-  );
-  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp, now: at(2_000) }), [], "at verification");
-  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp, now: at(300_999) }), [], "before expiry");
+  expect(rules(checkSettingsWrite(write, { ...CTX, stepUp, now: at(1_999) })), "before verification").toStrictEqual([
+    "step_up_invalid",
+  ]);
+  expect(checkSettingsWrite(write, { ...CTX, stepUp, now: at(2_000) }), "at verification").toStrictEqual([]);
+  expect(checkSettingsWrite(write, { ...CTX, stepUp, now: at(300_999) }), "before expiry").toStrictEqual([]);
 });
 
 // Why: a t3_citation key also needs an active privileged grant that covers that key for this write, and a widening
 // must cite the grant's own citation.
 test("a t3_citation key needs an active grant for the key, this write and the delta's citation", () => {
   const write = project({ "project.ship_gate.policy": "always_ask" });
-  assert.deepEqual(checkSettingsWrite(write, CTX), []);
+  expect(checkSettingsWrite(write, CTX)).toStrictEqual([]);
   const { grant: _, ...noGrant } = CTX;
-  assert.deepEqual(rules(checkSettingsWrite(write, noGrant)), ["grant_invalid"], "missing");
+  expect(rules(checkSettingsWrite(write, noGrant)), "missing").toStrictEqual(["grant_invalid"]);
   const bad: [string, PrivilegedGrant][] = [
     ["inactive", { ...GRANT, active: false }],
     ["other write", { ...GRANT, writeDigest: "sha256:other" }],
@@ -301,18 +299,20 @@ test("a t3_citation key needs an active grant for the key, this write and the de
     ["key not covered", { ...GRANT, keys: ["policy.widen.{ruleId}"] }],
   ];
   for (const [what, grant] of bad)
-    assert.deepEqual(rules(checkSettingsWrite(write, { ...CTX, grant })), ["grant_invalid"], what);
+    expect(rules(checkSettingsWrite(write, { ...CTX, grant })), what).toStrictEqual(["grant_invalid"]);
   const otherCitation = project({ "policy.widen.{ruleId}": { r: delta({ citationRef: "cite-2" }) } });
-  assert.deepEqual(rules(checkSettingsWrite(otherCitation, CTX)), ["grant_invalid"]);
+  expect(rules(checkSettingsWrite(otherCitation, CTX))).toStrictEqual(["grant_invalid"]);
 });
 
 // Why: unsetting a key is a write too: at the project it falls back to the value below, which must not be looser
 // than the baseline.
 test("an unset is checked as the value it falls back to", () => {
   const below = { ...CTX, below: { "policy.preset": "standard" as const } };
-  assert.deepEqual(rules(checkSettingsWrite(project({ "policy.preset": null }), below)), ["loosened_without_widen"]);
+  expect(rules(checkSettingsWrite(project({ "policy.preset": null }), below))).toStrictEqual([
+    "loosened_without_widen",
+  ]);
   const strict = { ...CTX, below: { "policy.preset": "supervised" as const } };
-  assert.deepEqual(checkSettingsWrite(project({ "policy.preset": null }), strict), []);
+  expect(checkSettingsWrite(project({ "policy.preset": null }), strict)).toStrictEqual([]);
 });
 
 /** A write as it arrives from outside the type system. */
@@ -324,7 +324,9 @@ const raw = (patch: string, layer = "project", scopeId = layer === "user" ? "_in
 // Why: a key the catalogue does not hold exactly has no rule to check it, so it must be refused, never skipped.
 test("a key the catalogue does not hold exactly is an unknown_key", () => {
   for (const key of ["policy.presets", "Policy.Preset", "policy", "__proto__", "constructor", "toString"])
-    assert.deepEqual(checkSettingsWrite(raw(`{"${key}":{"preset":"standard"}}`), CTX), [{ rule: "unknown_key", key }]);
+    expect(checkSettingsWrite(raw(`{"${key}":{"preset":"standard"}}`), CTX)).toStrictEqual([
+      { rule: "unknown_key", key },
+    ]);
 });
 
 // Why: input that bypassed the contract validator must still fail closed; a value no rule can read would otherwise
@@ -342,7 +344,7 @@ test("a command the contract does not accept is refused as a whole", () => {
     ["patch is null", raw("null")],
   ];
   for (const [what, command] of malformed)
-    assert.deepEqual(checkSettingsWrite(command, CTX), [{ rule: "invalid_command" }], what);
+    expect(checkSettingsWrite(command, CTX), what).toStrictEqual([{ rule: "invalid_command" }]);
 });
 
 // Why: the checks compare against stored state; state they cannot read would show no loosening and no dropped denial.
@@ -360,7 +362,7 @@ test("stored state the catalogue does not accept refuses the write", () => {
     ["writeDigest", { ...CTX, writeDigest: "" }],
   ];
   for (const [part, ctx] of bad)
-    assert.deepEqual(checkSettingsWrite(write, ctx), [{ rule: "invalid_context", part }], part);
+    expect<unknown>(checkSettingsWrite(write, ctx), part).toStrictEqual([{ rule: "invalid_context", part }]);
 });
 
 // Why: a stored value stays allowed only while its delta does; removing or narrowing the delta alone would leave the
@@ -382,21 +384,22 @@ test("removing or narrowing a delta that a stored widened value relies on is a l
     },
   };
   const loosened = [{ rule: "loosened_without_widen", key: "project.boundary" }];
-  assert.deepEqual(checkSettingsWrite(project({ "policy.widen.{ruleId}": { r: null } }), wide), loosened);
-  assert.deepEqual(
+  expect<unknown>(checkSettingsWrite(project({ "policy.widen.{ruleId}": { r: null } }), wide)).toStrictEqual(loosened);
+  expect<unknown>(
     checkSettingsWrite(project({ "policy.widen.{ruleId}": { r: boundary(["sys-a", "sys-c"]) } }), wide),
-    loosened,
-  );
+  ).toStrictEqual(loosened);
   const both = project({ "policy.widen.{ruleId}": { r: null }, "project.boundary": ["sys-a"] });
-  assert.deepEqual(checkSettingsWrite(both, wide), [], "narrowed in the same write");
+  expect(checkSettingsWrite(both, wide), "narrowed in the same write").toStrictEqual([]);
   const moved = project({ "policy.widen.{ruleId}": { r: null, r2: boundary(["sys-b", "sys-a"]) } });
-  assert.deepEqual(checkSettingsWrite(moved, wide), [], "another delta still allows it");
+  expect(checkSettingsWrite(moved, wide), "another delta still allows it").toStrictEqual([]);
   // With no project value the key resolves to the value below, which must not be looser than the baseline either.
   const dropOther = project({ "policy.widen.{ruleId}": { other: null } });
   const preset = [{ rule: "loosened_without_widen", key: "policy.preset" }];
-  assert.deepEqual(checkSettingsWrite(dropOther, { ...wide, below: { "policy.preset": "supervised" } }), []);
-  assert.deepEqual(checkSettingsWrite(dropOther, { ...wide, below: { "policy.preset": "standard" } }), preset);
-  assert.deepEqual(checkSettingsWrite(dropOther, wide), preset, "an unknown value below");
+  expect(checkSettingsWrite(dropOther, { ...wide, below: { "policy.preset": "supervised" } })).toStrictEqual([]);
+  expect<unknown>(checkSettingsWrite(dropOther, { ...wide, below: { "policy.preset": "standard" } })).toStrictEqual(
+    preset,
+  );
+  expect<unknown>(checkSettingsWrite(dropOther, wide), "an unknown value below").toStrictEqual(preset);
 });
 
 // Why: turning on hosted decisions is an owner decision; the grant must cite it, whether the write sets the flag or
@@ -407,16 +410,16 @@ test("a hosted decisions write needs a complete grant with its citation", () => 
   const below = { [KEY]: false };
   for (const value of ["true", "null"]) {
     const write = raw(`{"${KEY}":${value}}`, "user");
-    assert.deepEqual(checkSettingsWrite(write, { ...CTX, below, grant }), [], value);
+    expect(checkSettingsWrite(write, { ...CTX, below, grant }), value).toStrictEqual([]);
     for (const part of ["citationRef", "grantRef", "writeDigest", "keys", "active"])
       for (const broken of [undefined, null, ""]) {
         const ctx = { ...CTX, below, grant: { ...grant, [part]: broken } };
-        assert.deepEqual(checkSettingsWrite(write, ctx), [{ rule: "grant_invalid" }], `${value} ${part} ${broken}`);
+        expect(checkSettingsWrite(write, ctx), `${value} ${part} ${broken}`).toStrictEqual([{ rule: "grant_invalid" }]);
       }
     const none = { ...CTX, below, grant: JSON.parse("null") };
-    assert.deepEqual(checkSettingsWrite(write, none), [{ rule: "grant_invalid" }], "a null grant");
+    expect(checkSettingsWrite(write, none), "a null grant").toStrictEqual([{ rule: "grant_invalid" }]);
     const text = { ...CTX, below, grant: { ...grant, keys: JSON.parse(`"${KEY}"`) } };
-    assert.deepEqual(checkSettingsWrite(write, text), [{ rule: "grant_invalid" }], "keys as a string");
+    expect(checkSettingsWrite(write, text), "keys as a string").toStrictEqual([{ rule: "grant_invalid" }]);
   }
 });
 
@@ -424,7 +427,7 @@ test("a hosted decisions write needs a complete grant with its citation", () => 
 test("an incomplete or mismatched stored step-up proof does not authorize a write", () => {
   const write = project({ "policy.preset": "restricted" });
   const state = verified("su-1", DIGEST);
-  assert.ok(state.tag === "verified");
+  if (!(state.tag === "verified")) expect.unreachable();
   const { challenge, proof } = state;
   const bad: unknown[] = [
     { tag: "verified", challenge, timeStep: 1, verifiedAt: at(1000) },
@@ -444,22 +447,20 @@ test("an incomplete or mismatched stored step-up proof does not authorize a writ
     null,
   ];
   for (const stepUp of bad)
-    assert.deepEqual(
-      checkSettingsWrite(write, { ...CTX, stepUp: stepUp as StepUpState }),
-      [{ rule: "step_up_invalid" }],
-      JSON.stringify(stepUp),
-    );
+    expect(checkSettingsWrite(write, { ...CTX, stepUp: stepUp as StepUpState }), JSON.stringify(stepUp)).toStrictEqual([
+      { rule: "step_up_invalid" },
+    ]);
 });
 
 // Why: a duration may exceed what a number holds exactly; rounding would hide that the write is longer.
 test("durations compare exactly past the safe integer range", () => {
   const stage = (hold: string): SettingsWriteCommand => raw(`{"leases.max_wait_hold":"${hold}"}`, "stage");
   const ctx = { ...CTX, below: { "leases.max_wait_hold": "9007199254740992ms" } };
-  assert.deepEqual(rules(checkSettingsWrite(stage("9007199254740993ms"), ctx)), ["loosened_above_project"]);
-  assert.deepEqual(checkSettingsWrite(stage("9007199254740992ms"), ctx), []);
+  expect(rules(checkSettingsWrite(stage("9007199254740993ms"), ctx))).toStrictEqual(["loosened_above_project"]);
+  expect(checkSettingsWrite(stage("9007199254740992ms"), ctx)).toStrictEqual([]);
   // A month has no fixed length, so days cannot be shown to be shorter.
   const month = { ...CTX, below: { "leases.max_wait_hold": "1mo" } };
-  assert.deepEqual(rules(checkSettingsWrite(stage("1d"), month)), ["loosened_above_project"]);
+  expect(rules(checkSettingsWrite(stage("1d"), month))).toStrictEqual(["loosened_above_project"]);
 });
 
 // Why: stored prior values must belong to the written layer, and a user-only switch below the user layer
@@ -472,17 +473,15 @@ test("stored values are validated against their layer bounds and user-only defau
     expectedRevision: 1,
     patch: { "machine.parallelism.max_sessions": 8 },
   };
-  assert.deepEqual(checkSettingsWrite(machineWrite, CTX), []);
-  assert.deepEqual(
+  expect(checkSettingsWrite(machineWrite, CTX)).toStrictEqual([]);
+  expect(
     checkSettingsWrite(machineWrite, { ...CTX, prior: { "decide.hosted.enabled": true } }),
-    [{ rule: "invalid_context", part: "prior" }],
     "user-only switch in machine prior",
-  );
-  assert.deepEqual(
+  ).toStrictEqual([{ rule: "invalid_context", part: "prior" }]);
+  expect(
     checkSettingsWrite(machineWrite, { ...CTX, prior: { "auth.allow_token_in_sandbox.claude": true } }),
-    [{ rule: "invalid_context", part: "prior" }],
     "token switch in machine prior",
-  );
+  ).toStrictEqual([{ rule: "invalid_context", part: "prior" }]);
 
   const tokenKey = "auth.allow_token_in_sandbox.claude";
   const hostedKey = "decide.hosted.enabled";
@@ -491,19 +490,16 @@ test("stored values are validated against their layer bounds and user-only defau
   const tokenGrant = { ...GRANT, keys: [tokenKey] };
   const hostedGrant = { ...GRANT, keys: [hostedKey] };
 
-  assert.deepEqual(
+  expect(
     checkSettingsWrite(userResetToken, { ...CTX, below: { [tokenKey]: true }, grant: tokenGrant }),
-    [{ rule: "invalid_context", part: "below" }],
     "token switch true below user",
-  );
-  assert.deepEqual(
+  ).toStrictEqual([{ rule: "invalid_context", part: "below" }]);
+  expect(
     checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: true }, grant: hostedGrant }),
-    [{ rule: "invalid_context", part: "below" }],
     "hosted switch true below user",
-  );
-  assert.deepEqual(
+  ).toStrictEqual([{ rule: "invalid_context", part: "below" }]);
+  expect(
     checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: false }, grant: hostedGrant }),
-    [],
     "hosted switch at shipped default below user",
-  );
+  ).toStrictEqual([]);
 });

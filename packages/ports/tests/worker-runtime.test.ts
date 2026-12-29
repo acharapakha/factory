@@ -1,7 +1,6 @@
 // Black-box tests of the worker-runtime port through its two entry points, on synthetic pipes only.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, jest, onTestFinished, test } from "bun:test";
 import { type RuntimeEvent, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import {
   type OpenRuntime,
@@ -19,6 +18,7 @@ workerRuntimeConformance("stand-in, early limit and slow start", async () =>
   openStandIn("lines", ["limits_before_start", "starts_slowly"]),
 );
 
+// Why: Unsupported resume must be distinguishable from losing a saved session.
 test("fresh-only conformance requires the unsupported resume reason", async () => {
   const cases = (reason: string) =>
     workerRuntimeCases<StandInValues>(async () => {
@@ -38,12 +38,12 @@ test("fresh-only conformance requires the unsupported resume reason", async () =
   const accepted = cases("resume_unsupported");
   for (const name of ["without resume support", "start and resume launch nothing"]) {
     const found = accepted.find((candidate) => candidate.name.includes(name));
-    assert.ok(found);
+    if (!found) expect.unreachable();
     await found.run();
   }
   const refused = cases("session_unknown").find((candidate) => candidate.name.includes("without resume support"));
-  assert.ok(refused);
-  await assert.rejects(refused.run());
+  if (!refused) expect.unreachable();
+  await expect(refused.run()).rejects.toThrow();
 });
 
 describe("the suite catches a runtime that lacks a check", () => {
@@ -79,13 +79,20 @@ describe("the suite catches a runtime that lacks a check", () => {
     ["ignores_exit_status", "exits with a failure"],
     ["keeps_running_after_break", "breaking out"],
   ];
+  // Why: The guard must detect the faulty runtime at the relevant lifecycle step.
   for (const [fault, caseName] of guards)
     test(`${fault} fails the case on ${caseName}`, async () => {
       const found = workerRuntimeCases(open("lines", fault), 2_000).find((candidate) =>
         candidate.name.includes(caseName),
       );
-      assert.ok(found, `no case is named after ${caseName}`);
-      await assert.rejects(found.run());
+      if (!found) expect.unreachable(`no case is named after ${caseName}`);
+      jest.useFakeTimers();
+      onTestFinished(() => {
+        jest.useRealTimers();
+      });
+      const refused = expect(found.run()).rejects.toThrow();
+      await jest.runAllTimersAsync();
+      await refused;
     });
 
   // Why: an interrupt sent before the process is up tests the wrong state, so a case must wait for that state.
@@ -93,12 +100,19 @@ describe("the suite catches a runtime that lacks a check", () => {
     ["ignores_interrupt_while_streaming", "interrupting a running turn"],
     ["ignores_cancel_during_launch", "cancelling during launch"],
   ];
+  // Why: Cancellation must remain effective during a delayed launch.
   for (const [fault, caseName] of slow)
     test(`${fault}, starting slowly, fails the case on ${caseName}`, async () => {
       const cases = workerRuntimeCases(open("lines", "starts_slowly", fault), 2_000);
       const found = cases.find((candidate) => candidate.name.includes(caseName));
-      assert.ok(found, `no case is named after ${caseName}`);
-      await assert.rejects(found.run());
+      if (!found) expect.unreachable(`no case is named after ${caseName}`);
+      jest.useFakeTimers();
+      onTestFinished(() => {
+        jest.useRealTimers();
+      });
+      const refused = expect(found.run()).rejects.toThrow();
+      await jest.runAllTimersAsync();
+      await refused;
     });
 });
 
@@ -134,17 +148,20 @@ describe("orderProblem", () => {
     ],
     ["an error with prose for a detail", [started, { type: "error", errorClass: "fatal", detail: "boom: /home/x" }]],
   ];
+  // Why: An invalid event sequence cannot become a successful turn.
   for (const [name, events] of bad)
     test(`rejects ${name}`, () => {
-      assert.notEqual(orderProblem(events), undefined);
+      expect(orderProblem(events)).not.toBe(undefined);
     });
 
+  // Why: A provider may exhaust its limit before it opens a session.
   test("accepts a limit refused before the session opens", () => {
-    assert.equal(orderProblem([{ type: "turn.limit", kind: "rate", resetsAt: null, detail: "cap" }]), undefined);
+    expect(orderProblem([{ type: "turn.limit", kind: "rate", resetsAt: null, detail: "cap" }])).toBe(undefined);
   });
 
+  // Why: Valid terminal sequences must work even when no session was opened.
   test("accepts a whole turn, a refusal before the first frame, and an exact reset", () => {
-    assert.equal(
+    expect(
       orderProblem([
         started,
         { type: "working" },
@@ -153,16 +170,14 @@ describe("orderProblem", () => {
         { type: "usage", inputTokens: 0, quality: "exact" },
         done,
       ]),
-      undefined,
-    );
-    assert.equal(orderProblem([{ type: "error", errorClass: "auth", detail: "login_missing" }]), undefined);
-    assert.equal(
+    ).toBe(undefined);
+    expect(orderProblem([{ type: "error", errorClass: "auth", detail: "login_missing" }])).toBe(undefined);
+    expect(
       orderProblem([
         started,
         { type: "turn.limit", kind: "quota", resetsAt: "2026-01-01T00:00:00.000Z", detail: "cap" },
       ]),
-      undefined,
-    );
+    ).toBe(undefined);
   });
 });
 
@@ -170,8 +185,8 @@ describe("RuntimeFault", () => {
   // Why: a fault is thrown across the host boundary; its message must be only a fixed code, never provider output.
   test("carries a class and a fixed reason code, and refuses prose", () => {
     const fault = new RuntimeFault("auth", "login_missing");
-    assert.equal(fault.message, "login_missing");
-    assert.equal(fault.errorClass, "auth");
-    assert.throws(() => new RuntimeFault("fatal", "token sk-123 rejected"), RangeError);
+    if (fault.message !== "login_missing") expect.unreachable();
+    if (fault.errorClass !== "auth") expect.unreachable();
+    expect(() => new RuntimeFault("fatal", "token sk-123 rejected")).toThrow(RangeError);
   });
 });

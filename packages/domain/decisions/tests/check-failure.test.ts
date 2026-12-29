@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { classifyCheckFailure } from "../src/index.ts";
 
 const failed = {
@@ -14,9 +13,9 @@ const failed = {
 const passed = { ...failed, runId: 12, jobId: 42, conclusion: "success" };
 
 test("polls of the same job count once, even when the first observation is on a rerun", () => {
-  assert.equal(classifyCheckFailure([failed, { ...failed }], [passed, { ...passed }]), "single_failure");
+  expect(classifyCheckFailure([failed, { ...failed }], [passed, { ...passed }])).toBe("single_failure");
   const earlier = { ...failed, attempt: 1, jobId: 40 };
-  assert.equal(classifyCheckFailure([failed, earlier, failed], [passed]), "repeated_failure");
+  expect(classifyCheckFailure([failed, earlier, failed], [passed])).toBe("repeated_failure");
 });
 
 test("only distinct attempts of the same workflow run and exact matrix job can repeat a failure", () => {
@@ -29,13 +28,13 @@ test("only distinct attempts of the same workflow run and exact matrix job can r
     { name: "package [api] / test" },
   ]) {
     const other = { ...failed, attempt: 1, jobId: 40, ...change };
-    assert.equal(classifyCheckFailure([failed, other], [passed]), "ci_evidence_changed", JSON.stringify(change));
+    expect(classifyCheckFailure([failed, other], [passed]), JSON.stringify(change)).toBe("ci_evidence_changed");
   }
 });
 
 test("a job that ran on the base needs one passing execution there", () => {
-  assert.equal(classifyCheckFailure([failed], [{ ...passed, conclusion: "failure" }]), "ci_base_failed");
-  assert.equal(classifyCheckFailure([failed], []), "single_failure", "it never ran there");
+  expect(classifyCheckFailure([failed], [{ ...passed, conclusion: "failure" }])).toBe("ci_base_failed");
+  expect(classifyCheckFailure([failed], []), "it never ran there").toBe("single_failure");
   for (const base of [
     [passed, { ...passed, jobId: 43 }],
     [passed, { ...passed, attempt: 1, jobId: 43 }],
@@ -46,7 +45,7 @@ test("a job that ran on the base needs one passing execution there", () => {
     [{ ...passed, jobId: failed.jobId }],
     [{ ...passed, conclusion: "skipped" }],
   ])
-    assert.equal(classifyCheckFailure([failed], base), "ci_base_unknown", JSON.stringify(base));
+    expect(classifyCheckFailure([failed], base), JSON.stringify(base)).toBe("ci_base_unknown");
 });
 
 test("a success or an unsupported result alongside a failure stops correction", () => {
@@ -58,14 +57,14 @@ test("a success or an unsupported result alongside a failure stops correction", 
     ["neutral", "ci_evidence_unsupported"],
   ] as const) {
     const later = { ...failed, jobId: 43, attempt: 3, conclusion };
-    assert.equal(classifyCheckFailure([failed, later], [passed]), reason);
+    expect(classifyCheckFailure([failed, later], [passed])).toBe(reason);
   }
 });
 
 test("an incomplete execution cannot establish a failure or a passing base", () => {
-  assert.equal(classifyCheckFailure([], [passed]), "ci_evidence_changed");
+  expect(classifyCheckFailure([], [passed])).toBe("ci_evidence_changed");
   for (const change of [{ runId: 0 }, { attempt: -1 }, { jobId: Number.MAX_SAFE_INTEGER + 1 }, { name: "" }]) {
-    assert.equal(classifyCheckFailure([{ ...failed, ...change }], [passed]), "ci_evidence_changed");
-    assert.equal(classifyCheckFailure([failed], [{ ...passed, ...change }]), "ci_base_unknown");
+    expect(classifyCheckFailure([{ ...failed, ...change }], [passed])).toBe("ci_evidence_changed");
+    expect(classifyCheckFailure([failed], [{ ...passed, ...change }])).toBe("ci_base_unknown");
   }
 });

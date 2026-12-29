@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import * as docker from "@acharapakha/factory-connectors/container-docker";
 import type { ContainerRuntimeResult, LogChunk, OutputScanner } from "@acharapakha/factory-ports/container-runtime";
 
 function failure<T>(result: ContainerRuntimeResult<T>) {
-  if (result.ok) assert.fail("expected failure");
+  if (result.ok) expect.unreachable("expected failure");
   return result.error;
 }
 
@@ -50,7 +49,7 @@ function fixture(
     transport: async (request) => {
       calls.push(request);
       if (request.path === "/networks/create") {
-        assert.ok(isEngineObject(request.body));
+        if (!isEngineObject(request.body)) expect.unreachable();
         made = { Name: request.body.Name, Labels: request.body.Labels };
       }
       const route = routes[`${request.method} ${plain(request.path)}`];
@@ -80,19 +79,19 @@ describe("local daemon", () => {
     ]) {
       const { engine, calls } = fixture({}, { env: { DOCKER_HOST: host } });
       const result = await engine.health();
-      assert.equal(result.status, "unavailable");
-      assert.match(result.reason, /local-unix-socket-only/);
-      assert.equal(calls.length, 0);
+      if (result.status !== "unavailable") expect.unreachable();
+      expect(result.reason).toMatch(/local-unix-socket-only/);
+      if (calls.length !== 0) expect.unreachable();
     }
     for (const socketPath of ["relative", "/tmp/regular", "tcp://host"]) {
       const { engine, calls } = fixture({}, { socketPath });
-      assert.equal((await engine.health()).status, "unavailable");
-      assert.equal(calls.length, 0);
+      if ((await engine.health()).status !== "unavailable") expect.unreachable();
+      if (calls.length !== 0) expect.unreachable();
     }
   });
-  test("only explicit configuration can override local socket discovery", async (t) => {
+  test("only explicit configuration can override local socket discovery", async () => {
     const old = process.env.DOCKER_HOST;
-    t.after(() => {
+    onTestFinished(() => {
       if (old === undefined) delete process.env.DOCKER_HOST;
       else process.env.DOCKER_HOST = old;
     });
@@ -110,8 +109,8 @@ describe("local daemon", () => {
       ],
     ] as const) {
       const { engine, calls } = fixture({}, options);
-      assert.equal((await engine.health()).status, "ok");
-      assert.match(calls[0]?.socketPath ?? "", expected);
+      if ((await engine.health()).status !== "ok") expect.unreachable();
+      expect(calls[0]?.socketPath ?? "").toMatch(expected);
     }
   });
   test("old or ambiguous engine versions cannot authorize probe writes", async () => {
@@ -122,15 +121,15 @@ describe("local daemon", () => {
       {},
     ]) {
       const { engine, paths } = fixture({ "GET /version": () => reply(candidate) });
-      assert.equal((await engine.health()).status, "unavailable");
-      assert.deepEqual(paths(), ["GET /version"]);
+      if ((await engine.health()).status !== "unavailable") expect.unreachable();
+      expect(paths()).toStrictEqual(["GET /version"]);
     }
   });
   test("only the same daemon and version may reuse a verified internal bridge", async () => {
     let daemon = info;
     let current = version;
     const { engine, calls } = fixture({ "GET /info": () => reply(daemon), "GET /version": () => reply(current) });
-    assert.deepEqual(await engine.health(), {
+    expect(await engine.health()).toStrictEqual({
       status: "ok",
       engineVersion: "28.0.0",
       apiVersion: "1.48",
@@ -147,9 +146,9 @@ describe("local daemon", () => {
     current = { ...version, Version: "28.0.1" };
     await engine.health();
     const creates = calls.filter((c) => c.path === "/networks/create");
-    assert.equal(creates.length, 3);
-    assert.partialDeepStrictEqual(creates[0]?.body, { Driver: "bridge", Internal: true, Options: modes });
-    assert.equal(calls.filter((c) => c.method === "DELETE").length, 3);
+    if (creates.length !== 3) expect.unreachable();
+    expect(creates[0]?.body).toMatchObject({ Driver: "bridge", Internal: true, Options: modes });
+    if (calls.filter((c) => c.method === "DELETE").length !== 3) expect.unreachable();
   });
   test("echoed options alone cannot prove isolation, and failed inspections still remove the probe", async () => {
     for (const inspect of [
@@ -162,20 +161,20 @@ describe("local daemon", () => {
       null,
     ]) {
       const { engine, paths } = fixture({ "GET /networks/probe": () => reply(inspect) });
-      assert.equal((await engine.health()).status, "unavailable");
-      assert.equal(paths().at(-1), `DELETE /networks/probe`);
+      if ((await engine.health()).status !== "unavailable") expect.unreachable();
+      expect(paths().at(-1)).toBe(`DELETE /networks/probe`);
     }
   });
   test("a failed cleanup cannot leave a cached health success", async () => {
     const { engine, paths } = fixture({ "DELETE /networks/probe": () => reply({}, 403) });
-    assert.equal((await engine.health()).status, "unavailable");
-    assert.equal((await engine.health()).status, "unavailable");
-    assert.equal(paths().filter((p) => p === "POST /networks/create").length, 2);
+    if ((await engine.health()).status !== "unavailable") expect.unreachable();
+    if ((await engine.health()).status !== "unavailable") expect.unreachable();
+    if (paths().filter((p) => p === "POST /networks/create").length !== 2) expect.unreachable();
   });
   test("missing security options cannot be treated as an AppArmor-free host", async () => {
     for (const security of [undefined, null, ["name=apparmor", 42], ["apparmor"]]) {
       const { engine } = fixture({ "GET /info": () => reply({ ...info, SecurityOptions: security }) });
-      assert.equal((await engine.health()).status, "unavailable");
+      if ((await engine.health()).status !== "unavailable") expect.unreachable();
     }
   });
 });
@@ -184,24 +183,23 @@ describe("probe recovery", () => {
   const create = "POST /networks/create";
   test("lost create replies are resolved by name and cleaned up by ID", async () => {
     for (const [lost, seen, removed] of [
-      [() => assert.fail("dropped"), {}, true],
+      [() => expect.unreachable("dropped"), {}, true],
       [() => ({ statusCode: 201, body: bytes(Buffer.from("{")) }), {}, true],
       [() => reply({}, 201), {}, true],
       // Whatever has the name now, only a probe with this instance's label may go.
-      [() => assert.fail("dropped"), { Labels: {} }, false],
-      [() => assert.fail("dropped"), undefined, false],
+      [() => expect.unreachable("dropped"), { Labels: {} }, false],
+      [() => expect.unreachable("dropped"), undefined, false],
     ] as const) {
       const { engine, calls } = fixture({
         [create]: lost,
         "GET /networks/probe": () => (seen ? reply(seen) : reply({}, 404)),
       });
       const result = await engine.health();
-      assert.equal(result.status, "unavailable");
-      assert.notEqual(result.reason, "not_found");
+      if (result.status !== "unavailable") expect.unreachable();
+      expect(result.reason).not.toBe("not_found");
       const after = calls.slice(calls.findIndex((c) => c.path === "/networks/create") + 1);
-      assert.match(after[0]?.path ?? "", /^\/networks\/factory-probe-[a-f0-9-]{36}$/);
-      assert.deepEqual(
-        after.slice(1).map((c) => `${c.method} ${c.path}`),
+      expect(after[0]?.path ?? "").toMatch(/^\/networks\/factory-probe-[a-f0-9-]{36}$/);
+      expect(after.slice(1).map((c) => `${c.method} ${c.path}`)).toStrictEqual(
         removed ? [`DELETE /networks/${netId}`] : [],
       );
     }
@@ -211,15 +209,15 @@ describe("probe recovery", () => {
       [create]: () => reply({}, 201),
       "DELETE /networks/probe": () => reply({ message: "cleanup failed" }, 500),
     });
-    assert.deepEqual(await engine.health(), {
+    expect(await engine.health()).toStrictEqual({
       status: "unavailable",
       reason: "Docker refused removeNetwork: cleanup failed",
     });
   });
   test("name conflicts never delete someone else's probe", async () => {
     const { engine, paths } = fixture({ [create]: () => reply({}, 409) });
-    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "conflict" });
-    assert.equal(paths().at(-1), create);
+    expect(await engine.health()).toStrictEqual({ status: "unavailable", reason: "conflict" });
+    expect(paths().at(-1)).toBe(create);
   });
 });
 
@@ -228,8 +226,8 @@ test("a security option counts only under its exact name", async () => {
     "GET /info": () => reply({ ...info, SecurityOptions: ["name=apparmor", "name=seccomp-extra"] }),
   });
   const result = await engine.health();
-  assert.equal(result.status, "ok");
-  assert.partialDeepStrictEqual(result.security, { appArmor: true, seccomp: false });
+  if (result.status !== "ok") expect.unreachable();
+  expect(result.security).toMatchObject({ appArmor: true, seccomp: false });
 });
 
 function frame(type: number, text: string) {
@@ -293,24 +291,24 @@ describe("non-TTY exec", () => {
   test("headers, UTF-8 bytes and empty frames can split anywhere under a misleading content type", async () => {
     const wire = Buffer.concat([frame(1, "aπ"), frame(2, ""), frame(2, "error"), frame(1, "z")]);
     const job = execution(bytes(...Array.from(wire, (b) => Buffer.of(b))), { status: 200 });
-    assert.deepEqual(await job.run(), { ok: true, value: 17 });
-    assert.equal(job.stops(), 0);
-    assert.equal(job.text("stdout"), "aπz");
-    assert.equal(job.text("stderr"), "error");
-    assert.deepEqual(job.paths(), ["POST /exec/job/start", "GET /exec/job/json"]);
-    assert.partialDeepStrictEqual(job.calls[0]?.body, { Tty: false, Detach: false });
+    expect(await job.run()).toStrictEqual({ ok: true, value: 17 });
+    expect(job.stops()).toBe(0);
+    expect(job.text("stdout")).toBe("aπz");
+    expect(job.text("stderr")).toBe("error");
+    expect(job.paths()).toStrictEqual(["POST /exec/job/start", "GET /exec/job/json"]);
+    expect(job.calls[0]?.body).toMatchObject({ Tty: false, Detach: false });
   });
   test("a retry cannot start the same exec twice", async () => {
     const job = execution(bytes());
     const results = await Promise.all([job.run(), job.run()]);
-    assert.equal(results.filter((r) => r.ok).length, 1);
-    assert.equal(job.paths().filter((path) => path.endsWith("/start")).length, 1);
+    if (results.filter((r) => r.ok).length !== 1) expect.unreachable();
+    if (job.paths().filter((path) => path.endsWith("/start")).length !== 1) expect.unreachable();
   });
   test("stdout and successful upgrade cannot prove a process started", async () => {
     const job = execution(bytes(frame(1, "success")), { inspect: { Pid: 0, Running: false, ExitCode: 0 } });
-    assert.equal(failure(await job.run()).kind, "exec_failed");
-    assert.equal(job.stops(), 0);
-    assert.equal(job.text("stdout"), "success");
+    if (failure(await job.run()).kind !== "exec_failed") expect.unreachable();
+    expect(job.stops()).toBe(0);
+    expect(job.text("stdout")).toBe("success");
   });
   test("a lost or unfinished exec cannot manufacture an exit code", async () => {
     for (const [inspectStatus, inspect, expected] of [
@@ -325,8 +323,8 @@ describe("non-TTY exec", () => {
       [200, { ContainerID: "other", Running: false, Pid: 2, ExitCode: 0 }, "io"],
     ] as const) {
       const job = execution(bytes(), { inspectStatus, inspect });
-      assert.equal(failure(await job.run()).kind, expected);
-      assert.equal(job.stops(), 1);
+      if (failure(await job.run()).kind !== expected) expect.unreachable();
+      expect(job.stops()).toBe(1);
     }
   });
   test("only a definitive start rejection can skip termination after a start error", async () => {
@@ -336,8 +334,8 @@ describe("non-TTY exec", () => {
       [500, 1],
     ] as const) {
       const job = execution(bytes(), { status });
-      assert.equal(failure(await job.run()).kind, stops ? "io" : "invalid_state");
-      assert.equal(job.stops(), stops);
+      expect(failure(await job.run()).kind).toBe(stops ? "io" : "invalid_state");
+      expect(job.stops()).toBe(stops);
     }
   });
   for (const phase of ["headers", "body"]) {
@@ -353,14 +351,14 @@ describe("non-TTY exec", () => {
           return { statusCode: 200, body: stalled() };
         },
       });
-      assert.deepEqual(failure(await job.run()), { kind: "timeout", operation: "inspectExec", timeoutMs: 10_000 });
-      assert.equal(job.stops(), 1);
+      expect(failure(await job.run())).toStrictEqual({ kind: "timeout", operation: "inspectExec", timeoutMs: 10_000 });
+      expect(job.stops()).toBe(1);
     });
   }
   test("an unfinished exec requires a confirmed stop even with PID zero", async () => {
     const job = execution(bytes(), { inspect: { Running: true, Pid: 0, ExitCode: null }, confirm: false });
-    assert.equal(failure(await job.run()).kind, "termination_unconfirmed");
-    assert.equal(job.stops(), 1);
+    if (failure(await job.run()).kind !== "termination_unconfirmed") expect.unreachable();
+    expect(job.stops()).toBe(1);
   });
   test("aborting inspection overrides an apparent exit and requires termination", async () => {
     const controller = new AbortController();
@@ -371,17 +369,17 @@ describe("non-TTY exec", () => {
       },
       confirm: false,
     });
-    assert.equal(failure(await job.run(undefined, controller.signal)).kind, "termination_unconfirmed");
-    assert.equal(job.calls.at(-1)?.signal?.aborted, true);
-    assert.equal(job.stops(), 1);
+    if (failure(await job.run(undefined, controller.signal)).kind !== "termination_unconfirmed") expect.unreachable();
+    if (job.calls.at(-1)?.signal?.aborted !== true) expect.unreachable();
+    expect(job.stops()).toBe(1);
   });
   test("a truncated or invalid frame never completes as a clean exec", async () => {
     const reserved = frame(1, "text");
     reserved[2] = 1;
     for (const wire of [reserved, frame(3, "error"), frame(1, "x").subarray(0, 7), frame(2, "x").subarray(0, 8)]) {
       const job = execution(bytes(wire));
-      assert.equal(failure(await job.run()).kind, "io");
-      assert.deepEqual(job.output, []);
+      if (failure(await job.run()).kind !== "io") expect.unreachable();
+      expect(job.output).toStrictEqual([]);
     }
   });
   test("abort closes the stream without releasing a pending tail or polling for success", async () => {
@@ -397,22 +395,22 @@ describe("non-TTY exec", () => {
       }
     }
     const job = execution(source());
-    assert.equal(failure(await job.run(clean, controller.signal)).kind, "io");
-    assert.equal(closed, true);
-    assert.deepEqual(job.output, []);
-    assert.equal(job.stops(), 1);
-    assert.equal(job.calls.length, 1);
+    if (failure(await job.run(clean, controller.signal)).kind !== "io") expect.unreachable();
+    expect<unknown>(closed).toBe(true);
+    expect(job.output).toStrictEqual([]);
+    expect(job.stops()).toBe(1);
+    if (job.calls.length !== 1) expect.unreachable();
   });
   test("clean prefixes stream before EOF and each channel flushes its own rescanned tail", async () => {
     const windows: string[] = [];
     const job = execution(source());
     async function* source() {
       yield frame(1, "hello");
-      assert.equal(job.text("stdout"), "he");
+      expect(job.text("stdout")).toBe("he");
       yield frame(2, "abc");
       yield frame(1, "!");
     }
-    assert.deepEqual(
+    expect(
       await job.run({
         ...clean,
         scan: (window) => {
@@ -420,12 +418,11 @@ describe("non-TTY exec", () => {
           return { kind: "clean" };
         },
       }),
-      { ok: true, value: 17 },
-    );
-    assert.equal(job.text("stdout"), "hello!");
-    assert.equal(job.text("stderr"), "abc");
-    assert.deepEqual(windows.slice(0, 3), ["hello", "abc", "llo!"]);
-    assert.deepEqual(windows.slice(3).sort(), ["abc", "lo!"]);
+    ).toStrictEqual({ ok: true, value: 17 });
+    expect(job.text("stdout")).toBe("hello!");
+    expect(job.text("stderr")).toBe("abc");
+    expect(windows.slice(0, 3)).toStrictEqual(["hello", "abc", "llo!"]);
+    expect(windows.slice(3).sort()).toStrictEqual(["abc", "lo!"]);
   });
   test("an interleaved split token blocks both channels and terminates before reporting the match", async () => {
     const events: unknown[] = [];
@@ -442,11 +439,11 @@ describe("non-TTY exec", () => {
         },
       }),
     );
-    assert.deepEqual(error, { kind: "output_secret_blocked", id: "box", encoding: "raw" });
-    assert.deepEqual(events, [{ containerId: "box", stream: "stderr", encoding: "raw" }]);
-    assert.equal(job.text("stderr"), "saf");
-    assert.equal(job.text("stdout"), "");
-    assert.equal(job.stops(), 1);
+    expect(error).toStrictEqual({ kind: "output_secret_blocked", id: "box", encoding: "raw" });
+    expect(events).toStrictEqual([{ containerId: "box", stream: "stderr", encoding: "raw" }]);
+    expect(job.text("stderr")).toBe("saf");
+    expect(job.text("stdout")).toBe("");
+    expect(job.stops()).toBe(1);
   });
   test("unavailable, throwing and invalid scanners never release unverified output or private reasons", async () => {
     for (const scanner of [
@@ -461,10 +458,10 @@ describe("non-TTY exec", () => {
     ]) {
       const job = execution(bytes(frame(1, "secret")));
       const error = failure(await job.run(scanner));
-      assert.equal(error.kind, "scan_unavailable");
-      assert.ok(!JSON.stringify(error).includes("canary"));
-      assert.deepEqual(job.output, []);
-      if (job.calls.length) assert.equal(job.stops(), 1);
+      if (error.kind !== "scan_unavailable") expect.unreachable();
+      if (JSON.stringify(error).includes("canary")) expect.unreachable();
+      expect(job.output).toStrictEqual([]);
+      if (job.calls.length) expect(job.stops()).toBe(1);
     }
   });
   test("replacing a scanner after dispatch cannot release a token", async () => {
@@ -472,8 +469,8 @@ describe("non-TTY exec", () => {
     const scanner: OutputScanner = { ...clean, scan: () => ({ kind: "blocked", matchIndexes: [0], encoding: "raw" }) };
     const result = job.run(scanner);
     scanner.scan = clean.scan;
-    assert.equal(failure(await result).kind, "output_secret_blocked");
-    assert.deepEqual(job.output, []);
+    if (failure(await result).kind !== "output_secret_blocked") expect.unreachable();
+    expect(job.output).toStrictEqual([]);
   });
   test("a failing observer cannot mask a block or expose private diagnostics", async () => {
     const events: unknown[] = [];
@@ -491,12 +488,12 @@ describe("non-TTY exec", () => {
           throw new Error("canary");
         },
       },
-      onOutput: () => assert.fail("blocked"),
+      onOutput: () => expect.unreachable("blocked"),
       terminate: async () => ({ ok: true, value: { terminated: true, method: "container_stop" } }),
     });
-    assert.equal(failure(result).kind, "output_secret_blocked");
-    assert.equal(events.length, 1);
-    assert.doesNotMatch(JSON.stringify({ result, events }), /canary|password/);
+    if (failure(result).kind !== "output_secret_blocked") expect.unreachable();
+    if (events.length !== 1) expect.unreachable();
+    expect(JSON.stringify({ result, events })).not.toMatch(/canary|password/);
   });
   test("a failed final scan with unconfirmed termination must bar retry", async () => {
     const job = execution(bytes(frame(1, "abc")), { confirm: false });
@@ -509,9 +506,9 @@ describe("non-TTY exec", () => {
         return { kind: "clean" };
       },
     });
-    assert.equal(failure(result).kind, "termination_unconfirmed");
-    assert.equal(job.stops(), 1);
-    assert.deepEqual(job.output, []);
+    if (failure(result).kind !== "termination_unconfirmed") expect.unreachable();
+    expect(job.stops()).toBe(1);
+    expect(job.output).toStrictEqual([]);
   });
 });
 
@@ -519,11 +516,11 @@ describe("daemon answers", () => {
   test("the daemon's own text never reaches health or an error", async () => {
     const said = () => reply({ message: "bad TOKEN=pass12" }, 500);
     const health = await fixture({ "GET /version": said }).engine.health();
-    assert.deepEqual(health, { status: "unavailable", reason: "Docker request failed" });
+    expect(health).toStrictEqual({ status: "unavailable", reason: "Docker request failed" });
     for (const operation of ["start", "kill"] as const) {
       const error = JSON.stringify(failure(await docker.daemonAnswer(operation, "id", said())));
-      assert.match(error, /500/);
-      assert.doesNotMatch(error, /pass12/);
+      expect(error).toMatch(/500/);
+      expect(error).not.toMatch(/pass12/);
     }
   });
   // Why: without the daemon's words nobody can tell a full machine from a broken request, and they can quote a login.
@@ -537,12 +534,14 @@ describe("daemon answers", () => {
       ['bad "TOKEN=pass \\" word" end', "bad …"],
       ["network 5f2c9d not found", "network …"],
     ] as const)
-      assert.deepEqual(failure(await docker.daemonAnswer("createContainer", "base", reply({ message: said }, 400))), {
+      expect(
+        failure(await docker.daemonAnswer("createContainer", "base", reply({ message: said }, 400))),
+      ).toStrictEqual({
         kind: "io",
         statusCode: 400,
         message: `Docker refused createContainer: ${told}`,
       });
-    assert.partialDeepStrictEqual(failure(await docker.daemonAnswer("createContainer", "base", reply(null, 400))), {
+    expect(failure(await docker.daemonAnswer("createContainer", "base", reply(null, 400)))).toMatchObject({
       message: "Docker request failed",
     });
   });
@@ -550,16 +549,16 @@ describe("daemon answers", () => {
   test("a machine without room for a network says what to do", async () => {
     const full = reply({ message: "all predefined address pools have been fully subnetted" }, 400);
     const error = failure(await docker.daemonAnswer("createNetwork", "name", full));
-    assert.equal(error.kind, "io");
-    assert.match(JSON.stringify(error), /fully subnetted\. Remove networks that nothing uses/);
+    if (error.kind !== "io") expect.unreachable();
+    expect(JSON.stringify(error)).toMatch(/fully subnetted\. Remove networks that nothing uses/);
   });
   test("an already satisfied start or stop is idempotent, other redirects are errors", async () => {
     for (const operation of ["start", "stop"] as const)
-      assert.ok((await docker.daemonAnswer(operation, "id", reply(null, 304))).ok);
-    assert.equal(failure(await docker.daemonAnswer("kill", "id", reply(null, 304))).kind, "io");
+      if (!(await docker.daemonAnswer(operation, "id", reply(null, 304))).ok) expect.unreachable();
+    if (failure(await docker.daemonAnswer("kill", "id", reply(null, 304))).kind !== "io") expect.unreachable();
   });
   test("container create 404 identifies the missing image", async () => {
-    assert.deepEqual(failure(await docker.daemonAnswer("createContainer", "base", reply({}, 404))), {
+    expect(failure(await docker.daemonAnswer("createContainer", "base", reply({}, 404)))).toStrictEqual({
       kind: "image_not_found",
       image: "base",
     });
@@ -582,6 +581,6 @@ describe("daemon answers", () => {
       ["startExec", 409, "invalid_state"],
       ["start", 503, "io"],
     ] as const)
-      assert.equal(failure(await docker.daemonAnswer(operation, "id", reply(null, status))).kind, kind, operation);
+      expect(failure(await docker.daemonAnswer(operation, "id", reply(null, status))).kind, operation).toBe(kind);
   });
 });

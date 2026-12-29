@@ -1,8 +1,7 @@
 // The intake record machine through the package entry: a source event becomes exactly one item, or is
 // refused clearly. Guards are computed from the evaluation the event carries.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type IntakeEvent, type IntakeRecordRef, type IntakeState, intakeTransition } from "../src/index.ts";
 import { itemId, projectId } from "./ids.ts";
 
@@ -29,7 +28,7 @@ function evaluated(over: Partial<Omit<Extract<IntakeEvent, { type: "intake_evalu
 
 function step(state: IntakeState, event: IntakeEvent) {
   const result = intakeTransition(state, event);
-  assert.ok(result.ok, `rejected ${event.type} in ${state.tag}`);
+  if (!result.ok) expect.unreachable(`rejected ${event.type} in ${state.tag}`);
   return result.value;
 }
 
@@ -37,15 +36,18 @@ function step(state: IntakeState, event: IntakeEvent) {
 // the manifest and runtime it pins, so the item starts from a committed selection.
 test("an unblocked record goes through admission selection to admitted", () => {
   const admitting = step(observed, evaluated());
-  assert.deepEqual(admitting, { state: { tag: "admitting", record }, effects: [{ kind: "select_admission", record }] });
+  expect(admitting).toStrictEqual({
+    state: { tag: "admitting", record },
+    effects: [{ kind: "select_admission", record }],
+  });
   const admitted = step(admitting.state, {
     type: "admission_selected",
     itemId: itemId("item-1"),
     itemManifestRef: "manifest-1",
     pinnedRuntimeRef: "runtime-1",
   });
-  assert.equal(admitted.state.tag, "admitted");
-  assert.deepEqual(admitted.effects, [
+  if (admitted.state.tag !== "admitted") expect.unreachable();
+  expect(admitted.effects).toStrictEqual([
     {
       kind: "record_fact",
       fact: {
@@ -62,8 +64,8 @@ test("an unblocked record goes through admission selection to admitted", () => {
 // Why: guard source_not_in_trigger (true); a source object that left the trigger state must not become work.
 test("a source no longer in the trigger state is dismissed", () => {
   const next = step(observed, evaluated({ sourceInTrigger: false, publicationBarrierOpen: true }));
-  assert.equal(next.state.tag, "dismissed");
-  assert.deepEqual(next.effects, [
+  if (next.state.tag !== "dismissed") expect.unreachable();
+  expect(next.effects).toStrictEqual([
     { kind: "record_fact", fact: { fact: "intake_dismissed", record, reason: "source_not_in_trigger" } },
   ]);
 });
@@ -72,8 +74,8 @@ test("a source no longer in the trigger state is dismissed", () => {
 // with its reason, so status can say why it waits.
 test("a suspended project holds the record with that reason", () => {
   const next = step(observed, evaluated({ projectSuspended: true }));
-  assert.deepEqual(next.state, { tag: "held", record, reason: "project_suspended" });
-  assert.deepEqual(next.effects, [
+  expect(next.state).toStrictEqual({ tag: "held", record, reason: "project_suspended" });
+  expect(next.effects).toStrictEqual([
     { kind: "record_fact", fact: { fact: "intake_held", record, reason: "project_suspended" } },
   ]);
 });
@@ -81,15 +83,15 @@ test("a suspended project holds the record with that reason", () => {
 // Why: guard depth_exceeded (true); a spawn past the lineage limit is refused and a check-in assesses it.
 test("a record past the lineage depth limit is refused and assessed", () => {
   const next = step(observed, evaluated({ lineageDepth: 4, maxLineageDepth: 3 }));
-  assert.deepEqual(next.state, { tag: "refused_depth", record, lineageDepth: 4, maxLineageDepth: 3 });
-  assert.deepEqual(next.effects, [{ kind: "assess_checkin", record, reason: "depth_exceeded" }]);
+  expect(next.state).toStrictEqual({ tag: "refused_depth", record, lineageDepth: 4, maxLineageDepth: 3 });
+  expect(next.effects).toStrictEqual([{ kind: "assess_checkin", record, reason: "depth_exceeded" }]);
 });
 
 // Why: guard guards_pass (true); a held record is admitted once nothing blocks it any more.
 test("a held record is admitted when its blockers are gone", () => {
   const held: IntakeState = { tag: "held", record, reason: "blockers_open" };
   const next = step(held, evaluated());
-  assert.deepEqual(next.state, { tag: "admitting", record });
+  expect(next.state).toStrictEqual({ tag: "admitting", record });
 });
 
 // Why: guard guards_pass (false); a still-blocked record stays held with its first reason and nothing
@@ -97,20 +99,20 @@ test("a held record is admitted when its blockers are gone", () => {
 test("a held record that is still blocked stays held, reason kept", () => {
   const held: IntakeState = { tag: "held", record, reason: "publication_barrier" };
   const next = step(held, evaluated({ openBlockers: 2 }));
-  assert.deepEqual(next, { state: held, effects: [] });
+  expect(next).toStrictEqual({ state: held, effects: [] });
 });
 
 // Why: an invalid pack override blocks admission; the record waits for it to be valid again.
 test("a blocked admission holds the record for an invalid override", () => {
   const next = step({ tag: "admitting", record }, { type: "admission_blocked" });
-  assert.deepEqual(next.state, { tag: "held", record, reason: "invalid_override" });
+  expect(next.state).toStrictEqual({ tag: "held", record, reason: "invalid_override" });
 });
 
 // Why: a withdrawn source ends a held record instead of leaving it waiting forever.
 test("a withdrawn source dismisses a held record", () => {
   const next = step({ tag: "held", record, reason: "blockers_open" }, { type: "source_withdrawn" });
-  assert.equal(next.state.tag, "dismissed");
-  assert.deepEqual(next.effects, [
+  if (next.state.tag !== "dismissed") expect.unreachable();
+  expect(next.effects).toStrictEqual([
     { kind: "record_fact", fact: { fact: "intake_dismissed", record, reason: "source_withdrawn" } },
   ]);
 });
@@ -125,7 +127,7 @@ test("an admitted record refuses another evaluation", () => {
     pinnedRuntimeRef: "runtime-1",
   };
   const event = evaluated();
-  assert.deepEqual(intakeTransition(admitted, event), {
+  expect(intakeTransition(admitted, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: admitted, event },
   });

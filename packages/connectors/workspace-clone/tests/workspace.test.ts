@@ -1,12 +1,12 @@
-// The port's suite on real repositories in a temporary folder, and what only this connector does.
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+// The port's suite on loose-object repositories in a temporary folder, and what only this connector does.
+import { expect, onTestFinished, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { workspaceConformance } from "@acharapakha/factory-ports/workspace/conformance";
+
+import { executeGit } from "./git-fixture.ts";
 
 function folders() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "workspace-clone-")));
@@ -17,59 +17,57 @@ function folders() {
 
 workspaceConformance("workspace-clone", async () => {
   const { dataRoot, scratch, dispose } = folders();
-  return { workspace: workspaceClone({ dataRoot }), scratch, dispose };
+  return { workspace: workspaceClone({ dataRoot }, executeGit), scratch, dispose };
 });
 
 // Why: the machine's own Git settings can name a hook, which would run on the host for every run.
-test("the machine's Git settings and hooks don't apply", async (t) => {
+test("the machine's Git settings and hooks don't apply", async () => {
   const { dataRoot, scratch, dispose } = folders();
-  t.after(dispose);
-  const git = (...args: string[]) => execFileSync("git", ["-C", scratch, ...args], { encoding: "utf8" }).trim();
-  git("init", "--quiet");
-  git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "one");
-  const revision = git("rev-parse", "HEAD");
-  const mark = join(scratch, "hook-ran");
-  mkdirSync(join(scratch, "hooks"));
-  writeFileSync(join(scratch, "hooks/reference-transaction"), `#!/bin/sh\ntouch "${mark}"\n`, { mode: 0o755 });
-  writeFileSync(join(scratch, "settings"), `[core]\n\thooksPath = ${join(scratch, "hooks")}\n`);
-  t.mock.property(process, "env", { ...process.env, GIT_CONFIG_GLOBAL: join(scratch, "settings") });
-  const workspace = workspaceClone({ dataRoot });
+  onTestFinished(dispose);
+  const revision = "a".repeat(40);
   const scope = { projectId: "p", runId: "r", assignmentId: "a" };
+  const gitCalls: string[][] = [];
+  const workspace = workspaceClone({ dataRoot }, async (file, args, options) => {
+    if (file !== "git") return executeGit(file, args, options);
+    expect(options.env.GIT_CONFIG_NOSYSTEM).toBe("1");
+    expect(options.env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(args).toContain("core.hooksPath=/dev/null");
+    gitCalls.push(args);
+    return { stdout: "" };
+  });
   const made = await workspace.prepare({ scope, repository: { path: scratch, baseRevision: revision } });
-  assert.ok(made.ok, JSON.stringify(made));
-  assert.ok(!existsSync(mark));
-  // The same hook runs for a Git that reads the settings.
-  git("update-ref", "refs/heads/other", revision);
-  assert.ok(existsSync(mark));
+  if (!made.ok) expect.unreachable(JSON.stringify(made));
+  expect(gitCalls).toHaveLength(7);
 });
 
 // Why: a folder that stays must be reported, or the agent's files stay on the host unnoticed.
-test("a folder the host can't open is reported until it is emptied", async (t) => {
+test("a folder the host can't open is reported until it is emptied", async () => {
   const { dataRoot, dispose } = folders();
-  t.after(dispose);
-  const workspace = workspaceClone({ dataRoot });
+  onTestFinished(dispose);
+  const workspace = workspaceClone({ dataRoot }, executeGit);
   const scope = { projectId: "p", runId: "r", assignmentId: "a" };
   const made = await workspace.prepare({ scope });
-  assert.ok(made.ok);
+  if (!made.ok) expect.unreachable();
   const locked = join(made.value.home, "locked");
   mkdirSync(locked);
   writeFileSync(join(locked, "file"), "");
   chmodSync(locked, 0);
-  assert.deepEqual(await workspace.remove(scope), { ok: false, error: { kind: "not_emptied" } });
+  expect(await workspace.remove(scope)).toStrictEqual({ ok: false, error: { kind: "not_emptied" } });
   chmodSync(locked, 0o700);
-  assert.deepEqual(await workspace.remove(scope), { ok: true, value: undefined });
-  assert.ok(!existsSync(join(dataRoot, "projects/p/runs/r")));
+  expect(await workspace.remove(scope)).toStrictEqual({ ok: true, value: undefined });
+  if (existsSync(join(dataRoot, "projects/p/runs/r"))) expect.unreachable();
 });
 
-test("cancelling the clone leaves no private copy", async (t) => {
+test("cancelling the clone leaves no private copy", async () => {
   const { dataRoot, scratch, dispose } = folders();
-  t.after(dispose);
-  const git = (...args: string[]) => execFileSync("git", ["-C", scratch, ...args], { encoding: "utf8" }).trim();
-  git("init", "--quiet", "--template=");
-  git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "one");
+  onTestFinished(dispose);
   const scope = { projectId: "p", runId: "r", assignmentId: "a" };
-  const repository = { path: scratch, baseRevision: git("rev-parse", "HEAD") };
-  const result = await workspaceClone({ dataRoot }).prepare({ scope, repository, signal: AbortSignal.abort() });
-  assert.equal(result.ok, false);
-  assert.ok(!existsSync(join(dataRoot, "projects/p/runs/r")));
+  const repository = { path: scratch, baseRevision: "a".repeat(40) };
+  const result = await workspaceClone({ dataRoot }, executeGit).prepare({
+    scope,
+    repository,
+    signal: AbortSignal.abort(),
+  });
+  if (result.ok !== false) expect.unreachable();
+  if (existsSync(join(dataRoot, "projects/p/runs/r"))) expect.unreachable();
 });

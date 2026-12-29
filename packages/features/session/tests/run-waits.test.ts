@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ProfileChoiceRequest, RunOutcome } from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -32,8 +31,8 @@ import {
   winner,
 } from "./harness.ts";
 
-before(() => lab.open());
-after(() => lab.env.teardown());
+beforeAll(() => lab.open());
+afterAll(() => lab.env.teardown());
 
 // Why: an anonymous occurrence can close behind a named head, or both may be offered at once.
 for (const named of [false, true])
@@ -72,8 +71,7 @@ for (const named of [false, true])
       };
     };
     await lab.run(f, () => received(inbox));
-    assert.deepEqual(
-      f.executions.map((e) => e.objectiveRef),
+    expect(f.executions.map((e) => e.objectiveRef)).toStrictEqual(
       named ? ["work", "collect-first", "collect-second", "work"] : ["work", "collect-first", "work"],
     );
   });
@@ -94,11 +92,8 @@ test("parks after fresh abandonment of a collection until released", async () =>
     beforeRelease = f.executions.length;
     if (beforeRelease === 1) await gate(f, "one", "release");
   });
-  assert.equal(beforeRelease, 1);
-  assert.deepEqual(
-    f.executions.map((i) => i.objectiveRef),
-    ["collect-one", "work"],
-  );
+  if (beforeRelease !== 1) expect.unreachable();
+  expect(f.executions.map((i) => i.objectiveRef)).toStrictEqual(["collect-one", "work"]);
 });
 
 // Why: an empty mailbox cannot suppress a later collection or accepted advice.
@@ -111,7 +106,7 @@ for (const action of ["offer", "advice"] as const)
       if (i.fromState === "in_turn" && !f.commits.length) await gate(f, "one", action);
     };
     await lab.run(f, () => received(inbox));
-    assert.equal(f.executions[0]?.objectiveRef, action === "offer" ? "collect-one" : "one");
+    expect(f.executions[0]?.objectiveRef).toBe(action === "offer" ? "collect-one" : "one");
   });
 
 // Why: acceptance promises delivery through fresh recovery, exactly once.
@@ -132,10 +127,7 @@ test("retains accepted advice until its turn commits", async () => {
     if (i.fromState === "provisioning") await gate(f, "one", "advice");
   };
   await lab.run(f, () => received(inbox));
-  assert.deepEqual(
-    f.executions.map((i) => i.objectiveRef),
-    ["one", "one", "work"],
-  );
+  expect(f.executions.map((i) => i.objectiveRef)).toStrictEqual(["one", "one", "work"]);
 });
 
 // Why: a refused fresh session cannot exhaust a turn that control already abandoned.
@@ -144,13 +136,13 @@ test("reports recovery failure once after fresh abandonment", async () => {
   loseTurn(f);
   nonNative(f);
   const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
+  if (!provision) expect.unreachable();
   f.fakes["session.provision.v1"] = async (i) =>
     i.generation === 1
       ? provision(i)
       : { variant: "auth_isolation_unsupported", credentialIsolationEvidenceRef: "proof" };
-  assert.deepEqual(await unproven(f), { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
-  assert.equal(f.abandonments.length, 1);
+  expect(await unproven(f)).toStrictEqual({ variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
+  if (f.abandonments.length !== 1) expect.unreachable();
 });
 
 // Why: a timed gate survives loss of ordinary work and release must wake the abandoned objective.
@@ -162,18 +154,15 @@ test("holds normal work across fresh rehydration until the timed gate opens", as
   let beforeRelease = 0;
   const { result } = await lab.run(f, async () => {
     const messages: unknown = await inbox.result();
-    assert.ok(Array.isArray(messages));
-    assert.equal(messages[0]?.trigger, "every_minutes");
+    if (!Array.isArray(messages)) expect.unreachable();
+    if (messages[0]?.trigger !== "every_minutes") expect.unreachable();
     await lab.env.sleep("2 minutes");
     beforeRelease = f.executions.length;
     if (beforeRelease === 1) await gate(f, "timed", "release");
   });
-  assert.equal(beforeRelease, 1);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(
-    f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
-    [1, 2],
-  );
+  if (beforeRelease !== 1) expect.unreachable();
+  if (result.variant !== "completed") expect.unreachable();
+  expect<unknown>(f.executions.map((i) => i.logicalTurn.logicalTurnSeq)).toStrictEqual([1, 2]);
 });
 
 // Why: a committed checkpoint can defer replacement until admission. No owner requested a stop.
@@ -184,7 +173,7 @@ for (const cause of ["failover_decided", "auth_isolation_unsupported", "provisio
     nonNative(f);
     winner(f);
     const assemble = f.fakes["session.recordAssembly.v1"];
-    assert.ok(assemble);
+    if (!assemble) expect.unreachable();
     if (cause === "failover_decided") {
       f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
         fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
@@ -198,14 +187,14 @@ for (const cause of ["failover_decided", "auth_isolation_unsupported", "provisio
       if (i.toState === "stopped") await command(f, "cancel");
     };
     const outcome = await unproven(f);
-    assert.ok(!states(f).includes("stopped"));
-    assert.deepEqual(outcome, {
+    if (states(f).includes("stopped")) expect.unreachable();
+    expect(outcome).toStrictEqual({
       variant: cause === "failover_decided" ? "superseded" : "failed",
       cause,
       runId: f.start.runId,
     });
-    assert.equal(f.executions.length, 1);
-    assert.equal(f.releases.length, cause === "failover_decided" ? 2 : 3);
+    if (f.executions.length !== 1) expect.unreachable();
+    expect(f.releases.length).toBe(cause === "failover_decided" ? 2 : 3);
   });
 
 // Why: the winning checkpoint may require approval even when it contains no asks or task result.
@@ -233,9 +222,9 @@ for (const route of ["recovery", "empty disclosure", "stop and resume"])
     };
     // Only the turn that was lost has no journal.
     const outcome = route === "recovery" ? await unproven(f) : (await lab.run(f, during)).result;
-    assert.partialDeepStrictEqual(outcome, { variant: "cancelled" });
-    assert.equal(states(f).filter((s) => s === "admitting").length, 1);
-    if (route !== "stop and resume") assert.ok(states(f).includes("awaiting_approval"));
+    expect(outcome).toMatchObject({ variant: "cancelled" });
+    if (states(f).filter((s) => s === "admitting").length !== 1) expect.unreachable();
+    if (route !== "stop and resume") if (!states(f).includes("awaiting_approval")) expect.unreachable();
   });
 
 // Why: the journal and the checkpoint must agree even when neither has a result reference.
@@ -246,8 +235,8 @@ test("rejects a conflicting committed approval", async () => {
   f.hooks.transition = async (i) => {
     if (i.toState === "admitting" && f.commits.length) await command(f, "cancel");
   };
-  await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
-  assert.equal(f.commits.length, 1);
+  await expect(lab.run(f)).rejects.toMatchObject({ name: "WorkflowFailedError" });
+  if (f.commits.length !== 1) expect.unreachable();
 });
 
 // A permanent refusal cannot be cured by another check of the same binding.
@@ -258,9 +247,9 @@ test("fails before requesting a slot when no profile is eligible", async () => {
     skipped: [{ profileId: "profile", reason: "policy_denied" }],
   });
   const { result } = await lab.run(f);
-  assert.deepEqual(result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
-  assert.deepEqual(states(f), ["failed"]);
-  assert.equal(f.releases.length, 0);
+  expect(result).toStrictEqual({ variant: "failed", cause: "provision_failed", runId: f.start.runId });
+  expect(states(f)).toStrictEqual(["failed"]);
+  if (f.releases.length !== 0) expect.unreachable();
 });
 
 // A host outage before the first turn must leave the parent a proved failure.
@@ -270,8 +259,12 @@ for (const activity of ["session.workerStatus.v1", "session.provision.v1"] as co
     f.fakes[activity] = async () => {
       throw ApplicationFailure.nonRetryable("host unavailable", "unavailable");
     };
-    assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
-    assert.equal(f.executions.length, 0);
+    expect((await lab.run(f)).result).toStrictEqual({
+      variant: "failed",
+      cause: "provision_failed",
+      runId: f.start.runId,
+    });
+    if (f.executions.length !== 0) expect.unreachable();
   });
 
 // Why: the next run of the item would wait for that slot for up to eight days. The end of the item frees it.
@@ -281,7 +274,7 @@ test("a failed run whose slot is refused for good says that no other run may fol
   f.fakes["scheduling.release.v1"] = async () => {
     throw ApplicationFailure.nonRetryable("refused", "invalid_request");
   };
-  assert.deepEqual(await unproven(f), { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+  expect(await unproven(f)).toStrictEqual({ variant: "failed", cause: "provision_failed", runId: f.start.runId });
 });
 
 // A review can continue only after the parent learns that this run ended safely.
@@ -289,7 +282,7 @@ for (const stage of ["setup", "admission", "resume"])
   test(`a busy slot at the deadline ends ${stage} safely`, async () => {
     const f = fixture(`busy-${stage}`);
     const grant = f.fakes["scheduling.admit.v1"];
-    assert.ok(grant);
+    if (!grant) expect.unreachable();
     f.fakes["scheduling.admit.v1"] = async (request) => {
       if (stage === "admission" && !states(f).includes("admitting")) return grant(request);
       if (stage === "resume" && !states(f).includes("stopped")) {
@@ -302,24 +295,26 @@ for (const stage of ["setup", "admission", "resume"])
       if (toState === "stopped") await command(f, "resume");
     };
     if (stage === "resume") {
-      await assert.rejects(lab.run(f), (error) => {
-        assert.ok(error instanceof Error && error.cause instanceof ApplicationFailure);
-        assert.equal(error.cause.type, "provision_failed");
-        assert.deepEqual(error.cause.details?.[1], { safe: true });
-        return true;
-      });
+      await expect(lab.run(f)).rejects.toThrow(
+        expect.toSatisfy((error) => {
+          if (!(error instanceof Error && error.cause instanceof ApplicationFailure)) expect.unreachable();
+          if (error.cause.type !== "provision_failed") expect.unreachable();
+          expect(error.cause.details?.[1]).toStrictEqual({ safe: true });
+          return true;
+        }),
+      );
     } else {
       const { result, histories } = await lab.run(f);
-      assert.deepEqual(result, { variant: "failed", runId: f.start.runId, cause: "provision_failed" });
-      assert.equal(states(f).at(-1), "failed");
-      assert.equal(histories.flatMap(summarySchedules).length, 1);
+      expect(result).toStrictEqual({ variant: "failed", runId: f.start.runId, cause: "provision_failed" });
+      expect(states(f).at(-1)).toBe("failed");
+      if (histories.flatMap(summarySchedules).length !== 1) expect.unreachable();
     }
-    assert.ok(f.releases.at(-1)?.requestId);
+    if (!f.releases.at(-1)?.requestId) expect.unreachable();
   });
 
 // A succession of short waits can fill a history before there is a session to carry.
-test("continues an unprovisioned wait with its deadline and fence", async (t) => {
-  const lab = await ownLab(t);
+test("continues an unprovisioned wait with its deadline and fence", async () => {
+  const lab = await ownLab();
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   const times: number[] = [];
@@ -331,17 +326,17 @@ test("continues an unprovisioned wait with its deadline and fence", async (t) =>
     return { ...selected, skipped: [] };
   };
   const { histories, result } = await lab.run(f);
-  assert.equal(histories.length, 2);
-  assert.equal(result.variant, "completed");
-  assert.ok(Number(times[1]) >= Number(times[0]) + 90_000);
-  assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
-  assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
-  assert.equal(histories[0]?.events?.filter((e) => e.timerStartedEventAttributes).length, 0);
+  if (histories.length !== 2) expect.unreachable();
+  if (result.variant !== "completed") expect.unreachable();
+  if (!(Number(times[1]) >= Number(times[0]) + 90_000)) expect.unreachable();
+  expect(states(f).slice(0, 3)).toStrictEqual(["suspended", "requested", "provisioning"]);
+  if (!f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1))) expect.unreachable();
+  if (histories[0]?.events?.filter((e) => e.timerStartedEventAttributes).length !== 0) expect.unreachable();
 });
 
 // Even if each reset is close enough, a new delay cannot keep extending the same wait.
-test("successive resets cannot extend the profile wait past eight days", async (t) => {
-  const lab = await ownLab(t);
+test("successive resets cannot extend the profile wait past eight days", async () => {
+  const lab = await ownLab();
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   let calls = 0;
@@ -352,14 +347,14 @@ test("successive resets cannot extend the profile wait past eight days", async (
     return { variant: "binding_exhausted", retryAt, skipped: [] };
   };
   const { result } = await lab.run(f);
-  assert.equal(result.variant, "failed");
-  assert.equal(calls, 2);
-  assert.equal(f.releases.length, 0);
+  if (result.variant !== "failed") expect.unreachable();
+  if (calls !== 2) expect.unreachable();
+  if (f.releases.length !== 0) expect.unreachable();
 });
 
 // The owner can still end a carried wait immediately, without a new attempt or a host.
-test("cancels a suspended binding in its next history", async (t) => {
-  const lab = await ownLab(t);
+test("cancels a suspended binding in its next history", async () => {
+  const lab = await ownLab();
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   const waiting = Promise.withResolvers<void>();
@@ -376,10 +371,10 @@ test("cancels a suspended binding in its next history", async (t) => {
     await lab.env.sleep("1 minute");
     await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, commandKey: crypto.randomUUID() });
   });
-  assert.equal(histories.length, 2);
-  assert.equal(result.variant, "cancelled");
-  assert.deepEqual(states(f), ["suspended", "cancelled"]);
-  assert.equal(f.releases.length, 0);
+  if (histories.length !== 2) expect.unreachable();
+  if (result.variant !== "cancelled") expect.unreachable();
+  expect(states(f)).toStrictEqual(["suspended", "cancelled"]);
+  if (f.releases.length !== 0) expect.unreachable();
 });
 
 // A provisioned run must also leave when the account runs out between turns.
@@ -388,15 +383,15 @@ test("a refusal before the next turn bounds the wait to release the slot", async
   keepWorking(f);
   const grant = f.fakes["scheduling.admit.v1"];
   const release = f.fakes["scheduling.release.v1"];
-  assert.ok(grant && release);
+  if (!(grant && release)) expect.unreachable();
   f.fakes["scheduling.admit.v1"] = async (input) =>
     f.commits.length ? { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" } : grant(input);
   f.fakes["scheduling.release.v1"] = async (input) => {
     if (input.reason === "limit" && Context.current().info.attempt <= 12) throw new Error("no connection");
     return release(input);
   };
-  await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
-  assert.equal(f.releases.at(-1)?.reason, "interrupted");
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
+  if (f.releases.at(-1)?.reason !== "interrupted") expect.unreachable();
 });
 
 // Only a fresh run can choose another account after the agent has seen the work.
@@ -405,7 +400,7 @@ for (const removed of [true, false])
     const f = fixture();
     keepWorking(f);
     const grant = f.fakes["scheduling.admit.v1"];
-    assert.ok(grant);
+    if (!grant) expect.unreachable();
     f.fakes["scheduling.admit.v1"] = async (input) =>
       f.commits.length ? { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" } : grant(input);
     f.fakes["session.teardown.v1"] = async ({ sessionId }) => {
@@ -416,9 +411,9 @@ for (const removed of [true, false])
       if (toState === "suspended") await command(f, "cancel");
     };
     const result = removed ? (await lab.run(f)).result : await unproven(f);
-    assert.deepEqual(result, { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
-    assert.equal(f.releases.at(-1)?.reason, "limit");
-    assert.equal(f.commits.length, 1);
+    expect(result).toStrictEqual({ variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+    if (f.releases.at(-1)?.reason !== "limit") expect.unreachable();
+    if (f.commits.length !== 1) expect.unreachable();
   });
 
 // Why: a run that waits for its profile to come back would hold its item for ever.
@@ -430,15 +425,13 @@ for (const other of [{ profileId: "other" }, { provider: "other" }])
       asked.push(i);
       return { ...selected, skipped: [], ...other };
     };
-    await assert.rejects(
-      lab.run({ ...f, legacyChoice: true }),
+    await expect(lab.run({ ...f, legacyChoice: true })).rejects.toSatisfy(
       endedWith("contract_violation", /The run needs profile/),
     );
-    assert.deepEqual(
-      asked.map(({ provider, profileId }) => ({ provider, profileId })),
-      [{ provider: f.start.provider, profileId: f.start.profileId }],
-    );
-    assert.equal(f.executions.length, 0);
+    expect(asked.map(({ provider, profileId }) => ({ provider, profileId }))).toStrictEqual([
+      { provider: f.start.provider, profileId: f.start.profileId },
+    ]);
+    if (f.executions.length !== 0) expect.unreachable();
   });
 
 // Why: a refused profile stays refused, so the run has to end with the scheduler's reason.
@@ -449,8 +442,8 @@ test("ends with the reason when its profile is refused", async () => {
     calls++;
     throw ApplicationFailure.nonRetryable("No slot for this profile", "invalid_request");
   };
-  await assert.rejects(lab.run(f), endedWith("invalid_request", /No slot for this profile/));
-  assert.equal(calls, 1);
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("invalid_request", /No slot for this profile/));
+  if (calls !== 1) expect.unreachable();
 });
 
 // Why: a resumed run given another profile asked for a successor and stayed open until one started.
@@ -470,7 +463,9 @@ test("ends when a resumed run is given another profile", async () => {
     skipped: [],
     ...(stopped ? { profileId: "other" } : {}),
   });
-  await assert.rejects(lab.run({ ...f, legacyChoice: true }), endedWith("contract_violation", /The run needs profile/));
+  await expect(lab.run({ ...f, legacyChoice: true })).rejects.toSatisfy(
+    endedWith("contract_violation", /The run needs profile/),
+  );
 });
 
 // Why: the item would end with the reason that the provider has to change, and the owner would look in the wrong place.
@@ -478,7 +473,7 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
   const f = fixture();
   keepWorking(f);
   const assembly = f.fakes["session.recordAssembly.v1"];
-  assert.ok(assembly);
+  if (!assembly) expect.unreachable();
   let sessions = 0;
   f.fakes["session.recordAssembly.v1"] = async (i) =>
     ++sessions === 1
@@ -488,9 +483,9 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
     if (i.toState === "in_turn") await command(f, "stop");
     if (i.toState === "stopped") await command(f, "resume");
   };
-  await assert.rejects(lab.run(f), endedWith("provision_failed", /could not begin a new session/));
-  assert.ok(!states(f).includes("failed"));
-  assert.equal(new Set(f.releases.map(({ requestId }) => requestId)).size, 3);
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("provision_failed", /could not begin a new session/));
+  if (states(f).includes("failed")) expect.unreachable();
+  if (new Set(f.releases.map(({ requestId }) => requestId)).size !== 3) expect.unreachable();
 });
 
 // A stream-only account has no fresh reading until it gets another turn.
@@ -505,20 +500,17 @@ for (const freshness of ["unknown", "stale"] as const)
     };
     f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
     const quota = f.fakes["usage.quotaState.v1"];
-    assert.ok(quota);
+    if (!quota) expect.unreachable();
     f.fakes["usage.quotaState.v1"] = async (i) => ({
       ...(await quota(i)),
       freshness,
       availability: "unknown",
     });
     const { result } = await lab.run(f);
-    assert.equal(result.variant, "completed");
-    assert.equal(f.executions.length, 2);
-    assert.equal(polls, 0);
-    assert.deepEqual(
-      f.reports.map((r) => r.outcome),
-      ["limit", "success"],
-    );
+    if (result.variant !== "completed") expect.unreachable();
+    if (f.executions.length !== 2) expect.unreachable();
+    if (polls !== 0) expect.unreachable();
+    expect(f.reports.map((r) => r.outcome)).toStrictEqual(["limit", "success"]);
   });
 
 for (const repeat of [false, true])
@@ -527,7 +519,7 @@ for (const repeat of [false, true])
     let reset = 0;
     f.fakes["session.runTurn.v1"] = async (i) => {
       const now = await lab.env.currentTimeMs();
-      assert.ok(now >= reset, "a retry started before reset");
+      if (!(now >= reset)) expect.unreachable("a retry started before reset");
       f.executions.push(i);
       if (!repeat && f.executions.length === 2) return completion(i);
       reset = now + 90_000;
@@ -559,25 +551,22 @@ for (const repeat of [false, true])
     };
     f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++writes });
     const quota = f.fakes["usage.quotaState.v1"];
-    assert.ok(quota);
+    if (!quota) expect.unreachable();
     f.fakes["usage.quotaState.v1"] = async (i) => ({
       ...(await quota(i)),
       freshness: "unknown",
       availability: "unknown",
     });
     if (repeat) {
-      await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
-      assert.equal(f.executions.length, 4);
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("quota_retries_exhausted", /plan limit/));
+      if (f.executions.length !== 4) expect.unreachable();
     } else {
-      assert.equal((await lab.run(f)).result.variant, "completed");
-      assert.deepEqual(
-        f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
-        [1, 2],
-      );
+      if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+      expect<unknown>(f.executions.map((i) => i.logicalTurn.logicalTurnSeq)).toStrictEqual([1, 2]);
     }
-    assert.equal(polls, 0);
-    assert.equal(writes, repeat ? 4 : 1);
-    assert.equal(f.reports.findLast((r) => r.outcome === "limit")?.resetsAt, new Date(reset).toISOString());
+    if (polls !== 0) expect.unreachable();
+    expect(writes).toBe(repeat ? 4 : 1);
+    expect(f.reports.findLast((r) => r.outcome === "limit")?.resetsAt).toBe(new Date(reset).toISOString());
   });
 
 test("ends non-retryably when a reported reset would take more than eight days", async () => {
@@ -589,17 +578,19 @@ test("ends non-retryably when a reported reset would take more than eight days",
     fence,
     resetsAt: new Date((await lab.env.currentTimeMs()) + 9 * 24 * 60 * 60 * 1000).toISOString(),
   });
-  await assert.rejects(lab.run(f), (error: unknown) => {
-    assert.ok(endedWith("quota_reset_too_far", /more than eight days away/, true)(error));
-    assert.ok(error instanceof Error && error.cause instanceof ApplicationFailure);
-    assert.deepEqual(error.cause.details?.[1], { safe: true });
-    return true;
-  });
-  assert.ok(f.releases.some((release) => release.reason === "limit"));
+  await expect(lab.run(f)).rejects.toThrow(
+    expect.toSatisfy((error: unknown) => {
+      if (!endedWith("quota_reset_too_far", /more than eight days away/, true)(error)) expect.unreachable();
+      if (!(error instanceof Error && error.cause instanceof ApplicationFailure)) expect.unreachable();
+      expect(error.cause.details?.[1]).toStrictEqual({ safe: true });
+      return true;
+    }),
+  );
+  if (!f.releases.some((release) => release.reason === "limit")) expect.unreachable();
 });
 
-test("a history cut preserves the retries and the fourth reported limit ends the run", async (t) => {
-  const lab = await ownLab(t);
+test("a history cut preserves the retries and the fourth reported limit ends the run", async () => {
+  const lab = await ownLab();
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   f.snapshot.values["check_in.triggers"].every_turns = 100;
@@ -618,7 +609,7 @@ test("a history cut preserves the retries and the fourth reported limit ends the
     if (++turns === 3) return completion(i, "continue");
     if (turns === 6) return completion(i);
     const execution = Context.current().info.workflowExecution;
-    assert.ok(execution);
+    if (!execution) expect.unreachable();
     histories.push(execution.runId);
     return {
       variant: "limit_hit",
@@ -628,27 +619,26 @@ test("a history cut preserves the retries and the fourth reported limit ends the
       resetsAt: new Date((await lab.env.currentTimeMs()) + 1_000).toISOString(),
     };
   };
-  await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
-  assert.equal(turns, 5);
-  assert.equal(f.commits.length, 1);
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("quota_retries_exhausted", /plan limit/));
+  if (turns !== 5) expect.unreachable();
+  if (f.commits.length !== 1) expect.unreachable();
   const [first, second, third, fourth] = histories;
-  assert.equal(first, second);
-  assert.notEqual(second, third);
-  assert.equal(third, fourth);
+  if (first !== second) expect.unreachable();
+  expect(second).not.toBe(third);
+  if (third !== fourth) expect.unreachable();
 });
 
 // Why: the owner has to see which run to look at when another one waits for its slot.
 test("names the run that holds the slot while it waits", async () => {
   const f = fixture();
   const admit = f.fakes["scheduling.admit.v1"];
-  assert.ok(admit);
+  if (!admit) expect.unreachable();
   const holder = fixture("holder").start.runId;
-  const waiting = Promise.withResolvers<void>();
   let free = false;
   let polls = 0;
   f.fakes["scheduling.admit.v1"] = async (i) => {
     if (free) return admit(i);
-    if (++polls > 1) waiting.resolve();
+    polls++;
     return { variant: "unavailable", reason: "no_slot", heldBy: [holder] };
   };
   const slotHeldBy = () => lab.handle(f).query("slotHeldBy");
@@ -657,11 +647,12 @@ test("names the run that holds the slot while it waits", async () => {
     if (i.toState === "in_turn") granted = await slotHeldBy();
   };
   await lab.run(f, async () => {
-    await waiting.promise;
-    assert.deepEqual(await slotHeldBy(), ["holder"]);
+    await lab.env.sleep(5000);
+    expect(polls).toBe(2);
+    expect(await slotHeldBy()).toStrictEqual(["holder"]);
     free = true;
   });
-  assert.deepEqual(granted, []);
+  expect(granted).toStrictEqual([]);
 });
 
 // Why: a broken or stalled gate or mailbox redirect at close must never skip recording how the run ended, for any outcome.
@@ -676,7 +667,7 @@ for (const [kind, fault] of [
     const f = fixture();
     const summaries: RunOutcome[] = [];
     f.fakes["context.recordSummary.v1"] = async ({ projectId: p, runId, outcome }) => {
-      assert.deepEqual([p, runId], [f.start.projectId, f.start.runId]);
+      expect([p, runId]).toStrictEqual([f.start.projectId, f.start.runId]);
       summaries.push(outcome);
       if (fault === "stalled_scan") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
       return { summaryId: "summary" };
@@ -695,7 +686,7 @@ for (const [kind, fault] of [
       nonNative(f);
       f.fakes["session.readJournal.v1"] = async ({ projectId: p, runId, logicalTurn }) => {
         const [lost] = f.executions;
-        assert.ok(lost);
+        if (!lost) expect.unreachable();
         const { journalRef: journalId, journalDigest: digest } = completion(lost);
         return {
           variant: "found",
@@ -742,52 +733,60 @@ for (const [kind, fault] of [
           e.signalExternalWorkflowExecutionInitiatedEventAttributes?.signalName === "pipeline.checkInAdviceAccepted.v1",
       );
       const initiated = signal?.eventId;
-      assert.ok(initiated);
-      assert.ok(
-        events.some((e) => e.signalExternalWorkflowExecutionFailedEventAttributes?.initiatedEventId?.equals(initiated)),
-      );
+      if (!initiated) expect.unreachable();
+      if (
+        !events.some((e) => e.signalExternalWorkflowExecutionFailedEventAttributes?.initiatedEventId?.equals(initiated))
+      )
+        expect.unreachable();
     } else {
       const activity = fault === "stalled_scan" ? "messaging.scanMailbox.v1" : "messaging.redirect.v1";
       const scheduled = events.findLast((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === activity);
-      assert.ok(scheduled?.eventId, activity);
+      if (!scheduled?.eventId) expect.unreachable(activity);
       const scheduledId = scheduled.eventId;
       if (fault === "failed_redirect") {
-        assert.ok(events.some((e) => e.activityTaskFailedEventAttributes?.scheduledEventId?.equals(scheduledId)));
+        if (!events.some((e) => e.activityTaskFailedEventAttributes?.scheduledEventId?.equals(scheduledId)))
+          expect.unreachable();
       } else {
-        assert.ok(
-          events.some((e) => e.activityTaskCancelRequestedEventAttributes?.scheduledEventId?.equals(scheduledId)),
-        );
+        if (!events.some((e) => e.activityTaskCancelRequestedEventAttributes?.scheduledEventId?.equals(scheduledId)))
+          expect.unreachable();
       }
       if (fault === "stalled_scan") {
         const [summary] = summarySchedules({ events });
         const summaryId = summary?.eventId;
         const task = scheduled.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
-        assert.ok(
-          summaryId &&
+        if (
+          !(
+            summaryId &&
             task &&
-            summary?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId?.equals(task),
-        );
+            summary?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId?.equals(task)
+          )
+        )
+          expect.unreachable();
         const timer = events.find(
           (e) =>
             e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
             e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(600),
         )?.eventId;
-        assert.ok(timer && events.some((e) => e.timerFiredEventAttributes?.startedEventId?.equals(timer)));
+        if (!(timer && events.some((e) => e.timerFiredEventAttributes?.startedEventId?.equals(timer))))
+          expect.unreachable();
         const teardown = events.findLast(
           (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.teardown.v1",
         )?.eventId;
-        assert.ok(
-          teardown &&
+        if (
+          !(
+            teardown &&
             events.some(
               (e) =>
                 e.activityTaskCompletedEventAttributes?.scheduledEventId?.equals(teardown) &&
                 e.eventId?.lessThan(summaryId),
-            ),
-        );
+            )
+          )
+        )
+          expect.unreachable();
       }
     }
-    assert.equal(result.variant, kind);
-    assert.deepEqual(summaries, [result]);
+    if (result.variant !== kind) expect.unreachable();
+    expect(summaries).toStrictEqual([result]);
   });
 
 // Why: summary recording is best-effort within one minute; a refusal, slow retry or stall must never alter a run's end.
@@ -803,15 +802,15 @@ for (const mode of ["failed", "slow", "stalled"] as const)
       throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
     };
     const { result, histories } = await lab.run(f);
-    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    expect(result).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "result" });
     const scheduled = histories[0]?.events
       ?.map((e) => e.activityTaskScheduledEventAttributes)
       .find((a) => a?.activityType?.name === "context.recordSummary.v1");
-    assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 60);
-    assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 30);
+    expect(Number(scheduled?.scheduleToCloseTimeout?.seconds)).toBe(60);
+    expect(Number(scheduled?.startToCloseTimeout?.seconds)).toBe(30);
     const { startTime, closeTime } = await lab.handle(f).describe();
-    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
-    assert.equal(calls, mode === "slow" ? 2 : 1);
+    if (!(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000)) expect.unreachable();
+    expect(calls).toBe(mode === "slow" ? 2 : 1);
   });
 
 // Why: a completed run can return without a stored fence if nobody cancelled it before teardown ended.
@@ -819,7 +818,7 @@ for (const mode of ["returns", "stalls"] as const)
   test(`a cancel during a summary that ${mode} cannot undo completion after a refused fence`, async () => {
     const f = fixture();
     const fence = f.fakes["session.fenceAttempt.v1"];
-    assert.ok(fence);
+    if (!fence) expect.unreachable();
     let refused = false;
     f.fakes["session.fenceAttempt.v1"] = async (i) => {
       if (i.variant !== "stop") return fence(i);
@@ -834,26 +833,26 @@ for (const mode of ["returns", "stalls"] as const)
       return { summaryId: "summary" };
     };
     const { result, histories } = await lab.run(f);
-    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
-    assert.ok(refused);
-    assert.equal(calls, mode === "stalls" ? 2 : 1);
+    expect(result).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "result" });
+    if (!refused) expect.unreachable();
+    expect(calls).toBe(mode === "stalls" ? 2 : 1);
     const events = histories[0]?.events ?? [];
     const summary = summarySchedules({ events })[0]?.eventId;
     const cancel = events.find(
       (e) => e.workflowExecutionSignaledEventAttributes?.signalName === "session.runCommand.v1",
     )?.eventId;
-    assert.ok(summary && cancel);
+    if (!(summary && cancel)) expect.unreachable();
     const end = events.find((e) => {
       const task = mode === "returns" ? e.activityTaskCompletedEventAttributes : e.activityTaskFailedEventAttributes;
       return task?.scheduledEventId?.equals(summary);
     });
-    assert.ok(cancel.greaterThan(summary) && end?.eventId?.greaterThan(cancel));
+    if (!(cancel.greaterThan(summary) && end?.eventId?.greaterThan(cancel))) expect.unreachable();
   });
 
 test("an unproven end leaves no summary", async () => {
   const f = fixture();
   cutOff(f, "missing", () => giveUp(f));
-  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  expect(await unproven(f)).toStrictEqual({ variant: "cancelled", runId: f.start.runId });
   await assertNoSummary(f);
 });
 
@@ -870,22 +869,22 @@ for (const kind of ["activity_failure", "end_overdue"] as const)
       f.fakes["session.prepareCommit.v1"] = async () => {
         throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
       };
-      await assert.rejects(lab.run(f), endedWith("journal_not_found", /no file/));
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("journal_not_found", /no file/));
     } else {
       f.fakes["messaging.bindBatch.v1"] = async () => {
         await giveUp(f);
         throw new Error("no connection");
       };
-      await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
     }
-    assert.equal(summaries, 0);
+    if (summaries !== 0) expect.unreachable();
   });
 
 // A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.
 test("a late remark restarts the writer and only the second result finishes the run", async () => {
   const f = fixture();
   const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
+  if (!provision) expect.unreachable();
   const sessions = new Set<string>();
   f.fakes["session.provision.v1"] = async (receipt) => {
     sessions.add(receipt.sessionId);
@@ -901,9 +900,9 @@ test("a late remark restarts the writer and only the second result finishes the 
       : { turnOutcome: "result" as const, resultRef: "second" }),
   });
   const { result } = await lab.run(f);
-  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
-  assert.equal(sessions.size, 2);
-  assert.notEqual(f.commits[0]?.fence.attemptId, f.commits[1]?.fence.attemptId);
+  expect(result).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "second" });
+  if (sessions.size !== 2) expect.unreachable();
+  expect(f.commits[0]?.fence.attemptId).not.toBe(f.commits[1]?.fence.attemptId);
 });
 
 // The restart leaves no session behind. With one turn per history, only what is carried over names the account.
@@ -934,8 +933,9 @@ for (const limited of [false, true])
         : { turnOutcome: "result" as const, resultRef: "second" }),
     });
     const { result, histories } = await lab.run(run);
-    if (limited) assert.deepEqual(result, { variant: "superseded", runId: f.start.runId, cause: "failover_decided" });
-    else assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+    if (limited)
+      expect(result).toStrictEqual({ variant: "superseded", runId: f.start.runId, cause: "failover_decided" });
+    else expect(result).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "second" });
     const checks = histories.flatMap(({ events }) =>
       (events ?? []).flatMap((e) =>
         e.activityTaskScheduledEventAttributes?.activityType?.name === "session.workerStatus.v1"
@@ -943,10 +943,7 @@ for (const limited of [false, true])
           : [],
       ),
     );
-    assert.deepEqual(checks, ["run.host", "run.host"]);
-    assert.ok(histories.length > 1);
-    assert.deepEqual(
-      asked.map((i) => i.profileId),
-      [undefined, selected.profileId],
-    );
+    expect(checks).toStrictEqual(["run.host", "run.host"]);
+    if (!(histories.length > 1)) expect.unreachable();
+    expect(asked.map((i) => i.profileId)).toStrictEqual([undefined, selected.profileId]);
   });

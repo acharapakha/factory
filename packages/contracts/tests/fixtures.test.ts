@@ -1,16 +1,15 @@
-// The family fixtures, black box: through the contracts CLI's `fixtures` check, and through the
+// The family fixtures, black box: through the `fixtures` check, and through the
 // generated validators the package exports.
 
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { fixtures } from "../scripts/fixtures.ts";
 import * as contracts from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const FIXTURES = join(PACKAGE, "fixtures");
 
 function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
@@ -20,7 +19,7 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A fixture file, parsed and narrowed. */
 function readJson(path: string): Readonly<Record<string, unknown>> {
   const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  assert.ok(isRecord(parsed), path);
+  if (!isRecord(parsed)) expect.unreachable(path);
   return parsed;
 }
 
@@ -36,26 +35,16 @@ interface Finding {
 }
 
 function fixtureFindings(root: string): { code: number | null; findings: Finding[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "fixtures", "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  assert.ok(isRecord(parsed) && Array.isArray(parsed.findings), r.stdout);
-  const findings = parsed.findings.filter(
-    (f): f is Finding =>
-      isRecord(f) && typeof f.rule === "string" && typeof f.file === "string" && typeof f.what === "string",
-  );
-  return { code: r.status, findings };
+  const findings = fixtures(root);
+  return { code: findings.length ? 1 : 0, findings: [...findings] };
 }
 
 /** A copy of this package's schemas, settings catalogue and family fixtures, to change without touching the real tree. */
 function withCopy(body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "contracts-fixtures-"));
   try {
-    cpSync(join(PACKAGE, "schemas"), join(dir, "schemas"), { recursive: true });
-    cpSync(join(PACKAGE, "settings"), join(dir, "settings"), { recursive: true });
-    for (const kind of ["valid", "invalid"]) {
-      cpSync(join(FIXTURES, kind), join(dir, "fixtures", kind), { recursive: true });
+    for (const part of ["schemas", "fixtures/valid", "fixtures/invalid"]) {
+      cpSync(join(PACKAGE, part, "common"), join(dir, part, "common"), { recursive: true });
     }
     body(dir);
   } finally {
@@ -70,24 +59,21 @@ test("the gate fails an accepted invalid fixture, a rejection by the wrong check
     const invalid = join(dir, "fixtures", "invalid", "common");
     const labels = join(invalid, "Labels", "nx-missing-sensitive-source.json");
     const fixture = readJson(labels);
-    assert.ok(isRecord(fixture.value));
+    if (!isRecord(fixture.value)) expect.unreachable();
     writeFileSync(labels, JSON.stringify({ ...fixture, value: { ...fixture.value, sSources: ["src-1"] } }));
     const ref = join(invalid, "Ref", "nx-cross-project-ref.json");
     writeFileSync(ref, JSON.stringify({ ...readJson(ref), rejectedBy: "sensitive-sources" }));
     renameSync(join(dir, "fixtures", "valid", "common", "Fence"), join(dir, "fence-aside"));
 
     const r = fixtureFindings(dir);
-    assert.equal(r.code, 1);
-    assert.deepEqual(
-      r.findings.map((f) => [f.rule, f.file]),
-      [
-        ["invalid-not-alone", "fixtures/invalid/common/Labels/nx-missing-sensitive-source.json"],
-        ["invalid-not-alone", "fixtures/invalid/common/Ref/nx-cross-project-ref.json"],
-        ["missing", "schemas/common/Fence.schema.yaml"],
-      ],
-    );
-    assert.match(r.findings[0]?.what ?? "", /expected rejection by sensitive-sources alone, got none/);
-    assert.match(r.findings[1]?.what ?? "", /expected rejection by sensitive-sources alone, got ref-in-project/);
+    if (r.code !== 1) expect.unreachable();
+    expect(r.findings.map((f) => [f.rule, f.file])).toStrictEqual([
+      ["invalid-not-alone", "fixtures/invalid/common/Labels/nx-missing-sensitive-source.json"],
+      ["invalid-not-alone", "fixtures/invalid/common/Ref/nx-cross-project-ref.json"],
+      ["missing", "schemas/common/Fence.schema.yaml"],
+    ]);
+    expect(r.findings[0]?.what ?? "").toMatch(/expected rejection by sensitive-sources alone, got none/);
+    expect(r.findings[1]?.what ?? "").toMatch(/expected rejection by sensitive-sources alone, got ref-in-project/);
   });
 });
 
@@ -101,15 +87,12 @@ test("the gate rejects malformed fixtures and folders that name no schema", () =
     mkdirSync(join(dir, "fixtures", "valid", "common", "Content"));
     writeFileSync(join(dir, "fixtures", "valid", "README.md"), "stray\n");
     const r = fixtureFindings(dir);
-    assert.deepEqual(
-      r.findings.map((f) => [f.rule, f.file]),
-      [
-        ["malformed", "fixtures/valid/README.md"],
-        ["unknown-schema", "fixtures/valid/common/Content"],
-        ["malformed", "fixtures/valid/common/Labels/broken.json"],
-        ["malformed", "fixtures/valid/common/Labels/claims.json"],
-      ],
-    );
+    expect(r.findings.map((f) => [f.rule, f.file])).toStrictEqual([
+      ["malformed", "fixtures/valid/README.md"],
+      ["unknown-schema", "fixtures/valid/common/Content"],
+      ["malformed", "fixtures/valid/common/Labels/broken.json"],
+      ["malformed", "fixtures/valid/common/Labels/claims.json"],
+    ]);
   });
 });
 
@@ -127,16 +110,16 @@ test("the generated validators give the gate's schema verdict on every family fi
     for (const family of visible(join(FIXTURES, kind))) {
       for (const name of visible(join(FIXTURES, kind, family))) {
         const validate = exported.get(`validate${name}`);
-        assert.ok(isValidator(validate), `validate${name} is exported`);
+        if (!isValidator(validate)) expect.unreachable(`validate${name} is exported`);
         for (const file of visible(join(FIXTURES, kind, family, name))) {
           const { value, rejectedBy } = readJson(join(FIXTURES, kind, family, name, file));
-          assert.equal(validate(value), rejectedBy !== "schema", `${kind}/${family}/${name}/${file}`);
+          expect(validate(value), `${kind}/${family}/${name}/${file}`).toBe(rejectedBy !== "schema");
           count += 1;
         }
       }
     }
   }
-  assert.ok(count >= 40, `only ${count} fixtures`);
+  if (!(count >= 40)) expect.unreachable(`only ${count} fixtures`);
 });
 
 // Why: Content is a template with no fixtures of its own; a field that instantiates it must accept a
@@ -174,14 +157,17 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
       provenanceRef: "prov-1",
       disclosureScopeRef: "ds-1",
     };
-    const refTo = (projectId: string, schemaId = "urn:factory:common:Instant:1"): contracts.Ref => ({
-      projectId: projectId as contracts.ProjectId,
-      kind: "artifact",
-      id: "art-1",
-      schemaId,
-      labels: marked,
-      provenanceRef: "prov-1",
-    });
+    const refTo = (projectId: string, schemaId = "urn:factory:common:Instant:1"): contracts.Ref => {
+      if (!contracts.validateProjectId(projectId)) expect.unreachable();
+      return {
+        projectId,
+        kind: "artifact",
+        id: "art-1",
+        schemaId,
+        labels: marked,
+        provenanceRef: "prov-1",
+      };
+    };
     const byRef: contracts.Content<contracts.Instant, typeof ID> = {
       ...inline,
       value: { variant: "ref", ref: refTo("proj-1") },
@@ -236,7 +222,7 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
         }),
       );
     }
-    assert.deepEqual(fixtureFindings(dir), { code: 0, findings: [] });
+    expect(fixtureFindings(dir)).toStrictEqual({ code: 0, findings: [] });
   });
 });
 
@@ -252,5 +238,5 @@ test("generated generic uses type schemaId as the argument's literal schema ID",
   ] = [true, true];
   // @ts-expect-error another schema's ID is not this body's
   const wrong: contracts.Message["body"]["schemaId"] = "urn:factory:common:Text:1";
-  assert.deepEqual([...ids, wrong], [true, true, "urn:factory:common:Text:1"]);
+  expect<unknown>([...ids, wrong]).toStrictEqual([true, true, "urn:factory:common:Text:1"]);
 });

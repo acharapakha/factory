@@ -1,13 +1,12 @@
 // deterministicEligible holds only when all six conditions do and names each that fails; outageSafe admits a tool
 // during a policy-store outage only when it meets every part of the outage rule, whatever its flag says.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { EffectDeclaration, ToolCatalogueEntry } from "@acharapakha/factory-contracts";
 import { deterministicEligible, outageSafe, type ValueSource } from "../src/index.ts";
 import { EFFECT_CLASSES } from "./effect-classes.ts";
 
 const STATUS = EFFECT_CLASSES.find((c) => c.effectClass === "tracker_status");
-assert.ok(STATUS);
+if (!STATUS) expect.unreachable();
 const STATUS_DECL: EffectDeclaration = STATUS;
 
 const TRUSTED: ValueSource = {
@@ -20,8 +19,10 @@ const TRUSTED: ValueSource = {
 };
 
 test("a status update from committed state, closed values and a recorded payload is eligible", () => {
-  assert.deepEqual(deterministicEligible(STATUS_DECL, TRUSTED), { eligible: true });
-  assert.deepEqual(deterministicEligible(STATUS_DECL, { ...TRUSTED, valueFrom: "trusted_store" }), { eligible: true });
+  expect(deterministicEligible(STATUS_DECL, TRUSTED)).toStrictEqual({ eligible: true });
+  expect(deterministicEligible(STATUS_DECL, { ...TRUSTED, valueFrom: "trusted_store" })).toStrictEqual({
+    eligible: true,
+  });
 });
 
 test("each condition failing alone makes it ineligible and is named", () => {
@@ -35,17 +36,20 @@ test("each condition failing alone makes it ineligible and is named", () => {
     [6, STATUS_DECL, { ...TRUSTED, recorded: false }],
   ];
   for (const [condition, decl, source] of cases)
-    assert.deepEqual(deterministicEligible(decl, source), { eligible: false, failed: [condition] }, `${condition}`);
+    expect<unknown>(deterministicEligible(decl, source), `${condition}`).toStrictEqual({
+      eligible: false,
+      failed: [condition],
+    });
 });
 
 test("an unknown runtime valueFrom fails condition 3", () => {
   const source: ValueSource = { ...TRUSTED, valueFrom: "untrusted_cache" as unknown as ValueSource["valueFrom"] };
-  assert.deepEqual(deterministicEligible(STATUS_DECL, source), { eligible: false, failed: [3] });
+  expect(deterministicEligible(STATUS_DECL, source)).toStrictEqual({ eligible: false, failed: [3] });
 });
 
 test("a status publisher given arbitrary caller text is rejected on condition 5 among others", () => {
   const r = deterministicEligible(STATUS_DECL, { ...TRUSTED, valueFrom: "caller", callerSupplied: ["text"] });
-  assert.deepEqual(r, { eligible: false, failed: [3, 5] });
+  expect(r).toStrictEqual({ eligible: false, failed: [3, 5] });
 });
 
 const RECORD_EVIDENCE: ToolCatalogueEntry = {
@@ -66,8 +70,8 @@ const RECORD_EVIDENCE: ToolCatalogueEntry = {
 };
 
 test("record_evidence as catalogued is outage-safe", () => {
-  assert.equal(outageSafe(RECORD_EVIDENCE), true);
-  assert.equal(outageSafe({ ...RECORD_EVIDENCE, idempotency: ["R", "H"] }), true);
+  expect(outageSafe(RECORD_EVIDENCE)).toBe(true);
+  expect(outageSafe({ ...RECORD_EVIDENCE, idempotency: ["R", "H"] })).toBe(true);
 });
 
 test("a tool that breaks any part of the outage rule is not outage-safe, even when flagged", () => {
@@ -91,5 +95,5 @@ test("a tool that breaks any part of the outage rule is not outage-safe, even wh
       { ...RECORD_EVIDENCE, idempotency: ["X" as unknown as ToolCatalogueEntry["idempotency"][number]] },
     ],
   ];
-  for (const [why, tool] of broken) assert.equal(outageSafe(tool), false, why);
+  for (const [why, tool] of broken) expect(outageSafe(tool), why).toBe(false);
 });

@@ -1,11 +1,10 @@
 // Many real races on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh in a part of their own.
 // Every choice comes from the printed seed: RACE_SEED repeats them, RACES sets how many races each test runs.
 // The order in which the database serves concurrent calls is its own, so a repeat need not meet the same interleaving.
-import assert from "node:assert/strict";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
 import { randomInt } from "node:crypto";
 import { once } from "node:events";
 import { createServer, connect as dial, type Socket } from "node:net";
-import { after, before, type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -33,13 +32,13 @@ let database: Awaited<ReturnType<typeof openDatabase>>;
 const lanes: Lane[] = [];
 /** Everything opened so far, the newest last, so that a set-up that fails halfway is closed too. */
 const opened: (() => Promise<unknown>)[] = [];
-before(async () => {
+beforeAll(async () => {
   database = await openDatabase(16);
   opened.push(database.close);
   // One after another: `project` sets its project on the one client of the owner.
   for (let n = 0; n < LANES; n++) lanes.push(await openLane());
 }, limit);
-after(async () => {
+afterAll(async () => {
   for (const close of opened.reverse()) await close();
 }, limit);
 
@@ -76,7 +75,7 @@ function random(race: number) {
   return {
     below,
     chance: (p: number) => next() < p,
-    pick: <T>(of: readonly T[]) => of[below(of.length)] ?? assert.fail(),
+    pick: <T>(of: readonly T[]) => of[below(of.length)] ?? expect.unreachable(),
   };
 }
 type Random = ReturnType<typeof random>;
@@ -91,8 +90,8 @@ async function drained<const T extends readonly unknown[]>(calls: T) {
 }
 
 /** Runs all races over the lanes and reports the seed. A failure names the seed and the race. */
-async function inLanes(t: TestContext, race: (lane: Lane, random: Random, i: number) => Promise<void>) {
-  t.diagnostic(`seed ${seed}, ${races} races`);
+async function inLanes(race: (lane: Lane, random: Random, i: number) => Promise<void>) {
+  console.info(`seed ${seed}, ${races} races`);
   // A test that failed before this one may have left a slot taken.
   for (const lane of lanes) await lane.rows("delete from public.capacity_reservations");
   tally.clear();
@@ -101,7 +100,7 @@ async function inLanes(t: TestContext, race: (lane: Lane, random: Random, i: num
   // Every lane ends its race before the test fails, or it would go on into the next test.
   await Promise.all(
     lanes.map(async (lane) => {
-      while (next < races && !failure && !t.signal.aborted) {
+      while (next < races && !failure && !new AbortController().signal.aborted) {
         const i = next++;
         try {
           await race(lane, random(i), i);
@@ -112,7 +111,7 @@ async function inLanes(t: TestContext, race: (lane: Lane, random: Random, i: num
     }),
   );
   if (failure) throw failure;
-  t.diagnostic([...tally].map(([what, n]) => `${what}: ${n}`).join(", "));
+  console.info([...tally].map(([what, n]) => `${what}: ${n}`).join(", "));
 }
 
 const codeOf = (error: unknown) =>
@@ -153,8 +152,8 @@ function repeating(p: Lane["p"]): Lane["p"] {
   };
 }
 function refusedAs(answer: Awaited<ReturnType<typeof attempt>>, ...codes: string[]) {
-  assert.ok(!answer.ok, `expected ${codes}, got ${JSON.stringify(answer)}`);
-  assert.ok(codes.includes(answer.code), `expected ${codes}, got ${answer.code}`);
+  if (answer.ok) expect.unreachable(`expected ${codes}, got ${JSON.stringify(answer)}`);
+  if (!codes.includes(answer.code)) expect.unreachable(`expected ${codes}, got ${answer.code}`);
 }
 
 const uuid = () => crypto.randomUUID();
@@ -200,201 +199,195 @@ const cleanups: Record<Variant, readonly TurnAbandonEvent[]> = {
 
 // Why: an attempt that was replaced, stopped or fenced off may still be running. Whatever it sends late must be
 // refused, the next run of the item must not write beside it, and the one slot of the host must not be lost or doubled.
-test("fence, reserve and abandon race: only the newest attempt writes, and no slot is lost", limit, async (t) => {
-  await inLanes(t, async (lane, rng, i) => {
-    const { rows } = lane;
-    const p = repeating(lane.p);
-    const { control } = p;
-    const projectId = p.context.projectId;
-    const assignmentId = `assignment-${i}` as LogicalTurn["assignmentId"];
-    const reserve = (fence: Fence) =>
-      control["session.reserveTurn.v1"]({ requestId: uuid(), projectId, assignmentId, fence });
-    const wait = () => sleep(rng.below(12));
+test(
+  "fence, reserve and abandon race: only the newest attempt writes, and no slot is lost",
+  async () => {
+    await inLanes(async (lane, rng, i) => {
+      const { rows } = lane;
+      const p = repeating(lane.p);
+      const { control } = p;
+      const projectId = p.context.projectId;
+      const assignmentId = `assignment-${i}` as LogicalTurn["assignmentId"];
+      const reserve = (fence: Fence) =>
+        control["session.reserveTurn.v1"]({ requestId: uuid(), projectId, assignmentId, fence });
+      const wait = () => sleep(rng.below(12));
 
-    interface Run {
-      runId: Fence["runId"];
-      /** Every bump that was answered, by its generation. */
-      bumps: Map<number, { variant: Variant; fence: Fence; began: number }>;
-      newest: number;
-      /** Whether a new attempt was refused. */
-      refused: boolean;
-    }
-    const run = (): Run => ({ runId: uuid() as Fence["runId"], bumps: new Map(), newest: 0, refused: false });
-    /** `old` gives way to `next`, which is another run of the same assignment. */
-    const [old, next] = [run(), run()];
-    const slots: ReturnType<typeof admission>[] = [];
-    const turns = new Map<number, Fence>();
-    /** The answered calls that gave up the first turn of `old`. `newest` was answered before the call began. */
-    const abandoned: { event: TurnAbandonEvent; newest: number; outdated: boolean; began: number; ended: number }[] =
-      [];
-    /** Orders the beginnings and ends of calls. */
-    let clock = 0;
-
-    async function bump(r: Run, variant: Variant) {
-      const began = ++clock;
-      const answer = await attempt(control["session.fenceAttempt.v1"](bumpOf(projectId, r.runId, variant)));
-      if (!answer.ok) {
-        // Only a successor ends a run's fence for good.
-        refusedAs(answer, "attempt_superseded");
-        // The successor's answer may still be on its way, so it is checked once every call is answered.
-        if (variant === "new_attempt") r.refused = true;
-        return undefined;
+      interface Run {
+        runId: Fence["runId"];
+        /** Every bump that was answered, by its generation. */
+        bumps: Map<number, { variant: Variant; fence: Fence; began: number }>;
+        newest: number;
+        /** Whether a new attempt was refused. */
+        refused: boolean;
       }
-      const fence = answer.value;
-      assert.ok(!r.bumps.has(fence.generation), "two bumps got one generation");
-      r.bumps.set(fence.generation, { variant, fence, began });
-      r.newest = Math.max(r.newest, fence.generation);
-      count(variant);
-      return fence;
-    }
-    /** A write that begins after a newer generation was answered must be refused. */
-    async function write<T>(r: Run, fence: Fence, call: () => Promise<T>, ...alsoRefused: string[]) {
-      const outdated = r.newest > fence.generation;
-      const answer = await attempt(call());
-      if (outdated) refusedAs(answer, "attempt_superseded");
-      else if (!answer.ok) refusedAs(answer, "attempt_superseded", ...alsoRefused);
-      return answer;
-    }
-    async function take(r: Run, fence: Fence) {
-      const answer = await write(r, fence, () => reserve(fence), "IDEMPOTENCY_CONFLICT");
-      if (!answer.ok) return void count(`reserve refused ${answer.code}`);
-      const seq = answer.value.logicalTurnSeq;
-      assert.ok(!turns.has(seq), "one turn was reserved twice");
-      turns.set(seq, fence);
-      count("reserved");
-      return answer.value;
-    }
-    async function slot(r: Run, fence: Fence) {
-      const request = admission(lane, assignmentId, fence, uuid());
-      slots.push(request);
-      const answer = await write(r, fence, () => repeated(() => admit(lane, request)));
-      if (!answer.ok) return;
-      count(`slot ${answer.value.variant}`);
-      assert.ok((await held(lane)) <= 1, "the one slot was granted twice");
-      if (answer.value.variant !== "granted") return;
-      // The same request again takes no second slot, unless the attempt was replaced meanwhile.
-      const repeat = await write(r, fence, () => repeated(() => admit(lane, request)));
-      if (repeat.ok) assert.deepEqual(repeat.value, answer.value);
-    }
-    async function abandon(r: Run, logicalTurn: LogicalTurn, fence: Fence) {
-      const event = rng.pick<TurnAbandonEvent>(["fresh_rehydration", "failover_fresh_session", "stop_or_cancel"]);
-      const { newest } = r;
-      const began = ++clock;
-      const answer = await attempt(control["session.abandonTurn.v1"]({ logicalTurn, fence, event }));
-      if (!answer.ok) return refusedAs(answer, "attempt_superseded", "IDEMPOTENCY_CONFLICT");
-      count("abandoned");
-      abandoned.push({ event, newest, outdated: newest > fence.generation, began, ended: ++clock });
-    }
+      const run = (): Run => ({ runId: uuid() as Fence["runId"], bumps: new Map(), newest: 0, refused: false });
+      /** `old` gives way to `next`, which is another run of the same assignment. */
+      const [old, next] = [run(), run()];
+      const slots: ReturnType<typeof admission>[] = [];
+      const turns = new Map<number, Fence>();
+      /** The answered calls that gave up the first turn of `old`. `newest` was answered before the call began. */
+      const abandoned: { event: TurnAbandonEvent; newest: number; outdated: boolean; began: number; ended: number }[] =
+        [];
+      /** Orders the beginnings and ends of calls. */
+      let clock = 0;
 
-    const first = (await bump(old, "new_attempt")) ?? assert.fail();
-    await repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(first));
-    if (rng.chance(0.5)) await slot(old, first);
-    const turn = rng.chance(0.7) ? await take(old, first) : undefined;
+      async function bump(r: Run, variant: Variant) {
+        const began = ++clock;
+        const answer = await attempt(control["session.fenceAttempt.v1"](bumpOf(projectId, r.runId, variant)));
+        if (!answer.ok) {
+          // Only a successor ends a run's fence for good.
+          refusedAs(answer, "attempt_superseded");
+          // The successor's answer may still be on its way, so it is checked once every call is answered.
+          if (variant === "new_attempt") r.refused = true;
+          return undefined;
+        }
+        const fence = answer.value;
+        if (r.bumps.has(fence.generation)) expect.unreachable("two bumps got one generation");
+        r.bumps.set(fence.generation, { variant, fence, began });
+        r.newest = Math.max(r.newest, fence.generation);
+        count(variant);
+        return fence;
+      }
+      /** A write that begins after a newer generation was answered must be refused. */
+      async function write<T>(r: Run, fence: Fence, call: () => Promise<T>, ...alsoRefused: string[]) {
+        const outdated = r.newest > fence.generation;
+        const answer = await attempt(call());
+        if (outdated) refusedAs(answer, "attempt_superseded");
+        else if (!answer.ok) refusedAs(answer, "attempt_superseded", ...alsoRefused);
+        return answer;
+      }
+      async function take(r: Run, fence: Fence) {
+        const answer = await write(r, fence, () => reserve(fence), "IDEMPOTENCY_CONFLICT");
+        if (!answer.ok) return void count(`reserve refused ${answer.code}`);
+        const seq = answer.value.logicalTurnSeq;
+        if (turns.has(seq)) expect.unreachable("one turn was reserved twice");
+        turns.set(seq, fence);
+        count("reserved");
+        return answer.value;
+      }
+      async function slot(r: Run, fence: Fence) {
+        const request = admission(lane, assignmentId, fence, uuid());
+        slots.push(request);
+        const answer = await write(r, fence, () => repeated(() => admit(lane, request)));
+        if (!answer.ok) return;
+        count(`slot ${answer.value.variant}`);
+        if (!((await held(lane)) <= 1)) expect.unreachable("the one slot was granted twice");
+        if (answer.value.variant !== "granted") return;
+        // The same request again takes no second slot, unless the attempt was replaced meanwhile.
+        const repeat = await write(r, fence, () => repeated(() => admit(lane, request)));
+        if (repeat.ok) expect(repeat.value).toStrictEqual(answer.value);
+      }
+      async function abandon(r: Run, logicalTurn: LogicalTurn, fence: Fence) {
+        const event = rng.pick<TurnAbandonEvent>(["fresh_rehydration", "failover_fresh_session", "stop_or_cancel"]);
+        const { newest } = r;
+        const began = ++clock;
+        const answer = await attempt(control["session.abandonTurn.v1"]({ logicalTurn, fence, event }));
+        if (!answer.ok) return refusedAs(answer, "attempt_superseded", "IDEMPOTENCY_CONFLICT");
+        count("abandoned");
+        abandoned.push({ event, newest, outdated: newest > fence.generation, began, ended: ++clock });
+      }
 
-    const actors: Promise<unknown>[] = [];
-    const later = (work: () => Promise<unknown>) => actors.push(wait().then(work));
-    // Late calls of the first attempt.
-    for (let n = 2 + rng.below(3); n > 0; n--)
-      later(() => {
-        const what = rng.pick(turn ? ["reserve", "abandon", "abandon", "slot"] : ["reserve", "reserve", "slot"]);
-        if (what === "abandon" && turn) return abandon(old, turn, first);
-        return what === "slot" ? slot(old, first) : take(old, first);
-      });
-    // Replacements of it, each of which goes on to write.
-    for (let n = 1 + rng.below(3); n > 0; n--)
+      const first = (await bump(old, "new_attempt")) ?? expect.unreachable();
+      await repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(first));
+      if (rng.chance(0.5)) await slot(old, first);
+      const turn = rng.chance(0.7) ? await take(old, first) : undefined;
+
+      const actors: Promise<unknown>[] = [];
+      const later = (work: () => Promise<unknown>) => actors.push(wait().then(work));
+      // Late calls of the first attempt.
+      for (let n = 2 + rng.below(3); n > 0; n--)
+        later(() => {
+          const what = rng.pick(turn ? ["reserve", "abandon", "abandon", "slot"] : ["reserve", "reserve", "slot"]);
+          if (what === "abandon" && turn) return abandon(old, turn, first);
+          return what === "slot" ? slot(old, first) : take(old, first);
+        });
+      // Replacements of it, each of which goes on to write.
+      for (let n = 1 + rng.below(3); n > 0; n--)
+        later(async () => {
+          const variant = rng.pick<Variant>(["new_attempt", "new_attempt", "stop", "fence", "successor"]);
+          const fence = await bump(old, variant);
+          if (!fence || variant !== "new_attempt") return;
+          const assembled = await write(old, fence, () =>
+            repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(fence)),
+          );
+          if (!assembled.ok) return;
+          await wait();
+          await (rng.chance(0.5) ? take(old, fence) : slot(old, fence));
+        });
+      // The next run of the same assignment.
       later(async () => {
-        const variant = rng.pick<Variant>(["new_attempt", "new_attempt", "stop", "fence", "successor"]);
-        const fence = await bump(old, variant);
-        if (!fence || variant !== "new_attempt") return;
-        const assembled = await write(old, fence, () =>
-          repeated(() => steps(p, { runId: old.runId, assignmentId }).assemble(fence)),
-        );
-        if (!assembled.ok) return;
+        const fence = (await bump(next, "new_attempt")) ?? expect.unreachable();
+        await repeated(() => steps(p, { runId: next.runId, assignmentId }).assemble(fence));
         await wait();
-        await (rng.chance(0.5) ? take(old, fence) : slot(old, fence));
+        await drained([take(next, fence), slot(next, fence)]);
       });
-    // The next run of the same assignment.
-    later(async () => {
-      const fence = (await bump(next, "new_attempt")) ?? assert.fail();
-      await repeated(() => steps(p, { runId: next.runId, assignmentId }).assemble(fence));
-      await wait();
-      await drained([take(next, fence), slot(next, fence)]);
-    });
-    await drained(actors);
-    // One more late call: when it begins every bump is answered, so only the newest one can allow it.
-    if (turn) await abandon(old, turn, first);
+      await drained(actors);
+      // One more late call: when it begins every bump is answered, so only the newest one can allow it.
+      if (turn) await abandon(old, turn, first);
 
-    // A replaced attempt may only give its turn up in a way that the run's newest bump allows, or repeat how it was given
-    // up. That bump is the newest one answered before the call began, or one that was still under way during the call.
-    // This is checked here, where every bump is answered and known.
-    const allowed = ({ event, newest, outdated, ended }: (typeof abandoned)[number]) =>
-      !outdated ||
-      [...old.bumps].some(([n, b]) => n >= newest && b.began < ended && cleanups[b.variant].includes(event));
-    for (const { event, ended } of abandoned)
-      assert.ok(
-        abandoned.some((a) => a.event === event && a.began < ended && allowed(a)),
-        `${event} was not allowed after ${[...old.bumps.values()].map((b) => b.variant)}`,
-      );
-    assert.ok(new Set(abandoned.map((a) => a.event)).size <= 1, "one turn was given up in two ways");
+      // A replaced attempt may only give its turn up in a way that the run's newest bump allows, or repeat how it was given
+      // up. That bump is the newest one answered before the call began, or one that was still under way during the call.
+      // This is checked here, where every bump is answered and known.
+      const allowed = ({ event, newest, outdated, ended }: (typeof abandoned)[number]) =>
+        !outdated ||
+        [...old.bumps].some(([n, b]) => n >= newest && b.began < ended && cleanups[b.variant].includes(event));
+      for (const { event, ended } of abandoned)
+        if (!abandoned.some((a) => a.event === event && a.began < ended && allowed(a)))
+          expect.unreachable(`${event} was not allowed after ${[...old.bumps.values()].map((b) => b.variant)}`);
+      if (!(new Set(abandoned.map((a) => a.event)).size <= 1)) expect.unreachable("one turn was given up in two ways");
 
-    // Once all is quiet, only the newest bump of a run may write, and only if it started an attempt.
-    for (const r of [old, next]) {
-      if (r.refused)
-        assert.ok(
-          [...r.bumps.values()].some((b) => b.variant === "successor"),
-          "a run without a successor refused a new attempt",
-        );
-      const generations = [...r.bumps.keys()].sort((a, b) => a - b);
-      assert.deepEqual(
-        generations,
-        generations.map((_, n) => n + 1),
-        "a generation was skipped",
-      );
-      const [row] = await rows("select generation::int from public.run_fences where run_id=$1", r.runId);
-      assert.equal(row?.generation, r.newest);
-      for (const [generation, { variant, fence }] of r.bumps) {
-        if (generation === r.newest && variant === "new_attempt") continue;
-        await assert.rejects(admit(lane, admission(lane, assignmentId, fence, uuid())), { code: "attempt_superseded" });
-        refusedAs(await attempt(reserve(fence)), "attempt_superseded");
+      // Once all is quiet, only the newest bump of a run may write, and only if it started an attempt.
+      for (const r of [old, next]) {
+        if (r.refused)
+          if (![...r.bumps.values()].some((b) => b.variant === "successor"))
+            expect.unreachable("a run without a successor refused a new attempt");
+        const generations = [...r.bumps.keys()].sort((a, b) => a - b);
+        expect(generations, "a generation was skipped").toStrictEqual(generations.map((_, n) => n + 1));
+        const [row] = await rows("select generation::int from public.run_fences where run_id=$1", r.runId);
+        expect(row?.generation).toBe(r.newest);
+        for (const [generation, { variant, fence }] of r.bumps) {
+          if (generation === r.newest && variant === "new_attempt") continue;
+          await expect(admit(lane, admission(lane, assignmentId, fence, uuid()))).rejects.toMatchObject({
+            code: "attempt_superseded",
+          });
+          refusedAs(await attempt(reserve(fence)), "attempt_superseded");
+        }
       }
-    }
-    // The turns are numbered without a gap, and at most one of them is held.
-    const stored = await rows(
-      `select logical_turn_seq::int as seq, run_id, generation::int, reserved, abandon_reason
+      // The turns are numbered without a gap, and at most one of them is held.
+      const stored = await rows(
+        `select logical_turn_seq::int as seq, run_id, generation::int, reserved, abandon_reason
        from public.turns where assignment_id=$1 order by 1`,
-      assignmentId,
-    );
-    assert.deepEqual(
-      stored.map((row) => [row.seq, row.run_id, row.generation, row.abandon_reason]),
-      [...turns]
-        .sort(([a], [b]) => a - b)
-        .map(([seq, fence]) => {
-          const reason = seq === turn?.logicalTurnSeq ? abandoned[0]?.event : undefined;
-          return [seq, fence.runId, fence.generation, reason ?? null];
-        }),
-    );
-    assert.deepEqual(
-      stored.map((row) => row.seq),
-      stored.map((_, n) => n + 1),
-    );
-    assert.ok(stored.filter((row) => row.reserved).length <= 1);
-    // Every slot comes back, and the next race can have it.
-    assert.ok((await held(lane)) <= 1);
-    for (const request of slots) {
-      const result = await release(lane, request);
-      if (result.variant !== "stale_generation") continue;
-      const run = request.runId === old.runId ? old : next;
-      const latest = run.bumps.get(result.currentGeneration);
-      assert.ok(latest?.variant === "new_attempt");
-      assert.ok(latest.fence.generation > request.fence.generation);
-      assert.equal(await held(lane), 1);
-      assert.deepEqual(await release(lane, { ...request, fence: latest.fence }), { variant: "released" });
-    }
-    assert.equal(await held(lane), 0, "a slot was lost");
-  });
-  for (const met of ["reserved", "abandoned", "slot granted", "slot unavailable", "successor", "stop"])
-    assert.ok(tally.get(met), `no race met: ${met}`);
-});
+        assignmentId,
+      );
+      expect(stored.map((row) => [row.seq, row.run_id, row.generation, row.abandon_reason])).toStrictEqual(
+        [...turns]
+          .sort(([a], [b]) => a - b)
+          .map(([seq, fence]) => {
+            const reason = seq === turn?.logicalTurnSeq ? abandoned[0]?.event : undefined;
+            return [seq, fence.runId, fence.generation, reason ?? null];
+          }),
+      );
+      expect(stored.map((row) => row.seq)).toStrictEqual(stored.map((_, n) => n + 1));
+      if (!(stored.filter((row) => row.reserved).length <= 1)) expect.unreachable();
+      // Every slot comes back, and the next race can have it.
+      if (!((await held(lane)) <= 1)) expect.unreachable();
+      for (const request of slots) {
+        const result = await release(lane, request);
+        if (result.variant !== "stale_generation") continue;
+        const run = request.runId === old.runId ? old : next;
+        const latest = run.bumps.get(result.currentGeneration);
+        if (!(latest?.variant === "new_attempt")) expect.unreachable();
+        if (!(latest.fence.generation > request.fence.generation)) expect.unreachable();
+        expect(await held(lane)).toBe(1);
+        expect(await release(lane, { ...request, fence: latest.fence })).toStrictEqual({ variant: "released" });
+      }
+      expect(await held(lane), "a slot was lost").toBe(0);
+    });
+    for (const met of ["reserved", "abandoned", "slot granted", "slot unavailable", "successor", "stop"])
+      if (!tally.get(met)) expect.unreachable(`no race met: ${met}`);
+  },
+  limit,
+);
 
 /** A turn that the agent finished and that waits for its commit. */
 async function prepared(p: Project, ids: Parameters<typeof steps>[1] & object, fence: Fence, result: boolean) {
@@ -408,85 +401,90 @@ async function prepared(p: Project, ids: Parameters<typeof steps>[1] & object, f
 }
 
 // Why: a worker that timed out and its replacement send the same commit, and the next turn starts meanwhile.
-test("commits of one turn and of the next race: each is stored once, in order, with one answer", limit, async (t) => {
-  await inLanes(t, async (lane, rng, i) => {
-    const { rows } = lane;
-    const p = repeating(lane.p);
-    const { control } = p;
-    const projectId = p.context.projectId;
-    const ids = {
-      runId: uuid() as Fence["runId"],
-      assignmentId: `commit-${i}` as LogicalTurn["assignmentId"],
-    };
-    const { assemble } = steps(p, ids);
-    const fence = await control["session.fenceAttempt.v1"](bumpOf(projectId, ids.runId, "new_attempt"));
-    await repeated(() => assemble(fence));
-    const wait = () => sleep(rng.below(8));
-    const calls: Promise<unknown>[] = [];
-    /** Starts a call. It is waited for also when the race fails before it asks for the answer. */
-    const start = <T>(work: () => Promise<T>) => {
-      const call = wait().then(work);
-      calls.push(call);
-      call.catch(() => {});
-      return call;
-    };
-    const commit = (command: TurnCommit) => start(() => control["session.commitTurn.v1"](command));
+test(
+  "commits of one turn and of the next race: each is stored once, in order, with one answer",
+  async () => {
+    await inLanes(async (lane, rng, i) => {
+      const { rows } = lane;
+      const p = repeating(lane.p);
+      const { control } = p;
+      const projectId = p.context.projectId;
+      const ids = {
+        runId: uuid() as Fence["runId"],
+        assignmentId: `commit-${i}` as LogicalTurn["assignmentId"],
+      };
+      const { assemble } = steps(p, ids);
+      const fence = await control["session.fenceAttempt.v1"](bumpOf(projectId, ids.runId, "new_attempt"));
+      await repeated(() => assemble(fence));
+      const wait = () => sleep(rng.below(8));
+      const calls: Promise<unknown>[] = [];
+      /** Starts a call. It is waited for also when the race fails before it asks for the answer. */
+      const start = <T>(work: () => Promise<T>) => {
+        const call = wait().then(work);
+        calls.push(call);
+        call.catch(() => {});
+        return call;
+      };
+      const commit = (command: TurnCommit) => start(() => control["session.commitTurn.v1"](command));
 
-    const first = await prepared(p, ids, fence, rng.chance(0.5));
-    // A command that differs under the same checkpoint is never taken for a repeat.
-    const altered = { ...first, batchId: `${first.batchId}-x` };
-    assert.ok(validateTurnCommit(altered));
-    const firsts = Array.from({ length: 1 + rng.below(3) }, () => commit(first));
-    const other = start(() => attempt(control["session.commitTurn.v1"](altered)));
-    async function following() {
-      // The next turn can't be reserved, which `prepared` does first, before the first one is committed.
-      for (let tries = 0; ; tries++) {
-        const answer = await attempt(prepared(p, ids, fence, rng.chance(0.5)));
-        if (answer.ok) return answer.value;
-        refusedAs(answer, "IDEMPOTENCY_CONFLICT");
-        assert.ok(tries < 500, "the next turn was never free");
-        count("next turn had to wait");
-        await wait();
+      const first = await prepared(p, ids, fence, rng.chance(0.5));
+      // A command that differs under the same checkpoint is never taken for a repeat.
+      const altered = { ...first, batchId: `${first.batchId}-x` };
+      if (!validateTurnCommit(altered)) expect.unreachable();
+      const firsts = Array.from({ length: 1 + rng.below(3) }, () => commit(first));
+      const other = start(() => attempt(control["session.commitTurn.v1"](altered)));
+      async function following() {
+        // The next turn can't be reserved, which `prepared` does first, before the first one is committed.
+        for (let tries = 0; ; tries++) {
+          const answer = await attempt(prepared(p, ids, fence, rng.chance(0.5)));
+          if (answer.ok) return answer.value;
+          refusedAs(answer, "IDEMPOTENCY_CONFLICT");
+          if (!(tries < 500)) expect.unreachable("the next turn was never free");
+          count("next turn had to wait");
+          await wait();
+        }
       }
-    }
-    const waiting = start(following);
-    firsts.push(commit(first));
-    let second: TurnCommit;
-    const seconds: typeof firsts = [];
-    try {
-      second = await waiting;
-      seconds.push(commit(second), commit(second));
-      if (rng.chance(0.5)) firsts.push(commit(first));
-      if (rng.chance(0.5)) seconds.push(commit(second));
-    } finally {
-      await Promise.allSettled(calls);
-    }
+      const waiting = start(following);
+      firsts.push(commit(first));
+      let second: TurnCommit;
+      const seconds: typeof firsts = [];
+      try {
+        second = await waiting;
+        seconds.push(commit(second), commit(second));
+        if (rng.chance(0.5)) firsts.push(commit(first));
+        if (rng.chance(0.5)) seconds.push(commit(second));
+      } finally {
+        await Promise.allSettled(calls);
+      }
 
-    const answers = await Promise.all(firsts);
-    const next = await Promise.all(seconds);
-    for (const answer of answers) assert.deepEqual(answer, answers[0]);
-    for (const answer of next) assert.deepEqual(answer, next[0]);
-    refusedAs(await other, "IDEMPOTENCY_CONFLICT");
-    assert.ok((answers[0]?.committedAt ?? assert.fail()) <= (next[0]?.committedAt ?? assert.fail()));
-    // A repeat long after gets the first answer too.
-    assert.deepEqual(await control["session.commitTurn.v1"](first), answers[0]);
-    const stored = await rows(
-      "select logical_turn_seq::int as seq, checkpoint_id, reserved from public.turns where assignment_id=$1 order by 1",
-      ids.assignmentId,
-    );
-    assert.deepEqual(stored, [
-      { seq: 1, checkpoint_id: first.checkpointId, reserved: false },
-      { seq: 2, checkpoint_id: second.checkpointId, reserved: false },
-    ]);
-    const receipts = await rows(
-      "select count(*)::int as n from public.activity_results where operation='session.commitTurn.v1' and workflow_id=any($1)",
-      [first, second].map((c) => `checkpoint/${c.checkpointId}`),
-    );
-    assert.equal(receipts[0]?.n, 2);
-    count("turns committed");
-  });
-  assert.ok(tally.get("next turn had to wait"), "the next turn never raced the first commit");
-});
+      const answers = await Promise.all(firsts);
+      const next = await Promise.all(seconds);
+      for (const answer of answers) expect<unknown>(answer).toStrictEqual(answers[0]);
+      for (const answer of next) expect<unknown>(answer).toStrictEqual(next[0]);
+      refusedAs(await other, "IDEMPOTENCY_CONFLICT");
+      if (!((answers[0]?.committedAt ?? expect.unreachable()) <= (next[0]?.committedAt ?? expect.unreachable())))
+        expect.unreachable();
+      // A repeat long after gets the first answer too.
+      expect<unknown>(await control["session.commitTurn.v1"](first)).toStrictEqual(answers[0]);
+      const stored = await rows(
+        "select logical_turn_seq::int as seq, checkpoint_id, reserved from public.turns where assignment_id=$1 order by 1",
+        ids.assignmentId,
+      );
+      expect(stored).toStrictEqual([
+        { seq: 1, checkpoint_id: first.checkpointId, reserved: false },
+        { seq: 2, checkpoint_id: second.checkpointId, reserved: false },
+      ]);
+      const receipts = await rows(
+        "select count(*)::int as n from public.activity_results where operation='session.commitTurn.v1' and workflow_id=any($1)",
+        [first, second].map((c) => `checkpoint/${c.checkpointId}`),
+      );
+      if (receipts[0]?.n !== 2) expect.unreachable();
+      count("turns committed");
+    });
+    if (!tally.get("next turn had to wait")) expect.unreachable("the next turn never raced the first commit");
+  },
+  limit,
+);
 
 /**
  * Holds `first` in the middle of its transaction and lets it go once the database says that `second` waits for it.
@@ -511,7 +509,7 @@ async function overlap<A, B>({ rows }: Lane, barrier: string, first: () => Promi
       if (row) return row.pid;
     }
     const which = blocker ? "The second" : "The first";
-    if (!ended) return assert.fail(`${which} call never waited: ${barrier}`);
+    if (!ended) return expect.unreachable(`${which} call never waited: ${barrier}`);
     // What it ended with says more than that it didn't wait.
     const cause = await call.catch((error: unknown) => error);
     throw new Error(`${which} call ended without waiting: ${barrier}`, { cause });
@@ -534,178 +532,180 @@ async function overlap<A, B>({ rows }: Lane, barrier: string, first: () => Promi
 
 // Why: the calls of a random race may by chance run one after another. Here the database itself confirms that the second
 // call waited for the first one, in each order that decides who may write.
-test("a call that has to wait for another one goes by what that one stored", limit, async () => {
-  const lane = lanes[0] ?? assert.fail();
-  const { control, context } = lane.p;
-  const { projectId } = context;
-  const stop = (table: string) => `lock table public.${table} in share mode`;
-  // A test that failed before this one may have left a slot taken.
-  await lane.rows("delete from public.capacity_reservations");
-  let n = 0;
-  const begin = () => started(lane, `overlap-${n++}`);
-  type Started = Awaited<ReturnType<typeof begin>>;
-  const replace = ({ ids }: Started) => control["session.fenceAttempt.v1"](bumpOf(projectId, ids.runId, "new_attempt"));
-  const reserve = ({ ids, fence }: Started) =>
-    control["session.reserveTurn.v1"]({ requestId: uuid(), projectId, assignmentId: ids.assignmentId, fence });
-  const abandon = (logicalTurn: LogicalTurn, { fence }: Started) =>
-    control["session.abandonTurn.v1"]({ logicalTurn, fence, event: "stop_or_cancel" });
-  const slot = ({ ids, fence }: Started) => admission(lane, ids.assignmentId, fence, uuid());
-  const turnsOf = ({ ids }: Started) =>
-    lane.rows(
-      `select logical_turn_seq::int as seq, run_id, reserved, abandon_reason, checkpoint_id is not null as committed
+test(
+  "a call that has to wait for another one goes by what that one stored",
+  async () => {
+    const lane = lanes[0] ?? expect.unreachable();
+    const { control, context } = lane.p;
+    const { projectId } = context;
+    const stop = (table: string) => `lock table public.${table} in share mode`;
+    // A test that failed before this one may have left a slot taken.
+    await lane.rows("delete from public.capacity_reservations");
+    let n = 0;
+    const begin = () => started(lane, `overlap-${n++}`);
+    type Started = Awaited<ReturnType<typeof begin>>;
+    const replace = ({ ids }: Started) =>
+      control["session.fenceAttempt.v1"](bumpOf(projectId, ids.runId, "new_attempt"));
+    const reserve = ({ ids, fence }: Started) =>
+      control["session.reserveTurn.v1"]({ requestId: uuid(), projectId, assignmentId: ids.assignmentId, fence });
+    const abandon = (logicalTurn: LogicalTurn, { fence }: Started) =>
+      control["session.abandonTurn.v1"]({ logicalTurn, fence, event: "stop_or_cancel" });
+    const slot = ({ ids, fence }: Started) => admission(lane, ids.assignmentId, fence, uuid());
+    const turnsOf = ({ ids }: Started) =>
+      lane.rows(
+        `select logical_turn_seq::int as seq, run_id, reserved, abandon_reason, checkpoint_id is not null as committed
        from public.turns where assignment_id=$1 order by 1`,
-      ids.assignmentId,
-    );
-  const turnOf = ({ ids }: Started, seq = 1) => ({
-    seq,
-    run_id: ids.runId,
-    reserved: true,
-    abandon_reason: null as string | null,
-    committed: false,
-  });
+        ids.assignmentId,
+      );
+    const turnOf = ({ ids }: Started, seq = 1) => ({
+      seq,
+      run_id: ids.runId,
+      reserved: true,
+      abandon_reason: null as string | null,
+      committed: false,
+    });
 
-  // The replacement comes first: what the old attempt sent meanwhile is refused.
-  {
-    const run = await begin();
-    const [next, late] = await overlap(
-      lane,
-      stop("attempts"),
-      () => replace(run),
-      () => attempt(reserve(run)),
-    );
-    assert.equal(next.generation, 2);
-    refusedAs(late, "attempt_superseded");
-    assert.deepEqual(await turnsOf(run), []);
-  }
-  {
-    const run = await begin();
-    const turn = await reserve(run);
-    const [, late] = await overlap(
-      lane,
-      stop("attempts"),
-      () => replace(run),
-      () => attempt(abandon(turn, run)),
-    );
-    refusedAs(late, "attempt_superseded");
-    assert.deepEqual(await turnsOf(run), [turnOf(run)]);
-  }
-  {
-    const run = await begin();
-    const command = await prepared(lane.p, run.ids, run.fence, true);
-    const [, late] = await overlap(
-      lane,
-      stop("attempts"),
-      () => replace(run),
-      () => attempt(control["session.commitTurn.v1"](command)),
-    );
-    refusedAs(late, "attempt_superseded");
-    assert.deepEqual(await turnsOf(run), [turnOf(run)]);
-  }
-  {
-    const run = await begin();
-    const [, late] = await overlap(
-      lane,
-      stop("attempts"),
-      () => replace(run),
-      () => attempt(admit(lane, slot(run))),
-    );
-    refusedAs(late, "attempt_superseded");
-    assert.equal(await held(lane), 0);
-  }
-  {
-    const run = await begin();
-    const fences = await overlap(
-      lane,
-      stop("attempts"),
-      () => replace(run),
-      () => replace(run),
-    );
-    assert.deepEqual(
-      fences.map((fence) => fence.generation),
-      [2, 3],
-    );
-  }
+    // The replacement comes first: what the old attempt sent meanwhile is refused.
+    {
+      const run = await begin();
+      const [next, late] = await overlap(
+        lane,
+        stop("attempts"),
+        () => replace(run),
+        () => attempt(reserve(run)),
+      );
+      if (next.generation !== 2) expect.unreachable();
+      refusedAs(late, "attempt_superseded");
+      expect(await turnsOf(run)).toStrictEqual([]);
+    }
+    {
+      const run = await begin();
+      const turn = await reserve(run);
+      const [, late] = await overlap(
+        lane,
+        stop("attempts"),
+        () => replace(run),
+        () => attempt(abandon(turn, run)),
+      );
+      refusedAs(late, "attempt_superseded");
+      expect(await turnsOf(run)).toStrictEqual([turnOf(run)]);
+    }
+    {
+      const run = await begin();
+      const command = await prepared(lane.p, run.ids, run.fence, true);
+      const [, late] = await overlap(
+        lane,
+        stop("attempts"),
+        () => replace(run),
+        () => attempt(control["session.commitTurn.v1"](command)),
+      );
+      refusedAs(late, "attempt_superseded");
+      expect(await turnsOf(run)).toStrictEqual([turnOf(run)]);
+    }
+    {
+      const run = await begin();
+      const [, late] = await overlap(
+        lane,
+        stop("attempts"),
+        () => replace(run),
+        () => attempt(admit(lane, slot(run))),
+      );
+      refusedAs(late, "attempt_superseded");
+      expect(await held(lane)).toBe(0);
+    }
+    {
+      const run = await begin();
+      const fences = await overlap(
+        lane,
+        stop("attempts"),
+        () => replace(run),
+        () => replace(run),
+      );
+      expect(fences.map((fence) => fence.generation)).toStrictEqual([2, 3]);
+    }
 
-  // The old attempt comes first: its write stays, and the replacement follows it.
-  {
-    const run = await begin();
-    const [, next] = await overlap(
-      lane,
-      stop("turns"),
-      () => reserve(run),
-      () => replace(run),
-    );
-    assert.equal(next.generation, 2);
-    assert.deepEqual(await turnsOf(run), [turnOf(run)]);
-  }
-  {
-    const run = await begin();
-    const turn = await reserve(run);
-    const [, next] = await overlap(
-      lane,
-      stop("turns"),
-      () => abandon(turn, run),
-      () => replace(run),
-    );
-    assert.equal(next.generation, 2);
-    assert.deepEqual(await turnsOf(run), [{ ...turnOf(run), reserved: false, abandon_reason: "stop_or_cancel" }]);
-  }
+    // The old attempt comes first: its write stays, and the replacement follows it.
+    {
+      const run = await begin();
+      const [, next] = await overlap(
+        lane,
+        stop("turns"),
+        () => reserve(run),
+        () => replace(run),
+      );
+      if (next.generation !== 2) expect.unreachable();
+      expect(await turnsOf(run)).toStrictEqual([turnOf(run)]);
+    }
+    {
+      const run = await begin();
+      const turn = await reserve(run);
+      const [, next] = await overlap(
+        lane,
+        stop("turns"),
+        () => abandon(turn, run),
+        () => replace(run),
+      );
+      if (next.generation !== 2) expect.unreachable();
+      expect(await turnsOf(run)).toStrictEqual([{ ...turnOf(run), reserved: false, abandon_reason: "stop_or_cancel" }]);
+    }
 
-  // Two runs want the turn of one assignment, and two want the one slot.
-  {
-    const run = await begin();
-    const rival = await started(lane, run.ids.assignmentId);
-    const [, refused] = await overlap(
-      lane,
-      stop("turn_reservations"),
-      () => reserve(run),
-      () => attempt(reserve(rival)),
-    );
-    refusedAs(refused, "IDEMPOTENCY_CONFLICT");
-    assert.deepEqual(await turnsOf(run), [turnOf(run)]);
-  }
-  {
-    const [one, two] = [slot(await begin()), slot(await begin())];
-    const [granted, refused] = await overlap(
-      lane,
-      stop("capacity_reservations"),
-      () => admit(lane, one),
-      () => admit(lane, two),
-    );
-    assert.equal(granted.variant, "granted");
-    assert.deepEqual(refused, { variant: "unavailable", reason: "no_slot", heldBy: [one.runId] });
-    for (const request of [one, two]) await release(lane, request);
-  }
+    // Two runs want the turn of one assignment, and two want the one slot.
+    {
+      const run = await begin();
+      const rival = await started(lane, run.ids.assignmentId);
+      const [, refused] = await overlap(
+        lane,
+        stop("turn_reservations"),
+        () => reserve(run),
+        () => attempt(reserve(rival)),
+      );
+      refusedAs(refused, "IDEMPOTENCY_CONFLICT");
+      expect(await turnsOf(run)).toStrictEqual([turnOf(run)]);
+    }
+    {
+      const [one, two] = [slot(await begin()), slot(await begin())];
+      const [granted, refused] = await overlap(
+        lane,
+        stop("capacity_reservations"),
+        () => admit(lane, one),
+        () => admit(lane, two),
+      );
+      if (granted.variant !== "granted") expect.unreachable();
+      expect(refused).toStrictEqual({ variant: "unavailable", reason: "no_slot", heldBy: [one.runId] });
+      for (const request of [one, two]) await release(lane, request);
+    }
 
-  // A commit is sent twice, and the next turn is reserved before the commit has ended.
-  {
-    const run = await begin();
-    const command = await prepared(lane.p, run.ids, run.fence, true);
-    const [answer, repeated] = await overlap(
-      lane,
-      stop("turns"),
-      () => control["session.commitTurn.v1"](command),
-      () => control["session.commitTurn.v1"](command),
-    );
-    assert.deepEqual(repeated, answer);
-    assert.deepEqual(await turnsOf(run), [{ ...turnOf(run), reserved: false, committed: true }]);
-  }
-  {
-    const run = await begin();
-    const command = await prepared(lane.p, run.ids, run.fence, true);
-    // A second row with the same checkpoint stops the commit only after it has written the turn.
-    const taken = JSON.stringify({ logical_turn_seq: 99, reserved: false, checkpoint_id: command.checkpointId });
-    const [, next] = await overlap(
-      lane,
-      `insert into public.turns select (jsonb_populate_record(t,'${taken}')).* from public.turns t
+    // A commit is sent twice, and the next turn is reserved before the commit has ended.
+    {
+      const run = await begin();
+      const command = await prepared(lane.p, run.ids, run.fence, true);
+      const [answer, repeated] = await overlap(
+        lane,
+        stop("turns"),
+        () => control["session.commitTurn.v1"](command),
+        () => control["session.commitTurn.v1"](command),
+      );
+      expect(repeated).toStrictEqual(answer);
+      expect(await turnsOf(run)).toStrictEqual([{ ...turnOf(run), reserved: false, committed: true }]);
+    }
+    {
+      const run = await begin();
+      const command = await prepared(lane.p, run.ids, run.fence, true);
+      // A second row with the same checkpoint stops the commit only after it has written the turn.
+      const taken = JSON.stringify({ logical_turn_seq: 99, reserved: false, checkpoint_id: command.checkpointId });
+      const [, next] = await overlap(
+        lane,
+        `insert into public.turns select (jsonb_populate_record(t,'${taken}')).* from public.turns t
        where assignment_id='${run.ids.assignmentId}'`,
-      () => control["session.commitTurn.v1"](command),
-      () => reserve(run),
-    );
-    assert.equal(next.logicalTurnSeq, 2);
-    assert.deepEqual(await turnsOf(run), [{ ...turnOf(run), reserved: false, committed: true }, turnOf(run, 2)]);
-  }
-});
+        () => control["session.commitTurn.v1"](command),
+        () => reserve(run),
+      );
+      if (next.logicalTurnSeq !== 2) expect.unreachable();
+      expect(await turnsOf(run)).toStrictEqual([{ ...turnOf(run), reserved: false, committed: true }, turnOf(run, 2)]);
+    }
+  },
+  limit,
+);
 
 /**
  * A way to the database that can be cut. Every piece of traffic is counted, in both directions, and the one with the
@@ -738,7 +738,7 @@ async function cuttableProxy(port: number) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
-  assert.ok(address && typeof address === "object");
+  if (!(address && typeof address === "object")) expect.unreachable();
   return {
     port: address.port,
     async close() {
@@ -763,13 +763,13 @@ async function cuttableProxy(port: number) {
 }
 
 /** A second worker of a lane's project, whose connection can be cut. The end of the test closes it. */
-async function openVictim(t: TestContext, { p }: Lane) {
+async function openVictim({ p }: Lane) {
   const proxy = await cuttableProxy(Number(process.env.POSTGRES_PORT));
   const store = openStore(1, proxy.port);
   // The proxy comes first: a call that hangs would keep the store from closing.
-  t.after(() => proxy.close().then(store.close));
+  onTestFinished(() => proxy.close().then(store.close));
   const scope = await store.resolveScope(service, p.context.projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   const context = scope.value;
   const control = sessionActivities({
     modelPrices: [],
@@ -784,7 +784,7 @@ async function openVictim(t: TestContext, { p }: Lane) {
     for (let tries = 0; ; tries++) {
       const answer = await attempt(db.readRunState(context, runId));
       if (answer.ok) return;
-      assert.ok(tries < 5, "the victim can't connect again");
+      if (!(tries < 5)) expect.unreachable("the victim can't connect again");
     }
   };
   return { proxy, connect, by: { context, control } };
@@ -859,7 +859,7 @@ async function ready(lane: Lane, rng: Random, operation: Operation, name: string
     receipt = `checkpoint/${command.checkpointId}`;
     writes = ["turns", "activity_results"];
     if (result) {
-      head = p.host.summaries.get(command.journalRef)?.headRevision ?? assert.fail();
+      head = p.host.summaries.get(command.journalRef)?.headRevision ?? expect.unreachable();
       writes.push("runs", "change_summaries");
     }
     call = (worker) => worker.control["session.commitTurn.v1"](command);
@@ -876,7 +876,7 @@ async function ready(lane: Lane, rng: Random, operation: Operation, name: string
   }
 
   const state = async (): Promise<Record<string, unknown>> =>
-    (await rows(stored, ids.runId, assignmentId, head, receipt))[0] ?? assert.fail();
+    (await rows(stored, ids.runId, assignmentId, head, receipt))[0] ?? expect.unreachable();
 
   /** Once the call was answered, the run, or after a successor the next one, takes a new attempt and finishes a turn with the slot. */
   async function goOn() {
@@ -902,11 +902,11 @@ async function ready(lane: Lane, rng: Random, operation: Operation, name: string
     }
     current ??= await control["session.fenceAttempt.v1"](bumpOf(projectId, next.runId, "new_attempt"));
     await steps(p, next).assemble(current);
-    const after = admission(lane, assignmentId, current, uuid());
-    assert.equal((await admit(lane, after)).variant, "granted", "the slot was lost");
+    const afterAll = admission(lane, assignmentId, current, uuid());
+    expect((await admit(lane, afterAll)).variant, "the slot was lost").toBe("granted");
     await control["session.commitTurn.v1"](await prepared(p, next, current, rng.chance(0.5)));
-    assert.deepEqual(await release(lane, after), { variant: "released" });
-    assert.equal(await held(lane), 0);
+    expect(await release(lane, afterAll)).toStrictEqual({ variant: "released" });
+    expect(await held(lane)).toBe(0);
   }
   return { runId: ids.runId, call, writes: writes.sort(), state, goOn };
 }
@@ -915,13 +915,12 @@ async function ready(lane: Lane, rng: Random, operation: Operation, name: string
 // then be all of the change or none of it, the repeated call must give one answer, and the work must go on.
 test(
   "a connection cut at any point leaves the state before or after the call, and the work goes on",
-  limit,
-  async (t) => {
-    const victims = await drained(lanes.map((lane) => openVictim(t, lane)));
+  async () => {
+    const victims = await drained(lanes.map((lane) => openVictim(lane)));
 
     // How many pieces each operation sends and receives, so that the cut can fall on any of them.
     const lengths = new Map<Operation, number>();
-    const [lane, victim] = [lanes[0] ?? assert.fail(), victims[0] ?? assert.fail()];
+    const [lane, victim] = [lanes[0] ?? expect.unreachable(), victims[0] ?? expect.unreachable()];
     for (const operation of operations) {
       const { runId, call, goOn } = await ready(lane, random(-1), operation, `length-${operation}`, true);
       await victim.connect(runId);
@@ -930,17 +929,17 @@ test(
       lengths.set(operation, (await victim.proxy.disarm()).seen);
       await goOn();
     }
-    t.diagnostic([...lengths].map(([operation, n]) => `${operation}: ${n} pieces`).join(", "));
+    console.info([...lengths].map(([operation, n]) => `${operation}: ${n} pieces`).join(", "));
 
     /** One call whose connection is to be cut. Says whether it was: the piece with the armed number may never come. */
     async function cutOnce(lane: Lane, rng: Random, operation: Operation, name: string) {
-      const { proxy, connect, by } = victims[lanes.indexOf(lane)] ?? assert.fail();
+      const { proxy, connect, by } = victims[lanes.indexOf(lane)] ?? expect.unreachable();
       const { runId, call, writes, state, goOn } = await ready(lane, rng, operation, name);
-      const before = await state();
+      const beforeAll = await state();
       await connect(runId);
       // Half of the time another worker sends the same call meanwhile, as after a timeout.
       const rival = rng.chance(0.5);
-      proxy.arm(1 + rng.below(lengths.get(operation) ?? assert.fail()));
+      proxy.arm(1 + rng.below(lengths.get(operation) ?? expect.unreachable()));
       const [answer, other] = await drained([
         call(by).then(
           (value) => ({ ok: true as const, value }),
@@ -952,52 +951,55 @@ test(
       count(side ? `${operation} ${side} lost` : "not cut");
       const cut = await state();
       const repeated = await call(lane.p);
-      const after = await state();
-      const changed = Object.keys(after).filter((table) => !isDeepStrictEqual(before[table], after[table]));
-      assert.deepEqual(changed.sort(), writes, `${operation} did not store all of its change`);
-      const nothing = isDeepStrictEqual(cut, before);
-      if (!nothing) assert.deepEqual(cut, after, `${operation} left a state in between`);
-      if (answer.ok || rival) assert.ok(!nothing, `${operation} answered before it was stored`);
+      const afterAll = await state();
+      const changed = Object.keys(afterAll).filter((table) => !isDeepStrictEqual(beforeAll[table], afterAll[table]));
+      expect(changed.sort(), `${operation} did not store all of its change`).toStrictEqual(writes);
+      const nothing = isDeepStrictEqual(cut, beforeAll);
+      if (!nothing) expect(cut, `${operation} left a state in between`).toStrictEqual(afterAll);
+      if (answer.ok || rival) if (nothing) expect.unreachable(`${operation} answered before it was stored`);
       if (!answer.ok) {
         // A lost connection must never look like a refusal, or the workflow would give up.
         const { error } = answer;
         if (!(error instanceof db.TransactionError)) throw error;
-        assert.ok(side, `${operation} failed as ${error.code} on a whole connection`);
-        assert.ok(["unavailable", "uncertain"].includes(error.code), `${operation} failed as ${error.code}`);
+        if (!side) expect.unreachable(`${operation} failed as ${error.code} on a whole connection`);
+        if (!["unavailable", "uncertain"].includes(error.code))
+          expect.unreachable(`${operation} failed as ${error.code}`);
         count(error.code);
         // `unavailable` promises that nothing was committed. With a rival the change can be that one's.
         if (!rival) {
-          assert.ok(nothing || error.code === "uncertain", `${operation} was stored, but failed as ${error.code}`);
+          if (!(nothing || error.code === "uncertain"))
+            expect.unreachable(`${operation} was stored, but failed as ${error.code}`);
           count(nothing ? "nothing stored" : "stored without an answer");
         }
       }
       // A release says `released` once and `already_released` after that. Every other call repeats its answer.
       if (operation !== "release") {
         for (const given of [answer.ok ? answer.value : undefined, other])
-          if (given !== undefined) assert.deepEqual(given, repeated);
-        assert.deepEqual(await call(lane.p), repeated);
-      } else assert.deepEqual(await call(lane.p), { variant: "already_released" });
+          if (given !== undefined) expect<unknown>(given).toStrictEqual(repeated);
+        expect(await call(lane.p)).toStrictEqual(repeated);
+      } else expect(await call(lane.p)).toStrictEqual({ variant: "already_released" });
       if (operation === "admit") {
         const grants = await lane.rows(
           "select reservation_id from public.capacity_reservations where run_id=$1",
           runId,
         );
         const reservationIds = grants.map((row) => row.reservation_id);
-        assert.deepEqual(repeated, { variant: "granted", reservationIds, generation: 1, hostId: "host" });
+        expect(repeated).toStrictEqual({ variant: "granted", reservationIds, generation: 1, hostId: "host" });
       }
-      assert.deepEqual(await state(), after, "a repeat changed the state");
+      expect(await state(), "a repeat changed the state").toStrictEqual(afterAll);
       await goOn();
       return side !== undefined;
     }
 
     // Only a call that was cut counts as a race.
-    await inLanes(t, async (lane, rng, i) => {
-      const operation = operations[i % operations.length] ?? assert.fail();
+    await inLanes(async (lane, rng, i) => {
+      const operation = operations[i % operations.length] ?? expect.unreachable();
       for (let tries = 0; !(await cutOnce(lane, rng, operation, `cut-${i}-${tries}`)); tries++)
-        assert.ok(tries < 20, `${operation} was never cut`);
+        if (!(tries < 20)) expect.unreachable(`${operation} was never cut`);
     });
     const sides = operations.flatMap((operation) => [`${operation} request lost`, `${operation} reply lost`]);
     for (const met of [...sides, "unavailable", "uncertain", "nothing stored", "stored without an answer"])
-      assert.ok(tally.get(met), `no race met: ${met}`);
+      if (!tally.get(met)) expect.unreachable(`no race met: ${met}`);
   },
+  limit,
 );

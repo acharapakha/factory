@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
-import { type TestContext, test } from "node:test";
 import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
@@ -40,7 +39,7 @@ const used = {
 };
 const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
 
-async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
+async function open(change: Partial<HostQuestions> = {}, answerMs = 5_000) {
   const asked: string[] = [];
   const host: HostQuestions = {
     binding: async () => "bound",
@@ -75,7 +74,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
     0,
     { headers: 5_000, request: 5_000, answer: answerMs },
   );
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   return { ...server, asked, live: liveAnswers({ url: server.url, key }) };
 }
 const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -87,39 +86,37 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
   });
 
 // Why: the host's checks of the live run are only as good as the answers that reach it.
-test("the host gets the answers of the store", async (t) => {
-  const { live } = await open(t);
-  assert.equal(await live.binding(bind), "bound");
-  assert.deepEqual(await live.original(journal), origin);
-  assert.deepEqual(await live.policy(execution), policy);
-  assert.deepEqual(await live.turn({ ...execution, batchId: "other" }), execution);
-  assert.deepEqual(await live.staged(execution), [identity]);
+test("the host gets the answers of the store", async () => {
+  const { live } = await open();
+  expect(await live.binding(bind)).toBe("bound");
+  expect(await live.original(journal)).toStrictEqual(origin);
+  expect(await live.policy(execution)).toStrictEqual(policy);
+  expect(await live.turn({ ...execution, batchId: "other" })).toStrictEqual(execution);
+  expect(await live.staged(execution)).toStrictEqual([identity]);
   const runIds = [fence.runId, aFence({ runId: "other" }).runId];
-  assert.deepEqual(await live.ended({ projectId: scope.projectId, runIds }), [fence.runId]);
-  assert.equal(await live.open({ projectId: scope.projectId }), true);
+  expect(await live.ended({ projectId: scope.projectId, runIds })).toStrictEqual([fence.runId]);
+  expect(await live.open({ projectId: scope.projectId })).toBe(true);
 });
 
-test("the host sends what a turn used as numbers alone", async (t) => {
+test("the host sends what a turn used as numbers alone", async () => {
   const got: unknown[] = [];
-  const { live } = await open(t, {
+  const { live } = await open({
     used: async (question) => {
       got.push(question);
       return true;
     },
   });
-  assert.equal(await live.used(used), true);
+  expect(await live.used(used)).toBe(true);
   const split = { ...used, cacheWriteTokens: used.newInputTokens };
-  assert.equal(await live.used(split), true);
-  assert.deepEqual(got, [used, split]);
+  expect(await live.used(split)).toBe(true);
+  expect(got).toStrictEqual([used, split]);
 });
 
-test("in-flight usage gets the same timeout as other live answers and retries on the same host", {
-  timeout: 1_500,
-}, async (t) => {
+test("in-flight usage gets the same timeout as other live answers and retries on the same host", async () => {
   const pending = Promise.withResolvers<true>();
-  t.after(() => pending.resolve(true));
-  const { url, asked } = await open(t, { used: () => pending.promise });
-  const f = fixtureHost(t);
+  onTestFinished(() => pending.resolve(true));
+  const { url, asked } = await open({ used: () => pending.promise });
+  const f = fixtureHost();
   f.options.used = liveAnswers({ url, key, timeoutMs: 200 }).used;
   f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
@@ -128,16 +125,16 @@ test("in-flight usage gets the same timeout as other live answers and retries on
   };
   const host = await f.open();
   await host.ready();
-  assert.equal((await host.run(execution)).variant, "completed");
-  assert.deepEqual(f.errors, ["usage_store_failed"]);
-  assert.deepEqual(asked, ["used"]);
+  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+  expect(f.errors).toStrictEqual(["usage_store_failed"]);
+  expect(asked).toStrictEqual(["used"]);
   pending.resolve(true);
   await host.retryUsage();
-  assert.deepEqual(asked, ["used", "used"]);
-});
+  expect(asked).toStrictEqual(["used", "used"]);
+}, 1_500);
 
-test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async (t) => {
-  const { live, asked } = await open(t, {
+test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async () => {
+  const { live, asked } = await open({
     used: async ({ turn }) => {
       if (turn === 2) throw new StorageRefusal("attempt_superseded");
       if (turn === 3) throw new StorageRefusal("invalid_request");
@@ -145,32 +142,33 @@ test("usage rejects counts past the storage limit and distinguishes permanent re
       return true;
     },
   });
-  assert.equal(await live.used({ ...used, outputTokens: 1e10 }), true);
+  expect(await live.used({ ...used, outputTokens: 1e10 })).toBe(true);
   for (const cacheWriteTokens of [-1, 0.5, used.newInputTokens + 1])
-    await assert.rejects(live.used({ ...used, cacheWriteTokens }), Refusal);
-  await assert.rejects(live.used({ ...used, outputTokens: 1e10 + 1 }), Refusal);
-  assert.deepEqual(asked, ["used"]);
-  for (const turn of [2, 3]) await assert.rejects(live.used({ ...used, turn }), Refusal);
-  await assert.rejects(
-    live.used({ ...used, turn: 4 }),
-    (error) => error instanceof Error && !(error instanceof Refusal) && error.message === "no_live_answer",
+    await expect(live.used({ ...used, cacheWriteTokens })).rejects.toThrow(Refusal);
+  await expect(live.used({ ...used, outputTokens: 1e10 + 1 })).rejects.toThrow(Refusal);
+  expect(asked).toStrictEqual(["used"]);
+  for (const turn of [2, 3]) await expect(live.used({ ...used, turn })).rejects.toThrow(Refusal);
+  await expect(live.used({ ...used, turn: 4 })).rejects.toThrow(
+    expect.toSatisfy(
+      (error) => error instanceof Error && !(error instanceof Refusal) && error.message === "no_live_answer",
+    ),
   );
 });
 
 // Why: every program of this machine can reach the port, also one that an agent started.
-test("nothing is asked for a caller without the key, from a web page or with another host name", async (t) => {
-  const { url, asked } = await open(t);
+test("nothing is asked for a caller without the key, from a web page or with another host name", async () => {
+  const { url, asked } = await open();
   const path = `${url}/host/v1/binding`;
-  assert.equal((await fetch(path, { method: "POST", body: JSON.stringify(bind) })).status, 401);
-  assert.equal((await post(path, bind, { authorization: `Bearer ${key.slice(1)}A` })).status, 401);
-  assert.equal((await post(path, bind, { origin: "http://127.0.0.1" })).status, 403);
+  if ((await fetch(path, { method: "POST", body: JSON.stringify(bind) })).status !== 401) expect.unreachable();
+  if ((await post(path, bind, { authorization: `Bearer ${key.slice(1)}A` })).status !== 401) expect.unreachable();
+  if ((await post(path, bind, { origin: "http://127.0.0.1" })).status !== 403) expect.unreachable();
   const other = await new Promise<number | undefined>((resolve, reject) => {
     const headers = { host: "example.invalid", authorization: `Bearer ${key}` };
     request(path, { method: "POST", headers }, (reply) => resolve(reply.resume().statusCode))
       .on("error", reject)
       .end(JSON.stringify(bind));
   });
-  assert.equal(other, 403);
+  if (other !== 403) expect.unreachable();
   // `fetch` can't send two. Node keeps the first of them, so the second would go unseen.
   const { host, port } = new URL(url);
   const socket = connect(Number(port), "127.0.0.1");
@@ -180,23 +178,23 @@ test("nothing is asked for a caller without the key, from a web page or with ano
   );
   let twice = "";
   for await (const chunk of socket) twice += String(chunk);
-  assert.match(twice, /^HTTP\/1\.1 403 /);
-  assert.deepEqual(asked, []);
+  expect(twice).toMatch(/^HTTP\/1\.1 403 /);
+  expect(asked).toStrictEqual([]);
 });
 
 // A valid report cannot succeed on a listener that has nowhere to keep it.
-test("a store without checked refuses even an empty report", async (t) => {
-  const { url } = await open(t);
-  assert.equal(
+test("a store without checked refuses even an empty report", async () => {
+  const { url } = await open();
+  if (
     (await post(`${url}/host/v1/checked`, { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [] }))
-      .status,
-    400,
-  );
+      .status !== 400
+  )
+    expect.unreachable();
 });
 
 // Malformed questions must end before the store.
-test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
-  const { url, asked } = await open(t, { checked: async () => true });
+test("unknown paths, other methods, malformed and oversized questions are refused", async () => {
+  const { url, asked } = await open({ checked: async () => true });
   const checks = { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [hash("check")] };
   for (const wrong of [
     { ...checks, extra: 1 },
@@ -206,35 +204,35 @@ test("unknown paths, other methods, malformed and oversized questions are refuse
     { projectId: scope.projectId, passed: [] },
     { ...checks, passed: "bad" },
   ])
-    assert.equal((await post(`${url}/host/v1/checked`, wrong)).status, 400);
-  assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
-  assert.equal((await post(`${url}/`, bind)).status, 404);
+    if ((await post(`${url}/host/v1/checked`, wrong)).status !== 400) expect.unreachable();
+  if ((await post(`${url}/host/v1/tokens`, execution)).status !== 400) expect.unreachable();
+  if ((await post(`${url}/`, bind)).status !== 404) expect.unreachable();
   const get = await fetch(`${url}/host/v1/binding`, { headers: { authorization: `Bearer ${key}` } });
-  assert.equal(get.status, 404);
-  assert.equal((await post(`${url}/host/v1/binding`, "{")).status, 400);
-  assert.equal((await post(`${url}/host/v1/binding`, { ...bind, extra: 1 })).status, 400);
+  if (get.status !== 404) expect.unreachable();
+  if ((await post(`${url}/host/v1/binding`, "{")).status !== 400) expect.unreachable();
+  if ((await post(`${url}/host/v1/binding`, { ...bind, extra: 1 })).status !== 400) expect.unreachable();
   const runs = { projectId: scope.projectId, runIds: [fence.runId] };
   for (const wrong of [
     { ...runs, extra: 1 },
     { ...runs, runIds: [""] },
     { ...runs, runIds: Array(101).fill("r") },
   ])
-    assert.equal((await post(`${url}/host/v1/ended`, wrong)).status, 400);
-  assert.equal((await post(`${url}/host/v1/open`, runs)).status, 400);
+    if ((await post(`${url}/host/v1/ended`, wrong)).status !== 400) expect.unreachable();
+  if ((await post(`${url}/host/v1/open`, runs)).status !== 400) expect.unreachable();
   // Only numbers and the run's ID may leave the runner this way.
   for (const wrong of [{ ...used, text: "said" }, { ...used, outputTokens: "20" }, { ...used, turn: -1 }, runs])
-    assert.equal((await post(`${url}/host/v1/used`, wrong)).status, 400);
+    if ((await post(`${url}/host/v1/used`, wrong)).status !== 400) expect.unreachable();
   const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
     ({ status }) => status,
     () => 413, // The server may close the connection while the body is still on its way.
   );
-  assert.equal(large, 413);
-  assert.deepEqual(asked, []);
+  if (large !== 413) expect.unreachable();
+  expect(asked).toStrictEqual([]);
 });
 
 // Why: a lost attempt must hear that it lost, and a failure of the store must not look like an answer or leak its text.
-test("a superseded attempt is told so, and any other failure is no answer", async (t) => {
-  const { live, url } = await open(t, {
+test("a superseded attempt is told so, and any other failure is no answer", async () => {
+  const { live, url } = await open({
     policy: async () => {
       throw new StorageRefusal("attempt_superseded");
     },
@@ -242,64 +240,65 @@ test("a superseded attempt is told so, and any other failure is no answer", asyn
       throw new Error("secret row");
     },
   });
-  await assert.rejects(live.policy(execution), { message: "attempt_superseded" });
-  await assert.rejects(live.original(journal), { message: "no_live_answer" });
+  await expect(live.policy(execution)).rejects.toMatchObject({ message: "attempt_superseded" });
+  await expect(live.original(journal)).rejects.toMatchObject({ message: "no_live_answer" });
   const reply = await post(`${url}/host/v1/original`, journal);
-  assert.deepEqual([reply.status, await reply.text()], [503, ""]);
+  expect([reply.status, await reply.text()]).toStrictEqual([503, ""]);
 });
 
 // Why: the host takes "never given a batch" as leave to run the turn. A refusal or a lost answer that looked the same
 // would run a finished turn again.
-test("only an explicit answer says that a turn was never given a batch", async (t) => {
-  const none = await open(t, { original: async () => undefined });
-  assert.equal(await none.live.original(journal), undefined);
-  const refused = await open(t, {
+test("only an explicit answer says that a turn was never given a batch", async () => {
+  const none = await open({ original: async () => undefined });
+  expect(await none.live.original(journal)).toBe(undefined);
+  const refused = await open({
     original: async () => {
       throw new StorageRefusal("attempt_superseded");
     },
   });
-  await assert.rejects(refused.live.original(journal), { message: "attempt_superseded" });
+  await expect(refused.live.original(journal)).rejects.toMatchObject({ message: "attempt_superseded" });
   const server = createServer((_request, reply) => reply.end("{}")).listen(0, "127.0.0.1");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   await once(server, "listening");
   const address = server.address();
-  assert.ok(address && typeof address === "object");
+  if (!(address && typeof address === "object")) expect.unreachable();
   const { original } = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
-  await assert.rejects(original(journal), { message: "no_live_answer" });
+  await expect(original(journal)).rejects.toMatchObject({ message: "no_live_answer" });
 });
 
 // Why: a rule that was cut or changed on its way would let a push touch a protected file.
-test("an answer that is too long or no UTF-8 is no answer", async (t) => {
-  const long = await open(t, { policy: async () => ({ ...policy, protectedPaths: ["x".repeat(300_000)] }) });
-  assert.equal((await post(`${long.url}/host/v1/policy`, execution)).status, 503);
+test("an answer that is too long or no UTF-8 is no answer", async () => {
+  const long = await open({ policy: async () => ({ ...policy, protectedPaths: ["x".repeat(300_000)] }) });
+  if ((await post(`${long.url}/host/v1/policy`, execution)).status !== 503) expect.unreachable();
   const text = Buffer.from(JSON.stringify({ answer: { ...policy, protectedPaths: ["privat?/**"] } }));
   text[text.indexOf("?")] = 0xff;
   const large = Buffer.from(JSON.stringify({ answer: { ...policy, branch: "x".repeat(300_000) } }));
   for (const body of [text, large]) {
     const server = createServer((_request, reply) => reply.end(body)).listen(0, "127.0.0.1");
-    t.after(() => server.close());
+    onTestFinished(() => server.close());
     await once(server, "listening");
     const address = server.address();
-    assert.ok(address && typeof address === "object");
+    if (!(address && typeof address === "object")) expect.unreachable();
     const live = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
-    await assert.rejects(live.policy(execution), { message: "no_live_answer" });
+    await expect(live.policy(execution)).rejects.toMatchObject({ message: "no_live_answer" });
   }
 });
 
 // Why: a host that went on without an answer could let a stopped agent work on.
-test("the host gets an error when nobody answers, the answer is late or it is not one", async (t) => {
-  const gone = await open(t);
+test("the host gets an error when nobody answers, the answer is late or it is not one", async () => {
+  const gone = await open();
   await gone.close();
-  await assert.rejects(gone.live.binding(bind), { message: "no_live_answer" });
-  const slow = await open(t, { binding: () => new Promise(() => {}) }, 20);
+  await expect(gone.live.binding(bind)).rejects.toMatchObject({ message: "no_live_answer" });
+  const slow = await open({ binding: () => new Promise(() => {}) }, 20);
   // The address itself has to give up. The host would wait longer.
-  assert.equal((await post(`${slow.url}/host/v1/binding`, bind)).status, 503);
-  await assert.rejects(slow.live.binding(bind), { message: "no_live_answer" });
-  const empty = await open(t, { policy: async () => ({ ...policy, protectedPaths: [] }) });
-  await assert.rejects(empty.live.policy(execution), { message: "no_live_answer" });
+  if ((await post(`${slow.url}/host/v1/binding`, bind)).status !== 503) expect.unreachable();
+  await expect(slow.live.binding(bind)).rejects.toMatchObject({ message: "no_live_answer" });
+  const empty = await open({ policy: async () => ({ ...policy, protectedPaths: [] }) });
+  await expect(empty.live.policy(execution)).rejects.toMatchObject({ message: "no_live_answer" });
   for (const url of ["http://example.invalid:80", "http://127.0.0.1:80/x"])
-    assert.throws(() => liveAnswers({ url, key }));
-  for (const projectId of ["", "../other", "a/b"]) assert.throws(() => liveAnswers({ url: empty.url, key, projectId }));
+    expect(() => liveAnswers({ url, key })).toThrow();
+  for (const projectId of ["", "../other", "a/b"])
+    expect(() => liveAnswers({ url: empty.url, key, projectId })).toThrow();
 });
 
 function stubHost(change: Partial<HostQuestions> = {}) {
@@ -338,12 +337,12 @@ function stubHost(change: Partial<HostQuestions> = {}) {
 // Why: two projects can carry the same run ID, and usage has no project field. Routing must select each project's own
 // store, refuse unknown selectors and mismatched bodies before reaching any store, and disable the legacy path once
 // more than one project is served.
-test("multi-project listener routes same run ID separately, including usage, and refuses legacy or wrong selector", async (t) => {
+test("multi-project listener routes same run ID separately, including usage, and refuses legacy or wrong selector", async () => {
   const p1 = scope.projectId;
   const p2 = "p-2";
-  assert.ok(validateProjectId(p2));
+  if (!validateProjectId(p2)) expect.unreachable();
   const turn2 = { projectId: p2, assignmentId: "assignment", logicalTurnSeq: 1 };
-  assert.ok(validateLogicalTurn(turn2));
+  if (!validateLogicalTurn(turn2)) expect.unreachable();
   const execution2 = { ...execution, logicalTurn: turn2 };
   const bind2 = { ...bind, projectId: p2 };
   const journal2 = { ...journal, projectId: p2, logicalTurn: turn2 };
@@ -370,8 +369,8 @@ test("multi-project listener routes same run ID separately, including usage, and
     },
   });
 
-  await assert.rejects(serveHostQuestions(new Map(), key));
-  await assert.rejects(serveHostQuestions(new Map([["../bad", s1.host]]), key));
+  await expect(serveHostQuestions(new Map(), key)).rejects.toThrow();
+  await expect(serveHostQuestions(new Map([["../bad", s1.host]]), key)).rejects.toThrow();
 
   const server = await serveHostQuestions(
     new Map([
@@ -380,28 +379,28 @@ test("multi-project listener routes same run ID separately, including usage, and
     ]),
     key,
   );
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
 
   const live1 = liveAnswers({ url: server.url, key, projectId: p1 });
   const live2 = liveAnswers({ url: server.url, key, projectId: p2 });
 
-  assert.equal(await live1.binding(bind), "bound");
-  assert.equal(await live2.binding(bind2), "unbound");
-  assert.deepEqual(await live1.policy(execution), policy);
-  assert.deepEqual(await live2.policy(execution2), policy2);
-  assert.deepEqual(await live1.turn(execution), execution);
-  assert.deepEqual(await live2.turn(execution2), execution2);
-  assert.equal(await live1.open({ projectId: p1 }), true);
-  assert.equal(await live2.open({ projectId: p2 }), false);
-  assert.equal(await live1.checked({ projectId: p1, runnerStart: 1, sequence: 1, passed: [hash("check")] }), true);
-  assert.equal(s1.asked.at(-1), "checked");
+  expect(await live1.binding(bind)).toBe("bound");
+  expect(await live2.binding(bind2)).toBe("unbound");
+  expect(await live1.policy(execution)).toStrictEqual(policy);
+  expect(await live2.policy(execution2)).toStrictEqual(policy2);
+  expect(await live1.turn(execution)).toStrictEqual(execution);
+  expect(await live2.turn(execution2)).toStrictEqual(execution2);
+  expect(await live1.open({ projectId: p1 })).toBe(true);
+  expect(await live2.open({ projectId: p2 })).toBe(false);
+  expect(await live1.checked({ projectId: p1, runnerStart: 1, sequence: 1, passed: [hash("check")] })).toBe(true);
+  expect(s1.asked.at(-1)).toBe("checked");
   // Same runId in both projects routes usage to each project's own store.
   const u1 = { ...used, outputTokens: 20 };
   const u2 = { ...used, outputTokens: 75 };
-  assert.equal(await live1.used(u1), true);
-  assert.equal(await live2.used(u2), true);
-  assert.deepEqual(used1, [u1]);
-  assert.deepEqual(used2, [u2]);
+  expect(await live1.used(u1)).toBe(true);
+  expect(await live2.used(u2)).toBe(true);
+  expect(used1).toStrictEqual([u1]);
+  expect(used2).toStrictEqual([u2]);
 
   // Refusals below must never reach either store.
   s1.asked.length = 0;
@@ -409,21 +408,21 @@ test("multi-project listener routes same run ID separately, including usage, and
 
   // Legacy unprefixed route is closed once more than one project is configured.
   const legacy = liveAnswers({ url: server.url, key });
-  await assert.rejects(legacy.binding(bind), { message: "no_live_answer" });
-  await assert.rejects(legacy.used(u1), { message: "no_live_answer" });
-  assert.equal((await post(`${server.url}/host/v1/binding`, bind)).status, 404);
-  assert.equal((await post(`${server.url}/host/v1/used`, u1)).status, 404);
+  await expect(legacy.binding(bind)).rejects.toMatchObject({ message: "no_live_answer" });
+  await expect(legacy.used(u1)).rejects.toMatchObject({ message: "no_live_answer" });
+  if ((await post(`${server.url}/host/v1/binding`, bind)).status !== 404) expect.unreachable();
+  if ((await post(`${server.url}/host/v1/used`, u1)).status !== 404) expect.unreachable();
 
   // Unknown or malformed selector is refused.
   const unknown = liveAnswers({ url: server.url, key, projectId: "p-unknown" });
-  await assert.rejects(unknown.binding(bind), { message: "no_live_answer" });
+  await expect(unknown.binding(bind)).rejects.toMatchObject({ message: "no_live_answer" });
   for (const path of [
     `/host/v1/projects/p-unknown/binding`,
     `/host/v1/projects/${p1}/binding/extra`,
     `/host/v1/projects/${p1}/`,
     `/host/v1/other/${p1}/binding`,
   ])
-    assert.equal((await post(`${server.url}${path}`, bind)).status, 404, path);
+    expect((await post(`${server.url}${path}`, bind)).status, path).toBe(404);
 
   // Valid selector with a body naming another project is refused.
   for (const [question, body] of [
@@ -437,17 +436,17 @@ test("multi-project listener routes same run ID separately, including usage, and
     ["open", { projectId: p2 }],
     ["checked", { projectId: p2, runnerStart: 1, sequence: 1, passed: [] }],
   ] as const)
-    assert.equal((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, 400, question);
-  await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });
-  assert.deepEqual([s1.asked, s2.asked], [[], []]);
+    expect((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, question).toBe(400);
+  await expect(live1.binding(bind2)).rejects.toMatchObject({ message: "no_live_answer" });
+  expect([s1.asked, s2.asked]).toStrictEqual([[], []]);
 });
 
 // Why: single-project deployments keep the unprefixed route working until every caller binds a selector, while still
 // serving the prefixed path and refusing other projects.
-test("single-project map keeps both the project-selected and legacy routes", async (t) => {
+test("single-project map keeps both the project-selected and legacy routes", async () => {
   const p1 = scope.projectId;
   const p2 = "p-2";
-  assert.ok(validateProjectId(p2));
+  if (!validateProjectId(p2)) expect.unreachable();
   const usedCalls: unknown[] = [];
   const s1 = stubHost({
     used: async (u) => {
@@ -456,29 +455,30 @@ test("single-project map keeps both the project-selected and legacy routes", asy
     },
   });
   const server = await serveHostQuestions(new Map([[p1, s1.host]]), key);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
 
   const selected = liveAnswers({ url: server.url, key, projectId: p1 });
   const legacy = liveAnswers({ url: server.url, key });
-  assert.equal(await selected.binding(bind), "bound");
-  assert.equal(await legacy.binding(bind), "bound");
-  assert.equal(await selected.used(used), true);
-  assert.equal(await legacy.used(used), true);
-  assert.equal(usedCalls.length, 2);
+  expect(await selected.binding(bind)).toBe("bound");
+  expect(await legacy.binding(bind)).toBe("bound");
+  expect(await selected.used(used)).toBe(true);
+  expect(await legacy.used(used)).toBe(true);
+  if (usedCalls.length !== 2) expect.unreachable();
 
   s1.asked.length = 0;
-  assert.equal((await post(`${server.url}/host/v1/projects/${p2}/binding`, { ...bind, projectId: p2 })).status, 404);
-  assert.equal((await post(`${server.url}/host/v1/binding`, { ...bind, projectId: p2 })).status, 400);
-  assert.deepEqual(s1.asked, []);
+  if ((await post(`${server.url}/host/v1/projects/${p2}/binding`, { ...bind, projectId: p2 })).status !== 404)
+    expect.unreachable();
+  if ((await post(`${server.url}/host/v1/binding`, { ...bind, projectId: p2 })).status !== 400) expect.unreachable();
+  expect(s1.asked).toStrictEqual([]);
 
   // A plain HostQuestions listener without a project map only serves the legacy route.
-  const plain = await open(t);
-  assert.equal((await post(`${plain.url}/host/v1/projects/${p1}/binding`, bind)).status, 404);
-  assert.deepEqual(plain.asked, []);
+  const plain = await open();
+  if ((await post(`${plain.url}/host/v1/projects/${p1}/binding`, bind)).status !== 404) expect.unreachable();
+  expect(plain.asked).toStrictEqual([]);
 });
 
 // Even a plausible lowercase word is private unless the host knows it as a tool.
-test("only closed activity and timing samples reach the selected project's store", async (t) => {
+test("only closed activity and timing samples reach the selected project's store", async () => {
   const calls: unknown[] = [];
   const accept = async (sample: unknown) => {
     calls.push(sample);
@@ -486,7 +486,7 @@ test("only closed activity and timing samples reach the selected project's store
   };
   const host = { ...stubHost().host, activity: accept, output: accept, timing: accept };
   const server = await serveHostQuestions(new Map([[scope.projectId, host]]), key);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const path = `${server.url}/host/v1/projects/${scope.projectId}/`;
   const target = { logicalTurn: execution.logicalTurn, fence };
   const row = { sequence: 1, elapsedMs: 1, phase: "tool", tool: "run", call: 1, callCount: 1, status: "working" };
@@ -504,8 +504,8 @@ test("only closed activity and timing samples reach the selected project's store
       { fence: { ...fence, login: "private" } },
       { logicalTurn: { ...target.logicalTurn, projectId: "another" } },
     ])
-      assert.equal((await post(path + name, { ...sample, ...extra })).status, 400);
-    assert.equal((await post(path + name, sample)).status, 200);
+      if ((await post(path + name, { ...sample, ...extra })).status !== 400) expect.unreachable();
+    if ((await post(path + name, sample)).status !== 200) expect.unreachable();
   }
   for (const extra of [
     { role: "private" },
@@ -517,20 +517,21 @@ test("only closed activity and timing samples reach the selected project's store
     { rows: [row, row] },
     { rows: Array.from({ length: 33 }, (_, i) => ({ ...row, sequence: i + 1 })) },
   ])
-    assert.equal((await post(`${path}activity`, { ...batch, ...extra })).status, 400);
-  assert.equal((await post(`${path}timing`, { ...timing, toolMs: "private" })).status, 400);
+    if ((await post(`${path}activity`, { ...batch, ...extra })).status !== 400) expect.unreachable();
+  if ((await post(`${path}timing`, { ...timing, toolMs: "private" })).status !== 400) expect.unreachable();
   for (const extra of [{ tool: "run" }, { cut: 0 }, { sequence: 0 }, { text: "🌍".repeat(4097) }, { text: "\ud800" }])
-    assert.equal((await post(`${path}output`, { ...output, message: { ...message, ...extra } })).status, 400);
-  assert.equal((await post(`${path}output`, { ...output, state: "withheld" })).status, 400);
-  assert.deepEqual(calls, [batch, output, timing]);
+    if ((await post(`${path}output`, { ...output, message: { ...message, ...extra } })).status !== 400)
+      expect.unreachable();
+  if ((await post(`${path}output`, { ...output, state: "withheld" })).status !== 400) expect.unreachable();
+  expect(calls).toStrictEqual([batch, output, timing]);
 });
 
 // Usage names no project. The short address can close while the runner is still sending the report.
-test("the runner's project is selected after the upload", async (t) => {
+test("the runner's project is selected after the upload", async () => {
   const { host, asked } = stubHost();
   const projects = new Map<string, HostQuestions>([[scope.projectId, host]]);
   const server = await serveHostQuestions(() => projects, key);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const status = await new Promise<number | undefined>((resolve, reject) => {
     const headers = { authorization: `Bearer ${key}`, expect: "100-continue" };
     const upload = request(`${server.url}/host/v1/used`, { method: "POST", headers }, (reply) =>
@@ -543,12 +544,12 @@ test("the runner's project is selected after the upload", async (t) => {
     });
     upload.flushHeaders();
   });
-  assert.equal(status, 404);
-  assert.deepEqual(asked, []);
+  if (status !== 404) expect.unreachable();
+  expect(asked).toStrictEqual([]);
 });
 
 // A question already being answered keeps its project, even when the short address moves to another one.
-test("runner routes follow the current projects without redirecting an outstanding question", async (t) => {
+test("runner routes follow the current projects without redirecting an outstanding question", async () => {
   const first = scope.projectId;
   const second = "p-2";
   const entered = Promise.withResolvers<void>();
@@ -562,34 +563,33 @@ test("runner routes follow the current projects without redirecting an outstandi
   const two = stubHost({ open: async () => false });
   let projects = new Map<string, HostQuestions>();
   const server = await serveHostQuestions(() => projects, key);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const question = (id: string, prefix = "") => post(`${server.url}/host/v1/${prefix}open`, { projectId: id });
-  assert.equal((await question(first)).status, 404);
+  if ((await question(first)).status !== 404) expect.unreachable();
   projects = new Map([[first, one.host]]);
-  assert.equal((await question(second)).status, 400);
+  if ((await question(second)).status !== 400) expect.unreachable();
   const pending = question(first);
   await entered.promise;
   projects.set(second, two.host);
-  assert.equal((await question(first)).status, 404);
-  assert.equal((await question(first, `projects/${second}/`)).status, 400);
-  assert.equal((await question(second, `projects/${second}/`)).status, 200);
+  if ((await question(first)).status !== 404) expect.unreachable();
+  if ((await question(first, `projects/${second}/`)).status !== 400) expect.unreachable();
+  if ((await question(second, `projects/${second}/`)).status !== 200) expect.unreachable();
   projects.delete(first);
-  assert.equal((await question(first, `projects/${first}/`)).status, 404);
-  assert.equal((await question(first)).status, 400);
-  assert.deepEqual(await (await question(second)).json(), { answer: false });
+  if ((await question(first, `projects/${first}/`)).status !== 404) expect.unreachable();
+  if ((await question(first)).status !== 400) expect.unreachable();
+  expect(await (await question(second)).json()).toStrictEqual({ answer: false });
   finish.resolve(true);
-  assert.deepEqual(await (await pending).json(), { answer: true });
-  assert.deepEqual([one.asked, two.asked], [["open"], ["open", "open"]]);
+  expect(await (await pending).json()).toStrictEqual({ answer: true });
+  expect([one.asked, two.asked]).toStrictEqual([["open"], ["open", "open"]]);
 });
 
 type Output = Parameters<NonNullable<HostQuestions["output"]>>[0];
 
-async function observeText(t: TestContext, messages: string[][], waitFor: number, provider?: string) {
+async function observeText(messages: string[][], waitFor: number, provider?: string) {
   const questions: Output[] = [];
   const buffer = outputBuffer();
   const ready = Promise.withResolvers<void>();
   const f = await streamText(
-    t,
     {
       ...stubHost().host,
       async output(update) {
@@ -608,135 +608,140 @@ async function observeText(t: TestContext, messages: string[][], waitFor: number
 }
 
 const timeout = 15_000;
-test("only complete scanned messages reach the live window, clipped at a UTF-8 boundary", { timeout }, async (t) => {
-  const prefix = "x".repeat(16_383);
-  const full = `${prefix}🌍more`;
-  const f = await observeText(t, [["I will ", "look."], [full]], 2, "fragmented-example");
-  f.options.fragmentedText = (provider) => provider === "fragmented-example";
-  const scans: string[] = [];
-  const sink = f.options.output(f.receipt);
-  f.options.output = () => ({
-    ...sink,
-    scanner: {
-      async scan(bytes) {
-        scans.push(Buffer.from(bytes).toString());
-        return { ok: true, value: [] };
-      },
-    },
-  });
-  const running = f.run();
-  await f.ready;
-  const snapshot = f.snapshot();
-  f.finish();
-  assert.equal((await running).variant, "completed");
-  assert.equal(snapshot.state, "text");
-  assert.deepEqual(
-    snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut]),
-    [
-      [1, "I will look.", false],
-      [2, prefix, true],
-    ],
-  );
-  // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
-  assert.deepEqual(scans, ["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
-  assert.doesNotMatch(JSON.stringify(f.updates), /private-call|more/);
-  assert.deepEqual([...f.errors, ...f.progress], []);
-});
-
-test("whole messages from a provider with no text declaration stay separate", { timeout }, async (t) => {
-  const f = await observeText(t, [["First message.", "Second message."]], 2, "whole-example");
-  const providers: string[] = [];
-  f.options.fragmentedText = (provider) => {
-    providers.push(provider);
-    return false;
-  };
-  const running = f.run();
-  await f.ready;
-  const snapshot = f.snapshot();
-  f.finish();
-  assert.equal((await running).variant, "completed");
-  assert.deepEqual(providers, ["whole-example"]);
-  assert.equal(snapshot.state, "text");
-  assert.deepEqual(
-    snapshot.messages.map(({ text }) => text),
-    ["First message.", "Second message."],
-  );
-});
-
-for (const split of [false, true])
-  test(`an account address in ${split ? "two messages" : "one message"} stops release before the observer`, {
-    timeout,
-  }, async (t) => {
-    const parts = split ? [[email.slice(0, 7)], [email.slice(7)]] : [[email]];
-    const f = await observeText(t, [...parts, ["later"]], parts.length);
-    const running = f.run();
-    await f.ready;
-    assert.deepEqual(
-      f.questions.map((q) => q.state),
-      split ? ["text", "withheld"] : ["withheld"],
-    );
-    assert.equal(f.snapshot().state, "withheld");
-    f.finish();
-    // Only the independent final transcript check fails the turn.
-    await assert.rejects(running, { type: "turn_lost" });
-    assert.doesNotMatch(JSON.stringify([f.updates, f.questions, f.errors, f.progress, f.advice]), /@example|later/);
-    assert.ok(f.errors.includes("protected_value_shown"));
-  });
-
-for (const fault of ["finding", "missing", "throw", "late", "hung"])
-  test(`the pattern scanner cannot expose text or block the turn (${fault})`, { timeout }, async (t) => {
-    const split = fault === "finding";
-    const pieces = split ? [["first"], ["private line"]] : [["private line"]];
-    const f = await observeText(t, [...pieces, ["later"]], pieces.length);
+test(
+  "only complete scanned messages reach the live window, clipped at a UTF-8 boundary",
+  async () => {
+    const prefix = "x".repeat(16_383);
+    const full = `${prefix}🌍more`;
+    const f = await observeText([["I will ", "look."], [full]], 2, "fragmented-example");
+    f.options.fragmentedText = (provider) => provider === "fragmented-example";
+    const scans: string[] = [];
     const sink = f.options.output(f.receipt);
-    const started = Promise.withResolvers<AbortSignal | undefined>();
-    const slow = Promise.withResolvers<{ ok: true; value: [] }>();
     f.options.output = () => ({
       ...sink,
       scanner: {
-        async scan(bytes, signal) {
-          if (split && Buffer.from(bytes).toString() !== "first\nprivate line") return { ok: true, value: [] };
-          started.resolve(signal);
-          if (fault === "throw") throw new Error("private line");
-          if (fault === "hung" || fault === "late") return slow.promise;
-          return {
-            ok: true,
-            value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 2, endColumn: 2 }],
-          };
+        async scan(bytes) {
+          scans.push(Buffer.from(bytes).toString());
+          return { ok: true, value: [] };
         },
       },
     });
-    if (fault === "missing") {
-      Reflect.deleteProperty(sink, "scanner");
-      f.options.output = () => sink;
-    }
     const running = f.run();
-    const signal = await (fault === "hung" ? started.promise : f.ready);
-    if (fault === "late") slow.resolve({ ok: true, value: [] });
-    const before = f.snapshot();
+    await f.ready;
+    const snapshot = f.snapshot();
     f.finish();
-    assert.equal((await running).variant, "completed");
-    if (fault === "hung") assert.ok(signal?.aborted);
-    assert.equal(before.state, split ? "withheld" : fault === "hung" ? "none" : "unavailable");
-    assert.deepEqual(before.messages, []);
-    assert.doesNotMatch(JSON.stringify([f.updates, f.questions, f.errors, f.progress]), /private line|later/);
-    assert.deepEqual(f.errors, []);
-  });
+    if ((await running).variant !== "completed") expect.unreachable();
+    if (snapshot.state !== "text") expect.unreachable();
+    expect(snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut])).toStrictEqual([
+      [1, "I will look.", false],
+      [2, prefix, true],
+    ]);
+    // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
+    expect(scans).toStrictEqual(["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
+    expect(JSON.stringify(f.updates)).not.toMatch(/private-call|more/);
+    expect([...f.errors, ...f.progress]).toStrictEqual([]);
+  },
+  timeout,
+);
 
-test("a burst drops the newest messages and marks the gap without waiting", { timeout }, async (t) => {
-  const f = await observeText(
-    t,
-    Array.from({ length: 12 }, (_, i) => [String(i)]),
-    9,
+test(
+  "whole messages from a provider with no text declaration stay separate",
+  async () => {
+    const f = await observeText([["First message.", "Second message."]], 2, "whole-example");
+    const providers: string[] = [];
+    f.options.fragmentedText = (provider) => {
+      providers.push(provider);
+      return false;
+    };
+    const running = f.run();
+    await f.ready;
+    const snapshot = f.snapshot();
+    f.finish();
+    if ((await running).variant !== "completed") expect.unreachable();
+    expect(providers).toStrictEqual(["whole-example"]);
+    if (snapshot.state !== "text") expect.unreachable();
+    expect(snapshot.messages.map(({ text }) => text)).toStrictEqual(["First message.", "Second message."]);
+  },
+  timeout,
+);
+
+for (const split of [false, true])
+  test(
+    `an account address in ${split ? "two messages" : "one message"} stops release before the observer`,
+    async () => {
+      const parts = split ? [[email.slice(0, 7)], [email.slice(7)]] : [[email]];
+      const f = await observeText([...parts, ["later"]], parts.length);
+      const running = f.run();
+      await f.ready;
+      expect(f.questions.map((q) => q.state)).toStrictEqual(split ? ["text", "withheld"] : ["withheld"]);
+      if (f.snapshot().state !== "withheld") expect.unreachable();
+      f.finish();
+      // Only the independent final transcript check fails the turn.
+      await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress, f.advice])).not.toMatch(/@example|later/);
+      if (!f.errors.includes("protected_value_shown")) expect.unreachable();
+    },
+    timeout,
   );
-  const running = f.run();
-  await f.ready;
-  f.finish();
-  assert.equal((await running).variant, "completed");
-  const { omitted, messages } = f.snapshot();
-  assert.ok(omitted);
-  assert.deepEqual(
-    messages.map((m) => m.text),
-    ["0", "1", "2", "3", "4", "5", "6", "7"],
+
+for (const fault of ["finding", "missing", "throw", "late", "hung"])
+  test(
+    `the pattern scanner cannot expose text or block the turn (${fault})`,
+    async () => {
+      const split = fault === "finding";
+      const pieces = split ? [["first"], ["private line"]] : [["private line"]];
+      const f = await observeText([...pieces, ["later"]], pieces.length);
+      const sink = f.options.output(f.receipt);
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const slow = Promise.withResolvers<{ ok: true; value: [] }>();
+      f.options.output = () => ({
+        ...sink,
+        scanner: {
+          async scan(bytes, signal) {
+            if (split && Buffer.from(bytes).toString() !== "first\nprivate line") return { ok: true, value: [] };
+            started.resolve(signal);
+            if (fault === "throw") throw new Error("private line");
+            if (fault === "hung" || fault === "late") return slow.promise;
+            return {
+              ok: true,
+              value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 2, endColumn: 2 }],
+            };
+          },
+        },
+      });
+      if (fault === "missing") {
+        Reflect.deleteProperty(sink, "scanner");
+        f.options.output = () => sink;
+      }
+      const running = f.run();
+      const signal = await (fault === "hung" ? started.promise : f.ready);
+      if (fault === "late") slow.resolve({ ok: true, value: [] });
+      const before = f.snapshot();
+      f.finish();
+      if ((await running).variant !== "completed") expect.unreachable();
+      if (fault === "hung") if (!signal?.aborted) expect.unreachable();
+      expect(before.state).toBe(split ? "withheld" : fault === "hung" ? "none" : "unavailable");
+      expect(before.messages).toStrictEqual([]);
+      expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress])).not.toMatch(/private line|later/);
+      expect(f.errors).toStrictEqual([]);
+    },
+    timeout,
   );
-});
+
+test(
+  "a burst drops the newest messages and marks the gap without waiting",
+  async () => {
+    const f = await observeText(
+      Array.from({ length: 12 }, (_, i) => [String(i)]),
+      9,
+    );
+    const running = f.run();
+    await f.ready;
+    f.finish();
+    if ((await running).variant !== "completed") expect.unreachable();
+    const { omitted, messages } = f.snapshot();
+    if (!omitted) expect.unreachable();
+    expect(messages.map((m) => m.text)).toStrictEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
+  },
+  timeout,
+);

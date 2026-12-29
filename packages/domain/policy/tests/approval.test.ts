@@ -1,7 +1,6 @@
 // The approval machine through its seam, `approval(state, event)`: every row fires with the design's state
 // and notice, every guard is checked holding and failing, late answers and unlisted events are refused.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type ApprovalEffect,
   type ApprovalEvent,
@@ -136,26 +135,25 @@ const ROWS: Readonly<Record<string, Row>> = {
 
 function next(state: ApprovalState, event: ApprovalEvent) {
   const r = approval(state, event);
-  if (!r.ok) assert.fail(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
+  if (!r.ok) expect.unreachable(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
   return r.value;
 }
 
 function refusal(state: ApprovalState, event: ApprovalEvent): ApprovalRejection {
   const r = approval(state, event);
-  if (r.ok) assert.fail(`${state.tag} accepted ${event.type}`);
-  assert.deepEqual(r.error.state, state);
+  if (r.ok) expect.unreachable(`${state.tag} accepted ${event.type}`);
+  expect(r.error.state).toStrictEqual(state);
   return r.error.rejected;
 }
 
 // Why: the rows below are the design's whole table; a transition added to the machine file without a row
 // here would go untested.
 test("the rows are exactly the transitions of the machine file", () => {
-  assert.deepEqual(
+  expect<unknown>(
     Object.keys(ROWS)
       .map((id) => id.replace(/\.when_.*$/, ""))
       .sort(),
-    machineRows("approval"),
-  );
+  ).toStrictEqual(machineRows("approval"));
 });
 
 // Why: each row is what the human desk persists and what every waiting authorization is told; a missing
@@ -163,8 +161,8 @@ test("the rows are exactly the transitions of the machine file", () => {
 test("every transition of the machine enters its state and emits its notice", () => {
   for (const [id, r] of Object.entries(ROWS)) {
     const got = next(r.from, r.event);
-    assert.deepEqual(got.state, r.to, id);
-    assert.deepEqual(got.effects, r.effects, id);
+    expect(got.state, id).toStrictEqual(r.to);
+    expect(got.effects, id).toStrictEqual(r.effects);
   }
 });
 
@@ -173,13 +171,12 @@ test("every transition of the machine enters its state and emits its notice", ()
 test("approve: the digest, eligibility and T3 step-up each hold or refuse", () => {
   const t3 = { tag: "pending", scope: approvalScope({ riskTier: "T3" }) } as const;
   const up: Approver = { eligible: true, stepUpVerified: true };
-  assert.equal(next(t3, { ...EVENTS.approve, approver: up }).state.tag, "approved");
-  assert.equal(refusal(t3, EVENTS.approve), "step_up_required");
-  assert.equal(next(STATES.pending, EVENTS.approve).state.tag, "approved", "below T3 no step-up is needed");
-  assert.equal(refusal(STATES.pending, { ...EVENTS.approve, expectedDigest: OTHER_DIGEST }), "digest_mismatch");
-  assert.equal(refusal(t3, { ...EVENTS.approve, expectedDigest: OTHER_DIGEST, approver: up }), "digest_mismatch");
-  assert.equal(
-    refusal(STATES.pending, { ...EVENTS.approve, approver: { eligible: false, stepUpVerified: true } }),
+  if (next(t3, { ...EVENTS.approve, approver: up }).state.tag !== "approved") expect.unreachable();
+  expect(refusal(t3, EVENTS.approve)).toBe("step_up_required");
+  expect(next(STATES.pending, EVENTS.approve).state.tag, "below T3 no step-up is needed").toBe("approved");
+  expect(refusal(STATES.pending, { ...EVENTS.approve, expectedDigest: OTHER_DIGEST })).toBe("digest_mismatch");
+  expect(refusal(t3, { ...EVENTS.approve, expectedDigest: OTHER_DIGEST, approver: up })).toBe("digest_mismatch");
+  expect(refusal(STATES.pending, { ...EVENTS.approve, approver: { eligible: false, stepUpVerified: true } })).toBe(
     "ineligible_approver",
   );
 });
@@ -189,14 +186,14 @@ test("approve: the digest, eligibility and T3 step-up each hold or refuse", () =
 test("approve: malformed approver flags and unknown tiers fail closed", () => {
   const answer = (approver: unknown): ApprovalEvent =>
     JSON.parse(JSON.stringify({ type: "approve", expectedDigest: SCOPE_DIGEST, approver }));
-  assert.equal(refusal(STATES.pending, answer({ eligible: "true", stepUpVerified: true })), "ineligible_approver");
-  assert.equal(refusal(STATES.pending, answer({ stepUpVerified: true })), "ineligible_approver");
+  expect(refusal(STATES.pending, answer({ eligible: "true", stepUpVerified: true }))).toBe("ineligible_approver");
+  expect(refusal(STATES.pending, answer({ stepUpVerified: true }))).toBe("ineligible_approver");
   const t3 = { tag: "pending", scope: approvalScope({ riskTier: "T3" }) } as const;
-  assert.equal(refusal(t3, answer({ eligible: true, stepUpVerified: 1 })), "step_up_required");
+  expect(refusal(t3, answer({ eligible: true, stepUpVerified: 1 }))).toBe("step_up_required");
   const unknownTier: ApprovalState = JSON.parse(
     JSON.stringify({ tag: "pending", scope: { ...scope, riskTier: "T9" } }),
   );
-  assert.equal(refusal(unknownTier, answer({ eligible: true })), "step_up_required");
+  expect(refusal(unknownTier, answer({ eligible: true }))).toBe("step_up_required");
 });
 
 // Why: only an action approval expires to deny; a gate has no time transition and must wait for its answer.
@@ -204,23 +201,20 @@ test("approve: malformed approver flags and unknown tiers fail closed", () => {
 test("without the owner only a gate with nothing critical is approved, and only for its own digest", () => {
   const event = EVENTS.approve_without_owner;
   for (const flag of [false, undefined, "true", 1])
-    assert.equal(
-      refusal(STATES.pending, Object.assign({ ...event }, { nothingCritical: flag })),
-      "ineligible_approver",
-    );
-  assert.equal(refusal(STATES.pending, { ...event, expectedDigest: OTHER_DIGEST }), "digest_mismatch");
+    expect(refusal(STATES.pending, Object.assign({ ...event }, { nothingCritical: flag }))).toBe("ineligible_approver");
+  expect(refusal(STATES.pending, { ...event, expectedDigest: OTHER_DIGEST })).toBe("digest_mismatch");
   const action = approvalScope({ kind: "action", riskTier: "T3" });
-  assert.equal(refusal({ tag: "pending", scope: action }, event), "ineligible_approver");
+  expect(refusal({ tag: "pending", scope: action }, event)).toBe("ineligible_approver");
   for (const tag of ["denied", "expired", "voided", "consumed"] as const)
-    assert.equal(refusal(STATES[tag], event), "late_answer", tag);
+    expect(refusal(STATES[tag], event), tag).toBe("late_answer");
 });
 
 test("ttl_elapsed expires an action approval and is refused for a gate", () => {
   for (const actionKind of ["ordinary", "release"] as const) {
     const s = approvalScope({ kind: "action", actionKind, steps: [PUSH_ENTRY] });
-    assert.equal(next({ tag: "pending", scope: s }, EVENTS.ttl_elapsed).state.tag, "expired", actionKind);
+    expect(next({ tag: "pending", scope: s }, EVENTS.ttl_elapsed).state.tag, actionKind).toBe("expired");
   }
-  assert.equal(refusal(STATES.pending, EVENTS.ttl_elapsed), "invalid_transition");
+  expect(refusal(STATES.pending, EVENTS.ttl_elapsed)).toBe("invalid_transition");
 });
 
 // Why: the approval finalizes only when every scope is consumed to its limit; a reservation that may still be
@@ -228,42 +222,39 @@ test("ttl_elapsed expires an action approval and is refused for a gate", () => {
 test("step_consumed: only consumed rows of this approval, on every scope, finalize it", () => {
   const all = [PUSH_ENTRY, OPEN_PR_ENTRY, MERGE_ENTRY];
   const tagAfter = (rows: readonly InvocationRow[]) => next(STATES.approved, { type: "step_consumed", rows }).state.tag;
-  assert.equal(tagAfter(all.map((e) => row("apr-1", e, "consumed"))), "consumed");
-  assert.equal(
+  expect(tagAfter(all.map((e) => row("apr-1", e, "consumed")))).toBe("consumed");
+  expect(
     tagAfter([...all.slice(0, 2).map((e) => row("apr-1", e, "consumed")), row("apr-1", MERGE_ENTRY, "reserved")]),
-    "approved",
-  );
-  assert.equal(
+  ).toBe("approved");
+  expect(
     tagAfter([...all.slice(0, 2).map((e) => row("apr-1", e, "consumed")), row("apr-1", MERGE_ENTRY, "released")]),
-    "approved",
-  );
-  assert.equal(
+  ).toBe("approved");
+  expect(
     tagAfter([...all.slice(0, 2).map((e) => row("apr-1", e, "consumed")), row("apr-2", MERGE_ENTRY, "consumed")]),
-    "approved",
-  );
-  assert.equal(tagAfter([]), "approved");
+  ).toBe("approved");
+  expect(tagAfter([])).toBe("approved");
 });
 
 // Why: an answer to a closed approval is evidence, not a decision; it must be refused as a late answer in
 // every final state, and any other unlisted event refused as invalid.
 test("late answers and unlisted events are refused, and final states accept nothing", () => {
   for (const tag of ["denied", "expired", "voided", "consumed"] as const) {
-    assert.equal(refusal(STATES[tag], EVENTS.approve), "late_answer", tag);
-    assert.equal(refusal(STATES[tag], EVENTS.deny), "late_answer", tag);
+    expect(refusal(STATES[tag], EVENTS.approve), tag).toBe("late_answer");
+    expect(refusal(STATES[tag], EVENTS.deny), tag).toBe("late_answer");
   }
-  assert.equal(refusal(STATES.approved, EVENTS.approve), "invalid_transition", "approved is not a final state");
+  expect(refusal(STATES.approved, EVENTS.approve), "approved is not a final state").toBe("invalid_transition");
   const accepted = new Set(Object.keys(ROWS).map((id) => id.split(".").slice(0, 2).join(".")));
   for (const state of Object.values(STATES)) {
     for (const event of Object.values(EVENTS)) {
       const listed = accepted.has(`${state.tag}.${event.type}`);
-      if (!listed) assert.ok(!approval(state, event).ok, `${state.tag} + ${event.type}`);
+      if (!listed) if (approval(state, event).ok) expect.unreachable(`${state.tag} + ${event.type}`);
     }
   }
 });
 
 // Why: the scope is fixed when the approval opens; the entry point starts it pending with that scope.
 test("openApproval starts pending with the scope it was given", () => {
-  assert.deepEqual(openApproval(scope), STATES.pending);
+  expect(openApproval(scope)).toStrictEqual(STATES.pending);
 });
 
 // Why: repeated findings need one acknowledgement per rule, and a new rule invalidates the answer.
@@ -290,13 +281,13 @@ test("program review covers precisely this gate's current check rules", () => {
     review: { rules: current, checked },
   });
   const answer = reviewed(rules.toReversed());
-  assert.equal(next(STATES.pending, answer).state.tag, "approved");
+  if (next(STATES.pending, answer).state.tag !== "approved") expect.unreachable();
   for (const checked of [[], rules.slice(1), [...rules, "another"], [...rules, rules[0] ?? ""]])
-    assert.equal(refusal(STATES.pending, reviewed(checked)), "ineligible_approver");
+    expect(refusal(STATES.pending, reviewed(checked))).toBe("ineligible_approver");
   for (const owner of ["private_text", "taken_back", "sent_back", "open_question", "unknown_rule"]) {
     const mixed = [...rules, owner];
-    assert.equal(refusal(STATES.pending, reviewed(mixed, mixed)), "ineligible_approver");
+    expect(refusal(STATES.pending, reviewed(mixed, mixed))).toBe("ineligible_approver");
   }
-  assert.equal(refusal(STATES.pending, { ...answer, expectedDigest: OTHER_DIGEST }), "digest_mismatch");
-  assert.equal(refusal({ tag: "pending", scope: approvalScope({ kind: "action" }) }, answer), "ineligible_approver");
+  expect(refusal(STATES.pending, { ...answer, expectedDigest: OTHER_DIGEST })).toBe("digest_mismatch");
+  expect(refusal({ tag: "pending", scope: approvalScope({ kind: "action" }) }, answer)).toBe("ineligible_approver");
 });

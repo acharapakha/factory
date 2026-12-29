@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ReviewAnswer, ReviewReturn } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ReviewReturns, shipActivities } from "../src/activities/index.ts";
@@ -20,7 +19,7 @@ const returned = { variant: "returned", ref: "finding", number: 1 } as const;
 const exhausted = { variant: "exhausted" } as const;
 
 function gate(binding: Partial<ReviewReturns>) {
-  const unexpected = async () => assert.fail("unexpected call");
+  const unexpected = async () => expect.unreachable("unexpected call");
   return shipActivities(new Store(), { liveFacts: unexpected }, undefined, {
     prior: async () => null,
     prepare: unexpected,
@@ -33,13 +32,13 @@ test("all prior answers bypass the review, scan and write", async () => {
   for (const prior of [returned, exhausted, declined]) {
     const run = gate({
       prior: async (input) => {
-        assert.deepEqual(input, request);
+        expect(input).toStrictEqual(request);
         return prior;
       },
     });
-    assert.deepEqual(await run(request), prior);
+    expect(await run(request)).toStrictEqual(prior);
   }
-  await assert.rejects(gate({})({ ...request, ...change }), { code: "invalid_request" });
+  await expect(gate({})({ ...request, ...change })).rejects.toMatchObject({ code: "invalid_request" });
 });
 
 test("only quoted findings reach the binding and the first stored answer wins", async () => {
@@ -49,12 +48,16 @@ test("only quoted findings reach the binding and the first stored answer wins", 
         ...change,
         answer,
         async record(text) {
-          assert.deepEqual(JSON.parse(text), { summary: answer.summary, reasons: answer.reasons, omittedReasons: 0 });
+          expect(JSON.parse(text)).toStrictEqual({
+            summary: answer.summary,
+            reasons: answer.reasons,
+            omittedReasons: 0,
+          });
           return result;
         },
       }),
     });
-    assert.deepEqual(await run(request), result);
+    expect(await run(request)).toStrictEqual(result);
   }
 });
 
@@ -69,14 +72,14 @@ test("missing, stale, approved and owner-only reviews close the request before r
     let saved: ReviewReturn | null = null;
     const run = gate({
       prior: async () => saved,
-      prepare: async () => review && { ...change, answer: review, record: async () => assert.fail() },
+      prepare: async () => review && { ...change, answer: review, record: async () => expect.unreachable() },
       decline: async () => {
         saved = declined;
         return saved;
       },
     });
-    assert.deepEqual(await run(request), declined);
-    assert.deepEqual(saved, declined);
+    expect(await run(request)).toStrictEqual(declined);
+    expect<unknown>(saved).toStrictEqual(declined);
   }
 });
 
@@ -85,7 +88,7 @@ test("a withheld finding closes the request and a temporary failure leaves it op
     prepare: async () => ({ ...change, answer, record: async () => null }),
     decline: async () => returned,
   });
-  assert.deepEqual(await run(request), returned);
+  expect(await run(request)).toStrictEqual(returned);
   const retry = gate({
     prepare: async () => ({
       ...change,
@@ -95,5 +98,5 @@ test("a withheld finding closes the request and a temporary failure leaves it op
       },
     }),
   });
-  await assert.rejects(retry(request), /offline/);
+  await expect(retry(request)).rejects.toThrow(/offline/);
 });

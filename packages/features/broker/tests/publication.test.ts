@@ -1,11 +1,14 @@
-import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { type ClosePrRequest, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 function publication(existing = false) {
   const f = fixture(existing);
@@ -18,7 +21,7 @@ function publication(existing = false) {
 function mergeOnly() {
   const f = fixture(true);
   const merge = f.proposal.steps.pop();
-  assert.ok(merge);
+  if (!merge) expect.unreachable();
   f.proposal.steps = [{ ...merge, dependsOn: [] }];
   f.proposal.operationKey = "finish";
   f.store.source.expectedOldRevision = f.remote.ref = head;
@@ -49,13 +52,13 @@ async function moveAfterPush(f: ReturnType<typeof fixture>) {
 async function finishPublication(f: ReturnType<typeof fixture>) {
   const request = f.request("pr");
   const answer = await f.dispatch(request);
-  assert.equal(answer.receiptState, "observed");
-  assert.deepEqual(await f.dispatch(request), answer);
-  assert.equal(f.sends.length, 2);
+  if (answer.receiptState !== "observed") expect.unreachable();
+  expect(await f.dispatch(request)).toStrictEqual(answer);
+  if (f.sends.length !== 2) expect.unreachable();
   const proof = await f.probe("pr");
-  assert.ok("variant" in proof && proof.variant === "present_matching");
-  assert.equal(f.store.op.plan.tag, "complete");
-  assert.equal(broker.readPublication(f.store.op)?.baseRevision, base);
+  if (!("variant" in proof && proof.variant === "present_matching")) expect.unreachable();
+  if (f.store.op.plan.tag !== "complete") expect.unreachable();
+  if (broker.readPublication(f.store.op)?.baseRevision !== base) expect.unreachable();
 }
 
 test("the ended-item sweep closes a completed publication once and keeps its branch", async () => {
@@ -76,7 +79,7 @@ test("the ended-item sweep closes a completed publication once and keeps its bra
       return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
     },
     async closePr(request: ClosePrRequest) {
-      assert.deepEqual(request, {
+      expect(request).toStrictEqual({
         repo: f.store.op.source.repo,
         prNumber: 7,
         expectedHeadSha: head,
@@ -87,13 +90,13 @@ test("the ended-item sweep closes a completed publication once and keeps its bra
     },
   };
   const recover = () => broker.recoverShipment({ ...f.deps, host, endedItems: f.store }, f.store.op.operationId);
-  assert.equal(await recover(), "settled");
-  assert.equal(closed, 0);
+  expect(await recover()).toBe("settled");
+  if (closed !== 0) expect.unreachable();
   unreadable = false;
-  assert.equal(await recover(), "settled");
-  assert.equal(await recover(), "settled");
-  assert.equal(closed, 1);
-  assert.equal(f.remote.ref, head);
+  expect(await recover()).toBe("settled");
+  expect(await recover()).toBe("settled");
+  expect<unknown>(closed).toBe(1);
+  if (f.remote.ref !== head) expect.unreachable();
 });
 
 test("the sweep leaves delivered, running and uncertain shipments alone", async () => {
@@ -102,13 +105,13 @@ test("the sweep leaves delivered, running and uncertain shipments alone", async 
     await f.ready();
     await f.send("push");
     await f.send("pr");
-    const close = mock.fn(f.host.closePr);
+    const close = mock(f.host.closePr);
     f.host.closePr = close;
     if (status === "uncertain") {
       f.host.mergePr = async () => {
         throw new Error("disconnected");
       };
-      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+      if ((await f.dispatch(f.request("merge"))).receiptState !== "uncertain") expect.unreachable();
       f.hide();
     } else if (status === "delivered") {
       await f.send("merge");
@@ -122,9 +125,9 @@ test("the sweep leaves delivered, running and uncertain shipments alone", async 
           }
         : f.store;
     const recover = () => broker.recoverShipment({ ...f.deps, endedItems }, f.store.op.operationId);
-    if (status === "running") await assert.rejects(recover(), /item_not_ended/);
-    else assert.equal(await recover(), status === "uncertain" ? "pending" : "settled");
-    assert.equal(close.mock.callCount(), 0, status);
+    if (status === "running") await expect(recover()).rejects.toThrow(/item_not_ended/);
+    else expect(await recover()).toBe(status === "uncertain" ? "pending" : "settled");
+    expect(close.mock.calls.length, status).toBe(0);
   }
 });
 
@@ -145,10 +148,10 @@ test("cleanup skips existing pull requests and changed or already merged heads",
         return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
       };
     }
-    const close = mock.fn(f.host.closePr);
+    const close = mock(f.host.closePr);
     f.host.closePr = close;
-    assert.equal(await broker.recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId), "settled");
-    assert.equal(close.mock.callCount(), 0, status);
+    expect(await broker.recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId)).toBe("settled");
+    expect(close.mock.calls.length, status).toBe(0);
   }
 });
 
@@ -157,9 +160,9 @@ test("a move before publication leaves the operation planned for a join", async 
     const f = publication(existing);
     await f.ready();
     moveBase(f);
-    assert.partialDeepStrictEqual(await f.dispatch(f.request()), { receiptState: "denied", recoveryRef: "base_moved" });
-    assert.equal(f.store.op.plan.tag, "planned");
-    assert.deepEqual(f.sends, []);
+    expect(await f.dispatch(f.request())).toMatchObject({ receiptState: "denied", recoveryRef: "base_moved" });
+    if (f.store.op.plan.tag !== "planned") expect.unreachable();
+    expect(f.sends).toStrictEqual([]);
   }
 });
 
@@ -170,11 +173,11 @@ test("a move after a released push closes the unsent publication for a join", as
     ok: false,
     error: { kind: "precondition_failed", reason: HOST_UNREADABLE, expected: old, actual: head },
   });
-  assert.equal((await f.dispatch(f.request())).receiptState, "proposed");
-  assert.equal(f.store.op.plan.tag, "in_progress");
+  if ((await f.dispatch(f.request())).receiptState !== "proposed") expect.unreachable();
+  if (f.store.op.plan.tag !== "in_progress") expect.unreachable();
   moveBase(f);
-  assert.partialDeepStrictEqual(await f.dispatch(f.request()), { receiptState: "denied", recoveryRef: "base_moved" });
-  assert.equal(f.store.op.plan.tag, "refused");
+  expect(await f.dispatch(f.request())).toMatchObject({ receiptState: "denied", recoveryRef: "base_moved" });
+  expect<unknown>(f.store.op.plan.tag).toBe("refused");
 });
 
 test("a move after the push still allows publication to finish", async () => {
@@ -185,7 +188,7 @@ test("a move after the push still allows publication to finish", async () => {
 
 function joinAfterPush(f: ReturnType<typeof fixture>, request: StepDispatchRequest) {
   const { projectId, itemId, traversalId } = request.scope;
-  assert.ok(itemId && traversalId && request.approval);
+  if (!(itemId && traversalId && request.approval)) expect.unreachable();
   const pushed = { operationId: request.operationId, approvalId: request.approval.approvalId };
   return () =>
     broker.closeForJoin(f.deps, {
@@ -207,24 +210,24 @@ for (const existing of [false, true]) {
     f.remote.prBase = advanced;
     await f.send("pr");
     const request = f.request("merge");
-    assert.partialDeepStrictEqual(await f.dispatch(request), {
+    expect(await f.dispatch(request)).toMatchObject({
       receiptState: "denied",
       recoveryRef: "base_moved",
     });
-    assert.equal(f.sends.length, 2);
-    assert.partialDeepStrictEqual(f.sends[1], existing ? { prNumber: 7 } : { operationId: request.operationId });
-    assert.equal(broker.readShipment(f.store.op).completion, null);
+    if (f.sends.length !== 2) expect.unreachable();
+    expect(f.sends[1]).toMatchObject(existing ? { prNumber: 7 } : { operationId: request.operationId });
+    if (broker.readShipment(f.store.op).completion !== null) expect.unreachable();
 
     const close = joinAfterPush(f, request);
     const proof = await close();
-    assert.deepEqual(proof, {
+    expect(proof).toStrictEqual({
       headRevision: head,
       baseSha: advanced,
       prNumber: 7,
       representationDigest: f.remote.bodyDigest,
     });
     f.remote.prBase = base;
-    assert.deepEqual(await close(), proof);
+    expect(await close()).toStrictEqual(proof);
   });
 }
 
@@ -245,11 +248,11 @@ test("a publication waits when the connector cannot read the pull request and th
     moveBase(f);
     return { ok: false, error: { kind: "precondition_failed", reason: "host_unreadable", expected: "a", actual: "b" } };
   };
-  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+  expect(await f.dispatch(f.request("pr"))).toMatchObject({
     receiptState: "proposed",
     recoveryRef: "host_unreadable",
   });
-  assert.equal(f.sends.length, 1);
+  if (f.sends.length !== 1) expect.unreachable();
   f.host.updatePr = updatePr;
   await finishPublication(f);
 });
@@ -259,17 +262,14 @@ test("opening or updating a pull request completes publication only after both p
     const f = publication(existing);
     await f.ready();
     await f.send("push");
-    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
-    assert.equal(broker.readPublication(f.store.op), null);
+    if ((await f.dispatch(f.request("pr"))).receiptState !== "observed") expect.unreachable();
+    expect(broker.readPublication(f.store.op)).toBe(null);
     await f.probe("pr");
-    assert.equal(f.store.op.plan.tag, "complete");
-    assert.deepEqual(
-      f.store.grant?.rows.map((r) => r.state),
-      ["consumed", "consumed"],
-    );
-    assert.equal(broker.readShipment(f.store.op).completion, null);
-    assert.deepEqual(readChange(f.store.op).pullRequest, pull);
-    assert.deepEqual(broker.readPublication(f.store.op), {
+    if (f.store.op.plan.tag !== "complete") expect.unreachable();
+    expect(f.store.grant?.rows.map((r) => r.state)).toStrictEqual(["consumed", "consumed"]);
+    if (broker.readShipment(f.store.op).completion !== null) expect.unreachable();
+    expect<unknown>(readChange(f.store.op).pullRequest).toStrictEqual(pull);
+    expect(broker.readPublication(f.store.op)).toStrictEqual({
       repo: f.store.source.repo,
       branch: "factory/item",
       baseBranch: "main",
@@ -285,7 +285,7 @@ test("opening or updating a pull request completes publication only after both p
 function oldBinding(op: broker.BrokerOperation) {
   const triggers_executor = { status: "known", triggeredJobs: [], workflowDigest: digest("workflows") };
   const steps = op.steps.map(({ action, destination, facts, live }) => {
-    assert.ok(live);
+    if (!live) expect.unreachable();
     const audience = { status: "known", members: [], teams: [], appInstallations: [] };
     const integrations = { status: "unknown", reason: "missing_permission" };
     Object.assign(live, { audience, integrations, triggers_executor });
@@ -312,16 +312,16 @@ test("a stored update still proves publication under its original workflow and p
   await f.send("pr");
   const { op } = f.store;
   const proof = broker.readPublication(op);
-  assert.ok(proof);
+  if (!proof) expect.unreachable();
   oldBinding(op);
-  assert.deepEqual(broker.readPublication(op), proof);
+  expect(broker.readPublication(op)).toStrictEqual(proof);
   const live = op.steps[1]?.live;
-  assert.ok(live?.pr_state.status === "known");
+  if (!(live?.pr_state.status === "known")) expect.unreachable();
   const previous = live.pr_state;
   Object.assign(live, { pr_state: { ...previous, pr: { ...previous.pr, representationDigest: digest("edited") } } });
-  assert.equal(broker.readPublication(op), null);
+  expect(broker.readPublication(op)).toBe(null);
   Object.assign(live, { pr_state: previous, triggers_executor: { status: "unknown", reason: "timeout" } });
-  assert.equal(broker.readPublication(op), null);
+  expect(broker.readPublication(op)).toBe(null);
 });
 
 test("a waiting merge with an old approval asks again before spending a use", async () => {
@@ -331,13 +331,13 @@ test("a waiting merge with an old approval asks again before spending a use", as
   const approval = f.store.approve();
   const request = f.request("merge");
   const answer = await f.dispatch(request);
-  assert.partialDeepStrictEqual(answer, { receiptState: "denied", recoveryRef: "approval_withdrawn" });
-  assert.deepEqual(await f.dispatch(request), answer);
-  assert.equal(f.store.grant?.state.tag, "voided");
-  assert.deepEqual(f.store.grant?.rows, []);
-  assert.deepEqual(f.sends, []);
+  expect(answer).toMatchObject({ receiptState: "denied", recoveryRef: "approval_withdrawn" });
+  expect(await f.dispatch(request)).toStrictEqual(answer);
+  if (f.store.grant?.state.tag !== "voided") expect.unreachable();
+  expect(f.store.grant?.rows).toStrictEqual([]);
+  expect(f.sends).toStrictEqual([]);
   await f.propose();
-  assert.notEqual(f.store.op.bindingDigest, approval.bindingDigest);
+  expect(f.store.op.bindingDigest).not.toBe(approval.bindingDigest);
   f.store.approve();
   await f.send("merge");
 });
@@ -350,15 +350,15 @@ test("a verified push and pull request cannot spend an old combined approval on 
   oldBinding(f.store.op);
   const { rows } = f.store.grant ?? {};
   f.store.approve();
-  assert.ok(f.store.grant && rows);
+  if (!(f.store.grant && rows)) expect.unreachable();
   f.store.grant.rows = rows;
-  assert.partialDeepStrictEqual(await f.dispatch(f.request("merge")), {
+  expect(await f.dispatch(f.request("merge"))).toMatchObject({
     receiptState: "denied",
     recoveryRef: "approval_outdated",
   });
-  assert.equal(f.store.grant?.state.tag, "voided");
-  assert.deepEqual(f.store.grant.rows, rows);
-  assert.equal(f.sends.length, 2);
+  if (f.store.grant?.state.tag !== "voided") expect.unreachable();
+  expect(f.store.grant.rows).toStrictEqual(rows);
+  if (f.sends.length !== 2) expect.unreachable();
 });
 
 test("inconsistent records and complete shipments cannot prove publication", async () => {
@@ -393,29 +393,29 @@ test("inconsistent records and complete shipments cannot prove publication", asy
     })),
     { ...op, steps: op.steps.map((s) => ({ ...s, rendered: { digest: digest("edit") } })) },
   ])
-    assert.equal(broker.readPublication(bad), null);
+    expect(broker.readPublication(bad)).toBe(null);
 });
 
 test("a merge uses the published text and its own single approved use", async () => {
   const f = mergeOnly();
   await f.ready();
-  assert.deepEqual(readChange(f.store.op).pullRequest, pull);
+  expect<unknown>(readChange(f.store.op).pullRequest).toStrictEqual(pull);
   const request = f.request("merge");
   const answer = await f.dispatch(request);
-  assert.equal(answer.receiptState, "observed");
-  assert.deepEqual(await f.dispatch(request), answer);
+  if (answer.receiptState !== "observed") expect.unreachable();
+  expect(await f.dispatch(request)).toStrictEqual(answer);
   await f.probe("merge");
-  assert.equal(f.store.op.plan.tag, "complete");
-  assert.equal(f.store.grant?.state.tag, "consumed");
-  assert.deepEqual(f.reservations, ["reserved"]);
-  assert.partialDeepStrictEqual(f.sends, [
+  if (f.store.op.plan.tag !== "complete") expect.unreachable();
+  if (f.store.grant?.state.tag !== "consumed") expect.unreachable();
+  expect(f.reservations).toStrictEqual(["reserved"]);
+  expect(f.sends).toMatchObject([
     {
       prNumber: 7,
       headRef: "factory/item",
       expectedHeadSha: head,
     },
   ]);
-  assert.deepEqual(readChange(f.store.op).pullRequest, { ...pull, mergeRevision: merged });
+  expect<unknown>(readChange(f.store.op).pullRequest).toStrictEqual({ ...pull, mergeRevision: merged });
 });
 
 test("even with the same binding a publication approval has no merge step", async () => {
@@ -424,11 +424,11 @@ test("even with the same binding a publication approval has no merge step", asyn
   const f = mergeOnly();
   await f.propose();
   const approval = p.request("pr").approval;
-  assert.ok(approval && p.store.grant);
+  if (!(approval && p.store.grant)) expect.unreachable();
   f.store.grant = { ...p.store.grant, bindingDigest: f.store.op.bindingDigest };
-  assert.equal((await f.dispatch({ ...f.request("merge"), approval })).receiptState, "denied");
-  assert.deepEqual(f.store.grant.rows, []);
-  assert.equal(f.sends.length, 0);
+  if ((await f.dispatch({ ...f.request("merge"), approval })).receiptState !== "denied") expect.unreachable();
+  expect(f.store.grant.rows).toStrictEqual([]);
+  if (f.sends.length !== 0) expect.unreachable();
   f.store.approve();
   await f.send("merge");
 });
@@ -436,24 +436,24 @@ test("even with the same binding a publication approval has no merge step", asyn
 test("a merge requires the published head and an existing pull request", async () => {
   const f = mergeOnly();
   f.store.source.expectedOldRevision = f.remote.ref = old;
-  await assert.rejects(f.propose());
+  await expect(f.propose()).rejects.toThrow();
   f.store.source.openPr = null;
   delete f.store.source.expectedPreviousRepresentationDigest;
   f.store.source.expectedOldRevision = f.remote.ref = head;
-  await assert.rejects(f.propose());
+  await expect(f.propose()).rejects.toThrow();
 });
 
 // The gate reads the target branch itself. Refusing here would end the ticket, where a join only has to go on.
 test("a target branch that moved after the publication is left for the gate to find", async () => {
   const f = mergeOnly();
   f.remote.prBase = old;
-  assert.equal((await f.propose()).disposition, "allowed");
+  if ((await f.propose()).disposition !== "allowed") expect.unreachable();
 });
 
 test("a publication cannot include a merge", async () => {
   const f = fixture();
   f.proposal.effectClass = "open_pr";
-  await assert.rejects(f.propose());
+  await expect(f.propose()).rejects.toThrow();
 });
 
 for (const change of ["head", "text", "base", "draft"]) {
@@ -464,10 +464,10 @@ for (const change of ["head", "text", "base", "draft"]) {
     if (change === "text") f.remote.bodyDigest = digest("edit");
     if (change === "base") f.remote.prBase = old;
     if (change === "draft") f.remote.draft = true;
-    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
-    assert.equal(f.store.grant?.state.tag, "voided");
-    assert.equal(f.sends.length, 0);
-    assert.deepEqual(readChange(f.store.op).pullRequest, pull);
+    if ((await f.dispatch(f.request("merge"))).receiptState !== "denied") expect.unreachable();
+    if (f.store.grant?.state.tag !== "voided") expect.unreachable();
+    if (f.sends.length !== 0) expect.unreachable();
+    expect<unknown>(readChange(f.store.op).pullRequest).toStrictEqual(pull);
   });
 }
 
@@ -480,9 +480,9 @@ test("a probe adopts a lost merge answer without a second send", async () => {
     throw new Error("disconnected");
   };
   const { operationId, receiptState } = await f.dispatch(f.request("merge"));
-  assert.equal(receiptState, "uncertain");
+  if (receiptState !== "uncertain") expect.unreachable();
   const proof = await f.probe("merge", "reconciling");
-  assert.ok("variant" in proof && proof.variant === "present_matching");
+  if (!("variant" in proof && proof.variant === "present_matching")) expect.unreachable();
   await f.api["effect.reconcile.v1"]({
     operationId,
     stepId: "merge",
@@ -491,10 +491,10 @@ test("a probe adopts a lost merge answer without a second send", async () => {
     probeEvidenceRef: proof.evidenceRef,
     reconcileAttempt: 1,
   });
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.store.grant?.state.tag, "consumed");
-  assert.equal(broker.readShipment(f.store.op).completion?.mergedRevision, merged);
-  assert.deepEqual(readChange(f.store.op).pullRequest, { ...pull, mergeRevision: merged });
+  if (f.sends.length !== 1) expect.unreachable();
+  if (f.store.grant?.state.tag !== "consumed") expect.unreachable();
+  if (broker.readShipment(f.store.op).completion?.mergedRevision !== merged) expect.unreachable();
+  expect<unknown>(readChange(f.store.op).pullRequest).toStrictEqual({ ...pull, mergeRevision: merged });
 });
 
 test("a new approval still waits for the check that failed on this head", async () => {
@@ -502,10 +502,10 @@ test("a new approval still waits for the check that failed on this head", async 
   f.store.source.requiredChecks = [];
   await f.ready();
   f.remote.ci = "failed";
-  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
+  if ((await f.dispatch(f.request("merge"))).receiptState !== "proposed") expect.unreachable();
   const wait = readChange(f.store.op).wait;
   const grant = f.store.grant;
-  assert.ok(grant);
+  if (!grant) expect.unreachable();
   grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
   await f.ready();
   f.remote.facts.checks_on_head = {
@@ -516,15 +516,15 @@ test("a new approval still waits for the check that failed on this head", async 
       entries: [{ name: "other", kind: "check_run", status: "completed", conclusion: "success" }],
     },
   };
-  assert.partialDeepStrictEqual(await f.dispatch(f.request("merge")), {
+  expect(await f.dispatch(f.request("merge"))).toMatchObject({
     receiptState: "proposed",
     recoveryRef: "ci_check_missing:test",
   });
-  assert.equal(f.sends.length, 0);
-  assert.ok(wait?.until);
+  if (f.sends.length !== 0) expect.unreachable();
+  if (!wait?.until) expect.unreachable();
   f.time.value = Date.parse(wait.until);
   delete f.remote.facts.checks_on_head;
-  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  if ((await f.dispatch(f.request("merge"))).receiptState !== "denied") expect.unreachable();
 });
 
 test("a released merge alone closes itself after the base moves, and a join never closes a publication", async () => {
@@ -533,7 +533,7 @@ test("a released merge alone closes itself after the base moves, and a join neve
     await f.ready();
     if (merging) {
       f.store.waitsUntil = new Date(f.time.value).toISOString();
-      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
+      if ((await f.dispatch(f.request("merge"))).receiptState !== "proposed") expect.unreachable();
       f.store.waitsUntil = null;
       moveBase(f);
     } else {
@@ -541,14 +541,14 @@ test("a released merge alone closes itself after the base moves, and a join neve
       f.remote.draft = true;
     }
     const request = f.request(merging ? "merge" : "pr");
-    assert.partialDeepStrictEqual(await f.dispatch(request), {
+    expect(await f.dispatch(request)).toMatchObject({
       receiptState: "denied",
       recoveryRef: merging ? "base_moved" : "operation_refused:pr_representation_changed",
     });
     f.remote.draft = false;
     const close = joinAfterPush(f, request);
-    assert.equal(f.store.op.plan.tag, merging ? "refused" : "needs_owner");
-    assert.equal(await close(), null);
+    expect(f.store.op.plan.tag).toBe(merging ? "refused" : "needs_owner");
+    expect(await close()).toBe(null);
   }
 });
 
@@ -563,7 +563,7 @@ for (const step of ["merge", "pr"] as const) {
           throw new Error("disconnected");
         };
       } else f.store.waitsUntil = new Date(f.time.value).toISOString();
-      assert.equal((await f.dispatch(f.request(step))).receiptState, lost ? "uncertain" : "proposed");
+      expect((await f.dispatch(f.request(step))).receiptState).toBe(lost ? "uncertain" : "proposed");
       f.host[step === "merge" ? "probeMerge" : "probePr"] = async () => ({
         ok: true,
         result: {
@@ -580,16 +580,16 @@ for (const step of ["merge", "pr"] as const) {
       const recover = () => broker.recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId);
       if (!lost) {
         const grant = f.store.grant;
-        assert.ok(grant);
+        if (!grant) expect.unreachable();
         const rows = grant.rows;
         grant.rows = rows.filter((row) => row.state !== "released");
-        assert.equal(await recover(), "needs_owner");
-        assert.ok(f.store.grant);
+        expect(await recover()).toBe("needs_owner");
+        if (!f.store.grant) expect.unreachable();
         f.store.grant.rows = rows;
       }
-      assert.equal(await recover(), lost ? "needs_owner" : "settled");
-      assert.equal(await recover(), lost ? "needs_owner" : "settled");
-      assert.equal(f.sends.length, step === "merge" ? 0 : 1);
+      expect(await recover()).toBe(lost ? "needs_owner" : "settled");
+      expect(await recover()).toBe(lost ? "needs_owner" : "settled");
+      expect(f.sends.length).toBe(step === "merge" ? 0 : 1);
     }
   });
 }
@@ -599,10 +599,10 @@ test("only the final red check on the published change proves a failed merge", a
   await f.ready();
   f.remote.ci = "failed";
   const waiting = f.request("merge");
-  assert.equal((await f.dispatch(waiting)).receiptState, "proposed");
+  if ((await f.dispatch(waiting)).receiptState !== "proposed") expect.unreachable();
   f.time.value += 5 * 60_000;
   const request = f.request("merge");
-  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  if ((await f.dispatch(request)).receiptState !== "denied") expect.unreachable();
   const key = {
     projectId: "project",
     itemId: "item",
@@ -612,19 +612,19 @@ test("only the final red check on the published change proves a failed merge", a
     dispatchAttemptId: request.dispatchAttemptId,
   };
   const { op } = f.store;
-  assert.deepEqual(f.store.grant?.rows, []);
-  assert.partialDeepStrictEqual(broker.readFailedMerge(op, key), {
+  expect(f.store.grant?.rows).toStrictEqual([]);
+  expect(broker.readFailedMerge(op, key)).toMatchObject({
     prNumber: 7,
     headRevision: head,
     baseRevision: base,
     representationDigest: f.remote.bodyDigest,
     checks: { overall: "failed" },
   });
-  assert.equal(broker.readFailedMerge(op, { ...key, dispatchAttemptId: waiting.dispatchAttemptId }), null);
-  assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, openPr: 8 } }, key), null);
-  assert.equal(broker.readFailedMerge({ ...op, verifiedPrNumber: 8 }, key), null);
+  expect(broker.readFailedMerge(op, { ...key, dispatchAttemptId: waiting.dispatchAttemptId })).toBe(null);
+  expect(broker.readFailedMerge({ ...op, source: { ...op.source, openPr: 8 } }, key)).toBe(null);
+  expect(broker.readFailedMerge({ ...op, verifiedPrNumber: 8 }, key)).toBe(null);
   const repo = { ...op.source.repo, name: "other" };
-  assert.equal(broker.readFailedMerge({ ...op, source: { ...op.source, repo } }, key), null);
+  expect(broker.readFailedMerge({ ...op, source: { ...op.source, repo } }, key)).toBe(null);
 });
 
 test("an older approval still binds its original source when dispatch adds the path search", async () => {
@@ -634,8 +634,8 @@ test("an older approval still binds its original source when dispatch adds the p
   await f.ready();
   f.store.source.published = { ...published, privatePaths: [] };
   await f.send("push");
-  assert.deepEqual(f.store.op.source.published, published);
-  assert.equal(broker.readShipment(f.store.op).privatePaths, null);
+  expect(f.store.op.source.published).toStrictEqual(published);
+  if (broker.readShipment(f.store.op).privatePaths !== null) expect.unreachable();
 });
 
 test("a fresh path finding stops a push approved before the search", async () => {
@@ -645,5 +645,5 @@ test("a fresh path finding stops a push approved before the search", async () =>
   await f.ready();
   f.store.source.published = { ...published, privatePaths: [{ place: "title" }] };
   const answer = await f.dispatch(f.request("push"));
-  assert.deepEqual([answer.receiptState, answer.recoveryRef, f.sends.length], ["denied", "approval_outdated", 0]);
+  expect([answer.receiptState, answer.recoveryRef, f.sends.length]).toStrictEqual(["denied", "approval_outdated", 0]);
 });

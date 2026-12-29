@@ -50,12 +50,12 @@ function accountOf(text: string): ClaudeAccount {
 }
 
 /** Asks the program at `path` once. It throws only when a process stayed behind, which the owner has to know. */
-export const readClaudeAccount = (path: string, timeoutMs = TIMEOUT_MS): Promise<ClaudeAccount> =>
+export const readClaudeAccount = (path: string, timeoutMs = TIMEOUT_MS, run = runBounded): Promise<ClaudeAccount> =>
   faults.outward(async () => {
     const env = sessionEnvironment(process.env, tmpdir());
     const command = { path, args: ["auth", "status"], env, cwd: "/", input: "" };
     try {
-      const said = await runBounded(command, timeoutMs, ANSWER_BYTES);
+      const said = await run(command, timeoutMs, ANSWER_BYTES);
       if (said.stopped !== undefined) return unreadable(said.stopped === "output_limit" ? "output_limit" : "timeout");
       // A missing interpreter ends like this. On macOS its code is the 1 of any other failure.
       if (said.stdout === "" && said.code !== 0) return unreadable("launch_failed");

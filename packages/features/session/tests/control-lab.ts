@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import * as wire from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { activityNames } from "@acharapakha/factory-contracts/temporal";
@@ -17,7 +17,7 @@ export const service = { instanceId: "local", actorId: "control-proof", kind: "s
 const connection = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
 function password(role: string) {
   const value = process.env[`${role.toUpperCase()}_PASSWORD`];
-  assert.ok(value, "Run this file through packages/platform-db/tests/postgres.sh");
+  if (!value) expect.unreachable("Run this file through packages/platform-db/tests/postgres.sh");
   return value;
 }
 const principal = digest({ ...service }).slice(7);
@@ -98,7 +98,7 @@ export function hostFiles() {
     record.digest = digest(json({ execution, record, summaryDigest, answerDigest }));
     result.journalDigest = record.digest;
     journals.set(journalId, JSON.stringify({ execution, record, summaryDigest, answerDigest }));
-    assert.ok(wire.validateJournalRef(record) && record.variant === "found" && record.result);
+    if (!(wire.validateJournalRef(record) && record.variant === "found" && record.result)) expect.unreachable();
     return { record, result: record.result };
   }
   return {
@@ -120,7 +120,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
   await owner.query("insert into public.projects values ($1,1,2,1)", [projectId]);
   await owner.query("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [principal, projectId]);
   const scope = await store.resolveScope(service, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   const context = scope.value;
   // Each project has its own rows, so a query of the owner names the project first.
   const rows = async (text: string, ...values: unknown[]) => {
@@ -161,7 +161,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     const repeated = async (input: never) => {
       const lost = await run(input);
       const output = await run(input);
-      assert.deepEqual(output, lost, `${name} gave another answer to the same call`);
+      expect(output, `${name} gave another answer to the same call`).toStrictEqual(lost);
       answers.push({ name, input, output });
       return output;
     };
@@ -204,7 +204,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
       credentialProbeRef: "probe",
       credentialIsolationEvidenceRef: "isolated",
     };
-    assert.ok(wire.validateSessionAssembly(assembly));
+    if (!wire.validateSessionAssembly(assembly)) expect.unreachable();
     const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
     const content = {
       model: "m",
@@ -218,7 +218,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     return db.recordAssembly(context, request, { assembly, content, snapshotId: snapshotRef.id });
   };
   const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
+  if (!provision) expect.unreachable();
   f.fakes["session.provision.v1"] = async (receipt) => {
     const ready = await provision(receipt);
     return ready.variant === "ready" ? { ...ready, tokenHash: digest(crypto.randomUUID()) } : ready;
@@ -257,8 +257,8 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     );
     if (!origin || !raw) return missing;
     const { record, execution }: { record: unknown; execution: wire.TurnExecution } = JSON.parse(raw);
-    assert.deepEqual(origin, { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest });
-    assert.ok(wire.validateJournalRef(record));
+    expect(origin).toStrictEqual({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest });
+    if (!wire.validateJournalRef(record)) expect.unreachable();
     return record;
   };
   return { f, context, control, host, launch, rows, answers, readTicket };
@@ -291,7 +291,7 @@ export function steps(p: Project, ids: Pick<wire.RunStart, "runId" | "assignment
     });
   async function assemble(current: wire.Fence) {
     const record = f.fakes["session.recordAssembly.v1"];
-    assert.ok(record);
+    if (!record) expect.unreachable();
     await record({
       ...{ projectId, itemId, traversalId, assignmentId, provider, profileId, fence: current },
       ...{ runtimeManifestRef: "resolved", selectionRevision: 2, sessionId: crypto.randomUUID() },
@@ -308,7 +308,7 @@ export function steps(p: Project, ids: Pick<wire.RunStart, "runId" | "assignment
     const logicalTurn = await control["session.reserveTurn.v1"](reservation);
     const bind = f.fakes["messaging.bindBatch.v1"];
     const batch = await bind?.({ logicalTurn, fence: current });
-    assert.ok(batch && batch.variant !== "empty");
+    if (!(batch && batch.variant !== "empty")) expect.unreachable();
     const { batchId, objectiveRef } = batch;
     const execution = { logicalTurn, fence: current, batchId, objectiveRef, deliveryIds: [], possiblySeen: false };
     const { result } = host.seal(
@@ -318,7 +318,7 @@ export function steps(p: Project, ids: Pick<wire.RunStart, "runId" | "assignment
         ...(publicationSlot !== undefined && { stagedRequests: [{ logicalTurn, publicationSlot }] }),
       },
     );
-    assert.ok(result.variant === "completed");
+    if (!(result.variant === "completed")) expect.unreachable();
     const { journalRef, journalDigest } = result;
     return { logicalTurn, fence: current, batchId, journalRef, journalDigest };
   }

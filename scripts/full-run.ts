@@ -24,7 +24,14 @@ const text = (value: string) =>
     .replaceAll("#", "＃")
     .replace(/[\p{C}\p{Z}]/gu, " ")
     .replace(/[^\p{L}\p{N} ]/gu, (c) => `&#${c.codePointAt(0)};`);
-export function report(url: string, results: Result[], merges: Merge[] | undefined, open: boolean, complete = true) {
+export function report(
+  url: string,
+  results: Result[],
+  merges: Merge[] | undefined,
+  open: boolean,
+  complete = true,
+  selectAffected = affected,
+) {
   const failed = results.filter(red);
   const link = `[Full run](${url})`;
   if (!failed.length) {
@@ -35,7 +42,7 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
     return { action: green && open ? "close" : "none", body: `${link} passed.` };
   }
 
-  const changes = (merges ?? []).map((merge) => ({ ...merge, reaches: affected(merge.files) }));
+  const changes = (merges ?? []).map((merge) => ({ ...merge, reaches: selectAffected(merge.files) }));
   const lines = [`${link} failed.`];
   for (const job of failed) {
     if (job.name === "ci-ok" && failed.length > 1) continue;
@@ -59,8 +66,8 @@ export function report(url: string, results: Result[], merges: Merge[] | undefin
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1e8 });
 const objectId = (id: string) => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(id);
-async function sinceGreen() {
-  const green = await lastFullRun(github, "green");
+async function sinceGreen(get = github) {
+  const green = await lastFullRun(get, "green");
   if (!green) return;
   if (!objectId(green.head_sha)) throw new Error("Missing green commit");
   const history = git("log", "--first-parent", "--merges", "--format=%H %P %s", `${green.head_sha}..HEAD`);
@@ -72,9 +79,9 @@ async function sinceGreen() {
     const files = git("diff", "--name-only", "--no-renames", "-z", before, sha).split("\0").filter(Boolean);
     let number = Number(line.match(/ Merge pull request #(\d+)\b/)?.[1]);
     const ran: string[] = [];
-    for (const run of await runs(github, head)) {
+    for (const run of await runs(get, head)) {
       if (run.event !== "pull_request" || run.repository.id !== run.head_repository?.id) continue;
-      const checked = await jobs(github, run.id);
+      const checked = await jobs(get, run.id);
       const target = checked.find((job) => job.name.startsWith("prepare (main #"));
       const id = Number(target?.name.match(/^prepare \(main #(\d+)\)$/)?.[1]);
       if (!id || (number && id !== number)) continue;
@@ -87,9 +94,9 @@ async function sinceGreen() {
 }
 
 const label = "full-run";
-async function openIssue() {
+async function openIssue(get = github) {
   for (let page = 1; ; page++) {
-    const issues = await github<{ number: number; pull_request?: unknown }[]>(
+    const issues = await get<{ number: number; pull_request?: unknown }[]>(
       `issues?state=open&labels=${label}&per_page=100&page=${page}`,
     );
     const issue = issues.find((issue) => !issue.pull_request);
@@ -97,50 +104,50 @@ async function openIssue() {
   }
 }
 
-async function main() {
-  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, NEEDS = "" } = process.env;
+export async function fullRun(env: NodeJS.ProcessEnv, api = { github, request, ensureLabel }) {
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, NEEDS = "" } = env;
   const url = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`;
   const needs: Record<string, { result: string }> = JSON.parse(NEEDS);
   const complete = Object.entries(needs).every(
     ([name, { result }]) => result === (name === "release" ? "skipped" : "success"),
   );
   const results: Result[] = [];
-  for (const job of await jobs(github, Number(GITHUB_RUN_ID))) {
+  for (const job of await jobs(api.github, Number(GITHUB_RUN_ID))) {
     if (job.name === "full-run") continue;
     let tests: string[] = [];
     if (red(job)) {
       try {
-        tests = failedTests(await (await request(`actions/jobs/${job.id}/logs`)).text());
+        tests = failedTests(await (await api.request(`actions/jobs/${job.id}/logs`)).text());
       } catch {
         tests = ["Log unavailable. See the failed job."];
       }
     }
     results.push({ ...job, tests });
   }
-  let issue = await openIssue();
+  let issue = await openIssue(api.github);
   // A broken graph or missing history should not hide a failure.
   let summary: ReturnType<typeof report>;
   try {
-    const merges = results.some(red) ? await sinceGreen() : [];
+    const merges = results.some(red) ? await sinceGreen(api.github) : [];
     summary = report(url, results, merges, !!issue, complete);
   } catch {
     summary = report(url, results, undefined, !!issue, complete);
   }
   const { action, body } = summary;
   if (action === "none") return;
-  if (action === "close" && (await lastFullRun(github, "any"))?.id !== Number(GITHUB_RUN_ID)) return;
+  if (action === "close" && (await lastFullRun(api.github, "any"))?.id !== Number(GITHUB_RUN_ID)) return;
   // A long list of failures can exceed GitHub's limit on one comment.
   const parts = body.match(/[\s\S]{1,60000}(?:\n|$)|[\s\S]{1,60000}/g) ?? [];
   if (action === "open") {
-    await ensureLabel(label);
-    const opened = await request("issues", "POST", {
+    await api.ensureLabel(label);
+    const opened = await api.request("issues", "POST", {
       title: "Full run failed",
       body: parts.shift(),
       labels: [label],
     });
     issue = (await opened.json()).number;
   }
-  for (const part of parts) await request(`issues/${issue}/comments`, "POST", { body: part });
-  if (action === "close") await request(`issues/${issue}`, "PATCH", { state: "closed" });
+  for (const part of parts) await api.request(`issues/${issue}/comments`, "POST", { body: part });
+  if (action === "close") await api.request(`issues/${issue}`, "PATCH", { state: "closed" });
 }
-if (process.argv[1] === import.meta.filename) await main();
+if (process.argv[1] === import.meta.filename) await fullRun(process.env);

@@ -1,7 +1,6 @@
 // sortReviewThreads through the package entry: only open, current text of somebody who belongs to the
 // repository becomes a finding, and every other thread is named with its reason.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   MAX_FEEDBACK_FINDINGS,
   MAX_FEEDBACK_TEXT_LENGTH,
@@ -53,7 +52,7 @@ test("only comments of the repository's people in open, current threads become f
     FACTORY,
   );
 
-  assert.deepEqual(result.findings, [
+  expect(result.findings).toStrictEqual([
     {
       kind: "outside_remark",
       threadId: "accepted",
@@ -74,7 +73,7 @@ test("only comments of the repository's people in open, current threads become f
       leftOutComments: NONE,
     },
   ]);
-  assert.deepEqual(result.leftOut, [
+  expect(result.leftOut).toStrictEqual([
     { threadId: "stranger", reason: "no_accepted_comment", leftOutComments: { ...NONE, outsider: 1 } },
     { threadId: "edited", reason: "no_accepted_comment", leftOutComments: { ...NONE, unknownAuthor: 1 } },
     { threadId: "resolved", reason: "resolved", leftOutComments: NONE },
@@ -83,7 +82,7 @@ test("only comments of the repository's people in open, current threads become f
     { threadId: "copied-by-stranger", reason: "no_accepted_comment", leftOutComments: { ...NONE, outsider: 1 } },
     { threadId: "empty", reason: "no_accepted_comment", leftOutComments: NONE },
   ]);
-  assert.equal(result.overLimit, 0);
+  expect(result.overLimit).toBe(0);
 });
 
 // Why: a writer must be able to tell that there was more than it was given.
@@ -100,13 +99,10 @@ test("what is over a limit is counted and named", () => {
     FACTORY,
   );
 
-  assert.deepEqual(
-    result.findings.map((f) => f.threadId),
-    ["full", ...fitting.map((t) => t.id)],
-  );
-  assert.deepEqual(result.leftOut, [
+  expect(result.findings.map((f) => f.threadId)).toStrictEqual(["full", ...fitting.map((t) => t.id)]);
+  expect(result.leftOut).toStrictEqual([
     { threadId: "long", reason: "too_long", leftOutComments: NONE },
     { threadId: "extra", reason: "over_limit", leftOutComments: NONE },
   ]);
-  assert.equal(result.overLimit, 2);
+  expect(result.overLimit).toBe(2);
 });

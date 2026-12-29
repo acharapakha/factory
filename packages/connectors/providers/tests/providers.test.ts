@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { findModels, PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 
@@ -23,15 +22,15 @@ const provider = (id: string, models: ProviderConnector["models"]) => ({
 });
 
 test("each provider has an ID of its own", () => {
-  assert.equal(new Set(PROVIDERS.map(({ id }) => id)).size, PROVIDERS.length);
+  expect(new Set(PROVIDERS.map(({ id }) => id)).size).toBe(PROVIDERS.length);
 });
 
 // Why: one broken program must not stop the others, and its answer may hold private text.
-test("a provider that can't work is left out with one line, and the others still count", async (t) => {
+test("a provider that can't work is left out with one line, and the others still count", async () => {
   const lines: string[] = [];
   const found = await findModels({
     env: {},
-    signal: t.signal,
+    signal: new AbortController().signal,
     report: (line) => lines.push(line),
     providers: [
       provider("own", async () => [model]),
@@ -41,8 +40,8 @@ test("a provider that can't work is left out with one line, and the others still
       provider("empty", async () => []),
     ],
   });
-  assert.deepEqual(found, [{ id: "own", title: "own", program: "/bin/own", models: [model] }]);
-  assert.deepEqual(lines.toSorted(), [
+  expect(found).toStrictEqual([{ id: "own", title: "own", program: "/bin/own", models: [model] }]);
+  expect(lines.toSorted()).toStrictEqual([
     "broken takes no work: no_answer.",
     "empty takes no work: it offers no model that the factory knows.",
     "signed-out takes no work: it isn't signed in.",

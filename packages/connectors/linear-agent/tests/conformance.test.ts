@@ -1,7 +1,6 @@
 // The port's own suite against the fake agent, with the cases this approach cannot pass named and pinned.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import { workSourceCases } from "@acharapakha/factory-ports/work-source/conformance";
 import { openFake } from "./fake-agent.ts";
 
@@ -10,17 +9,17 @@ const GAPS: readonly { readonly name: string; readonly missing: string; readonly
   {
     name: "liveFacts is uncached",
     missing: "the webhooks and integrations of a team",
-    stopsAt: /'unknown' !== \[\]/,
+    stopsAt: /^initial integrations: expected \[\], received "unknown"$/,
   },
   {
     name: "getIssue emits per-revision authorship evidence",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /\+ 1700000401500\n- null/,
+    stopsAt: /^comment edit time: expected null, received 1700000401500$/,
   },
   {
     name: "pollChanges drains multi-page windows",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /\+ 1700002002400\n- null/,
+    stopsAt: /^comment edit time: expected null, received 1700002002400$/,
   },
 ];
 
@@ -33,7 +32,7 @@ describe("work-source conformance: linear-agent", () => {
     } else {
       // Why: a gap that closes, or that turns into another failure, must be noticed instead of staying on this list.
       test(`cannot pass, Linear's agent tools do not return ${gap.missing}: ${name}`, async () => {
-        await assert.rejects(run, (error) => error instanceof assert.AssertionError && gap.stopsAt.test(error.message));
+        await expect(run()).rejects.toThrow(gap.stopsAt);
       });
     }
   }
@@ -46,6 +45,6 @@ describe("work-source conformance: linear-agent", () => {
   // Why: a renamed case would silently drop out of the list of gaps.
   test("every known gap names one case of the suite", () => {
     const names = workSourceCases(openFake).map(({ name }) => name);
-    for (const gap of GAPS) assert.equal(names.filter((name) => name.startsWith(gap.name)).length, 1, gap.name);
+    for (const gap of GAPS) expect(names.filter((name) => name.startsWith(gap.name)).length, gap.name).toBe(1);
   });
 });

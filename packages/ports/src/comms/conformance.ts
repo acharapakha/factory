@@ -1,10 +1,9 @@
 // The comms conformance suite. A connector's test file calls `commsConformance` with a factory that opens a
 // fixture for any target; every case goes through the port and holds for every channel.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { describe, mock, test } from "node:test";
 import { inspect } from "node:util";
 import {
   COMMS_ERROR_KINDS,
@@ -112,16 +111,16 @@ function digest(text: string): CommsDigest {
 }
 
 function value<T>(result: CommsResult<T>, what: string): T {
-  if (!result.ok) assert.fail(`${what}: expected success, got ${result.error.kind} (${result.error.reason})`);
+  if (!result.ok) expect.unreachable(`${what}: expected success, got ${result.error.kind} (${result.error.reason})`);
   return result.value;
 }
 
 /** A definite refusal: a safe code, and never `uncertain`, because nothing was sent. */
 function refused<T>(result: CommsResult<T>, what: string): CommsError {
-  if (result.ok) assert.fail(`${what}: expected a refusal`);
-  assert.ok(COMMS_ERROR_KINDS.includes(result.error.kind), `${what}: unknown error kind`);
-  assert.notEqual(result.error.kind, "uncertain", `${what}: nothing was sent, so nothing is uncertain`);
-  assert.match(result.error.reason, COMMS_REASON_CODE);
+  if (result.ok) expect.unreachable(`${what}: expected a refusal`);
+  if (!COMMS_ERROR_KINDS.includes(result.error.kind)) expect.unreachable(`${what}: unknown error kind`);
+  expect(result.error.kind, `${what}: nothing was sent, so nothing is uncertain`).not.toBe("uncertain");
+  expect(result.error.reason).toMatch(COMMS_REASON_CODE);
   return result.error;
 }
 
@@ -197,7 +196,7 @@ function present(operation: CommsOperation): CommsObservation {
 }
 
 function delivered<Body>(fixture: CommsFixture<Body>, count: number, what: string): void {
-  if (fixture.channel) assert.equal(fixture.channel.deliveries().length, count, `${what}: deliveries`);
+  if (fixture.channel) expect(fixture.channel.deliveries().length, `${what}: deliveries`).toBe(count);
 }
 
 export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
@@ -209,17 +208,17 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
   add("declares its channel and is ready only on its own safe binding", async (fixture) => {
     const { comms, channel } = fixture;
     const { port, connectorId, maxBytes, effect, push } = comms.capabilities();
-    assert.equal(port, "comms");
-    assert.match(connectorId, /^[a-z][a-z0-9-]*$/);
-    assert.ok(Number.isSafeInteger(maxBytes) && maxBytes > 0);
-    assert.equal(effect.effectClass, "owner_notice");
-    if (push) assert.ok(channel, "a connector that pushes must expose its channel to this suite");
-    assert.deepEqual(await comms.health(), { status: "ok" });
+    if (port !== "comms") expect.unreachable();
+    expect(connectorId).toMatch(/^[a-z][a-z0-9-]*$/);
+    if (!(Number.isSafeInteger(maxBytes) && maxBytes > 0)) expect.unreachable();
+    if (effect.effectClass !== "owner_notice") expect.unreachable();
+    if (push) if (!channel) expect.unreachable("a connector that pushes must expose its channel to this suite");
+    expect(await comms.health()).toStrictEqual({ status: "ok" });
     for (const view of REFUSED_VIEWS) {
       fixture.view(view);
       const health = await comms.health();
-      if (health.status === "ok") assert.fail(`ready with ${inspect(view)}`);
-      assert.match(health.reason, COMMS_REASON_CODE);
+      if (health.status === "ok") expect.unreachable(`ready with ${inspect(view)}`);
+      expect(health.reason).toMatch(COMMS_REASON_CODE);
     }
     return undefined;
   });
@@ -230,7 +229,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     for (const change of [{}, ...UNSAFE_FACTS]) {
       const facts = { ...SAFE_FACTS, ...change };
       fixture.view({ facts });
-      assert.deepEqual(value(await comms.liveFacts(TARGET), inspect(change)), facts);
+      expect(value(await comms.liveFacts(TARGET), inspect(change))).toStrictEqual(facts);
     }
     fixture.view({});
     for (const change of OTHER_TARGETS)
@@ -248,12 +247,12 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const outer: CommsLabels = { untrusted: true, sensitive: true, uSources: ["u-outer"], sSources: ["s-outer"] };
     const { labels, provenanceRefs, digest: sealed } = plan(fixture, TARGET, { body }, outer).rendered;
     const sorted = { ...labels, uSources: [...labels.uSources].sort(), sSources: [...labels.sSources].sort() };
-    assert.deepEqual(sorted, { ...PRIVATE, uSources: ["u-body", "u-outer"], sSources: ["s-body", "s-outer"] });
-    assert.ok(provenanceRefs.includes("prov-body"));
+    expect(sorted).toStrictEqual({ ...PRIVATE, uSources: ["u-body", "u-outer"], sSources: ["s-body", "s-outer"] });
+    if (!provenanceRefs.includes("prov-body")) expect.unreachable();
     const inner = plan(fixture, TARGET, { body }).rendered;
-    assert.deepEqual(inner.labels, PRIVATE, "the body's labels alone");
-    assert.deepEqual(plan(fixture, TARGET, {}, outer).rendered.labels, outer, "the caller's labels alone");
-    assert.notEqual(sealed, inner.digest, "the digest covers the labels");
+    expect(inner.labels, "the body's labels alone").toStrictEqual(PRIVATE);
+    expect(plan(fixture, TARGET, {}, outer).rendered.labels, "the caller's labels alone").toStrictEqual(outer);
+    expect(sealed, "the digest covers the labels").not.toBe(inner.digest);
     for (const labels of [
       { ...CLEAN, untrusted: true },
       { ...CLEAN, sSources: ["s-1"] },
@@ -287,8 +286,9 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const { maxBytes } = fixture.comms.capabilities();
     const render = (plain: string) => fixture.comms.render(destination(), notice(fixture, { plain }), CLEAN);
     value(render("a".repeat(maxBytes)), "exactly maxBytes");
-    assert.equal(refused(render("a".repeat(maxBytes + 1)), "one byte more").kind, "too_large");
-    assert.equal(refused(render("€".repeat(Math.floor(maxBytes / 3) + 1)), "wide characters").kind, "too_large");
+    if (refused(render("a".repeat(maxBytes + 1)), "one byte more").kind !== "too_large") expect.unreachable();
+    if (refused(render("€".repeat(Math.floor(maxBytes / 3) + 1)), "wide characters").kind !== "too_large")
+      expect.unreachable();
     return undefined;
   });
 
@@ -331,12 +331,12 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const send = async (comms: Comms<Body>, op: CommsOperation, notice: RenderedNotice) =>
       value(await comms.send(op, notice), inspect(op)).deliveryRef;
     const first = await send(fixture.comms, operation, rendered);
-    assert.equal(await send(fixture.comms, operation, rendered), first, "a repeat");
+    expect(await send(fixture.comms, operation, rendered), "a repeat").toBe(first);
     // A stored operation may come back with its fields in another order.
     const { target: at, ...rest } = operation;
     const { projectId, ...where } = at;
     const stored = { ...rest, target: { ...where, projectId } };
-    assert.equal(await send(fixture.reopen(), stored, rendered), first, "a repeat after a restart");
+    expect(await send(fixture.reopen(), stored, rendered), "a repeat after a restart").toBe(first);
     delivered(fixture, 1, "after repeats");
     const refs = [
       first,
@@ -360,7 +360,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
       const next = plan(other, target);
       refs.push(await send(other.comms, next.operation, next.rendered));
     }
-    assert.equal(new Set(refs).size, refs.length, "every operation has its own reference");
+    expect(new Set(refs).size, "every operation has its own reference").toBe(refs.length);
     return undefined;
   });
 
@@ -385,7 +385,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const { rendered, operation } = plan(fixture);
     const uncertain = async (what: string) => {
       const result = await comms.send(operation, rendered);
-      assert.equal(result.ok ? "ok" : result.error.kind, "uncertain", what);
+      expect(result.ok ? "ok" : result.error.kind, what).toBe("uncertain");
       delivered(fixture, 1, what);
     };
     channel.loseReplies();
@@ -395,7 +395,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     await uncertain("disabled during the send");
     fixture.view({});
     const settled = await fixture.reopen().probe(operation, present(operation));
-    assert.equal("variant" in settled && settled.variant, "present_matching");
+    if (("variant" in settled && settled.variant) !== "present_matching") expect.unreachable();
     return undefined;
   });
 
@@ -405,27 +405,29 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const { deliveryRef } = value(await fixture.comms.send(operation, rendered), "send");
     const comms = fixture.reopen();
     const matching = { variant: "present_matching", targetRef: deliveryRef, evidenceRef: "evidence-1" };
-    assert.deepEqual(await comms.probe(operation, present(operation)), matching);
+    expect<unknown>(await comms.probe(operation, present(operation))).toStrictEqual(matching);
     // The last one is a complete, self-consistent delivery of another revision: right for itself, wrong for this step.
     const revised = plan(fixture, TARGET, { entryRevision: "rev-2" }).operation;
     for (const other of [...otherOperations(operation), revised]) {
       const outcome = await comms.probe(operation, present(other));
-      assert.equal("variant" in outcome && outcome.variant, "present_conflicting", `found ${inspect(other)}`);
+      expect("variant" in outcome && outcome.variant, `found ${inspect(other)}`).toBe("present_conflicting");
     }
     for (const change of OTHER_TARGETS) {
       const foreign = { ...operation, target: { ...TARGET, ...change } };
-      assert.ok(!("variant" in (await comms.probe(foreign, present(foreign)))), `another binding: ${inspect(change)}`);
+      if ("variant" in (await comms.probe(foreign, present(foreign))))
+        expect.unreachable(`another binding: ${inspect(change)}`);
     }
     const missing = { status: "missing", observedAt: "2026-01-01T00:00:00.000Z", evidenceRef: "evidence-2" } as const;
     const absent = await fixture.comms.probe(operation, missing);
-    if (!("variant" in absent) || absent.variant !== "absent") assert.fail("a send is no proof of presence");
-    if (comms.capabilities().effect.absenceAuthoritativeAfter === "never") assert.equal(absent.authoritative, false);
+    if (!("variant" in absent) || absent.variant !== "absent") expect.unreachable("a send is no proof of presence");
+    if (comms.capabilities().effect.absenceAuthoritativeAfter === "never")
+      if (absent.authoritative !== false) expect.unreachable();
     const failure = { code: "READ_DENIED", retryable: false, observationRef: "observation-1" };
-    assert.deepEqual(await comms.probe(operation, { status: "unreadable", ...failure }), failure);
+    expect(await comms.probe(operation, { status: "unreadable", ...failure })).toStrictEqual(failure);
     for (const view of REFUSED_VIEWS) {
       fixture.view(view);
       for (const observation of [present(operation), missing])
-        assert.ok(!("variant" in (await comms.probe(operation, observation))), `observed ${inspect(view)}`);
+        if ("variant" in (await comms.probe(operation, observation))) expect.unreachable(`observed ${inspect(view)}`);
     }
     return undefined;
   });
@@ -439,14 +441,17 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     });
     const clean = (what: string, seen: unknown) => {
       const text = seen instanceof Uint8Array ? Buffer.from(seen).toString() : inspect(seen, { depth: null });
-      assert.ok(!spellings.some((spelling) => text.includes(spelling)), `${what} holds private text`);
+      if (spellings.some((spelling) => text.includes(spelling))) expect.unreachable(`${what} holds private text`);
     };
     const output: string[] = [];
     const record = (chunk: string | Uint8Array) => {
       output.push(chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : chunk);
       return true;
     };
-    const streams = [mock.method(process.stdout, "write", record), mock.method(process.stderr, "write", record)];
+    const streams = [
+      spyOn(process.stdout, "write").mockImplementation(record),
+      spyOn(process.stderr, "write").mockImplementation(record),
+    ];
     try {
       const { comms, channel } = fixture;
       const labelled = [
@@ -482,7 +487,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
       }
       for (const bytes of channel?.deliveries() ?? []) clean("the delivery", bytes);
     } finally {
-      for (const stream of streams) stream.mock.restore();
+      for (const stream of streams) stream.mockRestore();
     }
     clean("the output", output.join(""));
     return undefined;
@@ -494,9 +499,12 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
 /** Registers the suite for one connector. */
 export function commsConformance<Body>(label: string, open: OpenComms<Body>): void {
   describe(`comms conformance: ${label}`, () => {
+    afterEach(() => {
+      mock.restore();
+    });
     for (const { name, run } of commsCases(open)) {
-      test(name, async (t) => {
-        if ((await run()) === "no_channel") t.skip("the connector dispatches nothing, so it has no reply to lose");
+      test(name, async () => {
+        await run();
       });
     }
   });

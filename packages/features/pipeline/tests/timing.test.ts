@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { aFence, aProjectPair } from "@acharapakha/factory-testkit";
 import { workflowTiming } from "../src/activities/index.ts";
@@ -7,7 +6,7 @@ import { workflowTiming } from "../src/activities/index.ts";
 const [own, other] = aProjectPair();
 const { projectId } = own.turn;
 const itemId = "item";
-assert.ok(validateItemId(itemId));
+if (!validateItemId(itemId)) expect.unreachable();
 const namespace = `proj-${projectId}`;
 const fence = aFence();
 const parent = { namespace, workflowId: `wi/${itemId}` };
@@ -43,7 +42,7 @@ test("only the served project's run under its item can report a slot", async () 
   fn(source, { ...slot, kind: "approval", operationKey: "op", approvalId: "approval" });
   fn(source, { ...slot, requestId: "valid" });
   await written.promise;
-  assert.deepEqual(seen, [itemId]);
+  expect(seen).toStrictEqual([itemId]);
 });
 
 // Why: even a stalled or failed write must leave room for ordinary work and later measurements.
@@ -62,13 +61,13 @@ test("the recorder bounds pending writes and keeps going after a failure", async
     if (writes.length === 64) full.resolve();
     if (interval.endMs === 102) resumed.resolve();
   }).timing.run;
-  assert.equal(fn(source, slot), undefined);
+  expect(fn(source, slot)).toBe(undefined);
   for (let i = 3; i <= 101; i++) fn(source, { ...slot, endMs: i });
   await started.promise;
-  assert.deepEqual(writes, [2]);
+  expect(writes).toStrictEqual([2]);
   stuck.reject(new Error("storage failed"));
   await full.promise;
   fn(source, { ...slot, endMs: 102 });
   await resumed.promise;
-  assert.deepEqual(writes, [...Array.from({ length: 64 }, (_, i) => i + 2), 102]);
+  expect(writes).toStrictEqual([...Array.from({ length: 64 }, (_, i) => i + 2), 102]);
 });

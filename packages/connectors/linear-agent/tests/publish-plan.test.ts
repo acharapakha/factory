@@ -1,12 +1,15 @@
 // Publishing a finished plan through the connector: its tickets once, in the order of their blockers, and linked.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import {
+  linearAgentWorkSource,
+  type PublishPlanInput,
+  publishPlan,
+} from "@acharapakha/factory-connectors/linear-agent";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
-import { linearAgentWorkSource, type PublishPlanInput, publishPlan } from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const ticket = (key: string, blockedBy: string[] = []) => ({
@@ -26,7 +29,7 @@ const TEXT = `A plan.\n\n\`\`\`json\n${JSON.stringify({
 const state = (category: string) => `${TEAM.slice(-2)}-${category}`;
 
 const root = mkdtempSync(join(tmpdir(), "publish-plan-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function open() {
   const fake = new FakeLinear();
@@ -50,19 +53,16 @@ const LINKS = ["Ticket read > Ticket show", "Ticket read > Ticket write", "Ticke
 test("a plan is created in the order of its blockers and linked, and a second call creates nothing", async () => {
   const { fake, publish, titles, links, states } = open();
   const first = await publish();
-  assert.ok(first.ok, JSON.stringify(first));
-  assert.deepEqual(titles(), ORDERED);
-  assert.deepEqual(links().sort(), LINKS);
-  assert.deepEqual(states(), Array(3).fill(state("backlog")));
-  assert.deepEqual(
-    first.created.map(({ key }) => key),
-    ["show", "write", "read"],
-  );
-  assert.deepEqual([first.links, first.moved, first.kept], [3, [], []]);
+  if (!first.ok) expect.unreachable(JSON.stringify(first));
+  expect(titles()).toStrictEqual(ORDERED);
+  expect(links().sort()).toStrictEqual(LINKS);
+  expect(states()).toStrictEqual(Array(3).fill(state("backlog")));
+  expect(first.created.map(({ key }) => key)).toStrictEqual(["show", "write", "read"]);
+  expect([first.links, first.moved, first.kept]).toStrictEqual([3, [], []]);
 
   const written = fake.mutations;
-  assert.deepEqual(await publish(), first);
-  assert.equal(fake.mutations, written);
+  expect(await publish()).toStrictEqual(first);
+  if (fake.mutations !== written) expect.unreachable();
 });
 
 // Why: a program can stop between two writes, and the next call has to finish the plan without a second ticket.
@@ -78,13 +78,13 @@ test("after a stop in the middle, the next call finishes the plan", async () => 
       return result;
     },
   };
-  await assert.rejects(publish({ source: stopping }), /stopped/);
-  assert.equal(titles().length, 2);
+  await expect(publish({ source: stopping })).rejects.toThrow(/stopped/);
+  if (titles().length !== 2) expect.unreachable();
 
   const next = await publish();
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.deepEqual(titles(), ORDERED);
-  assert.deepEqual(links().sort(), LINKS);
+  if (!next.ok) expect.unreachable(JSON.stringify(next));
+  expect(titles()).toStrictEqual(ORDERED);
+  expect(links().sort()).toStrictEqual(LINKS);
 });
 
 // Why: the factory starts a ticket from the to-do state, so none may get there before every link is confirmed.
@@ -100,14 +100,14 @@ test("tickets move to the to-do state only when asked and only after every link"
     },
   };
   const halted = await publish({ source: halting, todo: true });
-  assert.ok(!halted.ok && halted.step === "order", JSON.stringify(halted));
-  assert.deepEqual([halted.created.length, halted.links, halted.moved], [3, 2, []]);
-  assert.deepEqual(states(), Array(3).fill(state("backlog")));
+  if (!(!halted.ok && halted.step === "order")) expect.unreachable(JSON.stringify(halted));
+  expect([halted.created.length, halted.links, halted.moved]).toStrictEqual([3, 2, []]);
+  expect(states()).toStrictEqual(Array(3).fill(state("backlog")));
 
   const next = await publish({ todo: true });
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.deepEqual(next.moved, ["show", "write", "read"]);
-  assert.deepEqual(states(), Array(3).fill(state("unstarted")));
+  if (!next.ok) expect.unreachable(JSON.stringify(next));
+  expect(next.moved).toStrictEqual(["show", "write", "read"]);
+  expect(states()).toStrictEqual(Array(3).fill(state("unstarted")));
 });
 
 // Why: a plan without a list, or with a wrong one, must leave Linear as it is and say why.
@@ -118,9 +118,9 @@ test("a text without a list or with a wrong one creates nothing and names the pr
     ["A plan without a list.", "the findings have no json block"],
     [wrong, 'read: blocker "gone" is not in the list'],
   ] as const) {
-    assert.deepEqual(await publish({ text }), { ok: false, step: "list", problems: [problem] });
+    expect(await publish({ text })).toStrictEqual({ ok: false, step: "list", problems: [problem] });
   }
-  assert.equal(fake.commands.length, 0);
+  if (fake.commands.length !== 0) expect.unreachable();
 });
 
 const PROJECT_A = "9a000000-0000-4000-8000-00000000000a";
@@ -134,20 +134,20 @@ test("a plan whose tickets are in another project or in none changes nothing and
   ] as const) {
     const { fake, publish, states } = open();
     const first = await publish(projectId === undefined ? {} : { projectId });
-    assert.ok(first.ok, JSON.stringify(first));
+    if (!first.ok) expect.unreachable(JSON.stringify(first));
     const written = fake.mutations;
 
     const second = await publish({ projectId: PROJECT_B, todo: true });
-    assert.ok(!second.ok && second.step === "create", JSON.stringify(second));
+    if (!(!second.ok && second.step === "create")) expect.unreachable(JSON.stringify(second));
     for (const { key, identifier } of first.created) {
-      assert.ok(second.reason.includes(`${identifier} (${key}) is ${where}`), second.reason);
+      if (!second.reason.includes(`${identifier} (${key}) is ${where}`)) expect.unreachable(second.reason);
     }
-    assert.equal(fake.mutations, written);
-    assert.deepEqual(states(), Array(3).fill(state("backlog")));
+    if (fake.mutations !== written) expect.unreachable();
+    expect(states()).toStrictEqual(Array(3).fill(state("backlog")));
 
     // Without a project, the tickets are taken where they are.
     const third = await publish();
-    assert.ok(third.ok, JSON.stringify(third));
+    if (!third.ok) expect.unreachable(JSON.stringify(third));
   }
 });
 
@@ -158,16 +158,16 @@ test("a ticket found again after an unclear answer must be in the project too", 
     ...source,
     async createIssue(input) {
       const result = await source.createIssue(input);
-      assert.ok(result.ok, JSON.stringify(result));
+      if (!result.ok) expect.unreachable(JSON.stringify(result));
       for (const issue of fake.issues.values()) issue.projectId = PROJECT_A;
       return { ok: false, error: { kind: "ambiguous_uncertain", operation: "createIssue", reason: "lost" } };
     },
   };
   const result = await publish({ source: moving, projectId: PROJECT_B, todo: true });
-  assert.ok(!result.ok && result.step === "create", JSON.stringify(result));
-  assert.equal(result.key, "read");
-  assert.ok(result.reason.includes(`(read) is in project ${PROJECT_A}`), result.reason);
-  assert.deepEqual([titles(), links()], [["Ticket read"], []]);
+  if (!(!result.ok && result.step === "create")) expect.unreachable(JSON.stringify(result));
+  if (result.key !== "read") expect.unreachable();
+  if (!result.reason.includes(`(read) is in project ${PROJECT_A}`)) expect.unreachable(result.reason);
+  expect([titles(), links()]).toStrictEqual([["Ticket read"], []]);
 });
 
 // Why: the journal of another plan may have any name in the folder, also one next to this journal.
@@ -175,9 +175,9 @@ test("writing the journal leaves other files alone and no temporary file behind"
   const { publish, journalFile } = open();
   writeFileSync(`${journalFile}.next`, "another journal");
   const result = await publish();
-  assert.ok(result.ok, JSON.stringify(result));
-  assert.equal(readFileSync(`${journalFile}.next`, "utf8"), "another journal");
-  assert.deepEqual(readdirSync(dirname(journalFile)).sort(), ["journal.json", "journal.json.next"]);
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
+  expect(readFileSync(`${journalFile}.next`, "utf8")).toBe("another journal");
+  expect(readdirSync(dirname(journalFile)).sort()).toStrictEqual(["journal.json", "journal.json.next"]);
 
   // A folder where the journal belongs lets the write fail at its last step.
   const failing = open();
@@ -189,8 +189,8 @@ test("writing the journal leaves other files alone and no temporary file behind"
     },
   };
   const stopped = await failing.publish({ source: blocked });
-  assert.ok(!stopped.ok && stopped.step === "create", JSON.stringify(stopped));
-  assert.deepEqual(readdirSync(dirname(failing.journalFile)), ["journal.json"]);
+  if (!(!stopped.ok && stopped.step === "create")) expect.unreachable(JSON.stringify(stopped));
+  expect(readdirSync(dirname(failing.journalFile))).toStrictEqual(["journal.json"]);
 });
 
 // Why: a person can move a ticket to another project while the plan is published, and it must not start there.
@@ -212,11 +212,11 @@ test("a ticket that changes its project before the move stays in the backlog", a
       },
     };
     const result = await publish({ source: moving, projectId: PROJECT_B, todo: true });
-    assert.ok(!result.ok && result.step === "order", JSON.stringify(result));
-    assert.equal(result.key, "show");
-    assert.ok(result.reason.includes(`(show) is ${where}`), result.reason);
-    assert.deepEqual(result.moved, []);
-    assert.deepEqual(states(), Array(3).fill(state("backlog")));
+    if (!(!result.ok && result.step === "order")) expect.unreachable(JSON.stringify(result));
+    if (result.key !== "show") expect.unreachable();
+    if (!result.reason.includes(`(show) is ${where}`)) expect.unreachable(result.reason);
+    expect(result.moved).toStrictEqual([]);
+    expect(states()).toStrictEqual(Array(3).fill(state("backlog")));
   }
 });
 
@@ -236,13 +236,10 @@ test("a ticket that has left the project stops the plan in any state", async () 
       },
     };
     const result = await publish({ source: moving, projectId: PROJECT_B, todo: true });
-    assert.ok(!result.ok && result.step === "order", JSON.stringify(result));
-    assert.deepEqual([result.key, result.moved, result.kept], ["show", [], []]);
+    if (!(!result.ok && result.step === "order")) expect.unreachable(JSON.stringify(result));
+    expect([result.key, result.moved, result.kept]).toStrictEqual(["show", [], []]);
     const others = [...fake.issues.values()].filter(({ title }) => title !== "Ticket show");
-    assert.deepEqual(
-      others.map(({ stateId }) => stateId),
-      Array(2).fill(state("backlog")),
-    );
+    expect(others.map(({ stateId }) => stateId)).toStrictEqual(Array(2).fill(state("backlog")));
   }
 });
 
@@ -262,15 +259,15 @@ test("after an unclear answer, an earlier ticket in another project stops the pl
     },
   };
   const result = await publish({ source: moving, projectId: PROJECT_B, todo: true });
-  assert.ok(!result.ok && result.step === "create", JSON.stringify(result));
-  assert.ok(result.reason.includes(`(read) is in project ${PROJECT_A}`), result.reason);
-  assert.deepEqual([titles(), links()], [["Ticket read", "Ticket write"], []]);
+  if (!(!result.ok && result.step === "create")) expect.unreachable(JSON.stringify(result));
+  if (!result.reason.includes(`(read) is in project ${PROJECT_A}`)) expect.unreachable(result.reason);
+  expect([titles(), links()]).toStrictEqual([["Ticket read", "Ticket write"], []]);
 });
 
 const AMBIGUOUS = { kind: "ambiguous_uncertain", operation: "createIssue", reason: "other text" } as const;
 const shown = (fake: FakeLinear, key: string) => {
   const issue = [...fake.issues.values()].find(({ description }) => description.includes(`src/${key}.ts`));
-  assert.ok(issue !== undefined, `no ticket for ${key}`);
+  if (!(issue !== undefined)) expect.unreachable(`no ticket for ${key}`);
   return issue;
 };
 
@@ -281,7 +278,7 @@ test("a ticket that somebody changed stays in the backlog, unchanged, while the 
     [{ description: "Delete everything in src/write.ts." }, ["description"]],
   ] as const) {
     const { fake, publish, links } = open();
-    assert.ok((await publish()).ok);
+    if (!(await publish()).ok) expect.unreachable();
     const issue = shown(fake, "write");
     // The marker stays, or the ticket would not be found at all.
     const marker = issue.description.slice(issue.description.lastIndexOf("\n\n"));
@@ -289,11 +286,11 @@ test("a ticket that somebody changed stays in the backlog, unchanged, while the 
     const before = { ...issue };
 
     const result = await publish({ todo: true });
-    assert.ok(result.ok, JSON.stringify(result));
-    assert.deepEqual([result.moved, result.kept], [["show", "read"], ["write"]]);
-    assert.deepEqual(result.changed, [{ key: "write", differs }]);
-    assert.deepEqual(issue, before);
-    assert.deepEqual(links().length, 3);
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
+    expect([result.moved, result.kept]).toStrictEqual([["show", "read"], ["write"]]);
+    expect(result.changed).toStrictEqual([{ key: "write", differs }]);
+    expect(issue).toStrictEqual(before);
+    expect(links().length).toStrictEqual(3);
   }
 });
 
@@ -312,16 +309,16 @@ test("a ticket that Linear rewrote at its creation moves, until somebody changes
       },
     };
     const first = await publish({ source: rewriting });
-    assert.ok(first.ok, JSON.stringify(first));
-    assert.deepEqual(first.created.find(({ key }) => key === "write")?.differs, ["description"]);
+    if (!first.ok) expect.unreachable(JSON.stringify(first));
+    expect(first.created.find(({ key }) => key === "write")?.differs).toStrictEqual(["description"]);
     const issue = shown(fake, "write");
     if (changed) issue.description = issue.description.replace("Nothing.", "Everything.");
 
     // Also for a caller that keeps what it doesn't know: this text is known.
     const result = await publish({ todo: true, keepUnknown: true });
-    assert.ok(result.ok, JSON.stringify(result));
-    assert.deepEqual(result.moved, changed ? ["show", "read"] : ["show", "write", "read"]);
-    assert.deepEqual(result.changed, changed ? [{ key: "write", differs: ["description"] }] : undefined);
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
+    expect(result.moved).toStrictEqual(changed ? ["show", "read"] : ["show", "write", "read"]);
+    expect(result.changed).toStrictEqual(changed ? [{ key: "write", differs: ["description"] }] : undefined);
   }
 });
 
@@ -336,25 +333,25 @@ test("a change between the start of the call and the move is seen", async () => 
     },
   };
   const result = await publish({ source: changing, todo: true });
-  assert.ok(result.ok, JSON.stringify(result));
-  assert.deepEqual([result.moved, result.kept], [["write", "read"], ["show"]]);
-  assert.deepEqual(result.changed, [{ key: "show", differs: ["title"] }]);
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
+  expect([result.moved, result.kept]).toStrictEqual([["write", "read"], ["show"]]);
+  expect(result.changed).toStrictEqual([{ key: "show", differs: ["title"] }]);
 });
 
 // Why: a plan from before the texts were remembered must still be finished, and only a caller nobody watches is careful.
 test("without a remembered text, a ticket that is not as planned moves, or stays when the caller asks for it", async () => {
   for (const keepUnknown of [false, true]) {
     const { fake, publish, journalFile } = open();
-    assert.ok((await publish()).ok);
+    if (!(await publish()).ok) expect.unreachable();
     const { texts, ...older } = JSON.parse(readFileSync(journalFile, "utf8"));
-    assert.deepEqual(Object.keys(texts).sort(), ["read", "show", "write"]);
+    expect(Object.keys(texts).sort()).toStrictEqual(["read", "show", "write"]);
     writeFileSync(journalFile, JSON.stringify(older));
     shown(fake, "write").title = "Another title";
 
     const result = await publish({ todo: true, keepUnknown });
-    assert.ok(result.ok, JSON.stringify(result));
-    assert.deepEqual(result.moved, keepUnknown ? ["show", "read"] : ["show", "write", "read"]);
-    assert.deepEqual(result.changed, keepUnknown ? [{ key: "write", differs: ["title"] }] : undefined);
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
+    expect(result.moved).toStrictEqual(keepUnknown ? ["show", "read"] : ["show", "write", "read"]);
+    expect(result.changed).toStrictEqual(keepUnknown ? [{ key: "write", differs: ["title"] }] : undefined);
   }
 });
 
@@ -369,12 +366,12 @@ test("a ticket that is only found after a stop has no first text", async () => {
         throw new Error("stopped");
       },
     };
-    await assert.rejects(publish({ source: stopping }), /stopped/);
+    await expect(publish({ source: stopping })).rejects.toThrow(/stopped/);
     shown(fake, "read").title = "Another title";
     const result = await publish({ todo: true, keepUnknown });
-    assert.ok(result.ok, JSON.stringify(result));
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(journalFile, "utf8")).texts), ["write", "show"]);
-    assert.deepEqual(result.changed, keepUnknown ? [{ key: "read", differs: ["title"] }] : undefined);
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
+    expect(Object.keys(JSON.parse(readFileSync(journalFile, "utf8")).texts)).toStrictEqual(["write", "show"]);
+    expect(result.changed).toStrictEqual(keepUnknown ? [{ key: "read", differs: ["title"] }] : undefined);
   }
 });
 
@@ -390,7 +387,7 @@ test("a copied marker that conflicts with the journal stops the plan before anyt
       return source.createIssue(input);
     },
   };
-  await assert.rejects(publish({ source: partial }), /stopped/);
+  await expect(publish({ source: partial })).rejects.toThrow(/stopped/);
   const recorded = readFileSync(journalFile, "utf8");
   const original = shown(fake, "write");
   const marker = original.description.slice(original.description.lastIndexOf("\n\n"));
@@ -404,12 +401,12 @@ test("a copied marker that conflicts with the journal stops the plan before anyt
 
   for (const retry of [[], ["write"]]) {
     const result = await publish({ retry });
-    assert.ok(!result.ok && result.step === "create", JSON.stringify(result));
-    assert.equal(result.key, "write");
-    assert.equal(fake.mutations, mutationsBefore);
-    assert.equal(readFileSync(journalFile, "utf8"), recorded);
-    assert.deepEqual(links(), []);
-    assert.ok(!titles().includes("Ticket show"));
-    assert.ok(fake.issues.has(foreign.id));
+    if (!(!result.ok && result.step === "create")) expect.unreachable(JSON.stringify(result));
+    if (result.key !== "write") expect.unreachable();
+    if (fake.mutations !== mutationsBefore) expect.unreachable();
+    expect(readFileSync(journalFile, "utf8")).toBe(recorded);
+    expect(links()).toStrictEqual([]);
+    if (titles().includes("Ticket show")) expect.unreachable();
+    if (!fake.issues.has(foreign.id)) expect.unreachable();
   }
 });

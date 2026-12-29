@@ -5,7 +5,7 @@ import { quoteRetroData, readRetroObjective } from "@acharapakha/factory-feature
 import { type ProjectContext, RETRO_SOURCE, readTogether, SUGGESTION_SOURCE } from "@acharapakha/factory-platform-db";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
-import { admitAuto, admitWithoutTracker, type IntakeSource } from "./intake.ts";
+import { type AutomaticStorage, admitAuto, admitWithoutTracker, type IntakeSource } from "./intake.ts";
 import type { ProjectReady } from "./readiness.ts";
 import type { readSuggestions } from "./suggestions.ts";
 import type { TicketReader } from "./trackers.ts";
@@ -39,7 +39,19 @@ const KIND_SPECIFIC = new Set([
 
 type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
 
+const queueStorage = {
+  places: (context: ProjectContext) => readTogether(context, (read) => read.automaticPlaces()),
+  tickets(context: ProjectContext, connectorInstanceId: string) {
+    return readTogether(context, async (read) => ({
+      atWork: await read.ticketsAtWork(connectorInstanceId),
+      // Their work is finished. The longer they wait, the more the target branch moves away from it.
+      first: await read.clashedTickets(connectorInstanceId),
+    }));
+  },
+};
 interface Options {
+  readonly storage?: typeof queueStorage;
+  readonly admission?: AutomaticStorage;
   readonly served: () => readonly ProjectId[];
   readonly ready: ProjectReady;
   readonly passed: Parameters<typeof admitAuto>[4];
@@ -54,9 +66,30 @@ interface Known {
   said: ReadonlySet<string>;
 }
 
+/** Untried changes take precedence over retries, oldest owner answer first. */
+export async function nextSuggestion(
+  entries: Awaited<ReturnType<typeof readSuggestions>>,
+  lastTry: (id: string) => Promise<{ retryable: boolean } | null | undefined>,
+) {
+  const accepted = entries
+    .filter(
+      ({ entry, answeredAt }) =>
+        entry.state === "accepted" && entry.suggestion.kind === "change" && answeredAt !== undefined,
+    )
+    .toSorted((a, b) => (a.answeredAt ?? 0) - (b.answeredAt ?? 0));
+
+  let retry: (typeof accepted)[number]["entry"] | undefined;
+  for (const { entry } of accepted) {
+    const last = await lastTry(entry.id);
+    if (!last) return entry;
+    if (last.retryable) retry ??= entry;
+  }
+  return retry;
+}
+
 /** Once a minute, starts the next ready ticket of each project that is set to do so and has room. */
 export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Source, options: Options) {
-  const { served, ready, passed, researchAvailable, suggestions } = options;
+  const { served, ready, passed, researchAvailable, suggestions, storage = queueStorage } = options;
   const principal = gateway(env);
   const projects = new Map<ProjectId, Known>();
   let timer: NodeJS.Timeout | undefined;
@@ -71,7 +104,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       return true;
     }
     const context = opened.value;
-    let places = await readTogether(context, (read) => read.automaticPlaces());
+    let places = await storage.places(context);
     if (!places) return false;
     // The normal clock can be set back, and the steady one may stand still while the machine sleeps.
     const { asked } = known;
@@ -93,11 +126,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       report(workType.error);
       return true;
     }
-    const { atWork, first } = await readTogether(context, async (read) => ({
-      atWork: await read.ticketsAtWork(project.connectorInstanceId),
-      // Their work is finished. The longer they wait, the more the target branch moves away from it.
-      first: await read.clashedTickets(project.connectorInstanceId),
-    }));
+    const { atWork, first } = await storage.tickets(context, project.connectorInstanceId);
     const local = new Map<string, "working" | "failed">();
     for (const id of atWork.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
@@ -126,7 +155,16 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         break;
       }
       const { key, ticket, labeled } = selected.value;
-      const result = await admitAuto(context, setup, ticket, ready, passed, researchAvailable, labeled);
+      const result = await admitAuto(
+        context,
+        setup,
+        ticket,
+        ready,
+        passed,
+        researchAvailable,
+        labeled,
+        options.admission,
+      );
       if (result.variant === "applied") {
         process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
         local.set(ticket.id, "working");
@@ -143,21 +181,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     if (!stopped && places > 0 && queueExhausted && suggestions) {
       try {
         entries = await suggestions(context);
-        const accepted = entries
-          .filter(
-            ({ entry, answeredAt }) =>
-              entry.state === "accepted" && entry.suggestion.kind === "change" && answeredAt !== undefined,
-          )
-          .toSorted((a, b) => (a.answeredAt ?? 0) - (b.answeredAt ?? 0));
-        const candidate = await readTogether(context, async (read) => {
-          let retry: (typeof accepted)[number]["entry"] | undefined;
-          for (const { entry } of accepted) {
-            const last = await read.suggestionTry(entry.id);
-            if (!last) return entry;
-            if (last.retryable) retry ??= entry;
-          }
-          return retry;
-        });
+        const candidate = await readTogether(context, (read) => nextSuggestion(entries, read.suggestionTry));
         if (!stopped && candidate) {
           const {
             id,

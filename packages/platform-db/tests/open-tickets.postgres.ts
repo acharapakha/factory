@@ -1,17 +1,16 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { Client } from "pg";
 import { migrationPlan } from "../src/migrate.ts";
 
 // Why: the build that an open ticket needs refuses a newer schema, so after the update nothing could end the ticket.
-test("a new step of the schema waits until no ticket is open", async (t) => {
+test("a new step of the schema waits until no ticket is open", async () => {
   const password = (role: string) => process.env[`${role.toUpperCase()}_PASSWORD`] ?? "";
   const at = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: process.env.PGDATABASE ?? "" };
   const login = { ...at, password: (role: string) => ({ revealText: () => password(role) }) };
   const user = "factory_migrator";
   const operator = new Client({ ...at, user, password: password(user) });
   await operator.connect();
-  t.after(() => operator.end());
+  onTestFinished(() => operator.end());
   const { rows } = await operator.query("select id::text from public.projects");
   const inEach = async (...statements: string[]) => {
     for (const { id } of rows) {
@@ -30,9 +29,9 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
     `update public.intakes set record='{"disposition":"dismissed"}' where not ${onBuild}`,
   );
   const later = migrationPlan([{ tables: {}, sql: ["select 1"] }]);
-  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
+  expect(await later.run(login)).toStrictEqual({ openTicketsNeed: "build-1" });
   // Nothing changed, so the build that runs now goes on.
-  assert.equal(await migrationPlan().run(login), "ready");
+  expect(await migrationPlan().run(login)).toBe("ready");
 
   // A ticket that was started a moment ago has no item yet, and its workflow already belongs to that build.
   await inEach(
@@ -40,14 +39,14 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
     `insert into public.intakes select project_id,'fresh','linear','ticket',1,'fresh','task',
       '{"disposition":"observed"}','{}',null,null,clock_timestamp() from public.active_release where ${onBuild}`,
   );
-  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
+  expect(await later.run(login)).toStrictEqual({ openTicketsNeed: "build-1" });
   // An item can record its end before the last run has left the host.
   await inEach(
     `update public.intakes set record='{"disposition":"dismissed"}'`,
     `insert into public.items_projection select project_id,'held','task','failed',0,'{}',null,'[]',1,'end' from public.active_release where ${onBuild}`,
     `insert into public.stage_turns select project_id,'held','stage','agent',1,false,true,now(),'claim',now(),null from public.active_release where ${onBuild}`,
   );
-  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
+  expect(await later.run(login)).toStrictEqual({ openTicketsNeed: "build-1" });
   await inEach("update public.stage_turns set active=false,released_at=now() where item_id='held'");
-  assert.equal(await later.run(login), "ready");
+  expect(await later.run(login)).toBe("ready");
 });

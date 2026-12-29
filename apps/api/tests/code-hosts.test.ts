@@ -1,21 +1,14 @@
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { expect, mock, onTestFinished, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-
-function answers(code: string, ...args: string[]) {
-  const node = ["--experimental-test-module-mocks", "--no-warnings", "--input-type=module", "--eval"];
-  const printed = execFileSync(process.execPath, [...node, code, ...args], {
-    cwd: new URL("../", import.meta.url),
-    env: {},
-    encoding: "utf8",
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  return JSON.parse(printed);
-}
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import * as projects from "@acharapakha/factory-features/projects/api";
+import * as db from "@acharapakha/factory-platform-db";
+import * as provision from "@acharapakha/factory-platform-db/provision";
+import { chooseCodeHost, codeHosts, pullRequestUrl, repositoryName } from "../src/bindings/code-hosts.ts";
+import { calls, quiet, second } from "./fixtures/code-hosts.ts";
 
 const example = () =>
   readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
@@ -26,40 +19,77 @@ const example = () =>
     .replaceAll(/<[^>]+>/g, "value");
 
 test("each entry in the list gives its repository name, its pull request link or nothing, and a sentence for an unknown name", () => {
-  const found = answers(`
-    import { claimsOf } from "@acharapakha/factory-features/projects/api";
-    import { chooseCodeHost, codeHosts, pullRequestUrl, repositoryName } from "./src/bindings/code-hosts.ts";
-    import { quiet, second } from "./tests/fixtures/code-hosts.ts";
+  const found = (() => {
+    type Config = Parameters<typeof projects.claimsOf>[0]["configuration"];
     const hosts = [...codeHosts, second, quiet];
-    const githubRepo = { codeHostInstanceId: "github:gh:github.com:octo", externalRepoId: "Example:Shop" };
-    const secondRepo = { codeHostInstanceId: "second:octo", externalRepoId: "Example:Shop" };
-    const bind = (connector, connectorInstanceId) => ({ port: "code-host", connector, connectorInstanceId });
-    const chosen = (connectors, repository) => {
+    const githubRepo: Config["repos"][number] = {
+      repoId: "main",
+      baseRef: "main",
+      codeHostInstanceId: "github:gh:github.com:octo",
+      externalRepoId: "Example:Shop",
+    };
+    const secondRepo: Config["repos"][number] = {
+      repoId: "main",
+      baseRef: "main",
+      codeHostInstanceId: "second:octo",
+      externalRepoId: "Example:Shop",
+    };
+    type Binding = Config["connectors"][number];
+    type Repo = Parameters<typeof chooseCodeHost>[1];
+    const bind = (connector: string, connectorInstanceId: string): Binding => ({
+      port: "code-host",
+      connector,
+      connectorInstanceId,
+      slot: "main",
+      requiredCapabilities: [],
+      enrollmentGeneration: 1,
+      configDigest: `sha256:${"0".repeat(64)}`,
+    });
+    const chosen = (connectors: Binding[], repository: Repo) => {
       try {
         return chooseCodeHost({ connectors }, repository, hosts).repositoryName;
       } catch (error) {
+        if (!(error instanceof Error)) throw error;
         return error.message;
       }
     };
     const repo = { owner: "example", name: "shop" };
-    const claimed = (connectors, repos) =>
-      claimsOf(
-        { configuration: { connectors, repos }, allowedTeamIds: [] },
+    const claimed = (connectors: Binding[], repos: Config["repos"]) =>
+      projects.claimsOf(
+        { configuration: { configId: "config", connectors, repos, profileImports: [] }, allowedTeamIds: [] },
         (configuration, entry) => repositoryName(configuration, entry, hosts),
       ).repositories;
-    const shown = (value) => (value === undefined ? "nothing" : value);
-    console.log(JSON.stringify({
+    const shown = (value: unknown) => (value === undefined ? "nothing" : value);
+    return {
       choices: [
         chosen([bind("connector-github", githubRepo.codeHostInstanceId)], githubRepo),
-        chosen([bind("connector-github", githubRepo.codeHostInstanceId), bind("connector-second", secondRepo.codeHostInstanceId)], secondRepo),
-        chosen([bind("connector-github", githubRepo.codeHostInstanceId), bind("connector-other", secondRepo.codeHostInstanceId)], secondRepo),
+        chosen(
+          [
+            bind("connector-github", githubRepo.codeHostInstanceId),
+            bind("connector-second", secondRepo.codeHostInstanceId),
+          ],
+          secondRepo,
+        ),
+        chosen(
+          [
+            bind("connector-github", githubRepo.codeHostInstanceId),
+            bind("connector-other", secondRepo.codeHostInstanceId),
+          ],
+          secondRepo,
+        ),
         chosen([bind("connector-github", githubRepo.codeHostInstanceId)], { ...githubRepo, externalRepoId: "shop" }),
         chosen([bind("connector-second", secondRepo.codeHostInstanceId)], { ...secondRepo, externalRepoId: "shop" }),
         chosen([bind("connector-github", "another")], secondRepo),
       ],
       claims: [
         claimed([bind("connector-github", githubRepo.codeHostInstanceId)], [githubRepo]),
-        claimed([bind("connector-github", githubRepo.codeHostInstanceId), bind("connector-second", secondRepo.codeHostInstanceId)], [secondRepo]),
+        claimed(
+          [
+            bind("connector-github", githubRepo.codeHostInstanceId),
+            bind("connector-second", secondRepo.codeHostInstanceId),
+          ],
+          [secondRepo],
+        ),
         shown(claimed([bind("connector-other", secondRepo.codeHostInstanceId)], [secondRepo])),
       ],
       links: [
@@ -67,9 +97,9 @@ test("each entry in the list gives its repository name, its pull request link or
         pullRequestUrl("second:octo", repo, 7, hosts),
         shown(pullRequestUrl("quiet:octo", repo, 7, hosts)),
       ],
-    }));
-  `);
-  assert.deepEqual(found, {
+    };
+  })();
+  expect(found).toStrictEqual({
     choices: [
       "github.com/example/shop",
       "second.example/example/shop",
@@ -83,9 +113,9 @@ test("each entry in the list gives its repository name, its pull request link or
   });
 });
 
-test("setup picks the code host whose connectorInstanceId matches the repository, for the copy and the branch rules", (t: TestContext) => {
+test("setup picks the code host whose connectorInstanceId matches the repository, for the copy and the branch rules", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "code-hosts-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   for (const role of ["factory_app", "factory_migrator"])
     writeFileSync(join(root, "postgres", role), "synthetic-password", { mode: 0o600 });
@@ -106,70 +136,54 @@ test("setup picks the code host whose connectorInstanceId matches the repository
   writeFileSync(secondFile, secondText);
   writeFileSync(unknownFile, secondText.replace("connector-second", "connector-other"));
 
-  const found = answers(
-    `
-    import { mock } from "node:test";
-    import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
-    import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-    import * as projects from "@acharapakha/factory-features/projects/api";
-    import * as db from "@acharapakha/factory-platform-db";
-    import * as provision from "@acharapakha/factory-platform-db/provision";
-    import { calls, second } from "./tests/fixtures/code-hosts.ts";
-    const closed = { close: async () => {} };
-    mock.module("@acharapakha/factory-features/projects/api", {
-      exports: {
-        ...projects,
-        async setUpProject(input, host) {
-          for (const repo of input.project.configuration.repos)
-            await host.copyRepository(input.project.projectId, repo, false);
-        },
-      },
-    });
-    mock.module("@acharapakha/factory-platform-db", {
-      exports: { ...db, readiness: () => ({ ...closed, selfCheck: async () => true }) },
-    });
-    mock.module("@acharapakha/factory-platform-db/provision", {
-      exports: { ...provision, openDirectory: () => closed, openSetupRepositories: () => closed },
-    });
-    const { codeHosts } = await import("./src/bindings/code-hosts.ts");
-    const { projectCommand, setupMessage } = await import("./src/bindings/projects.ts");
-    const [root, secondFile, unknownFile] = process.argv.slice(1);
-    const token = (await deviceLogins(root, fileSecretStore).create("laptop"))();
-    const env = {
-      FACTORY_LOGIN_ROOT: root,
-      FACTORY_TOKEN: token,
-      FACTORY_SECRETS_ROOT: root,
-      FACTORY_DATA_ROOT: root,
-      FACTORY_ACCOUNT_FILE: root + "/missing",
-      FACTORY_SANDBOX_IMAGE: "example/sandbox@sha256:" + "b".repeat(64),
-      FACTORY_CLAUDE_PROGRAM: root + "/missing",
-      FACTORY_MODELS: JSON.stringify({
-        main: { provider: "claude", model: "claude-test", effort: "high", modelClass: "coding" },
-      }),
-      FACTORY_HOST_ID: "mac",
-      FACTORY_INSTANCE_ID: "local",
-      FACTORY_WORKFLOW_BUILD: "build-1",
-      PGHOST: "127.0.0.1",
-      PGDATABASE: "factory",
-    };
-    const hosts = [...codeHosts, second];
-    const checked = [
-      await projectCommand(["check", secondFile], {}, { codeHosts: hosts }),
-      await projectCommand(["check", secondFile]).catch(setupMessage),
-      await projectCommand(["check", unknownFile], {}, { codeHosts: hosts }).catch(setupMessage),
-    ];
-    const active = await projectCommand(["setup", secondFile], env, {
-      codeHosts: hosts,
-      namespace: async () => {},
-      skills: async () => [],
-    });
-    console.log(JSON.stringify({ checked, merged: active.split("\\n")[1], calls }));
-  `,
-    root,
-    secondFile,
-    unknownFile,
-  );
-  assert.deepEqual(found, {
+  const closed = { close: async () => {} };
+  const setUpProject: typeof projects.setUpProject = async (input, host) => {
+    for (const repo of input.project.configuration.repos)
+      await host.copyRepository(input.project.projectId, repo, false);
+    return undefined;
+  };
+  mock.module("@acharapakha/factory-features/projects/api", () => ({ ...projects, setUpProject }));
+  mock.module("@acharapakha/factory-platform-db", () => ({
+    ...db,
+    readiness: () => ({ ...closed, selfCheck: async () => true }),
+  }));
+  mock.module("@acharapakha/factory-platform-db/provision", () => ({
+    ...provision,
+    openDirectory: () => closed,
+    openSetupRepositories: () => closed,
+  }));
+  const { projectCommand, setupMessage } = await import("../src/bindings/projects.ts");
+  const token = (await deviceLogins(root, fileSecretStore).create("laptop"))();
+  const env = {
+    FACTORY_LOGIN_ROOT: root,
+    FACTORY_TOKEN: token,
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_DATA_ROOT: root,
+    FACTORY_ACCOUNT_FILE: `${root}/missing`,
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
+    FACTORY_CLAUDE_PROGRAM: `${root}/missing`,
+    FACTORY_MODELS: JSON.stringify({
+      main: { provider: "claude", model: "claude-test", effort: "high", modelClass: "coding" },
+    }),
+    FACTORY_HOST_ID: "mac",
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_WORKFLOW_BUILD: "build-1",
+    PGHOST: "127.0.0.1",
+    PGDATABASE: "factory",
+  };
+  const hosts = [...codeHosts, second];
+  const checked = [
+    await projectCommand(["check", secondFile], {}, { codeHosts: hosts }),
+    await projectCommand(["check", secondFile]).catch(setupMessage),
+    await projectCommand(["check", unknownFile], {}, { codeHosts: hosts }).catch(setupMessage),
+  ];
+  const active = await projectCommand(["setup", secondFile], env, {
+    codeHosts: hosts,
+    namespace: async () => {},
+    skills: async () => [],
+  });
+  const found = { checked, merged: active.split("\n")[1], calls };
+  expect(found).toStrictEqual({
     checked: [
       "The project file is well formed.",
       "The factory has no code host with the name connector-second.",

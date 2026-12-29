@@ -1,10 +1,8 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { afterAll, expect, test } from "bun:test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 import { type GhExec, githubCodeHost, pullRequestUrl } from "@acharapakha/factory-connectors/github";
 import {
   type Destination,
@@ -24,7 +22,7 @@ import {
 
 const mirrorPath = mkdtempSync(join(tmpdir(), "github-conformance-"));
 mkdirSync(join(mirrorPath, "objects"));
-after(() => rmSync(mirrorPath, { recursive: true, force: true }));
+afterAll(() => rmSync(mirrorPath, { recursive: true, force: true }));
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ format: "pem", type: "pkcs8" })
   .toString();
@@ -108,7 +106,7 @@ function delivery(event: string) {
   };
 }
 function value<T>(res: CodeHostResult<T>): T {
-  if (!res.ok) assert.fail(JSON.stringify(res.error));
+  if (!res.ok) expect.unreachable(JSON.stringify(res.error));
   return res.value;
 }
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -158,12 +156,12 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     workflow: guard,
     bypassActors: [],
   };
-  let served: string | undefined;
+
   const calls: string[] = [];
   const overrides = new Map<string, (r: Request) => Response | undefined>();
   function pull(number: number) {
     const pr = pulls.get(number);
-    assert.ok(pr);
+    if (!pr) expect.unreachable();
     const side = (ref: string) => ({ ref, sha: refs.get(ref), repo: repository });
     return {
       ...metadata,
@@ -216,17 +214,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             getWebhookSecret: async () => credential(secret),
           },
         }),
-    gitExec: async ({ args, env, cwd }) => {
+    gitExec: async ({ args, env }) => {
       if (gh) git.push({ args, env });
-      if (served !== undefined) {
-        const local = ["-c", `url.${served}.insteadOf=https://github.com/octo/widget.git`, ...args];
-        const { status, stdout } = spawnSync("git", local, {
-          cwd,
-          env: { ...env, GIT_ALLOW_PROTOCOL: "file" },
-          encoding: "utf8",
-        });
-        return { code: status, stdout };
-      }
       if (args[0] === "init") return { code: 0, stdout: "" };
       if (args.includes("cat-file")) {
         const id = args.at(-1) ?? "";
@@ -396,7 +385,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             },
           ]);
         if (path === `/issues/${n}/comments` && r.method === "POST") {
-          assert.equal(pull(n).state, "closed");
+          if (pull(n).state !== "closed") expect.unreachable();
           const { body }: { body: string } = await r.json();
           const comments = prComments.get(n) ?? [];
           const comment = { ...metadata, id: 100 + comments.length, issue_url: `${root}/issues/${n}`, body };
@@ -504,7 +493,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     },
     mutateRemotePr: async (n, p) => {
       const pr = pulls.get(n);
-      assert.ok(pr);
+      if (!pr) expect.unreachable();
       if (p.title !== undefined) pr.title = p.title;
       if (p.body !== undefined) pr.body = p.body + (pr.body.match(/\n\n<!--.*-->$/)?.[0] ?? "");
       if (p.baseRef !== undefined) pr.base = p.baseRef;
@@ -513,9 +502,9 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       if (p.merged !== undefined) pr.merged = p.merged;
       if (p.mergeCommitSha !== undefined) pr.merge_commit_sha = p.mergeCommitSha;
       if (p.firstParentSha !== undefined) {
-        assert.ok(pr.merge_commit_sha);
+        if (!pr.merge_commit_sha) expect.unreachable();
         const list = parents.get(pr.merge_commit_sha);
-        assert.ok(list);
+        if (!list) expect.unreachable();
         list[0] = p.firstParentSha;
       }
     },
@@ -529,9 +518,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       timeout = target;
     },
     getMergeMutationCount: async () => mutations,
-    serveRepository: async (folder) => {
-      served = folder;
-    },
+    serveRepository: async () => expect.unreachable(),
     dispose: host.dispose,
   };
   return {
@@ -598,12 +585,12 @@ test("closePr validates its target and comment before any I/O", async () => {
     { expectedHeadSha: "unknown" },
     { comment: "two\nlines" },
   ]) {
-    assert.partialDeepStrictEqual(await h.host.closePr({ ...close, ...invalid }), {
+    expect(await h.host.closePr({ ...close, ...invalid })).toMatchObject({
       ok: false,
       error: { kind: "invalid_spec" },
     });
   }
-  assert.deepEqual(h.calls, []);
+  expect(h.calls).toStrictEqual([]);
 });
 
 test("a failed closing comment leaves the pull request closed and the call successful", async () => {
@@ -611,37 +598,31 @@ test("a failed closing comment leaves the pull request closed and the call succe
   const post = "POST /issues/1/comments";
   h.overrides.set(post, () => json({}, 401));
   value(await h.host.closePr(close));
-  assert.equal(h.pull(1).state, "closed");
-  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+  if (h.pull(1).state !== "closed") expect.unreachable();
+  expect(await h.host.closePr(close)).toMatchObject({
     ok: false,
     error: { kind: "precondition_failed", reason: "pr_not_open" },
   });
-  assert.deepEqual(
-    h.calls.filter((call) => call.startsWith("PATCH") || call === post),
-    ["PATCH /pulls/1", post],
-  );
+  expect(h.calls.filter((call) => call.startsWith("PATCH") || call === post)).toStrictEqual(["PATCH /pulls/1", post]);
 });
 
 test("a lost close response is uncertain and a repeat finds the closed pull request", async () => {
   const h = seeded();
   h.overrides.set("PATCH /pulls/1", () => {
     const pr = h.pulls.get(1);
-    assert.ok(pr);
+    if (!pr) expect.unreachable();
     pr.state = "closed";
     throw new DOMException("lost", "TimeoutError");
   });
-  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+  expect(await h.host.closePr(close)).toMatchObject({
     ok: false,
     error: { kind: "ambiguous", operation: "close_pr" },
   });
-  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+  expect(await h.host.closePr(close)).toMatchObject({
     ok: false,
     error: { kind: "precondition_failed", reason: "pr_not_open" },
   });
-  assert.deepEqual(
-    h.calls.filter((call) => /^(PATCH|POST) /.test(call)),
-    ["PATCH /pulls/1"],
-  );
+  expect(h.calls.filter((call) => /^(PATCH|POST) /.test(call))).toStrictEqual(["PATCH /pulls/1"]);
 });
 
 test("a stale pull request snapshot cannot authorize closing a moved branch", async () => {
@@ -649,12 +630,12 @@ test("a stale pull request snapshot cannot authorize closing a moved branch", as
   const snapshot = h.pull(1);
   h.overrides.set("GET /pulls/1", () => json(snapshot));
   h.refs.set("topic", secondSha);
-  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+  expect(await h.host.closePr(close)).toMatchObject({
     ok: false,
     error: { kind: "precondition_failed", reason: "head_sha_moved" },
   });
-  assert.equal(h.pull(1).state, "open");
-  assert.ok(!h.calls.includes("PATCH /pulls/1"));
+  if (h.pull(1).state !== "open") expect.unreachable();
+  if (h.calls.includes("PATCH /pulls/1")) expect.unreachable();
 });
 
 // Wire references belong to the broker. Check only the connector-owned fields.
@@ -671,8 +652,8 @@ export type ContractFields = [
 test("connector types agree with the generated contracts and canonical digest", () => {
   const host = open().host;
   const manifest: readonly EffectDeclaration[] = host.manifest();
-  for (const entry of manifest) assert.ok(validateEffectDeclaration(entry));
-  assert.equal(expectedRepresentationDigest, digest(text));
+  for (const entry of manifest) if (!validateEffectDeclaration(entry)) expect.unreachable();
+  expect(expectedRepresentationDigest).toBe(digest(text));
 });
 
 test("an update waits for a stale pull request but refuses a moved branch", async () => {
@@ -692,8 +673,8 @@ test("an update waits for a stale pull request but refuses a moved branch", asyn
     [thirdSha, "head_sha_moved"],
   ] as const) {
     h.refs.set("topic", sha);
-    assert.partialDeepStrictEqual(await h.host.updatePr(update), { ok: false, error: { reason, notSent: true } });
-    assert.ok(!h.calls.includes("PATCH /pulls/1"));
+    expect(await h.host.updatePr(update)).toMatchObject({ ok: false, error: { reason, notSent: true } });
+    if (h.calls.includes("PATCH /pulls/1")) expect.unreachable();
   }
 });
 
@@ -709,17 +690,17 @@ test("a draft stops the update before the PATCH", async () => {
     expectedRepresentationDigest,
     expectedPreviousRepresentationDigest: expectedRepresentationDigest,
   });
-  assert.partialDeepStrictEqual(answer, { ok: false, error: { reason: "pr_representation_changed" } });
-  assert.ok(!h.calls.includes("PATCH /pulls/1"));
+  expect(answer).toMatchObject({ ok: false, error: { reason: "pr_representation_changed" } });
+  if (h.calls.includes("PATCH /pulls/1")) expect.unreachable();
 });
 
 test("a merge waits for the app named by the branch even when another app passed", async () => {
   const h = seeded(login);
   Object.assign(h.protection, { requiredCheckOnDefaultBranch: "build" });
   const read = async () => value(await h.host.getChecks(repo, nextSha, [], "main"));
-  assert.partialDeepStrictEqual(await read(), { overall: "pending", awaited: "ci_check_missing:build" });
+  expect(await read()).toMatchObject({ overall: "pending", awaited: "ci_check_missing:build" });
   h.checks.set(nextSha, [success, { ...success, appId: h.protection.integration, conclusion: "skipped" }]);
-  assert.equal((await read()).overall, "green");
+  if ((await read()).overall !== "green") expect.unreachable();
 });
 
 test("main waits for a classic required check before any runs and after a fast pass", async () => {
@@ -728,22 +709,22 @@ test("main waits for a classic required check before any runs and after a fast p
   h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true, protection }));
   for (const entries of [[], [success], [success, { ...success, name: "slow", appId: 8 }]]) {
     h.checks.set(mergedSha, entries);
-    assert.partialDeepStrictEqual(value(await h.host.getChecks(repo, mergedSha, [], "main")), {
+    expect(value(await h.host.getChecks(repo, mergedSha, [], "main"))).toMatchObject({
       overall: "pending",
       awaited: "ci_check_missing:slow",
     });
   }
   h.checks.set(mergedSha, [success, { ...success, name: "slow", appId: 7 }]);
-  assert.equal(value(await h.host.getChecks(repo, mergedSha, [], "main")).overall, "green");
+  if (value(await h.host.getChecks(repo, mergedSha, [], "main")).overall !== "green") expect.unreachable();
 });
 
 test("unreadable rules on a protected branch block both merge and verification", async () => {
   const h = seeded();
   h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true }));
   h.overrides.set("GET /rules/branches/main", () => json({}, 403));
-  assert.partialDeepStrictEqual(await h.host.getChecks(repo, nextSha, [], "main"), { error: { kind: "unavailable" } });
+  expect(await h.host.getChecks(repo, nextSha, [], "main")).toMatchObject({ error: { kind: "unavailable" } });
   h.overrides.delete("GET /branches/main");
-  assert.equal(value(await h.host.getChecks(repo, nextSha, [], "main")).overall, "green");
+  if (value(await h.host.getChecks(repo, nextSha, [], "main")).overall !== "green") expect.unreachable();
 });
 
 // Why: a job that needs others gets its run only when they are done. Between two jobs everything known is a success.
@@ -787,17 +768,16 @@ for (const [name, login_] of [
       runs = entries.length;
       const before = h.calls.length;
       const checks = value(await h.host.getChecks(repo, nextSha));
-      assert.deepEqual(
-        h.calls.slice(before).filter((call) => call !== "GET /user" && call !== "getPrivateKey"),
+      expect(h.calls.slice(before).filter((call) => call !== "GET /user" && call !== "getPrivateKey")).toStrictEqual(
         ["check-suites", "check-runs", "status", "check-suites"].map((kind) => `GET /commits/${nextSha}/${kind}`),
       );
-      assert.equal(checks.overall, "pending");
-      assert.equal(checks.awaited, undefined);
+      if (checks.overall !== "pending") expect.unreachable();
+      if (checks.awaited !== undefined) expect.unreachable();
     }
     h.checks.set(nextSha, [...first, ...rest, last]);
     runs = 73;
     status = "completed";
-    assert.equal(value(await h.host.getChecks(repo, nextSha)).overall, "green");
+    if (value(await h.host.getChecks(repo, nextSha)).overall !== "green") expect.unreachable();
   });
 }
 
@@ -812,8 +792,8 @@ test("the host's own refusal of a merge is told apart from other refused writes"
     const h = seeded();
     h.overrides.set(put, () => json({}, status));
     const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === "precondition_failed");
-    assert.equal(result.error.reason, reason);
+    if (!(!result.ok && result.error.kind === "precondition_failed")) expect.unreachable();
+    if (result.error.reason !== reason) expect.unreachable();
   }
 });
 
@@ -821,9 +801,9 @@ test("a rejected merge is sent once without leaking the response", async () => {
   const h = seeded();
   h.overrides.set(put, () => json({ message: token }, 401));
   const result = await h.host.mergePr(merge);
-  assert.ok(!result.ok && result.error.kind === "auth_failed");
-  assert.equal(h.calls.filter((c) => c === put).length, 1);
-  assert.ok(!JSON.stringify(result).includes(token));
+  if (!(!result.ok && result.error.kind === "auth_failed")) expect.unreachable();
+  if (h.calls.filter((c) => c === put).length !== 1) expect.unreachable();
+  if (JSON.stringify(result).includes(token)) expect.unreachable();
 });
 // Why: neither a success status nor a matching branch tip proves which commit was merged.
 test("only an explicit refusal settles a negative merge reply", async () => {
@@ -835,8 +815,9 @@ test("only an explicit refusal settles a negative merge reply", async () => {
       return json({ merged: false, sha: mergedSha });
     });
     const result = await h.host.mergePr(merge);
-    assert.ok(!result.ok && result.error.kind === (fault === "false" ? "precondition_failed" : "ambiguous"), fault);
-    assert.equal(h.calls.filter((c) => c === put).length, 1);
+    if (!(!result.ok && result.error.kind === (fault === "false" ? "precondition_failed" : "ambiguous")))
+      expect.unreachable(fault);
+    if (h.calls.filter((c) => c === put).length !== 1) expect.unreachable();
   }
 });
 
@@ -848,12 +829,12 @@ test("pins the head and supplies explicit trailer-free commit text", async () =>
     sent = r.clone().json();
     return undefined;
   });
-  assert.ok(!(await h.host.mergePr({ ...merge, commitTitle: "Co-Authored-By: Other" })).ok);
-  assert.ok(!(await h.host.mergePr({ ...merge, commitMessage: "\r  co-authored-by : bot" })).ok);
+  if ((await h.host.mergePr({ ...merge, commitTitle: "Co-Authored-By: Other" })).ok) expect.unreachable();
+  if ((await h.host.mergePr({ ...merge, commitMessage: "\r  co-authored-by : bot" })).ok) expect.unreachable();
   value(await h.host.mergePr(merge));
-  assert.partialDeepStrictEqual(await sent, { sha: nextSha, merge_method: "merge" });
+  expect(await sent).toMatchObject({ sha: nextSha, merge_method: "merge" });
   for (const field of ["commit_title", "commit_message"])
-    assert.match(JSON.stringify(await sent), new RegExp(`"${field}":"[^"]+"`));
+    expect(JSON.stringify(await sent)).toMatch(new RegExp(`"${field}":"[^"]+"`));
 });
 
 // Both refusals are final unless a previous attempt is still in doubt.
@@ -876,9 +857,9 @@ test("distinguishes existing PR errors from invalid 422 requests without leaking
       ),
     );
     const result = await h.host.openPr(create);
-    assert.ok(!result.ok);
-    assert.equal(result.error.kind, duplicate ? "conflict" : "precondition_failed");
-    assert.ok(!JSON.stringify(result).includes(token));
+    if (result.ok) expect.unreachable();
+    expect(result.error.kind).toBe(duplicate ? "conflict" : "precondition_failed");
+    if (JSON.stringify(result).includes(token)) expect.unreachable();
   }
 });
 
@@ -887,11 +868,11 @@ test("blocks exploratory work even under a normal branch name", async () => {
   const h = seeded();
   for (const patch of [{ mergePolicy: "forbidden" as const }, { pocRefDetected: true }]) {
     const result = await h.host.openPr({ ...create, ...patch, repo: { ...repo, defaultBranch: "other" } });
-    assert.ok(!result.ok && result.error.kind === "policy_violation");
+    if (!(!result.ok && result.error.kind === "policy_violation")) expect.unreachable();
   }
   const result = await h.host.mergePr({ ...merge, headRef: "poc/try" });
-  assert.ok(!result.ok && result.error.kind === "policy_violation");
-  assert.ok(!h.calls.includes(put));
+  if (!(!result.ok && result.error.kind === "policy_violation")) expect.unreachable();
+  if (h.calls.includes(put)) expect.unreachable();
 });
 
 // Why: checking only the workflow or job name accepts forged or disabled guards.
@@ -911,10 +892,8 @@ test("requires a pinned Actions source and the guarded target workflow", async (
     Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
     if (from === "pin") h.protection.integration = 1;
     else h.protection.workflow = guard.replace(from, to);
-    assert.equal(
-      value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })).status,
+    expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })).status, to).toBe(
       "not_enforced",
-      to,
     );
   }
 });
@@ -930,7 +909,7 @@ test("verifyPocBranchProtection requires the canonical active workflow and an un
     const h = open();
     Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", workflow });
     h.overrides.set("GET /actions/workflows/poc-merge-guard.yml", () => json(metadata));
-    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "not_enforced",
       missingReasons: ["guard_workflow"],
     });
@@ -948,7 +927,7 @@ test("verifyPocBranchProtection requires the canonical active workflow and an un
     Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
     h.overrides.set(`GET /git/trees/${thirdSha}`, () => json({ sha: thirdSha, truncated: false, tree }));
     h.overrides.set(`GET /git/blobs/${secondSha}`, () => json(workflowBlob(secondSha, Buffer.from(other))));
-    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "unverifiable",
       missingReasons: ["guard_check_identity"],
     });
@@ -965,7 +944,7 @@ test("verifyPocBranchProtection rechecks both branch rules and the selected rule
       else h.protection.bypassActors = [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }];
       return undefined;
     });
-    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "unverifiable",
       missingReasons: [`${change}_changed`],
     });
@@ -982,7 +961,7 @@ test("verifyPocBranchProtection finds the guard alongside a root submodule", asy
   ];
   h.overrides.set(`GET /git/trees/${nextSha}`, () => json({ sha: nextSha, truncated: false, tree }));
   const protection = value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }));
-  assert.equal(protection.status, "enforced");
+  if (protection.status !== "enforced") expect.unreachable();
 });
 
 // Why: a damaged answer can contain a valid guard while obscuring the rest of the workflow evidence.
@@ -997,7 +976,7 @@ test("verifyPocBranchProtection rejects malformed workflow entries and blob byte
     const h = open();
     Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
     h.overrides.set(`GET ${path}`, () => json(body));
-    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "unverifiable",
       missingReasons: ["workflow"],
     });
@@ -1009,7 +988,7 @@ test("verifyPocBranchProtection requires a visible empty bypass list and refuses
   for (const auth of [undefined, login]) {
     const hidden = open(auth);
     Object.assign(hidden.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: undefined });
-    assert.deepEqual(value(await hidden.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await hidden.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "unverifiable",
       missingReasons: ["bypass_actors"],
     });
@@ -1019,7 +998,7 @@ test("verifyPocBranchProtection requires a visible empty bypass list and refuses
       requiredCheckOnDefaultBranch: "poc-merge-guard",
       bypassActors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
     });
-    assert.deepEqual(value(await bypassed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await bypassed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "not_enforced",
       missingReasons: ["bypass"],
     });
@@ -1043,21 +1022,21 @@ test("verifyPocBranchProtection requires a visible empty bypass list and refuses
         ],
       }),
     );
-    assert.deepEqual(value(await prBypass.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await prBypass.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "not_enforced",
       missingReasons: ["bypass"],
     });
 
     const malformed = open(auth);
     Object.assign(malformed.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [null] });
-    assert.deepEqual(value(await malformed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await malformed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "unverifiable",
       missingReasons: ["ruleset"],
     });
 
     const clean = open(auth);
     Object.assign(clean.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [] });
-    assert.deepEqual(value(await clean.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    expect(value(await clean.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
       status: "enforced",
       mechanism: "required_status_check",
       checkName: "poc-merge-guard",
@@ -1070,17 +1049,16 @@ test("verifyPocBranchProtection requires a visible empty bypass list and refuses
 test("verifyPocBranchProtection refuses a mismatched or changing default branch and a moved ref", async () => {
   const repoMismatch = open();
   Object.assign(repoMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-  assert.deepEqual(
+  expect(
     value(
       await repoMismatch.host.verifyPocBranchProtection({ ...repo, defaultBranch: "other" }, { defaultBranch: "main" }),
     ),
-    { status: "not_enforced", missingReasons: ["default_branch"] },
-  );
+  ).toStrictEqual({ status: "not_enforced", missingReasons: ["default_branch"] });
 
   const hostMismatch = open();
   Object.assign(hostMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
   hostMismatch.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
-  assert.deepEqual(value(await hostMismatch.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+  expect(value(await hostMismatch.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
     status: "not_enforced",
     missingReasons: ["default_branch"],
   });
@@ -1091,7 +1069,7 @@ test("verifyPocBranchProtection refuses a mismatched or changing default branch 
     branchMoved.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
     return undefined;
   });
-  assert.deepEqual(value(await branchMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+  expect(value(await branchMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
     status: "unverifiable",
     missingReasons: ["default_branch_changed"],
   });
@@ -1102,7 +1080,7 @@ test("verifyPocBranchProtection refuses a mismatched or changing default branch 
     refMoved.refs.set("main", thirdSha);
     return undefined;
   });
-  assert.deepEqual(value(await refMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+  expect(value(await refMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
     status: "unverifiable",
     missingReasons: ["default_ref_changed"],
   });
@@ -1116,8 +1094,8 @@ test("verifyPocBranchProtection refuses a matching guard for an unsupported pref
     workflow: guard.replaceAll("poc/", "exp/"),
   });
   const result = await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main", pocBranchPrefix: "exp/" });
-  assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
-  assert.deepEqual([h.commands, h.calls], [[], []]);
+  if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy")) expect.unreachable();
+  expect([h.commands, h.calls]).toStrictEqual([[], []]);
 });
 
 // Why: malformed or mutated policy input must fail before authentication and cannot redirect an in-flight check.
@@ -1129,16 +1107,16 @@ test("verifyPocBranchProtection validates and snapshots policy before authentica
     { defaultBranch: "main", pocBranchPrefix: "poc" },
   ]) {
     const result = await h.host.verifyPocBranchProtection(repo, bad);
-    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
+    if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy")) expect.unreachable();
   }
   for (const nonObject of [undefined, "main"]) {
     const result: CodeHostResult<unknown> = await Reflect.apply(h.host.verifyPocBranchProtection, h.host, [
       repo,
       nonObject,
     ]);
-    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
+    if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy")) expect.unreachable();
   }
-  assert.deepEqual([h.commands, h.calls], [[], []]);
+  expect([h.commands, h.calls]).toStrictEqual([[], []]);
 
   const policy = { defaultBranch: "main" };
   const live = open({
@@ -1149,7 +1127,7 @@ test("verifyPocBranchProtection validates and snapshots policy before authentica
     },
   });
   Object.assign(live.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-  assert.equal(value(await live.host.verifyPocBranchProtection(repo, policy)).status, "enforced");
+  if (value(await live.host.verifyPocBranchProtection(repo, policy)).status !== "enforced") expect.unreachable();
 });
 
 // Why: a login or matching timestamps do not identify the editor of a revision.
@@ -1158,16 +1136,16 @@ test("reports numeric identities, submission time and both comment kinds without
   const pr = value(await h.host.getPr(repo, 1));
   const reviews = value(await h.host.listPrReviews(repo, 1));
   const comments = value(await h.host.listPrComments(repo, 1));
-  assert.equal(reviews[0]?.submittedAt, instant);
-  assert.deepEqual(comments.map((c) => c.kind).sort(), ["issue_comment", "review_comment"]);
+  if (reviews[0]?.submittedAt !== instant) expect.unreachable();
+  expect(comments.map((c) => c.kind).sort()).toStrictEqual(["issue_comment", "review_comment"]);
   for (const item of [pr, ...reviews, ...comments]) {
-    assert.equal(item.authorId, "github:user:123");
-    assert.equal(item.authorship.status, "unknown");
+    if (item.authorId !== "github:user:123") expect.unreachable();
+    if (item.authorship.status !== "unknown") expect.unreachable();
   }
   h.overrides.set("GET /pulls/1/reviews", () =>
     json([{ id: 1, state: "APPROVED", user: { id: "123" }, body: "", submitted_at: instant, commit_id: nextSha }]),
   );
-  assert.ok(!(await h.host.listPrReviews(repo, 1)).ok);
+  if ((await h.host.listPrReviews(repo, 1)).ok) expect.unreachable();
 });
 
 test("contradictory status cannot prove green checks", async () => {
@@ -1181,14 +1159,14 @@ test("contradictory status cannot prove green checks", async () => {
       statuses: [{ context: "lint", state: "success" }],
     }),
   );
-  assert.equal((await h.host.getChecks(repo, nextSha)).ok, false);
+  if ((await h.host.getChecks(repo, nextSha)).ok !== false) expect.unreachable();
 });
 // Why: invalid Unicode cannot be hashed and must not escape the result union after a mutation.
 test("malformed text fails closed on input and remains ambiguous on read-back", async () => {
   const h = seeded();
   h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), body: "\ud800" }));
-  assert.equal((await h.host.probeMerge(merge)).ok, false);
-  assert.ok(!(await h.host.openPr({ ...create, title: "\ud800" })).ok);
+  if ((await h.host.probeMerge(merge)).ok !== false) expect.unreachable();
+  if ((await h.host.openPr({ ...create, title: "\ud800" })).ok) expect.unreachable();
 });
 
 // Why: a numeric repository link must be independently bound before following it for review data.
@@ -1204,10 +1182,7 @@ test("follows a verified repository alias without losing discussion pages", asyn
           headers: { link: '<https://api.github.com/repositories/27/pulls/1/reviews?per_page=100&page=2>; rel="next"' },
         });
   });
-  assert.deepEqual(
-    value(await h.host.listPrReviews(repo, 1)).map((r) => r.reviewId),
-    ["1", "2"],
-  );
+  expect(value(await h.host.listPrReviews(repo, 1)).map((r) => r.reviewId)).toStrictEqual(["1", "2"]);
 });
 
 // Why: the same open operation must stay unique after the source branch is renamed.
@@ -1215,12 +1190,12 @@ test("reconciles by operation across branch renames without creating a second PR
   const h = open();
   value(await h.host.openPr(create));
   const stored = h.pulls.get(1);
-  assert.ok(stored);
+  if (!stored) expect.unreachable();
   stored.head = "renamed";
   h.refs.set("renamed", nextSha);
   const probe = await h.host.probePr(create);
-  assert.ok(probe.ok && probe.result.variant === "present_conflicting");
-  assert.equal(h.pulls.size, 1);
+  if (!(probe.ok && probe.result.variant === "present_conflicting")) expect.unreachable();
+  if (h.pulls.size !== 1) expect.unreachable();
 });
 
 // Why: a denied or unreadable installation must never produce a positive CI result or an untyped retry.
@@ -1228,7 +1203,7 @@ test("exhausted read credentials are reported as authentication failures", async
   const h = seeded();
   h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => json({}, 401));
   const result = await h.host.getChecks(repo, nextSha);
-  assert.ok(!result.ok && result.error.kind === "auth_failed");
+  if (!(!result.ok && result.error.kind === "auth_failed")) expect.unreachable();
 });
 
 // Why: a duplicate can be identified by the validation code without an English message.
@@ -1236,7 +1211,8 @@ test("a structured duplicate refusal identifies the conflict", async () => {
   const h = open();
   h.overrides.set("POST /pulls", () => json({ errors: [{ resource: "PullRequest", code: "already_exists" }] }, 422));
   const result = await h.host.openPr(create);
-  assert.ok(!result.ok && result.error.kind === "conflict" && result.error.reason === "pr_already_exists");
+  if (!(!result.ok && result.error.kind === "conflict" && result.error.reason === "pr_already_exists"))
+    expect.unreachable();
 });
 
 test("the first parent comes from the requested commit, even after the branch moves", async () => {
@@ -1246,12 +1222,12 @@ test("the first parent comes from the requested commit, even after the branch mo
     h.overrides.set(`GET /git/commits/${mergedSha}`, () => json({ sha, parents: parents.map((sha) => ({ sha })) }));
     return h.host.firstParent(repo, mergedSha);
   };
-  assert.equal(await read([baseSha, nextSha]), baseSha);
-  assert.equal(await read([nextSha]), nextSha);
-  assert.equal(await read([]), null);
-  assert.equal(await read([mergedSha]), null);
-  assert.equal(await read(["bad", nextSha]), null);
-  assert.equal(await read([baseSha], thirdSha), null);
+  expect(await read([baseSha, nextSha])).toBe(baseSha);
+  expect(await read([nextSha])).toBe(nextSha);
+  expect(await read([])).toBe(null);
+  expect(await read([mergedSha])).toBe(null);
+  expect(await read(["bad", nextSha])).toBe(null);
+  expect(await read([baseSha], thirdSha)).toBe(null);
 });
 
 // Why: the PR keeps its base snapshot across base pushes and the merge itself.
@@ -1261,16 +1237,16 @@ test("uses the live base before dispatch and the merged parents even after main 
   h.checks.set(secondSha, [success]);
   h.refs.set("main", nextSha);
   const approved = { ...merge, expectedBaseSha: nextSha, expectedHeadSha: secondSha };
-  assert.equal(h.pull(1).base.sha, baseSha);
+  if (h.pull(1).base.sha !== baseSha) expect.unreachable();
   const before = await h.host.probeMerge(approved);
-  assert.ok(before.ok && before.result.variant === "absent");
-  assert.equal(before.result.evidence.baseSha, nextSha);
+  if (!(before.ok && before.result.variant === "absent")) expect.unreachable();
+  if (before.result.evidence.baseSha !== nextSha) expect.unreachable();
   value(await h.host.mergePr(approved));
-  assert.equal(h.refs.get("main"), mergedSha);
+  expect(h.refs.get("main")).toBe(mergedSha);
   h.refs.set("main", thirdSha);
   const proof = await h.host.probeMerge(approved);
-  assert.ok(proof.ok && proof.result.variant === "present_matching");
-  assert.equal(proof.result.evidence.baseSha, nextSha);
+  if (!(proof.ok && proof.result.variant === "present_matching")) expect.unreachable();
+  if (proof.result.evidence.baseSha !== nextSha) expect.unreachable();
 });
 
 // Why: a successful PUT can still have raced a base push or produced the wrong parent list.
@@ -1288,7 +1264,7 @@ for (const [mergeMethod, parents] of [
     );
     value(await h.host.mergePr({ ...merge, mergeMethod }));
     const result = await h.host.probeMerge({ ...merge, mergeMethod });
-    assert.ok(!result.ok || result.result.variant !== "present_matching");
+    if (!(!result.ok || result.result.variant !== "present_matching")) expect.unreachable();
   });
 }
 
@@ -1296,19 +1272,19 @@ for (const [mergeMethod, parents] of [
 test("mergePr refuses rebase before authentication or dispatch", async () => {
   const h = seeded();
   const result = await h.host.mergePr({ ...merge, mergeMethod: "rebase" });
-  assert.ok(!result.ok && result.error.kind === "unsupported");
-  assert.equal(result.error.capability, "rebase");
-  assert.match(result.error.reason, /rebase/i);
-  assert.deepEqual(h.calls, []);
+  if (!(!result.ok && result.error.kind === "unsupported")) expect.unreachable();
+  if (result.error.capability !== "rebase") expect.unreachable();
+  expect(result.error.reason).toMatch(/rebase/i);
+  expect(h.calls).toStrictEqual([]);
 });
 
 test("probeMerge refuses rebase without authentication or retry", async () => {
   const h = seeded();
   const result = await h.host.probeMerge({ ...merge, mergeMethod: "rebase" });
-  assert.ok(!result.ok && result.failure.code === "invalid_spec");
-  assert.equal(result.failure.retryable, false);
-  assert.match(result.failure.reason, /rebase/i);
-  assert.deepEqual(h.calls, []);
+  if (!(!result.ok && result.failure.code === "invalid_spec")) expect.unreachable();
+  if (result.failure.retryable !== false) expect.unreachable();
+  expect(result.failure.reason).toMatch(/rebase/i);
+  expect(h.calls).toStrictEqual([]);
 });
 
 // Why: without a method, the first parent must prove the base and a second parent must prove the head.
@@ -1327,13 +1303,14 @@ for (const [parents, mismatch] of [
     );
     const { mergeMethod: _, ...approval } = merge;
     const proof = await h.host.probeMerge(approval);
-    assert.ok(proof.ok);
-    assert.equal(proof.result.evidence.firstParentSha, parents[0]);
-    assert.equal(proof.result.evidence.baseSha, parents[0]);
+    if (!proof.ok) expect.unreachable();
+    expect(proof.result.evidence.firstParentSha).toBe(parents[0]);
+    expect(proof.result.evidence.baseSha).toBe(parents[0]);
     if (mismatch) {
-      assert.equal(proof.result.variant, "present_conflicting");
-      assert.ok(proof.result.difference.mismatches.some((m) => m.field === mismatch && m.actual === thirdSha));
-    } else assert.equal(proof.result.variant, "present_matching");
+      if (proof.result.variant !== "present_conflicting") expect.unreachable();
+      if (!proof.result.difference.mismatches.some((m) => m.field === mismatch && m.actual === thirdSha))
+        expect.unreachable();
+    } else if (proof.result.variant !== "present_matching") expect.unreachable();
   });
 }
 
@@ -1342,16 +1319,16 @@ test("locates a moved marker without accepting the edited representation", async
   const h = open();
   value(await h.host.openPr(create));
   const stored = h.pulls.get(1);
-  assert.ok(stored);
+  if (!stored) expect.unreachable();
   stored.body = `${stored.body.replace("\n\n", "")}\nfooter`;
   const probe = await h.host.probePr(create);
-  assert.ok(probe.ok && probe.result.variant === "present_conflicting");
-  assert.ok(probe.result.difference.mismatches.some((m) => m.field === "representationDigest"));
+  if (!(probe.ok && probe.result.variant === "present_conflicting")) expect.unreachable();
+  if (!probe.result.difference.mismatches.some((m) => m.field === "representationDigest")) expect.unreachable();
   stored.head = "renamed";
   h.refs.set(stored.head, nextSha);
   const moved = await h.host.probePr(create);
-  assert.ok(moved.ok && moved.result.variant === "present_conflicting");
-  assert.equal(h.pulls.size, 1);
+  if (!(moved.ok && moved.result.variant === "present_conflicting")) expect.unreachable();
+  if (h.pulls.size !== 1) expect.unreachable();
 });
 
 // Why: another repository can use both the same branch name and the same marker.
@@ -1367,8 +1344,8 @@ test("ignores fork PRs during creation and operation lookup", async () => {
   value(await h.host.openPr(create));
   h.overrides.set("GET /pulls", () => json([{ ...fork, body: h.pull(1).body }, h.pull(1)]));
   const probe = await h.host.probePr(create);
-  assert.ok(probe.ok && probe.result.variant === "present_matching");
-  assert.equal(probe.result.evidence.prNumber, 1);
+  if (!(probe.ok && probe.result.variant === "present_matching")) expect.unreachable();
+  if (probe.result.evidence.prNumber !== 1) expect.unreachable();
 });
 
 // Why: a new PR can shift a row from the end of one page to the beginning of the next.
@@ -1381,7 +1358,7 @@ test("deduplicates operation matches across pages", async () => {
       : Response.json([h.pull(1)], { headers: { link: `<${r.url}&page=2>; rel="next"` } }),
   );
   const probe = await h.host.probePr(create);
-  assert.ok(probe.ok && probe.result.variant === "present_matching");
+  if (!(probe.ok && probe.result.variant === "present_matching")) expect.unreachable();
 });
 
 // Why: an absence that counts as proof lets the broker write again. Only a read of the pull request or of the whole list
@@ -1390,23 +1367,20 @@ test("an absence is authoritative after a complete read only, and only where the
   const h = open();
   const absence = async (probed: ReturnType<Host["probePr"]>) => {
     const outcome = await probed;
-    assert.ok(outcome.ok && outcome.result.variant === "absent", JSON.stringify(outcome));
+    if (!(outcome.ok && outcome.result.variant === "absent")) expect.unreachable(JSON.stringify(outcome));
     return outcome.result.authoritative;
   };
-  assert.equal(await absence(h.host.probePr(create)), true);
+  expect(await absence(h.host.probePr(create))).toBe(true);
   const { operationId: _, ...update } = create;
-  assert.equal(await absence(h.host.probePr({ ...update, prNumber: 1 })), false);
-  assert.equal(await absence(h.host.probeMerge(merge)), false);
-  assert.equal(await absence(seeded().host.probeMerge(merge)), true);
-  assert.deepEqual(
-    h.host.manifest().map((entry) => [entry.effectClass, entry.absenceAuthoritativeAfter]),
-    [
-      ["git_push", "5m"],
-      ["open_pr", "5m"],
-      ["update_pr", "never"],
-      ["merge", "5m"],
-    ],
-  );
+  expect(await absence(h.host.probePr({ ...update, prNumber: 1 }))).toBe(false);
+  expect(await absence(h.host.probeMerge(merge))).toBe(false);
+  expect(await absence(seeded().host.probeMerge(merge))).toBe(true);
+  expect(h.host.manifest().map((entry) => [entry.effectClass, entry.absenceAuthoritativeAfter])).toStrictEqual([
+    ["git_push", "5m"],
+    ["open_pr", "5m"],
+    ["update_pr", "never"],
+    ["merge", "5m"],
+  ]);
 });
 
 // Why: the settle time holds only if a slow operation gives up. One that reads for minutes must not write at the end.
@@ -1423,13 +1397,15 @@ test("a write that would leave more than two minutes after its start is not sent
       return undefined;
     });
     const result = await h.host.closePr(close);
-    assert.equal(h.calls.includes("PATCH /pulls/1"), sent);
-    assert.ok(sent ? result.ok : !result.ok && result.error.kind === "ambiguous", JSON.stringify(result));
+    expect(h.calls.includes("PATCH /pulls/1")).toBe(sent);
+    if (!(sent ? result.ok : !result.ok && result.error.kind === "ambiguous"))
+      expect.unreachable(JSON.stringify(result));
   }
   // One request must not outlast the rest of the settle time either.
   const host = githubCodeHost({ gh: login, timeoutMs: 60_001 });
   const refused = await host.getPr(repo, 1);
-  assert.ok(!refused.ok && refused.error.kind === "invalid_spec" && refused.error.field === "timeoutMs");
+  if (!(!refused.ok && refused.error.kind === "invalid_spec" && refused.error.field === "timeoutMs"))
+    expect.unreachable();
 });
 
 // Why: Actions gates and reruns have more waiting states than the port exposes.
@@ -1443,8 +1419,8 @@ for (const status of ["waiting", "requested", "pending"]) {
       }),
     );
     const checks = value(await h.host.getChecks(repo, nextSha));
-    assert.equal(checks.overall, "pending");
-    assert.equal(checks.entries[0]?.status, "queued");
+    if (checks.overall !== "pending") expect.unreachable();
+    if (checks.entries[0]?.status !== "queued") expect.unreachable();
   });
 }
 
@@ -1452,50 +1428,49 @@ for (const status of ["waiting", "requested", "pending"]) {
 test("accepts mixed-case repository names for reviews and both comment kinds", async () => {
   const h = seeded();
   const mixed = { owner: "Octo", name: "Widget" };
-  assert.equal(value(await h.host.listPrReviews(mixed, 1)).length, 1);
-  assert.equal(value(await h.host.listPrComments(mixed, 1)).length, 2);
+  if (value(await h.host.listPrReviews(mixed, 1)).length !== 1) expect.unreachable();
+  if (value(await h.host.listPrComments(mixed, 1)).length !== 2) expect.unreachable();
 });
 
 test("gh pins the account and bounds an isolated noninteractive command", async () => {
   const h = open(login);
-  assert.deepEqual(await h.host.health(), { status: "ok" });
-  assert.equal(h.host.capabilities().authKind, "service_account");
+  expect(await h.host.health()).toStrictEqual({ status: "ok" });
+  if (h.host.capabilities().authKind !== "service_account") expect.unreachable();
   const [cmd] = h.commands;
-  assert.ok(cmd);
-  assert.equal(cmd.file, "gh");
-  assert.deepEqual(cmd.args, ["auth", "token", "--hostname", "github.com", "--user", "owner"]);
-  assert.equal(cmd.options.shell, false);
-  assert.ok(cmd.options.timeout > 0 && cmd.options.timeout <= 5000);
-  assert.ok(cmd.options.maxBuffer > 0 && cmd.options.maxBuffer <= 4096);
-  assert.deepEqual(Object.keys(cmd.options.env).sort(), ["GH_PROMPT_DISABLED", "HOME", "PATH"]);
-  assert.equal(cmd.options.env.GH_PROMPT_DISABLED, "1");
-  assert.deepEqual(h.calls, ["GET /user"]);
+  if (!cmd) expect.unreachable();
+  if (cmd.file !== "gh") expect.unreachable();
+  expect(cmd.args).toStrictEqual(["auth", "token", "--hostname", "github.com", "--user", "owner"]);
+  if (cmd.options.shell !== false) expect.unreachable();
+  if (!(cmd.options.timeout > 0 && cmd.options.timeout <= 5000)) expect.unreachable();
+  if (!(cmd.options.maxBuffer > 0 && cmd.options.maxBuffer <= 4096)) expect.unreachable();
+  expect(Object.keys(cmd.options.env).sort()).toStrictEqual(["GH_PROMPT_DISABLED", "HOME", "PATH"]);
+  if (cmd.options.env.GH_PROMPT_DISABLED !== "1") expect.unreachable();
+  expect(h.calls).toStrictEqual(["GET /user"]);
   await h.host.dispose();
 });
 
 test("gh shares a short-lived credential across requests and isolated pushes, never a grant", async () => {
   const h = open(login);
   const results = await Promise.all([h.host.checkAccess(repo, "read"), h.host.health(repo)]);
-  assert.equal(h.commands.length, 1);
-  assert.ok(!JSON.stringify(results).includes(token));
-  assert.equal(h.calls.filter((c) => c === "GET ").length, 2);
+  if (h.commands.length !== 1) expect.unreachable();
+  if (JSON.stringify(results).includes(token)) expect.unreachable();
+  if (h.calls.filter((c) => c === "GET ").length !== 2) expect.unreachable();
   value(await h.host.pushBranch({ repo, mirrorPath, branch: "feat/test", headSha: nextSha, expectedOldSha: null }));
   const push = h.git.at(-1);
-  assert.ok(push);
-  assert.ok(push.args.includes("credential.helper="));
-  assert.equal(push.env.GIT_CONFIG_GLOBAL, "/dev/null");
-  assert.equal(push.env.GIT_CONFIG_NOSYSTEM, "1");
-  assert.equal(
-    push.env.GIT_CONFIG_VALUE_0,
+  if (!push) expect.unreachable();
+  if (!push.args.includes("credential.helper=")) expect.unreachable();
+  if (push.env.GIT_CONFIG_GLOBAL !== "/dev/null") expect.unreachable();
+  if (push.env.GIT_CONFIG_NOSYSTEM !== "1") expect.unreachable();
+  expect(push.env.GIT_CONFIG_VALUE_0).toBe(
     `Authorization: Basic ${Buffer.from(`x-access-token:${token}1`).toString("base64")}`,
   );
-  assert.ok(!push.args.join(" ").includes(token));
+  if (push.args.join(" ").includes(token)) expect.unreachable();
   h.advance(61000);
   value(await h.host.checkAccess(repo, "read"));
-  assert.equal(h.commands.length, 2);
+  expect<unknown>(h.commands.length).toBe(2);
   await h.host.dispose();
-  assert.equal((await h.host.checkAccess(repo, "read")).ok, false);
-  assert.equal(h.commands.length, 2);
+  if ((await h.host.checkAccess(repo, "read")).ok !== false) expect.unreachable();
+  expect<unknown>(h.commands.length).toBe(2);
 });
 
 test("gh rejects repositories outside the construction snapshot before any I/O", async () => {
@@ -1505,18 +1480,21 @@ test("gh rejects repositories outside the construction snapshot before any I/O",
   allowedRepos.push(other);
   Object.assign(allowedRepos[0] ?? {}, other);
   const denied = await h.host.checkAccess(other, "read");
-  assert.ok(!denied.ok && denied.error.kind === "permission_denied");
-  assert.equal((await h.host.health(other)).status, "unavailable");
-  assert.equal((await h.host.getPr(other, 1)).ok, false);
-  assert.equal((await h.host.liveFacts({ repo: other, effectClass: "git_push", branch: "main" })).ok, false);
-  assert.equal((await h.host.openPr({ ...create, repo: other })).ok, false);
-  assert.equal((await h.host.mergePr({ ...merge, repo: other })).ok, false);
-  assert.equal((await h.host.probeRef({ repo: other, branch: "topic", expectedSha: nextSha })).ok, false);
-  assert.equal(
-    (await h.host.pushBranch({ repo: other, mirrorPath, branch: "topic", headSha: nextSha, expectedOldSha: null })).ok,
-    false,
-  );
-  assert.deepEqual([h.commands, h.calls, h.git], [[], [], []]);
+  if (!(!denied.ok && denied.error.kind === "permission_denied")) expect.unreachable();
+  if ((await h.host.health(other)).status !== "unavailable") expect.unreachable();
+  if ((await h.host.getPr(other, 1)).ok !== false) expect.unreachable();
+  if ((await h.host.liveFacts({ repo: other, effectClass: "git_push", branch: "main" })).ok !== false)
+    expect.unreachable();
+  if ((await h.host.openPr({ ...create, repo: other })).ok !== false) expect.unreachable();
+  if ((await h.host.mergePr({ ...merge, repo: other })).ok !== false) expect.unreachable();
+  if ((await h.host.probeRef({ repo: other, branch: "topic", expectedSha: nextSha })).ok !== false)
+    expect.unreachable();
+  if (
+    (await h.host.pushBranch({ repo: other, mirrorPath, branch: "topic", headSha: nextSha, expectedOldSha: null }))
+      .ok !== false
+  )
+    expect.unreachable();
+  expect([h.commands, h.calls, h.git]).toStrictEqual([[], [], []]);
   value(await h.host.checkAccess(repo, "read"));
 });
 
@@ -1532,8 +1510,9 @@ for (const options of [
   test(`gh rejects invalid configuration ${JSON.stringify(options)} before login`, async () => {
     const h = open({ ...login, ...options } as typeof login);
     const result = await h.host.checkAccess(repo, "read");
-    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field.startsWith("gh"));
-    assert.deepEqual(h.commands, []);
+    if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field.startsWith("gh")))
+      expect.unreachable();
+    expect(h.commands).toStrictEqual([]);
   });
 }
 
@@ -1560,20 +1539,20 @@ for (const [label, exec, reason] of [
 ] as const) {
   test(`gh ${label} yields only fixed recovery text`, async () => {
     const h = open({ ...login, exec });
-    assert.deepEqual(await h.host.checkAccess(repo, "read"), { ok: false, error: { kind: "auth_failed", reason } });
-    assert.deepEqual(h.calls, []);
-    assert.equal(h.commands.length, 1);
+    expect(await h.host.checkAccess(repo, "read")).toStrictEqual({ ok: false, error: { kind: "auth_failed", reason } });
+    expect(h.calls).toStrictEqual([]);
+    if (h.commands.length !== 1) expect.unreachable();
   });
 }
 
 test("gh verifies the actual account before using its credential", async () => {
   const h = open(login);
   h.overrides.set("GET /user", () => json({ login: token, id: 7 }));
-  assert.deepEqual(await h.host.checkAccess(repo, "push"), {
+  expect(await h.host.checkAccess(repo, "push")).toStrictEqual({
     ok: false,
     error: { kind: "auth_failed", reason: signIn },
   });
-  assert.deepEqual(h.calls, ["GET /user"]);
+  expect(h.calls).toStrictEqual(["GET /user"]);
 });
 
 test("gh health without a repository fails if disposed during account verification", async () => {
@@ -1590,16 +1569,16 @@ test("gh health without a repository fails if disposed during account verificati
   await Promise.race([started.promise, health]);
   await host.dispose();
   userReply.resolve(json({ login: "owner" }));
-  assert.equal((await health).status, "unavailable");
+  if ((await health).status !== "unavailable") expect.unreachable();
 });
 
 test("gh reloads the credential after account verification fails without a 401", async () => {
   const h = open(login);
   h.overrides.set("GET /user", () => json({}, 403));
-  assert.equal((await h.host.health()).status, "unavailable");
+  if ((await h.host.health()).status !== "unavailable") expect.unreachable();
   h.overrides.delete("GET /user");
-  assert.equal((await h.host.health()).status, "ok");
-  assert.equal(h.commands.length, 2);
+  if ((await h.host.health()).status !== "ok") expect.unreachable();
+  if (h.commands.length !== 2) expect.unreachable();
 });
 
 test("gh requires a matching live repository and affirmative rights for each operation", async () => {
@@ -1608,7 +1587,7 @@ test("gh requires a matching live repository and affirmative rights for each ope
   const denied = { ok: false, error: { kind: "permission_denied", reason: grantAccess } };
   h.overrides.set("GET ", () => json({ ...repository, permissions: { pull: true, push: false, admin: true } }));
   for (const permission of ["push", "merge", "pr_write"] as const)
-    assert.deepEqual(await h.host.checkAccess(repo, permission), denied);
+    expect<unknown>(await h.host.checkAccess(repo, permission)).toStrictEqual(denied);
   for (const response of [
     json({ ...repository, permissions: { pull: "true" } }),
     json(repository),
@@ -1617,7 +1596,7 @@ test("gh requires a matching live repository and affirmative rights for each ope
     missing(),
   ]) {
     h.overrides.set("GET ", () => response);
-    assert.deepEqual(await h.host.checkAccess(repo, "read"), denied);
+    expect<unknown>(await h.host.checkAccess(repo, "read")).toStrictEqual(denied);
   }
 });
 
@@ -1640,22 +1619,22 @@ test("gh requires classic OAuth write scopes when GitHub reports them", async ()
     value(await h.host.checkAccess(repo, "read"));
     const access = await h.host.checkAccess(repo, "push");
     if (canWrite) value(access);
-    else assert.deepEqual(access, { ok: false, error: { kind: "permission_denied", reason: grantAccess } });
+    else expect(access).toStrictEqual({ ok: false, error: { kind: "permission_denied", reason: grantAccess } });
   }
 });
 
 test("gh keeps unproven administration and hooks unknown and reports account provenance", async () => {
   const h = open(login);
   const access = value(await h.host.checkAccess(repo, "read"));
-  assert.equal(access.administration, undefined);
-  assert.equal(access.repository_hooks, undefined);
+  if (access.administration !== undefined) expect.unreachable();
+  if (access.repository_hooks !== undefined) expect.unreachable();
   const facts = value(await h.host.liveFacts({ repo, effectClass: "open_pr", branch: "topic" }));
-  assert.equal(facts.branch_protection.status, "unknown");
+  if (facts.branch_protection.status !== "unknown") expect.unreachable();
   value(await h.host.openPr(create));
   const pr = value(await h.host.getPr(repo, 1));
-  assert.equal(pr.authorship.status, "unknown");
-  assert.equal(pr.authorship.connectorInstanceId, "github:gh:github.com:owner");
-  assert.equal(pr.authorId, "github:user:123");
+  if (pr.authorship.status !== "unknown") expect.unreachable();
+  if (pr.authorship.connectorInstanceId !== "github:gh:github.com:owner") expect.unreachable();
+  if (pr.authorId !== "github:user:123") expect.unreachable();
 });
 
 for (const path of ["GET /user", "GET /pulls/1"]) {
@@ -1669,9 +1648,9 @@ for (const path of ["GET /user", "GET /pulls/1"]) {
     });
     h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
     value(await h.host.getPr(repo, 1));
-    assert.deepEqual(headers.slice(0, 2), [`Bearer ${token}1`, `Bearer ${token}2`]);
-    assert.equal(h.commands.length, 2);
-    assert.equal(h.calls.filter((c) => c === "GET /user").length, 2);
+    expect(headers.slice(0, 2)).toStrictEqual([`Bearer ${token}1`, `Bearer ${token}2`]);
+    if (h.commands.length !== 2) expect.unreachable();
+    if (h.calls.filter((c) => c === "GET /user").length !== 2) expect.unreachable();
   });
 }
 // Why: a login that ran out in the middle would otherwise look like rules that nobody may read.
@@ -1683,11 +1662,11 @@ for (const path of ["GET /user", "GET /rules/branches/main"]) {
       ++reads === 1 ? json({ message: token }, 401) : path === "GET /user" ? undefined : json([]),
     );
     h.overrides.set("GET /branches/main", () => json({ name: "main", protected: false }));
-    assert.partialDeepStrictEqual(value(await h.host.mergeRule(repo, "main")), {
+    expect(value(await h.host.mergeRule(repo, "main"))).toMatchObject({
       requiredApprovals: 0,
       requiresCodeOwnerReview: false,
     });
-    assert.equal(h.commands.length, 2);
+    if (h.commands.length !== 2) expect.unreachable();
   });
 }
 
@@ -1695,13 +1674,13 @@ test("gh never retries a rejected write", async () => {
   for (const status of [401, 403]) {
     const h = open(login);
     h.overrides.set("POST /pulls", () => json({ message: token }, status));
-    assert.deepEqual(await h.host.openPr(create), {
+    expect(await h.host.openPr(create)).toStrictEqual({
       ok: false,
       error:
         status === 401 ? { kind: "auth_failed", reason: signIn } : { kind: "permission_denied", reason: grantAccess },
     });
-    assert.equal(h.commands.length, 1);
-    assert.equal(h.calls.filter((c) => c === "POST /pulls").length, h.commands.length);
+    if (h.commands.length !== 1) expect.unreachable();
+    expect(h.calls.filter((c) => c === "POST /pulls").length).toBe(h.commands.length);
   }
 });
 
@@ -1710,17 +1689,17 @@ test("gh refuses to replay a write with the same rejected credential", async () 
   const h = open({ ...login, exec: async () => credential });
   h.overrides.set("POST /pulls", () => json({}, 401));
   const rejected = { ok: false, error: { kind: "auth_failed", reason: signIn } };
-  assert.deepEqual(await h.host.openPr(create), rejected);
-  assert.equal(h.commands.length, 1);
-  assert.equal(h.calls.filter((c) => c === "POST /pulls").length, 1);
+  expect<unknown>(await h.host.openPr(create)).toStrictEqual(rejected);
+  if (h.commands.length !== 1) expect.unreachable();
+  if (h.calls.filter((c) => c === "POST /pulls").length !== 1) expect.unreachable();
   h.advance(61000);
-  assert.deepEqual(await h.host.openPr(create), rejected);
-  assert.equal(h.commands.length, 2);
-  assert.equal(h.calls.filter((c) => c === "POST /pulls").length, 1);
+  expect<unknown>(await h.host.openPr(create)).toStrictEqual(rejected);
+  expect<unknown>(h.commands.length).toBe(2);
+  if (h.calls.filter((c) => c === "POST /pulls").length !== 1) expect.unreachable();
   credential = `${token}-new`;
   h.overrides.delete("POST /pulls");
   value(await h.host.openPr(create));
-  assert.equal(h.commands.length, 3);
+  expect<unknown>(h.commands.length).toBe(3);
 });
 
 test("gh binds REST and isolated Git to the configured enterprise hostname", async () => {
@@ -1730,7 +1709,7 @@ test("gh binds REST and isolated Git to the configured enterprise hostname", asy
       ...login,
       hostname: "git.example.org",
       exec: async ({ args }) => {
-        assert.equal(args[3], "git.example.org");
+        if (args[3] !== "git.example.org") expect.unreachable();
         return token;
       },
     },
@@ -1742,15 +1721,15 @@ test("gh binds REST and isolated Git to the configured enterprise hostname", asy
     },
     gitExec: async ({ args, env }) => {
       if (args.includes("ls-remote")) {
-        assert.ok(args.includes("https://git.example.org/octo/widget.git"));
-        assert.equal(env.GIT_CONFIG_KEY_0, "http.https://git.example.org/.extraHeader");
+        if (!args.includes("https://git.example.org/octo/widget.git")) expect.unreachable();
+        if (env.GIT_CONFIG_KEY_0 !== "http.https://git.example.org/.extraHeader") expect.unreachable();
         return { code: 2, stdout: "" };
       }
       return { code: 0, stdout: "" };
     },
   });
-  assert.ok((await host.probeRef({ repo, branch: "topic", expectedSha: nextSha })).ok);
-  assert.deepEqual(urls, ["https://git.example.org/api/v3/user"]);
+  if (!(await host.probeRef({ repo, branch: "topic", expectedSha: nextSha })).ok) expect.unreachable();
+  expect(urls).toStrictEqual(["https://git.example.org/api/v3/user"]);
 });
 
 test("gh cannot switch the repository while authentication is pending", async () => {
@@ -1767,7 +1746,7 @@ test("gh cannot switch the repository while authentication is pending", async ()
       },
     });
     h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-    if (operation === "health") assert.equal((await h.host.health(target)).status, "ok");
+    if (operation === "health") if ((await h.host.health(target)).status !== "ok") expect.unreachable();
     if (operation === "getPr") value(await h.host.getPr(target, 1));
     if (operation === "listPrReviews") {
       h.overrides.set("GET ", () => {
@@ -1775,10 +1754,10 @@ test("gh cannot switch the repository while authentication is pending", async ()
         target.owner = other.owner;
         return json({}, 401);
       });
-      assert.equal(value(await h.host.listPrReviews(target, 1)).length, 1);
-      assert.equal(h.commands.length, 2);
+      if (value(await h.host.listPrReviews(target, 1)).length !== 1) expect.unreachable();
+      if (h.commands.length !== 2) expect.unreachable();
     }
-    assert.ok(h.calls.includes(operation === "getPr" ? "GET /pulls/1" : "GET "));
+    if (!h.calls.includes(operation === "getPr" ? "GET /pulls/1" : "GET ")) expect.unreachable();
   }
 });
 
@@ -1793,33 +1772,36 @@ test("gh does not return a credential echoed in a successful response", async ()
     merge_commit_sha: null,
   });
   const result = await h.host.getPr(repo, 1);
-  assert.equal(h.commands.length, 1);
-  assert.ok(!result.ok && !JSON.stringify(result).includes(token));
+  if (h.commands.length !== 1) expect.unreachable();
+  if (!(!result.ok && !JSON.stringify(result).includes(token))) expect.unreachable();
 });
 
 test("gh health exposes repository roles only and a masked PR stays unproven", async () => {
   const h = open(login);
-  assert.deepEqual(await h.host.health(repo), { status: "ok", grantedPermissions: { pull: "read", push: "write" } });
+  expect(await h.host.health(repo)).toStrictEqual({
+    status: "ok",
+    grantedPermissions: { pull: "read", push: "write" },
+  });
   h.overrides.set("GET /pulls", () => json({}, 403));
   const result = await h.host.getPr(repo, 9);
-  assert.ok(!result.ok && result.error.kind !== "not_found");
+  if (!(!result.ok && result.error.kind !== "not_found")) expect.unreachable();
 });
 
 test("gh refuses signed deliveries for an unlisted repository", async () => {
   const h = open({ ...login, allowedRepos: [{ ...repo, name: "different" }] });
   const result = await h.host.verifyWebhook(delivery("push"));
-  assert.ok(!result.ok && result.error.kind === "permission_denied");
-  assert.deepEqual(h.commands, []);
+  if (!(!result.ok && result.error.kind === "permission_denied")) expect.unreachable();
+  expect(h.commands).toStrictEqual([]);
 });
 
 test("gh treats a second rejection during facts as an authentication failure", async () => {
   const h = open(login);
   h.overrides.set("GET /git/ref/heads/topic", () => json({}, 401));
-  assert.deepEqual(await h.host.liveFacts({ repo, effectClass: "git_push", branch: "topic" }), {
+  expect(await h.host.liveFacts({ repo, effectClass: "git_push", branch: "topic" })).toStrictEqual({
     ok: false,
     error: { kind: "auth_failed", reason: signIn },
   });
-  assert.equal(h.commands.length, 2);
+  if (h.commands.length !== 2) expect.unreachable();
 });
 
 test("gh disposal cancels a pending login before it can call GitHub", async () => {
@@ -1835,9 +1817,9 @@ test("gh disposal cancels a pending login before it can call GitHub", async () =
   const result = h.host.checkAccess(repo, "read");
   await Promise.race([started.promise, result]);
   await h.host.dispose();
-  assert.equal(h.commands.length, 1);
-  assert.ok(!(await result).ok);
-  assert.deepEqual(h.calls, []);
+  if (h.commands.length !== 1) expect.unreachable();
+  if ((await result).ok) expect.unreachable();
+  expect(h.calls).toStrictEqual([]);
 });
 
 test("gh recovery messages survive health and probe error mapping", async () => {
@@ -1850,10 +1832,11 @@ test("gh recovery messages survive health and probe error mapping", async () => 
   const health = await h.host.health(repo);
   const ref = await h.host.probeRef({ repo, branch: "topic", expectedSha: nextSha });
   const pr = await h.host.probePr(create);
-  assert.deepEqual(
-    [health.status === "unavailable" && health.reason, !ref.ok && ref.failure.reason, !pr.ok && pr.failure.reason],
-    [signIn, signIn, signIn],
-  );
+  expect([
+    health.status === "unavailable" && health.reason,
+    !ref.ok && ref.failure.reason,
+    !pr.ok && pr.failure.reason,
+  ]).toStrictEqual([signIn, signIn, signIn]);
 });
 
 // Why: the owner opens this address. It comes from the login that opened the pull request, never from a text.
@@ -1866,8 +1849,8 @@ test("the address of a pull request names the host of the login that opened it",
     ["github:gh:evil.example/x?:octocat", undefined],
     ["other:gh:github.com:octocat", undefined],
   ] as const)
-    assert.equal(pullRequestUrl(instance, repo, 7), address, instance);
-  assert.equal(pullRequestUrl("github:installation:34", { owner: "octo/..", name: "widget" }, 7), undefined);
+    expect(pullRequestUrl(instance, repo, 7), instance).toBe(address);
+  expect(pullRequestUrl("github:installation:34", { owner: "octo/..", name: "widget" }, 7)).toBe(undefined);
 });
 
 // Why: the queue chooses the first parent. Only the approved head and branch can prove this merge.
@@ -1879,11 +1862,11 @@ test("a queued merge proves the pull request head behind another change", async 
     json({ sha: mergedSha, parents: [{ sha: thirdSha }, { sha: nextSha }] }),
   );
   const proof = await h.host.probeMerge(approved);
-  assert.ok(proof.ok && proof.result.variant === "present_matching");
-  assert.equal(proof.result.evidence.firstParentSha, thirdSha);
+  if (!(proof.ok && proof.result.variant === "present_matching")) expect.unreachable();
+  if (proof.result.evidence.firstParentSha !== thirdSha) expect.unreachable();
   for (const change of [{ baseRef: "other" }, { baseRef: "main", headSha: secondSha }]) {
     await h.mutateRemotePr(1, change);
     const conflict = await h.host.probeMerge(approved);
-    assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
+    if (!(conflict.ok && conflict.result.variant === "present_conflicting")) expect.unreachable();
   }
 });

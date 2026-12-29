@@ -17,6 +17,7 @@ import type { Program } from "./supervisor.ts";
 
 const repository = join(import.meta.dirname, "../..");
 const install = "pnpm factory:board install";
+const clientContract = join(repository, "packages/contracts/client-release.json");
 const maxBytes = 128 * 1024 * 1024;
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -35,13 +36,12 @@ function read(path: string, limit = maxBytes) {
   return readFileSync(path);
 }
 
-function check(folder: string, expected?: string) {
+function check(folder: string, expected?: string, file = clientContract) {
   if (!lstatSync(folder).isDirectory()) throw new Error("Expected a board folder.");
   const manifest = JSON.parse(read(join(folder, "factory-client.json"), 4096).toString());
   const board = version(manifest?.version);
   if (manifest.client !== "web" || manifest.program !== "main.js" || (expected && board !== expected))
     throw new Error("The board does not match its release.");
-  const file = join(repository, "packages/contracts/client-release.json");
   // Checkouts before the first separate client release support the initial contract.
   const offered = stat(file) ? version(JSON.parse(read(file, 64 * 1024).toString()).version) : "1.0.0";
   const needed = version(manifest.contract);
@@ -120,16 +120,16 @@ const newer = (tag: string, than: string | undefined) =>
 export type Board = { program: string } | { problem: string };
 
 /** Checks the installed board. Its path goes through `current`, so each start of the program takes the installed one. */
-export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv): Board {
+export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv, contractFile?: string): Board {
   try {
-    if (FACTORY_BOARD_APP) return { program: check(resolve(FACTORY_BOARD_APP)) };
+    if (FACTORY_BOARD_APP) return { program: check(resolve(FACTORY_BOARD_APP), undefined, contractFile) };
     const web = location(home);
     const current = join(web, "current");
     if (!stat(current)) return { problem: `No board is installed, so run ${install} to get one.` };
     const selected = version(readlinkSync(current));
     const folder = join(web, selected);
     if (!intact(folder)) throw new Error("The board changed.");
-    check(folder, selected);
+    check(folder, selected, contractFile);
     return { program: join(current, "main.js") };
   } catch (error) {
     if (error instanceof BoardProblem) return { problem: error.message };
@@ -141,8 +141,13 @@ export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv
   }
 }
 
-export async function boardLogin(home: string, env: NodeJS.ProcessEnv, login: (...args: string[]) => Promise<string>) {
-  const board = findBoard(home, env);
+export async function boardLogin(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  login: (...args: string[]) => Promise<string>,
+  contractFile?: string,
+) {
+  const board = findBoard(home, env, contractFile);
   if ("problem" in board) return { board, boardToken: "" };
   try {
     return { board, boardToken: await login("create", "factory-board", "--channel", "web") };
@@ -247,14 +252,14 @@ async function findRelease(requested?: string, limit?: AbortSignal) {
  * Checks a downloaded release and makes it the installed one. With `onlyNewer` it leaves an installed version that is
  * the same or newer, and answers false.
  */
-function place(home: string, tag: string, archive: Buffer, onlyNewer = false) {
+function place(home: string, tag: string, archive: Buffer, onlyNewer = false, contractFile?: string) {
   const web = location(home, true);
   const work = mkdtempSync(join(web, ".install-"));
   try {
     const folder = join(work, tag);
     mkdirSync(folder, { mode: 0o700 });
     unpack(archive, folder);
-    check(folder, tag);
+    check(folder, tag, contractFile);
     const digest = contents(folder);
     writeFileSync(join(folder, ".checked"), digest, { flag: "wx", mode: 0o600 });
     const target = join(web, tag);
@@ -278,9 +283,14 @@ function place(home: string, tag: string, archive: Buffer, onlyNewer = false) {
 }
 
 /** `end` ends the board of a running factory, and says whether there was one. */
-export async function installBoard(home: string, requested?: string, end?: () => Promise<boolean>) {
+export async function installBoard(
+  home: string,
+  requested?: string,
+  end?: () => Promise<boolean>,
+  contractFile?: string,
+) {
   const { tag, download } = await findRelease(requested);
-  place(home, tag, await download());
+  place(home, tag, await download(), false, contractFile);
   if (!(await end?.())) return `Board ${tag} is installed for the next start.`;
   return `Board ${tag} is installed. The running board was ended, for the factory to start the installed one.`;
 }
@@ -289,14 +299,18 @@ export async function installBoard(home: string, requested?: string, end?: () =>
  * For a start: install the newest release only if it is newer than the installed one. It never fails the start, and
  * answers with the line to say, if there is one.
  */
-export async function installNewestBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv) {
+export async function installNewestBoard(
+  home: string,
+  { FACTORY_BOARD_APP }: NodeJS.ProcessEnv,
+  contractFile?: string,
+) {
   // The start uses that build instead of an installed one.
   if (FACTORY_BOARD_APP) return undefined;
   try {
     const installed = selection(location(home));
     const { tag, download } = await findRelease(undefined, AbortSignal.timeout(30_000));
     if (!newer(tag, installed)) return undefined;
-    return place(home, tag, await download(), true) ? `Board ${tag} is installed.` : undefined;
+    return place(home, tag, await download(), true, contractFile) ? `Board ${tag} is installed.` : undefined;
   } catch (error) {
     // A release that doesn't fit is no reason to tell the owner to install another one.
     const why =

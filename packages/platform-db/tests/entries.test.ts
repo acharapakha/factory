@@ -1,21 +1,24 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { test } from "node:test";
 import * as root from "../src/index.ts";
 import * as migrate from "../src/migrate.ts";
 import * as provision from "../src/provision.ts";
+import * as controlMemory from "../src/test-support/control-memory-store.ts";
+import * as startedServiceStore from "../src/test-support/started-service-store.ts";
 
 // Callers get repository functions. An exported transaction would let them combine statements unreviewed.
 test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.exports, {
+  expect(manifest.exports).toStrictEqual({
     ".": "./src/index.ts",
+    "./control-memory": "./src/test-support/control-memory-store.ts",
     // Test support. The boundary check refuses it in production code.
     "./live-run": "./tests/live-run.ts",
     "./migrate": "./src/migrate.ts",
     "./provision": "./src/provision.ts",
+    "./started-service-store": "./src/test-support/started-service-store.ts",
   });
-  assert.deepEqual(Object.keys(root), [
+  expect(Object.keys(root)).toStrictEqual([
     "DUPLICATE_START",
     "OPEN_ITEM",
     "ProvisionError",
@@ -170,8 +173,10 @@ test("no package entry opens a transaction", () => {
     "withheld",
     "writerTalk",
   ]);
-  assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
-  assert.deepEqual(Object.keys(provision), ["openDirectory", "openSetupRepositories"]);
+  expect(Object.keys(controlMemory)).toStrictEqual(["ControlMemory"]);
+  expect(Object.keys(migrate)).toStrictEqual(["migrationPlan"]);
+  expect(Object.keys(provision)).toStrictEqual(["openDirectory", "openSetupRepositories"]);
+  expect(Object.keys(startedServiceStore)).toStrictEqual(["ItemStartStore", "memoryRepositories", "openMemoryProject"]);
 });
 
 // Loading a new declaration outside the reviewed modules would bypass the closed list.
@@ -184,11 +189,11 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (!path.endsWith(".ts") || path === "tests/entries.test.ts") continue;
     const source = readFileSync(new URL(path, base), "utf8");
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
-      assert.match(path, /^src\/statements\/[a-z-]+\.ts$/);
+      expect(path).toMatch(/^src\/statements\/[a-z-]+\.ts$/);
       declarations.push(path);
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))
-      assert.ok(["src/statements/declare.ts", "tests/postgres.ts"].includes(path), path);
+      expect(["src/statements/declare.ts", "tests/postgres.ts"].includes(path), path).toBeTruthy();
   }
-  assert.ok(declarations.includes("src/statements/core.ts"));
+  expect(declarations.includes("src/statements/core.ts")).toBeTruthy();
 });

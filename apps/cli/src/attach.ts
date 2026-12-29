@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { type SpawnOptions, spawn as startProcess } from "node:child_process";
+import { type EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,10 +23,21 @@ const serves = (socket: string) =>
     );
   });
 
+interface ViewerChild extends EventEmitter {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  readonly killed: boolean;
+  kill(): boolean;
+  send(binding: { baseUrl: string; token: string; root: string }): boolean;
+}
+
+type SpawnViewer = (command: string, args: string[], options: SpawnOptions) => ViewerChild;
+
 async function show(
   project: string,
   run: string,
   { baseUrl, token }: { baseUrl: string; token: string },
+  spawn: SpawnViewer = startProcess,
 ): Promise<Outcome> {
   const unavailable = { status: "refused", code: "viewer_unavailable" } as const;
   if (!fs.existsSync(viewer)) return unavailable;
@@ -74,7 +85,7 @@ async function show(
   }
 }
 
-export function attachVerb(commands: ReturnType<typeof createCommands>): Verb {
+export function attachVerb(commands: ReturnType<typeof createCommands>, spawnViewer?: SpawnViewer): Verb {
   return {
     name: "attach",
     usage: "<run>",
@@ -83,7 +94,9 @@ export function attachVerb(commands: ReturnType<typeof createCommands>): Verb {
       const [run] = args;
       if (args.length !== 1 || !run || !ID.test(run)) return { status: "usage", message: "name one run ID" };
       if (!terminal || options.json) return { status: "usage", message: "attach needs a terminal without --json" };
-      return commands.read(project, ["GetRunActivity"], (scope, _, binding) => show(scope.project, run, binding));
+      return commands.read(project, ["GetRunActivity"], (scope, _, binding) =>
+        show(scope.project, run, binding, spawnViewer),
+      );
     },
   };
 }

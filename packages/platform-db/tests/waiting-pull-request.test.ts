@@ -1,14 +1,17 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { Pool } from "pg";
 import * as db from "../src/index.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const projectId = "10000000-0000-4000-8000-000000000001";
 const stage = (itemId: string) => ({ itemId, traversalId: "publish" });
 const waiting = { variant: "waiting" };
 const refused = { variant: "refused", reason: "cannot_wait" };
 
-async function session(t: TestContext) {
+async function session() {
   const tickets = new Map<string, object>();
   const waits = new Map<string, Date | null>();
   let order = 0;
@@ -26,7 +29,7 @@ async function session(t: TestContext) {
       return [{}];
     }
     if (sql.includes("public.settle_receipt")) {
-      assert.ok(receipt && typeof receipt === "object");
+      if (!(receipt && typeof receipt === "object")) expect.unreachable();
       const field = params[1] === "applied" ? "resultingRef" : "decline";
       return [{ receipt: { ...receipt, disposition: params[1], [field]: JSON.parse(String(params[2])) } }];
     }
@@ -77,7 +80,15 @@ async function session(t: TestContext) {
       return Array.from(waits, ([item_id, requested_at]) => ({ item_id, requested_at }));
     return [];
   }
-  t.mock.method(Pool.prototype, "connect", async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -95,7 +106,7 @@ async function session(t: TestContext) {
     ready: { open: true },
     max: 1,
   });
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
   const scope = await store.resolveScope(
     {
       kind: "client",
@@ -110,7 +121,7 @@ async function session(t: TestContext) {
     },
     projectId,
   );
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   const ctx = scope.value;
   const start = (id: string) =>
     db.submitIntake(
@@ -140,7 +151,7 @@ async function session(t: TestContext) {
       () => ({ ok: true, value: { itemId: id } }),
       (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
     );
-  assert.equal((await start("one")).disposition, "applied");
+  if ((await start("one")).disposition !== "applied") expect.unreachable();
   return {
     ctx,
     start,
@@ -153,92 +164,92 @@ async function session(t: TestContext) {
 }
 
 // A published change can need days of review on a project with a single place.
-test("a second ticket starts while the first waits", async (t) => {
-  const { ctx, start, wait, places } = await session(t);
-  assert.equal(await places(), 0);
-  assert.deepEqual(await wait(), waiting);
-  assert.equal(await places(), 1);
-  assert.equal((await start("two")).disposition, "applied");
-  assert.deepEqual((await start("three")).decline?.recovery, { variant: "ref", recoveryRef: "open_item:two" });
-  assert.deepEqual((await db.readAdmission(ctx)).activeItemIds, ["one", "two"]);
+test("a second ticket starts while the first waits", async () => {
+  const { ctx, start, wait, places } = await session();
+  expect(await places()).toBe(0);
+  expect<unknown>(await wait()).toStrictEqual(waiting);
+  expect(await places()).toBe(1);
+  if ((await start("two")).disposition !== "applied") expect.unreachable();
+  expect((await start("three")).decline?.recovery).toStrictEqual({ variant: "ref", recoveryRef: "open_item:two" });
+  expect((await db.readAdmission(ctx)).activeItemIds).toStrictEqual(["one", "two"]);
 });
 
 // The relay must not receive another start of the same ticket while its workflow is alive.
-test("a waiting ticket is still the running item", async (t) => {
-  const { ctx, start, wait } = await session(t);
+test("a waiting ticket is still the running item", async () => {
+  const { ctx, start, wait } = await session();
   await wait();
-  assert.equal((await start("one")).resultingRef?.kind, "running_item");
-  assert.equal((await db.readOpenIntake(ctx))?.itemId, "one");
-  assert.equal((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).get("one"), "one");
+  if ((await start("one")).resultingRef?.kind !== "running_item") expect.unreachable();
+  if ((await db.readOpenIntake(ctx))?.itemId !== "one") expect.unreachable();
+  expect((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).get("one")).toBe("one");
 });
 
 // A completed publication cannot settle another write whose result is still unknown.
-test("an uncertain push keeps the delivery in place", async (t) => {
-  const { wait, effects, places } = await session(t);
+test("an uncertain push keeps the delivery in place", async () => {
+  const { wait, effects, places } = await session();
   effects.uncertain = true;
-  assert.deepEqual(await wait(), refused);
-  assert.equal(await places(), 0);
+  expect<unknown>(await wait()).toStrictEqual(refused);
+  expect(await places()).toBe(0);
 });
 
 // A delivery claim alone says nothing about whether a pull request exists.
-test("waiting needs a completed publication", async (t) => {
-  const { wait, effects } = await session(t);
+test("waiting needs a completed publication", async () => {
+  const { wait, effects } = await session();
   effects.published = false;
-  assert.deepEqual(await wait(), refused);
+  expect<unknown>(await wait()).toStrictEqual(refused);
 });
 
 // A target branch can break before anything of the change was sent. What was sent must still be known first.
-test("a wait for the target branch needs no publication, only settled writes", async (t) => {
-  const { wait, effects, places } = await session(t);
+test("a wait for the target branch needs no publication, only settled writes", async () => {
+  const { wait, effects, places } = await session();
   effects.published = false;
   effects.uncertain = true;
-  assert.deepEqual(await wait("one", null), refused);
+  expect<unknown>(await wait("one", null)).toStrictEqual(refused);
   effects.uncertain = false;
-  assert.deepEqual(await wait("one", null), waiting);
-  assert.equal(await places(), 1);
+  expect<unknown>(await wait("one", null)).toStrictEqual(waiting);
+  expect(await places()).toBe(1);
 });
 
 // An unreadable observation cannot decide whether a publication is complete.
-test("missing publication evidence fails the read", async (t) => {
-  const { wait, effects } = await session(t);
+test("missing publication evidence fails the read", async () => {
+  const { wait, effects } = await session();
   effects.published = null;
-  await assert.rejects(wait(), db.TransactionError);
+  await expect(wait()).rejects.toBeInstanceOf(db.TransactionError);
 });
 
 // The next place must survive the gap between a departure and the next poll.
-test("a request to go on keeps new starts out until withdrawn", async (t) => {
-  const { start, wait, resume, places } = await session(t);
+test("a request to go on keeps new starts out until withdrawn", async () => {
+  const { start, wait, resume, places } = await session();
   await wait();
   await start("two");
-  assert.equal(await resume(), "waiting");
+  expect(await resume()).toBe("waiting");
   await wait("two");
-  assert.equal(await places(), 0);
-  assert.equal((await start("three")).disposition, "declined");
+  expect(await places()).toBe(0);
+  if ((await start("three")).disposition !== "declined") expect.unreachable();
   await wait();
-  assert.equal(await places(), 1);
+  expect(await places()).toBe(1);
 });
 
 // Retrying a lost answer cannot move a ticket behind a later request.
-test("requests take places in first request order", async (t) => {
-  const { start, wait, resume } = await session(t);
+test("requests take places in first request order", async () => {
+  const { start, wait, resume } = await session();
   await wait();
   await start("two");
   await wait("two");
   await start("three");
-  assert.equal(await resume("two"), "waiting");
-  assert.equal(await resume(), "waiting");
-  assert.equal(await resume("two"), "waiting");
+  expect(await resume("two")).toBe("waiting");
+  expect(await resume()).toBe("waiting");
+  expect(await resume("two")).toBe("waiting");
   await wait("three");
-  assert.equal(await resume(), "waiting");
-  assert.equal(await resume("two"), "granted");
-  assert.equal(await resume("two"), "granted");
-  assert.equal(await resume(), "waiting");
+  expect(await resume()).toBe("waiting");
+  expect(await resume("two")).toBe("granted");
+  expect(await resume("two")).toBe("granted");
+  expect(await resume()).toBe("waiting");
   await wait("two");
-  assert.equal(await resume(), "granted");
+  expect(await resume()).toBe("granted");
 });
 
 // A lost grant may be retried after both times have already been cleared.
-test("a current delivery outside a wait already has its place", async (t) => {
-  const { resume } = await session(t);
-  assert.equal(await resume(), "granted");
+test("a current delivery outside a wait already has its place", async () => {
+  const { resume } = await session();
+  expect(await resume()).toBe("granted");
 });

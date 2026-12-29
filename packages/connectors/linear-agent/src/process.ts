@@ -5,6 +5,8 @@ import { HostProblem, runBounded } from "@acharapakha/factory-platform/host-prog
 import { unavailable } from "./stream.ts";
 
 export interface AgentCommand {
+  /** An in-process runner can invoke the same PreToolUse hook as the executable. */
+  readonly preToolUse?: (input: string) => string;
   readonly file: string;
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;

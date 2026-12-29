@@ -1,12 +1,11 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type SettingsValues, validateItemId, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import type { CheckInCounters, CheckInObservation, FailureObservation } from "../src/index.ts";
 import * as runs from "../src/index.ts";
 import { turn } from "./fixtures.ts";
 
 const itemId = "item-1";
-assert.ok(validateItemId(itemId));
+if (!validateItemId(itemId)) expect.unreachable();
 const scope = { projectId: turn(0).projectId, assignmentId: turn(0).assignmentId, itemId };
 const settings: SettingsValues["check_in.triggers"] = {
   every_turns: 15,
@@ -57,7 +56,7 @@ function work(
 
 function due(counters: CheckInCounters, observation: CheckInObservation, snapshot = settings) {
   const result = runs.checkInDue(counters, observation, snapshot);
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   return result.value;
 }
 
@@ -66,12 +65,12 @@ test("cadence counts distinct commits across gaps and resets at the threshold", 
   let counters = runs.createCheckInCounters(scope);
   for (let seq = 1; seq <= 14; seq++) {
     const next = due(counters, work(seq, seq * 2));
-    assert.deepEqual(next.occurrences, []);
+    expect(next.occurrences).toStrictEqual([]);
     counters = next.counters;
   }
-  assert.strictEqual(due(counters, work(15, 28)).counters, counters);
+  if (due(counters, work(15, 28)).counters !== counters) expect.unreachable();
   const crossing = due(counters, work(16, 30));
-  assert.deepEqual(crossing.occurrences, [
+  expect(crossing.occurrences).toStrictEqual([
     {
       ...scope,
       traversalId: "stage-1",
@@ -81,33 +80,33 @@ test("cadence counts distinct commits across gaps and resets at the threshold", 
       evidenceCutRef: "cut-1",
     },
   ]);
-  assert.strictEqual(due(crossing.counters, work(16, 30)).counters, crossing.counters);
-  assert.deepEqual(due(crossing.counters, work(17, 31)).occurrences, []);
+  expect(due(crossing.counters, work(16, 30)).counters).toBe(crossing.counters);
+  expect(due(crossing.counters, work(17, 31)).occurrences).toStrictEqual([]);
 });
 
 // Why: excluded time must leave the true remainder, and a late timer must never open the same cadence twice.
 test("active cadence preserves the remainder through suspension and latches until the next active interval", () => {
   const began = due(runs.createCheckInCounters(scope), boundary(1, start, true));
-  assert.equal(began.activeDeadlineMs, Date.parse("2026-01-01T00:45:00.000Z"));
+  expect(began.activeDeadlineMs).toBe(Date.parse("2026-01-01T00:45:00.000Z"));
   const paused = due(began.counters, boundary(2, "2026-01-01T00:44:00.000Z", false));
-  assert.deepEqual(paused.occurrences, []);
-  assert.equal(paused.activeDeadlineMs, undefined);
+  expect(paused.occurrences).toStrictEqual([]);
+  if (paused.activeDeadlineMs !== undefined) expect.unreachable();
   const resumed = due(paused.counters, boundary(3, "2026-01-01T02:00:00.000Z", true));
-  assert.equal(resumed.activeDeadlineMs, Date.parse("2026-01-01T02:01:00.000Z"));
+  expect(resumed.activeDeadlineMs).toBe(Date.parse("2026-01-01T02:01:00.000Z"));
   const replay = due(resumed.counters, boundary(3, "2026-01-01T02:00:00.000Z", true), {
     ...settings,
     every_minutes: 1,
   });
-  assert.strictEqual(replay.counters, resumed.counters);
-  assert.equal(replay.activeDeadlineMs, resumed.activeDeadlineMs);
+  expect(replay.counters).toBe(resumed.counters);
+  expect(replay.activeDeadlineMs).toBe(resumed.activeDeadlineMs);
   const crossed = due(resumed.counters, boundary(4, "2026-01-01T02:01:00.000Z", true));
-  assert.equal(crossed.occurrences[0]?.sourceId, "every_minutes.1");
-  assert.equal(crossed.activeDeadlineMs, undefined);
+  if (crossed.occurrences[0]?.sourceId !== "every_minutes.1") expect.unreachable();
+  if (crossed.activeDeadlineMs !== undefined) expect.unreachable();
   const late = due(crossed.counters, boundary(5, "2026-01-01T02:30:00.000Z", true));
-  assert.deepEqual(late.occurrences, []);
+  expect(late.occurrences).toStrictEqual([]);
   const ended = due(late.counters, boundary(6, "2026-01-01T02:31:00.000Z", false));
   const later = due(ended.counters, boundary(7, "2026-01-01T03:00:00.000Z", true));
-  assert.equal(later.activeDeadlineMs, Date.parse("2026-01-01T03:45:00.000Z"));
+  expect(later.activeDeadlineMs).toBe(Date.parse("2026-01-01T03:45:00.000Z"));
 });
 
 // Why: a matching result reference is unnecessary, but a missing signature, different target or traversal breaks the streak.
@@ -124,15 +123,12 @@ test("a failure streak requires consecutive equal trusted signatures in the same
   ];
   for (const observation of observations) {
     const result = due(counters, observation);
-    assert.deepEqual(result.occurrences, []);
+    expect(result.occurrences).toStrictEqual([]);
     counters = result.counters;
   }
   const crossed = due(counters, work(8, 8, failure(8, "target-2"), "stage-2"));
-  assert.deepEqual(
-    crossed.occurrences.map((cause) => cause.sourceId),
-    ["same_failure_repeats.8"],
-  );
-  assert.deepEqual(due(crossed.counters, work(9, 9, failure(9, "target-2"), "stage-2")).occurrences, []);
+  expect(crossed.occurrences.map((cause) => cause.sourceId)).toStrictEqual(["same_failure_repeats.8"]);
+  expect(due(crossed.counters, work(9, 9, failure(9, "target-2"), "stage-2")).occurrences).toStrictEqual([]);
 });
 
 // Why: an updated snapshot evaluates accrued counters, and the item must receive simultaneous causes in a stable order.
@@ -146,33 +142,29 @@ test("a threshold change fires simultaneous causes in cadence order", () => {
     same_failure_repeats: 2,
   };
   const next = due(two.counters, boundary(3, "2026-01-01T00:10:00.000Z", true), lowered);
-  assert.deepEqual(
-    next.occurrences.map(({ sourceId, traversalId }) => [sourceId, traversalId]),
-    [
-      ["every_turns.2", undefined],
-      ["every_minutes.1", undefined],
-      ["same_failure_repeats.2", "stage-1"],
-    ],
-  );
-  assert.deepEqual(due(next.counters, boundary(4, "2026-01-01T00:11:00.000Z", true), lowered).occurrences, []);
-  assert.deepEqual(
+  expect(next.occurrences.map(({ sourceId, traversalId }) => [sourceId, traversalId])).toStrictEqual([
+    ["every_turns.2", undefined],
+    ["every_minutes.1", undefined],
+    ["same_failure_repeats.2", "stage-1"],
+  ]);
+  expect(due(next.counters, boundary(4, "2026-01-01T00:11:00.000Z", true), lowered).occurrences).toStrictEqual([]);
+  expect(
     due(next.counters, work(4, 3, failure(3), "stage-1", "2026-01-01T00:11:00.000Z"), lowered).occurrences,
-    [],
-  );
+  ).toStrictEqual([]);
 });
 
 // Why: malformed thresholds and foreign evidence cannot advance either the counters or the observation watermark.
 test("rejects foreign failure references and malformed time or settings", () => {
   const counters = runs.createCheckInCounters(scope);
   const foreign = { ...turn(1), projectId: "p2" };
-  assert.ok(validateLogicalTurn(foreign));
+  if (!validateLogicalTurn(foreign)) expect.unreachable();
   for (const result of [
     runs.checkInDue(counters, work(1, 1, { ...failure(1), logicalTurn: foreign }), settings),
     runs.checkInDue(counters, { ...boundary(1, start, true), projectId: foreign.projectId }, settings),
     runs.checkInDue(counters, boundary(1, "2026-02-30T00:00:00.000Z", true), settings),
     runs.checkInDue(counters, work(1, 1), { ...settings, every_turns: Number.NaN }),
   ]) {
-    assert.equal(result.ok, false);
+    if (result.ok !== false) expect.unreachable();
   }
 });
 
@@ -181,12 +173,12 @@ test("tracks concurrent failure streaks and emits one occurrence per threshold t
   let counters = runs.createCheckInCounters(scope);
   for (const n of [1, 2, 3]) {
     const observation = work(n, n);
-    assert.ok(observation.kind === "work_turn");
+    if (!(observation.kind === "work_turn")) expect.unreachable();
     const result = due(counters, {
       ...observation,
       failures: [failure(n), failure(n), failure(n, "other")],
     });
-    assert.equal(result.occurrences.length, n === 3 ? 1 : 0);
+    expect(result.occurrences.length).toBe(n === 3 ? 1 : 0);
     counters = result.counters;
   }
 });

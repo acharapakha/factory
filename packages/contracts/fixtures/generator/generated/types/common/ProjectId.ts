@@ -3,4 +3,4 @@ import type { ProjectId as Kernel_ProjectId } from "@acharapakha/factory-contrac
 /**
  * A schema named like the kernel brand it carries.
  */
-export type ProjectId = Kernel_ProjectId;
+export type ProjectId = Kernel_ProjectId

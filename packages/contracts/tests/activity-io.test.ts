@@ -2,10 +2,9 @@
 // resolves to one authored schema, with a generated validator, and no node of it (or of what it refers
 // to) admits an arbitrary value.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { authorityFields, closureGaps, type Published } from "../scripts/authority.ts";
 import { expand } from "../scripts/generate.ts";
 import { type JsonObject, loadSchemas, parseId } from "../scripts/schemas.ts";
@@ -28,17 +27,14 @@ function loadCatalogue(): Catalogue {
 }
 
 /** The published (expanded) form of every authored schema, by $id. */
-function published(): Published {
-  return new Map(expand(loadSchemas(PACKAGE).schemas).map((s) => [String(s.schema.$id), s.schema]));
-}
-
+const published: Published = new Map(expand(loadSchemas(PACKAGE).schemas).map((s) => [String(s.schema.$id), s.schema]));
 // Why: a declaration whose input or result has no schema cannot be checked at the activity boundary,
 // so a worker could accept or return any value.
 test("every declared input and result resolves to a schema with a generated validator", () => {
-  const schemas = published();
+  const schemas = published;
   const exported: Readonly<Record<string, unknown>> = contracts;
   const { declarations } = loadCatalogue();
-  assert.ok(declarations.length > 0, "catalogue must contain Temporal declarations");
+  expect(declarations.length > 0, "catalogue must contain Temporal declarations").toBeTruthy();
   const missing: string[] = [];
   for (const decl of declarations) {
     for (const schemaId of [decl.input, ...decl.output]) {
@@ -49,19 +45,16 @@ test("every declared input and result resolves to a schema with a generated vali
       }
     }
   }
-  assert.deepEqual(missing, []);
+  expect(missing).toStrictEqual([]);
 });
 
 // Why: an untyped node, an open map or an unpinned generic is a `payload: unknown` by another name; it lets
 // arbitrary data cross the activity boundary.
 test("no declared input or result, through its references, admits an arbitrary value", () => {
-  const schemas = published();
+  const schemas = published;
   const { declarations } = loadCatalogue();
   const ids = new Set(declarations.flatMap((d) => [d.input, ...d.output]));
-  assert.deepEqual(
-    [...ids].flatMap((id) => closureGaps(schemas, id)),
-    [],
-  );
+  expect([...ids].flatMap((id) => closureGaps(schemas, id))).toStrictEqual([]);
 });
 
 // Why: the closure check must catch each escape it names, or the test above proves nothing.
@@ -85,7 +78,7 @@ test("the closure check refuses an open map, a typed additionalProperties, an un
     shape("UsesBox", { type: "object", additionalProperties: false, properties: { b: { $ref: `${T}:BoxOfArg:1` } } }),
   ]);
   for (const name of ["Open", "Untyped", "Items", "UsesBox"]) {
-    assert.notDeepEqual(closureGaps(schemas, `${T}:${name}:1`), [], name);
+    expect(closureGaps(schemas, `${T}:${name}:1`), name).not.toStrictEqual([]);
   }
 });
 
@@ -93,11 +86,8 @@ test("the closure check refuses an open map, a typed additionalProperties, an un
 // choose its own actor, project, fence, labels or approvals (the tool catalogue's input-authority rule).
 // Fields the design declares by name (a fence, a project) are the declared inputs and stay allowed.
 test("no declared input admits an authority field through a pattern or an open object", () => {
-  const schemas = published();
+  const schemas = published;
   const { declarations } = loadCatalogue();
   const inputs = new Set(declarations.map((d) => d.input));
-  assert.deepEqual(
-    [...inputs].flatMap((id) => authorityFields(schemas, id, { byName: false })),
-    [],
-  );
+  expect([...inputs].flatMap((id) => authorityFields(schemas, id, { byName: false }))).toStrictEqual([]);
 });

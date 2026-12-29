@@ -1,14 +1,7 @@
-import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 
@@ -59,9 +52,9 @@ const WORK = workPage([
 ]);
 
 /** The real command against a service whose list of work answers or fails. */
-async function queueAt(t: TestContext, work: "answers" | "fails" = "answers") {
+async function queueAt(work: "answers" | "fails" = "answers") {
   const limits: (string | null)[] = [];
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -83,21 +76,11 @@ async function queueAt(t: TestContext, work: "answers" | "fails" = "answers") {
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
     limits,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "queue", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["queue", ...args]),
   };
 }
 
@@ -116,39 +99,40 @@ function afterPriority(text: string) {
 }
 
 // Why: such a ticket is never started by itself again, so without the line it stays ready for ever and nothing says why.
-test("queue says which tickets had a try that ended", async (t) => {
-  const { run, limits } = await queueAt(t);
+test("queue says which tickets had a try that ended", async () => {
+  const { run, limits } = await queueAt();
   const { status, stdout, stderr } = await run();
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(afterPriority(stdout), {
+  expect(status, stderr).toBe(0);
+  expect(afterPriority(stdout)).toStrictEqual({
     "EX-1": line("Failed", "item-4"),
     "EX-2": line("Cancelled", "item-3"),
     "EX-3": undefined,
     "EX-4": undefined,
     "EX-5": line("Delivered", "item-1"),
   });
-  assert.deepEqual(limits, ["100"]);
-  assert.deepEqual(JSON.parse((await run("--json")).stdout).lastTries, [
+  expect(limits).toStrictEqual(["100"]);
+  expect(JSON.parse((await run("--json")).stdout).lastTries).toStrictEqual([
     { key: "EX-1", itemId: "item-4", ended: "Failed" },
     { key: "EX-2", itemId: "item-3", ended: "Cancelled" },
     { key: "EX-5", itemId: "item-1", ended: "Delivered" },
   ]);
 });
 
-test("the command for an earlier try names the project the caller named", async (t) => {
-  const { run } = await queueAt(t);
+// Why: The previous attempt might belong to another project with the same ticket key.
+test("the command for an earlier try names the project the caller named", async () => {
+  const { run } = await queueAt();
   const { stdout } = await run("--project", "proj-1");
-  assert.equal(afterPriority(stdout)["EX-1"], line("Failed", "item-4", "--project proj-1 "));
+  expect(afterPriority(stdout)["EX-1"]).toBe(line("Failed", "item-4", "--project proj-1 "));
 });
 
 // Why: the lines are an addition. A list of work that can't be read must not take the queue away or claim there are none.
-test("queue is shown without these lines when the work can't be read", async (t) => {
-  const { run } = await queueAt(t, "fails");
+test("queue is shown without these lines when the work can't be read", async () => {
+  const { run } = await queueAt("fails");
   const { status, stdout, stderr } = await run();
-  assert.equal(status, 0, stderr);
-  assert.match(stdout, /\nReady: 4\n/);
-  assert.doesNotMatch(stdout, /earlier try/);
+  expect(status, stderr).toBe(0);
+  expect(stdout).toMatch(/\nReady: 4\n/);
+  expect(stdout).not.toMatch(/earlier try/);
   const json = await run("--json");
-  assert.equal(json.status, 0, json.stderr);
-  assert.equal("lastTries" in JSON.parse(json.stdout), false);
+  expect(json.status, json.stderr).toBe(0);
+  expect("lastTries" in JSON.parse(json.stdout)).toBe(false);
 });

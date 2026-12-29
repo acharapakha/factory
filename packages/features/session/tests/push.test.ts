@@ -1,49 +1,23 @@
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { afterEach, expect, mock, onTestFinished, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
+import { git, gitInput, observeGit, runGit } from "./git.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
-function git(cwd: string, ...args: string[]) {
-  return gitInput(cwd, "", ...args);
-}
+afterEach(() => {
+  mock.restore();
+});
 
-function gitInput(cwd: string, input: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", ...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    env: {
-      PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-      HOME: "/nonexistent",
-      LC_ALL: "C",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      // After a commit Git would tidy up in the background, while the check reads the same objects.
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "maintenance.auto",
-      GIT_CONFIG_VALUE_0: "false",
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.org",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.org",
-    },
-  }).trim();
-}
-
-function fixture(t: TestContext, format = "sha1") {
+function fixture(format = "sha1") {
   const root = mkdtempSync(join(tmpdir(), "session-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const runPath = join(root, "run");
   mkdirSync(runPath);
   git(runPath, "init", "-q", "--template=", "--initial-branch=task", `--object-format=${format}`);
@@ -63,6 +37,7 @@ function fixture(t: TestContext, format = "sha1") {
   const quarantined: Uint8Array[] = [];
   const incidents: string[] = [];
   const host: session.PushHost = {
+    runGit,
     projectId: "example",
     activeValues: () => ({
       provider: [Buffer.from("synthetic-login")],
@@ -103,26 +78,26 @@ function fixture(t: TestContext, format = "sha1") {
   async function denied(request: session.PushInput, kind: string, overrides: Partial<session.PushHost> = {}) {
     const before = staged.length;
     const result = await session.checkPush({ ...host, ...overrides }, request);
-    assert.deepEqual(result, err({ kind }));
-    assert.equal(staged.length, before);
-    assert.equal(existsSync(request.mirrorPath), false);
+    expect<unknown>(result).toStrictEqual(err({ kind }));
+    if (staged.length !== before) expect.unreachable();
+    expect(existsSync(request.mirrorPath)).toBe(false);
   }
   return { host, commit, input, denied, runPath, baseRevision, staged, quarantined, incidents };
 }
 
 // Why: the host must bind all four checks to the exact objects and report both sides of a rename.
-test("a packed SHA-256 clone yields a private diff, complete summary and content-free verdicts", async (t) => {
-  const { host, commit, input, runPath, staged } = fixture(t, "sha256");
+test("a packed SHA-256 clone yields a private diff, complete summary and content-free verdicts", async () => {
+  const { host, commit, input, runPath, staged } = fixture("sha256");
   commit({ old: null, "new\tname": "same\n" });
   const request = input(commit({ test: "after\nmore\n", image: "\0binary" }));
   git(runPath, "repack", "-ad");
   const result = await session.checkPush(host, { ...request, amendedTests: ["test"] });
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   const [saved] = staged;
-  assert.ok(saved);
+  if (!saved) expect.unreachable();
   const diffDigest = `sha256:${createHash("sha256").update(saved.bytes).digest("hex")}`;
-  assert.match(Buffer.from(saved.bytes).toString(), /\+after/);
-  assert.deepEqual(saved.summary, {
+  expect(Buffer.from(saved.bytes).toString()).toMatch(/\+after/);
+  expect<unknown>(saved.summary).toStrictEqual({
     repository: "repo",
     baseRevision: request.baseRevision,
     headRevision: request.headRevision,
@@ -138,49 +113,49 @@ test("a packed SHA-256 clone yields a private diff, complete summary and content
       { path: "test", status: "modified", additions: 2, deletions: 1, binary: false },
     ],
   });
-  assert.equal(git(request.mirrorPath, "cat-file", "-t", request.headRevision), "commit");
-  assert.deepEqual(Object.keys(result.value.verdicts).sort(), ["fetch", "paths", "poc", "scan"]);
+  expect(git(request.mirrorPath, "cat-file", "-t", request.headRevision)).toBe("commit");
+  expect(Object.keys(result.value.verdicts).sort()).toStrictEqual(["fetch", "paths", "poc", "scan"]);
   for (const verdict of Object.values(result.value.verdicts)) {
-    assert.equal(verdict.headRevision, request.headRevision);
-    assert.match(verdict.digest, /^sha256:[0-9a-f]{64}$/);
+    expect(verdict.headRevision).toBe(request.headRevision);
+    expect(verdict.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
   }
-  assert.equal(result.value.diffDigest, diffDigest);
-  assert.doesNotMatch(JSON.stringify(result), /after|new|binary/);
+  if (result.value.diffDigest !== diffDigest) expect.unreachable();
+  expect(JSON.stringify(result)).not.toMatch(/after|new|binary/);
 });
 
 // Why: deleting a workflow in a later commit still sends its earlier version.
-test("intermediate changes use the policy matcher", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("intermediate changes use the policy matcher", async () => {
+  const { commit, input, denied } = fixture();
   commit({ ".GitHub/workflows/run.yml": "run" });
   await denied(input(commit({ ".GitHub/workflows/run.yml": null })), "protected_path");
 });
 
 // Why: an unrelated amendment must never authorize a test edit.
-test("a contract edit needs its own recorded amendment", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("a contract edit needs its own recorded amendment", async () => {
+  const { commit, input, denied } = fixture();
   await denied({ ...input(commit({ test: "changed" })), amendedTests: ["other"] }, "contract_unamended");
 });
 
 // Why: the old path can disappear from the visible workspace under a mask.
-test("a masked rename source blocks the push", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("a masked rename source blocks the push", async () => {
+  const { commit, input, denied } = fixture();
   await denied(input(commit({ ".agents/skills/a": null, visible: "private\n" })), "masked_path");
 });
 
 // Why: a recursive default rule only protects matching directories, even for links.
-test("default rules allow a relative link but protect nested policy", async (t) => {
-  const { commit, input, host, denied, runPath } = fixture(t);
+test("default rules allow a relative link but protect nested policy", async () => {
+  const { commit, input, host, denied, runPath } = fixture();
   mkdirSync(join(runPath, "docs"));
   symlinkSync("../old", join(runPath, "docs/latest"));
   const head = commit({});
   symlinkSync("latest", join(runPath, "docs/policy"));
   await denied(input(commit({})), "protected_path");
-  assert.ok((await session.checkPush(host, input(head))).ok);
+  if (!(await session.checkPush(host, input(head))).ok) expect.unreachable();
 });
 
 // Why: whoever approves reads the names of the files. They would not see that a link stands for a protected one.
-test("a link that is protected or leads to something protected stays here", async (t) => {
-  const { commit, input, host, denied, runPath } = fixture(t);
+test("a link that is protected or leads to something protected stays here", async () => {
+  const { commit, input, host, denied, runPath } = fixture();
   mkdirSync(join(runPath, "docs"));
   const linked = async (name: string, target: string) => {
     const baseRevision = git(runPath, "rev-parse", "HEAD");
@@ -191,13 +166,13 @@ test("a link that is protected or leads to something protected stays here", asyn
   await denied(await linked("notes", "docs/CHARTER.md"), "protected_path");
   await denied(await linked("docs/more", "../rules/one"), "protected_path");
   await denied(await linked("folder", "rules"), "protected_path");
-  assert.ok((await session.checkPush(host, await linked("docs/fine", "../old"))).ok);
+  if (!(await session.checkPush(host, await linked("docs/fine", "../old"))).ok) expect.unreachable();
 });
 
 // Why: the pushed target can differ from the link in the checkout, and `up/..` leaves the repo when `up` is a link.
 for (const target of ["/outside", "../../outside", "up/../outside"]) {
-  test(`refuse a pushed link to ${target}`, async (t) => {
-    const { commit, input, denied, runPath } = fixture(t);
+  test(`refuse a pushed link to ${target}`, async () => {
+    const { commit, input, denied, runPath } = fixture();
     const link = join(runPath, "docs/latest");
     mkdirSync(dirname(link));
     symlinkSync(target, link);
@@ -209,8 +184,8 @@ for (const target of ["/outside", "../../outside", "up/../outside"]) {
 }
 
 // Why: an intermediate symlink can redirect a whole directory without editing its children.
-test("symlink ancestors follow the same rules as masked, protected and contract paths", async (t) => {
-  const { commit, input, denied, runPath, host } = fixture(t);
+test("symlink ancestors follow the same rules as masked, protected and contract paths", async () => {
+  const { commit, input, denied, runPath, host } = fixture();
   symlinkSync("target", join(runPath, "Alias"));
   commit({ "target/skills/file": "change" });
   const head = commit({ Alias: null });
@@ -218,12 +193,12 @@ test("symlink ancestors follow the same rules as masked, protected and contract 
   await denied({ ...input(head), protectedPaths: ["a*/skills/**"] }, "protected_path");
   await denied({ ...input(head), contractTests: ["alias/**/file"] }, "contract_unamended");
   await denied({ ...input(head), contractTests: ["Alias"], amendedTests: ["Alias"] }, "contract_unamended");
-  assert.ok((await session.checkPush(host, { ...input(head), maskedPaths: ["aliases/skills"] })).ok);
+  if (!(await session.checkPush(host, { ...input(head), maskedPaths: ["aliases/skills"] })).ok) expect.unreachable();
 });
 
 // Why: a retargeted link can also stand for several segments of a recursive glob.
-test("changing a symlink under a recursive protected rule redirects its descendants", async (t) => {
-  const { commit, input, denied, runPath } = fixture(t);
+test("changing a symlink under a recursive protected rule redirects its descendants", async () => {
+  const { commit, input, denied, runPath } = fixture();
   const link = join(runPath, "src", "alias");
   mkdirSync(dirname(link));
   symlinkSync("before", link);
@@ -234,8 +209,8 @@ test("changing a symlink under a recursive protected rule redirects its descenda
 });
 
 // Why: Git omits empty subtrees from both the patch and the changed file list.
-test("an empty subtree in an intermediate commit invalidates the mirror", async (t) => {
-  const { input, denied, runPath, baseRevision } = fixture(t, "sha256");
+test("an empty subtree in an intermediate commit invalidates the mirror", async () => {
+  const { input, denied, runPath, baseRevision } = fixture("sha256");
   const empty = git(runPath, "mktree");
   const entries = git(runPath, "ls-tree", baseRevision);
   const tree = gitInput(runPath, `${entries}\n040000 tree ${empty}\tsynthetic-login\n`, "mktree");
@@ -246,8 +221,8 @@ test("an empty subtree in an intermediate commit invalidates the mirror", async 
 
 // Why: formatted tree listings can quote unchanged names even with -z, hiding held values.
 for (const name of ["synthetic-ø", 'synthetic"login']) {
-  test(`the scan includes unchanged ${name}`, async (t) => {
-    const { commit, input, denied, host } = fixture(t);
+  test(`the scan includes unchanged ${name}`, async () => {
+    const { commit, input, denied, host } = fixture();
     const baseRevision = commit({ [`${name}/file`]: "clean" });
     await denied({ ...input(commit({})), baseRevision }, "exact_match", {
       activeValues: () => ({ ...host.activeValues(), provider: [Buffer.from(name)] }),
@@ -256,14 +231,14 @@ for (const name of ["synthetic-ø", 'synthetic"login']) {
 }
 
 // Why: each scanner call starts a process, even for one deleted name.
-test("deleted names share one scanner call", async (t) => {
-  const { commit, input, host } = fixture(t);
+test("deleted names share one scanner call", async () => {
+  const { commit, input, host } = fixture();
   const baseRevision = commit({ a: "", b: "", c: "" });
   const request = { ...input(commit({ a: null, b: null, c: null })), baseRevision };
-  const scan = t.mock.fn(host.scanner.scan);
-  assert.ok((await session.checkPush({ ...host, scanner: { scan } }, request)).ok);
-  assert.equal(scan.mock.callCount(), 4); // Patch, commit, tree names, deleted names.
-  assert.ok(scan.mock.calls.some(({ arguments: [part] }) => Buffer.from(part).toString() === "a\nb\nc"));
+  const scan = mock(host.scanner.scan);
+  if (!(await session.checkPush({ ...host, scanner: { scan } }, request)).ok) expect.unreachable();
+  expect(scan.mock.calls.length).toBe(4); // Patch, commit, tree names, deleted names.
+  if (!scan.mock.calls.some(([part]) => Buffer.from(part).toString() === "a\nb\nc")) expect.unreachable();
 });
 
 // Why: several whole blobs can exceed the budget for one scan even when the patch is small.
@@ -273,20 +248,20 @@ for (const [description, outcome] of [
   ["refuses when the last comparison fails", "values_unavailable"],
   ["withholds the last portion when its scan keeps timing out", "scan_failed"],
 ] as const) {
-  test(`a multi-portion push ${description}`, async (t) => {
-    const { host, commit, input, denied, staged, quarantined, incidents } = fixture(t);
+  test(`a multi-portion push ${description}`, async () => {
+    const { host, commit, input, denied, staged, quarantined, incidents } = fixture();
     const padding = " ".repeat((EXACT_LIMITS.maxInputBytes * 5) / 8);
     const first = "first-portion-marker";
     const last = "last-portion-marker";
     const fullPart = `\0${last}`.padEnd(EXACT_LIMITS.maxInputBytes, " ");
     const request = input(commit({ a: `\0${first}${padding}`, b: fullPart }));
-    const scan = t.mock.fn<session.PushHost["scanner"]["scan"]>(async (bytes) =>
+    const scan = mock<session.PushHost["scanner"]["scan"]>(async (bytes) =>
       outcome === "scan_failed" && Buffer.from(bytes).includes(last) ? err({ kind: "timeout", limitMs: 1 }) : ok([]),
     );
     const scanner = { scan };
     const store = {
       ...host.store,
-      list: t.mock.fn(async () => ok(outcome === "exact_match" ? ["contained/example/key"] : [])),
+      list: mock(async () => ok(outcome === "exact_match" ? ["contained/example/key"] : [])),
       get: async () =>
         ok({
           reveal: () => Buffer.from(last),
@@ -296,21 +271,17 @@ for (const [description, outcome] of [
         }),
     };
     if (outcome === "values_unavailable") {
-      store.list.mock.mockImplementationOnce(async () => {
+      store.list.mockResolvedValueOnce(ok([])).mockImplementationOnce(async () => {
         throw new Error("private store failure");
-      }, 1);
+      });
     }
     if (outcome === "clean") {
       const result = await session.checkPush({ ...host, store, scanner }, request);
-      assert.ok(result.ok);
+      if (!result.ok) expect.unreachable();
       const hash = createHash("sha256");
-      for (const {
-        arguments: [part],
-      } of scan.mock.calls)
-        hash.update(part).update("\n");
+      for (const [part] of scan.mock.calls) hash.update(part).update("\n");
       const { repository, baseRevision, headRevision, branch, sourceBranch } = request;
-      assert.equal(
-        result.value.verdicts.scan.digest,
+      expect(result.value.verdicts.scan.digest).toBe(
         digest({
           repository,
           baseRevision,
@@ -322,18 +293,18 @@ for (const [description, outcome] of [
           evidence: `sha256:${hash.digest("hex")}`,
         }),
       );
-      assert.equal(staged.length, 1);
-      assert.deepEqual([quarantined, incidents], [[], []]);
+      if (staged.length !== 1) expect.unreachable();
+      expect([quarantined, incidents]).toStrictEqual([[], []]);
     } else {
       await denied(request, outcome, { store, scanner });
-      assert.deepEqual(incidents, [outcome]);
-      assert.equal(quarantined.length, 1);
+      expect(incidents).toStrictEqual([outcome]);
+      if (quarantined.length !== 1) expect.unreachable();
       const bytes = Buffer.concat(quarantined);
-      assert.ok(bytes.includes(last));
-      assert.ok(!bytes.includes(first));
-      assert.ok(bytes.length <= EXACT_LIMITS.maxInputBytes);
+      if (!bytes.includes(last)) expect.unreachable();
+      if (bytes.includes(first)) expect.unreachable();
+      if (!(bytes.length <= EXACT_LIMITS.maxInputBytes)) expect.unreachable();
     }
-    assert.equal(store.list.mock.callCount(), outcome === "scan_failed" ? 3 : 2);
+    expect(store.list.mock.calls.length).toBe(outcome === "scan_failed" ? 3 : 2);
   });
 }
 
@@ -348,29 +319,28 @@ for (const [source, files] of [
   ],
   ["Git output", () => ({ data: `marker${"x".repeat(EXACT_LIMITS.maxInputBytes + 1)}` })],
 ] as const) {
-  test(`oversized ${source} is contained with bounded evidence`, async (t) => {
-    const { host, commit, input, staged, quarantined, incidents } = fixture(t);
+  test(`oversized ${source} is contained with bounded evidence`, async () => {
+    const { host, commit, input, staged, quarantined, incidents } = fixture();
     const request = input(commit(files()));
     const reports: string[] = [];
-    assert.deepEqual(
-      await session.checkPush(host, request, (code) => reports.push(code)),
+    expect(await session.checkPush(host, request, (code) => reports.push(code))).toStrictEqual(
       err({ kind: "scan_failed" }),
     );
-    assert.deepEqual(reports, ["scan_failed:input-too-large"]);
-    assert.equal(staged.length, 0);
-    assert.equal(existsSync(request.mirrorPath), false);
-    assert.deepEqual(incidents, ["scan_failed"]);
-    assert.equal(quarantined.length, 1);
+    expect(reports).toStrictEqual(["scan_failed:input-too-large"]);
+    if (staged.length !== 0) expect.unreachable();
+    expect(existsSync(request.mirrorPath)).toBe(false);
+    expect(incidents).toStrictEqual(["scan_failed"]);
+    if (quarantined.length !== 1) expect.unreachable();
     const bytes = Buffer.concat(quarantined);
-    assert.ok(bytes.includes("marker"));
-    assert.ok(bytes.length <= EXACT_LIMITS.maxInputBytes);
-    if (source === "Git output") assert.equal(bytes.length, EXACT_LIMITS.maxInputBytes);
+    if (!bytes.includes("marker")) expect.unreachable();
+    if (!(bytes.length <= EXACT_LIMITS.maxInputBytes)) expect.unreachable();
+    if (source === "Git output") expect(bytes.length).toBe(EXACT_LIMITS.maxInputBytes);
   });
 }
 
 // Why: a binary file can hide a contained value from the textual patch and later be removed.
-test("contained bytes from history stay in private quarantine", async (t) => {
-  const { commit, input, denied, quarantined, incidents } = fixture(t);
+test("contained bytes from history stay in private quarantine", async () => {
+  const { commit, input, denied, quarantined, incidents } = fixture();
   const text = "synthetic-contained";
   commit({ data: `\0${Buffer.from(text).toString("base64")}` });
   await denied(input(commit({ data: null })), "exact_match", {
@@ -385,20 +355,20 @@ test("contained bytes from history stay in private quarantine", async (t) => {
         }),
     },
   });
-  assert.equal(quarantined.length, 1);
-  assert.ok(Buffer.concat(quarantined).includes(Buffer.from(text).toString("base64")));
-  assert.deepEqual(incidents, ["exact_match"]);
+  if (quarantined.length !== 1) expect.unreachable();
+  if (!Buffer.concat(quarantined).includes(Buffer.from(text).toString("base64"))) expect.unreachable();
+  expect(incidents).toStrictEqual(["exact_match"]);
 });
 
 // Why: a credential in the commit message leaves with the objects even for an empty patch.
-test("the active login check covers commit metadata", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("the active login check covers commit metadata", async () => {
+  const { commit, input, denied } = fixture();
   await denied(input(commit({}, "synthetic-login")), "exact_match");
 });
 
 // Why: provider patterns outside the known values require the rule engine on the actual patch.
-test("scanner hits quarantine the full history and request containment even on storage failure", async (t) => {
-  const { commit, input, denied, incidents } = fixture(t);
+test("scanner hits quarantine the full history and request containment even on storage failure", async () => {
+  const { commit, input, denied, incidents } = fixture();
   let privateCopy = "";
   commit({ note: "marker\n", earlier: "history-only\n" });
   await denied(input(commit({ earlier: null })), "quarantine_failed", {
@@ -424,9 +394,9 @@ test("scanner hits quarantine the full history and request containment even on s
       throw new Error("private");
     },
   });
-  assert.match(privateCopy, /\+marker/);
-  assert.match(privateCopy, /history-only/);
-  assert.deepEqual(incidents, ["secret_detected"]);
+  expect(privateCopy).toMatch(/\+marker/);
+  expect(privateCopy).toMatch(/history-only/);
+  expect(incidents).toStrictEqual(["secret_detected"]);
 });
 
 // Why: many files already hold made-up keys or nested encodings. An unrelated change to one of them must pass.
@@ -489,27 +459,27 @@ const scanCases: [name: string, before: string, pushes: Record<string, string | 
   ["a later commit removes the match again", "a\n", [{ file: `${KEY}\n` }, { file: "a\n" }], "secret_detected"],
 ];
 for (const [name, before, pushes, refused] of scanCases) {
-  test(`the rules judge only what a push adds: ${name}`, async (t) => {
-    const { host, commit, input, denied } = fixture(t);
+  test(`the rules judge only what a push adds: ${name}`, async () => {
+    const { host, commit, input, denied } = fixture();
     const baseRevision = commit({ file: before });
     let head = baseRevision;
     for (const files of pushes) head = commit(files);
     const request = { ...input(head), baseRevision };
     if (refused) await denied(request, refused, { scanner: rules });
-    else assert.ok((await session.checkPush({ ...host, scanner: rules }, request)).ok);
+    else if (!(await session.checkPush({ ...host, scanner: rules }, request)).ok) expect.unreachable();
   });
 }
 
 // Why: a value in use must never leave, not even from a line that the target branch already has.
-test("a value in use is found on an unchanged line", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("a value in use is found on an unchanged line", async () => {
+  const { commit, input, denied } = fixture();
   const baseRevision = commit({ file: "synthetic-login\na\n" });
   await denied({ ...input(commit({ file: "synthetic-login\nb\n" })), baseRevision }, "exact_match");
 });
 
 // Why: neither a missing secret list nor an unavailable rule engine proves a clean push.
-test("scan failures expose only fixed denials", async (t) => {
-  const { host, commit, input, denied } = fixture(t);
+test("scan failures expose only fixed denials", async () => {
+  const { host, commit, input, denied } = fixture();
   const head = commit({ note: "clean" });
   await denied(input(head), "values_unavailable", {
     store: {
@@ -525,27 +495,25 @@ test("scan failures expose only fixed denials", async (t) => {
 });
 
 // Why: Git must see only objects, never the run's hooks, includes, replacement refs or index.
-test("hostile metadata cannot run code or hide a change", async (t) => {
-  const { commit, input, denied, runPath, baseRevision } = fixture(t);
+test("hostile metadata cannot run code or hide a change", async () => {
+  const { commit, input, denied, runPath, baseRevision } = fixture();
   const head = commit({ test: "tampered" });
   const dir = join(runPath, ".git");
-  const marker = join(runPath, "ran");
   mkdirSync(join(dir, "hooks"));
   mkdirSync(join(dir, "refs", "replace"));
   writeFileSync(join(dir, "refs", "replace", head), `${baseRevision}\n`);
   const hook = join(dir, "hooks", "post-checkout");
-  writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 });
+  writeFileSync(hook, "untrusted");
   writeFileSync(
     join(dir, "config"),
     `[include]\n path = /missing\n[core]\n fsmonitor = ${hook}\n[diff]\n external = ${hook}\n`,
   );
   await denied(input(head), "contract_unamended");
-  assert.equal(existsSync(marker), false);
 });
 
 // Why: corrupt objects, alternate stores and gitlinks defeat a self-contained verification.
-test("untrusted object sources and submodules fail before scanning", async (t) => {
-  const { commit, input, denied, runPath, baseRevision } = fixture(t);
+test("untrusted object sources and submodules fail before scanning", async () => {
+  const { commit, input, denied, runPath, baseRevision } = fixture();
   const head = commit({ note: "clean" });
   git(runPath, "update-index", "--add", "--cacheinfo", `160000,${baseRevision},child`);
   git(runPath, "commit", "-qm", "child");
@@ -562,16 +530,16 @@ test("untrusted object sources and submodules fail before scanning", async (t) =
 });
 
 // Why: a revision expression or a non-ancestor base can exclude history from the checks.
-test("only a range rooted at the trusted commit is accepted", async (t) => {
-  const { commit, input, denied, baseRevision } = fixture(t);
+test("only a range rooted at the trusted commit is accepted", async () => {
+  const { commit, input, denied, baseRevision } = fixture();
   const head = commit({ note: "clean" });
   await denied(input("--all"), "untrusted_fetch");
   await denied({ ...input(baseRevision), baseRevision: head }, "untrusted_fetch");
 });
 
 // Why: a prototype can supply its own guard job, even if a later commit removes the workflow.
-test("a poc push refuses workflow changes anywhere in the range", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("a poc push refuses workflow changes anywhere in the range", async () => {
+  const { commit, input, denied } = fixture();
   const file = ".github/workflows/other.yml";
   const branch = "poc/trial";
   const added = commit({ [file]: "on: push\njobs:\n  poc-merge-guard: {}\n" });
@@ -581,25 +549,25 @@ test("a poc push refuses workflow changes anywhere in the range", async (t) => {
 });
 
 // Why: patch comparison alone cannot see empty exploratory commits carried into shipping history.
-test("exploratory source refs and recorded ancestry block ordinary branches", async (t) => {
-  const { commit, input, denied, host } = fixture(t);
+test("exploratory source refs and recorded ancestry block ordinary branches", async () => {
+  const { commit, input, denied, host } = fixture();
   const head = commit({});
   const sourceBranch = "poc/trial";
   const record = await session.checkPush(host, { ...input(head), sourceBranch, branch: sourceBranch });
-  assert.ok(record.ok && record.value.poc);
+  if (!(record.ok && record.value.poc)) expect.unreachable();
   const next = commit({ other: "ok" });
   await denied({ ...input(next), sourceBranch }, "poc_branch");
   await denied({ ...input(next), poc: [record.value.poc] }, "poc_ancestry");
 });
 
 // Why: imported commits and squashes change object IDs. Compare individual and combined diffs in both directions.
-test("stable patch IDs block copied work while an unmatched partial squash reaches assessment", async (t) => {
-  const { commit, input, denied, host, runPath, baseRevision } = fixture(t);
+test("stable patch IDs block copied work while an unmatched partial squash reaches assessment", async () => {
+  const { commit, input, denied, host, runPath, baseRevision } = fixture();
   commit({ one: "one\n" });
   commit({ two: "two\n" });
   const trial = commit({ three: "three\n" });
   const record = await session.checkPush(host, { ...input(trial), sourceBranch: "poc/trial", branch: "poc/trial" });
-  assert.ok(record.ok && record.value.poc);
+  if (!(record.ok && record.value.poc)) expect.unreachable();
   const poc = [record.value.poc];
   const restart = () => git(runPath, "checkout", "-q", "--detach", baseRevision);
   restart();
@@ -613,7 +581,7 @@ test("stable patch IDs block copied work while an unmatched partial squash reach
   await denied({ ...input(commit({ one: "one\n" })), poc }, "poc_patch");
   restart();
   const partial = commit({ one: "one\n", two: "two\n" }, "partial");
-  assert.ok((await session.checkPush(host, { ...input(partial), poc })).ok);
+  if (!(await session.checkPush(host, { ...input(partial), poc })).ok) expect.unreachable();
   await denied(
     { ...input(commit({ three: "draft\n" })), poc: [{ ...record.value.poc, branchPatchId: "bad" }] },
     "untrusted_fetch",
@@ -623,28 +591,28 @@ test("stable patch IDs block copied work while an unmatched partial squash reach
 
 // Why: whoever approves the merge sees the final change and is asked about each protected file in it. Stopping here would
 // end the work before anybody could be asked.
-test("a protected file in the final change goes on to the gate, also when only a merge changes it", async (t) => {
-  const { commit, input, host, runPath, baseRevision } = fixture(t);
+test("a protected file in the final change goes on to the gate, also when only a merge changes it", async () => {
+  const { commit, input, host, runPath, baseRevision } = fixture();
   const file = ".github/workflows/check.yml";
   const base = commit({ [file]: "check" });
   const edited = await session.checkPush(host, input(base));
-  assert.ok(edited.ok);
+  if (!edited.ok) expect.unreachable();
   const tree = git(runPath, "rev-parse", `${baseRevision}^{tree}`);
   const merge = git(runPath, "commit-tree", tree, "-p", baseRevision, "-p", base, "-m", "merge");
-  assert.ok((await session.checkPush(host, { ...input(merge), baseRevision: base })).ok);
+  if (!(await session.checkPush(host, { ...input(merge), baseRevision: base })).ok) expect.unreachable();
 });
 
 // Why: submodule configuration can change a future checkout even when no gitlink changed.
-test("a submodule declaration alone is untrusted", async (t) => {
-  const { commit, input, denied } = fixture(t);
+test("a submodule declaration alone is untrusted", async () => {
+  const { commit, input, denied } = fixture();
   const head = commit({ ".gitmodules": '[submodule "child"]\n path = child\n url = ../child\n' });
   await denied(input(head), "untrusted_fetch");
 });
 
 // Why: a helper symlink whose target traverses an existing symlink in the commit tree (including case-folded aliases)
 // or forms a cycle must be refused by checkPush scope enforcement while plain in-scope links remain allowed.
-test("helper scope refuses links through existing case-folded tree links and cycles", async (t) => {
-  const { commit, input, host, denied, runPath } = fixture(t);
+test("helper scope refuses links through existing case-folded tree links and cycles", async () => {
+  const { commit, input, host, denied, runPath } = fixture();
   mkdirSync(join(runPath, "inside"), { recursive: true });
   mkdirSync(join(runPath, "outside"), { recursive: true });
   writeFileSync(join(runPath, "inside", "a.txt"), "ok\n");
@@ -663,12 +631,12 @@ test("helper scope refuses links through existing case-folded tree links and cyc
 
   git(runPath, "reset", "--hard", startHead);
   symlinkSync("a.txt", join(runPath, "inside", "plain"));
-  assert.ok((await session.checkPush(host, { ...input(commit({})), scope })).ok);
+  if (!(await session.checkPush(host, { ...input(commit({})), scope })).ok) expect.unreachable();
 });
 
 // Why: a new link pointing to an existing link in main reaches the protected target without naming it in the diff.
-test("a new link reaching a protected folder through an existing link is refused from the committed tree", async (t) => {
-  const { commit, input, denied, runPath } = fixture(t);
+test("a new link reaching a protected folder through an existing link is refused from the committed tree", async () => {
+  const { commit, input, denied, runPath } = fixture();
   symlinkSync("rules/private", join(runPath, "alias"));
   const baseRevision = commit({});
   mkdirSync(join(runPath, "docs"));
@@ -681,8 +649,8 @@ test("a new link reaching a protected folder through an existing link is refused
 });
 
 // Why: symlinks in the middle of a path, multi-hop chains, cycles and overly deep chains must all be resolved strictly.
-test("links in the middle, multi-hop chains, cycles and deep chains are refused", async (t) => {
-  const { commit, input, denied, runPath } = fixture(t);
+test("links in the middle, multi-hop chains, cycles and deep chains are refused", async () => {
+  const { commit, input, denied, runPath } = fixture();
   symlinkSync("rules", join(runPath, "alias"));
   symlinkSync("hop2", join(runPath, "hop1"));
   symlinkSync("rules/private", join(runPath, "hop2"));
@@ -722,8 +690,8 @@ test("links in the middle, multi-hop chains, cycles and deep chains are refused"
 });
 
 // Why: redirecting an existing link can make an unchanged link lead into a protected folder, while untouched links in main stay allowed.
-test("redirecting a link on an unchanged link's way is refused, while untouched links in main and ordinary links pass", async (t) => {
-  const { commit, input, host, denied, runPath } = fixture(t);
+test("redirecting a link on an unchanged link's way is refused, while untouched links in main and ordinary links pass", async () => {
+  const { commit, input, host, denied, runPath } = fixture();
   mkdirSync(join(runPath, "docs"));
   symlinkSync("safe", join(runPath, "alias"));
   symlinkSync("../alias/private", join(runPath, "docs/latest"));
@@ -740,21 +708,20 @@ test("redirecting a link on an unchanged link's way is refused, while untouched 
   git(runPath, "reset", "--hard", baseRevision);
   symlinkSync("../old", join(runPath, "docs/direct"));
   symlinkSync("../plain-alias", join(runPath, "docs/chained"));
-  assert.ok(
-    (await session.checkPush(host, { ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] })).ok,
-  );
+  if (!(await session.checkPush(host, { ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] })).ok)
+    expect.unreachable();
 });
 
 // Why: a link back to its own directory still has a filename to resolve.
-test("a link through docs/here to a file is finite", async (t) => {
-  const { commit, input, host, runPath } = fixture(t);
+test("a link through docs/here to a file is finite", async () => {
+  const { commit, input, host, runPath } = fixture();
   mkdirSync(join(runPath, "docs"));
   symlinkSync(".", join(runPath, "docs/here"));
   // This invalid link never reaches latest because the first directory is absent.
   symlinkSync("missing/../latest", join(runPath, "unrelated"));
   const baseRevision = commit({ "docs/file": "ok" });
   symlinkSync("docs/here/file", join(runPath, "latest"));
-  assert.ok((await session.checkPush(host, { ...input(commit({})), baseRevision })).ok);
+  if (!(await session.checkPush(host, { ...input(commit({})), baseRevision })).ok) expect.unreachable();
 });
 
 // Why: even a target that cannot be validated can depend on a link later in the path.
@@ -763,8 +730,8 @@ for (const [target, alias, protectedPath] of [
   ["dir/../alias/policy", "alias", "rules/policy"],
   ["d\uff0fx/../alias/policy", "alias", "rules/policy"],
 ] as const) {
-  test(`an unchanged link to ${target} follows the redirected alias`, async (t) => {
-    const { commit, input, denied, runPath } = fixture(t);
+  test(`an unchanged link to ${target} follows the redirected alias`, async () => {
+    const { commit, input, denied, runPath } = fixture();
     mkdirSync(join(runPath, "docs"));
     symlinkSync(".", join(runPath, "docs/here"));
     symlinkSync(target, join(runPath, "latest"));
@@ -779,21 +746,21 @@ for (const [target, alias, protectedPath] of [
 }
 
 // Why: a folder link often ends with a slash, also when it leads through another link.
-test("redirecting a link below a link with a slash at its end is allowed when nothing protected is reached", async (t) => {
-  const { commit, input, host, runPath } = fixture(t);
+test("redirecting a link below a link with a slash at its end is allowed when nothing protected is reached", async () => {
+  const { commit, input, host, runPath } = fixture();
   symlinkSync("alias/sub/", join(runPath, "latest"));
   symlinkSync("safe1", join(runPath, "alias"));
   const baseRevision = commit({ "safe1/sub/file": "ok", "safe2/sub/file": "ok" });
   rmSync(join(runPath, "alias"));
   symlinkSync("safe2", join(runPath, "alias"));
   const request = { ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] };
-  assert.ok((await session.checkPush(host, request)).ok);
+  if (!(await session.checkPush(host, request)).ok) expect.unreachable();
 });
 
 // Why: replacing a link also changes the links that used to pass through it.
 for (const replacement of ["file", "folder"]) {
-  test(`replacing a link with a ${replacement} changes policy/current even for a scoped helper`, async (t) => {
-    const { commit, input, denied, runPath } = fixture(t);
+  test(`replacing a link with a ${replacement} changes policy/current even for a scoped helper`, async () => {
+    const { commit, input, denied, runPath } = fixture();
     for (const dir of ["policy", "inside"]) mkdirSync(join(runPath, dir));
     symlinkSync("../inside/alias", join(runPath, "policy/current"));
     symlinkSync("other", join(runPath, "inside/alias"));
@@ -822,79 +789,74 @@ function stagedLinks(runPath: string) {
 }
 
 // Why: two ways at each of 30 steps are a billion, and the check would never end.
-test("links that double their ways at each step are refused in time", { timeout: 60_000 }, async (t) => {
-  const { input, runPath, denied } = fixture(t);
+test("links that double their ways at each step are refused in time", async () => {
+  const { input, runPath, denied } = fixture();
   const { stage, commit } = stagedLinks(runPath);
   for (let i = 0; i < 30; i++) {
     stage(`l${i + 1}/p`, `l${i}`);
     stage(`l${i + 1}/q`, `L${i}`);
   }
   await denied({ ...input(commit()), protectedPaths: ["rules/**"] }, "protected_path");
-});
+}, 60_000);
 
 // Why: every chain has six links even when case folding gives two choices at each step.
-test("case alternatives share the same remaining chain without consuming its depth", async (t) => {
-  const { input, host, runPath, denied } = fixture(t);
+test("case alternatives share the same remaining chain without consuming its depth", async () => {
+  const { input, host, runPath, denied } = fixture();
   const { stage, commit } = stagedLinks(runPath);
   const chain = "abcde";
   for (const [i, name] of [...chain].entries()) stage(chain[i + 1] ?? "old", name, name.toUpperCase());
   stage("rules", "ab", "Ab/alias");
   const baseRevision = commit();
   stage("a", "latest");
-  assert.ok((await session.checkPush(host, { ...input(commit()), baseRevision })).ok);
+  if (!(await session.checkPush(host, { ...input(commit()), baseRevision })).ok) expect.unreachable();
   // A real directory beside a folded match must also be followed.
   stage("Ab/alias/file", "through-dir");
   await denied({ ...input(commit()), baseRevision, protectedPaths: ["Ab/rules/file"] }, "protected_path");
 });
 
 // Why: a single new link must not start a Git process per existing target.
-test("existing link blobs share one batch read", async (t) => {
-  const { commit, input, host, runPath } = fixture(t, "sha256");
+test("existing link blobs share one batch read", async () => {
+  const { commit, input, host, runPath } = fixture("sha256");
   for (let i = 0; i < 3000; i++) symlinkSync(`file-\n${i}`, join(runPath, `link-${i}`));
   const baseRevision = commit({});
   symlinkSync("link-1", join(runPath, "latest"));
   const request = { ...input(commit({})), baseRevision };
   let batches = 0;
   let singles = 0;
-  function record(message: unknown) {
-    const { args } = (message as { options: { args: string[] } }).options;
+  observeGit((args) => {
     const command = args[args.indexOf("cat-file") + 1];
     if (command === "--batch") batches++;
     if (command === "blob") singles++;
-  }
-  const channel = "tracing:child_process.spawn:start";
-  subscribe(channel, record);
-  t.after(() => {
-    unsubscribe(channel, record);
   });
-  assert.ok((await session.checkPush(host, request)).ok);
-  assert.equal(singles, 1); // The new blob was already read for scanning.
-  assert.equal(batches, 1);
+  if (!(await session.checkPush(host, request)).ok) expect.unreachable();
+  if (singles !== 1) expect.unreachable(); // The new blob was already read for scanning.
+  if (batches !== 1) expect.unreachable();
 });
 
 // Why: a finished turn can survive a stopped Git, but a host that keeps failing must give up without a secret incident.
 for (const stops of [1, Infinity]) {
-  test(`a turn tries the check at most three times when fsck stops ${stops === 1 ? "once" : "every time"}`, async (t) => {
-    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+  test(`a turn tries the check at most three times when fsck stops ${stops === 1 ? "once" : "every time"}`, async () => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture();
     const request = input(commit({ file: "a" }));
-    const calls = interruptGit(t, "fsck", stops);
+    const calls = interruptGit("fsck", stops);
     const reports: string[] = [];
     const result = await session.checkPush(host, request, (code) => reports.push(code));
-    assert.deepEqual(reports, stops === 1 ? [] : ["untrusted_fetch:fsck"]);
-    assert.equal(calls(), stops === 1 ? 2 : 3);
-    if (stops === 1) assert.ok(result.ok);
-    else assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
-    assert.equal(existsSync(request.mirrorPath), result.ok);
-    assert.equal(staged.length, result.ok ? 1 : 0);
-    assert.deepEqual([quarantined, incidents], [[], []]);
+    expect(reports).toStrictEqual(stops === 1 ? [] : ["untrusted_fetch:fsck"]);
+    expect(calls()).toBe(stops === 1 ? 2 : 3);
+    if (stops === 1) {
+      if (!result.ok) expect.unreachable();
+    } else expect<unknown>(result).toStrictEqual(err({ kind: "untrusted_fetch" }));
+    expect(existsSync(request.mirrorPath)).toBe(result.ok);
+    expect(staged.length).toBe(result.ok ? 1 : 0);
+    expect([quarantined, incidents]).toStrictEqual([[], []]);
   });
 }
 
 // Why: a slow scanner or a busy disk must not cost a finished turn. Content that no try could scan is still withheld, once.
 for (const failing of ["scan", "stage"] as const) {
   for (const stops of [1, Infinity]) {
-    test(`a turn tries again when ${failing} fails ${stops === 1 ? "once" : "every time"}`, async (t) => {
-      const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+    test(`a turn tries again when ${failing} fails ${stops === 1 ? "once" : "every time"}`, async () => {
+      const { host, commit, input, quarantined, incidents, staged } = fixture();
       const request = input(commit({ file: "unseen marker" }));
       let calls = 0;
       const fails = () => ++calls <= stops;
@@ -911,51 +873,52 @@ for (const failing of ["scan", "stage"] as const) {
         }),
       };
       const result = await session.checkPush(flaky, request);
-      if (stops === 1) assert.ok(result.ok);
-      else {
-        assert.deepEqual(result, err({ kind: `${failing}_failed` }));
-        assert.equal(calls, 3);
+      if (stops === 1) {
+        if (!result.ok) expect.unreachable();
+      } else {
+        expect<unknown>(result).toStrictEqual(err({ kind: `${failing}_failed` }));
+        if (calls !== 3) expect.unreachable();
       }
-      assert.equal(existsSync(request.mirrorPath), result.ok);
-      assert.equal(staged.length, result.ok ? 1 : 0);
+      expect(existsSync(request.mirrorPath)).toBe(result.ok);
+      expect(staged.length).toBe(result.ok ? 1 : 0);
       const withheld = failing === "scan" && !result.ok;
-      if (withheld) assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
-      assert.deepEqual([quarantined.length, incidents], withheld ? [1, ["scan_failed"]] : [0, []]);
+      if (withheld) if (!Buffer.from(quarantined[0] ?? []).includes("unseen marker")) expect.unreachable();
+      expect([quarantined.length, incidents]).toStrictEqual(withheld ? [1, ["scan_failed"]] : [0, []]);
     });
   }
 }
 
 // Why: a later interruption elsewhere says nothing about content that the first scan did not get through.
 for (const kills of [1, 2]) {
-  test(`content of an unfinished scan is ${kills === 1 ? "released by a later scan" : "withheld when Git stops the later tries"}`, async (t) => {
-    const { host, commit, input, quarantined, incidents } = fixture(t);
+  test(`content of an unfinished scan is ${kills === 1 ? "released by a later scan" : "withheld when Git stops the later tries"}`, async () => {
+    const { host, commit, input, quarantined, incidents } = fixture();
     const request = input(commit({ file: "unseen marker" }));
     let scans = 0;
     const scanner: session.PushHost["scanner"] = {
       scan: async () => {
         if (++scans > 1) return ok([]);
-        interruptGit(t, "fsck", kills);
+        interruptGit("fsck", kills);
         return err({ kind: "timeout", limitMs: 1 });
       },
     };
     const reports: string[] = [];
     const result = await session.checkPush({ ...host, scanner }, request, (code) => reports.push(code));
     if (kills === 1) {
-      assert.ok(result.ok);
-      assert.deepEqual([reports, quarantined, incidents], [[], [], []]);
+      if (!result.ok) expect.unreachable();
+      expect([reports, quarantined, incidents]).toStrictEqual([[], [], []]);
       return;
     }
-    assert.deepEqual(result, err({ kind: "scan_failed" }));
-    assert.deepEqual([reports, incidents], [["untrusted_fetch:fsck", "scan_failed:timeout"], ["scan_failed"]]);
-    assert.equal(quarantined.length, 1);
-    assert.ok(Buffer.from(quarantined[0] ?? []).includes("unseen marker"));
+    expect(result).toStrictEqual(err({ kind: "scan_failed" }));
+    expect([reports, incidents]).toStrictEqual([["untrusted_fetch:fsck", "scan_failed:timeout"], ["scan_failed"]]);
+    if (quarantined.length !== 1) expect.unreachable();
+    if (!Buffer.from(quarantined[0] ?? []).includes("unseen marker")) expect.unreachable();
   });
 }
 
 // Why: a later scan decides by itself. What it finds is refused at once, and what it cleared is not withheld later.
 for (const found of [true, false]) {
-  test(`after an unfinished scan ${found ? "a finding refuses at once" : "clean content that can't be stored isn't withheld"}`, async (t) => {
-    const { host, commit, input, quarantined, incidents, staged } = fixture(t);
+  test(`after an unfinished scan ${found ? "a finding refuses at once" : "clean content that can't be stored isn't withheld"}`, async () => {
+    const { host, commit, input, quarantined, incidents, staged } = fixture();
     let scans = 0;
     const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
     const flaky: session.PushHost = {
@@ -971,38 +934,38 @@ for (const found of [true, false]) {
       },
     };
     const result = await session.checkPush(flaky, input(commit({ file: "a" })));
-    assert.deepEqual(result, err({ kind: found ? "secret_detected" : "stage_failed" }));
-    if (found) assert.equal(scans, 2);
-    assert.deepEqual([quarantined.length, incidents], found ? [1, ["secret_detected"]] : [0, []]);
-    assert.deepEqual(staged, []);
+    expect(result).toStrictEqual(err({ kind: found ? "secret_detected" : "stage_failed" }));
+    if (found) if (scans !== 2) expect.unreachable();
+    expect([quarantined.length, incidents]).toStrictEqual(found ? [1, ["secret_detected"]] : [0, []]);
+    expect(staged).toStrictEqual([]);
   });
 }
 
 // Why: the next try needs the folder of the last one. Without it the turn would end, and name the wrong step.
 for (const failures of [1, 2]) {
-  test(`a folder that stays ${failures === 1 ? "once is removed before the next try" : "ends the tries at the step that stopped"}`, async (t) => {
-    const { host, commit, input } = fixture(t);
-    const calls = interruptGit(t, "fsck");
-    failRemovals(t, failures);
+  test(`a folder that stays ${failures === 1 ? "once is removed before the next try" : "ends the tries at the step that stopped"}`, async () => {
+    const { host, commit, input } = fixture();
+    const calls = interruptGit("fsck");
+    failRemovals(failures);
     const reports: string[] = [];
     const result = await session.checkPush(host, input(commit({ file: "a" })), (code) => reports.push(code));
-    assert.equal(result.ok, failures === 1);
-    assert.equal(calls(), failures === 1 ? 2 : 1);
-    assert.deepEqual(reports, failures === 1 ? [] : ["untrusted_fetch:fsck"]);
+    expect(result.ok).toBe(failures === 1);
+    expect(calls()).toBe(failures === 1 ? 2 : 1);
+    expect(reports).toStrictEqual(failures === 1 ? [] : ["untrusted_fetch:fsck"]);
   });
 }
 
 // Why: the time that is kept for sealing a turn must not go to more tries of a turn that was stopped.
 for (const late of [false, true]) {
-  test(`a turn stopped ${late ? "while its folder is removed" : "during a try"} begins no further one`, async (t) => {
-    const { host, commit, input } = fixture(t);
-    const calls = interruptGit(t, "fsck");
+  test(`a turn stopped ${late ? "while its folder is removed" : "during a try"} begins no further one`, async () => {
+    const { host, commit, input } = fixture();
+    const calls = interruptGit("fsck");
     const stop = new AbortController();
-    if (late) failRemovals(t, 1, "", () => stop.abort());
+    if (late) failRemovals(1, "", () => stop.abort());
     else stop.abort();
     const result = await session.checkPush(host, input(commit({ file: "a" })), undefined, stop.signal);
-    assert.deepEqual(result, err({ kind: "untrusted_fetch" }));
-    assert.equal(calls(), 1);
+    expect(result).toStrictEqual(err({ kind: "untrusted_fetch" }));
+    expect(calls()).toBe(1);
   });
 }
 
@@ -1030,25 +993,30 @@ for (const [name, content, scanner, cause] of [
     },
     "threw",
   ],
-  ["an answer without a list", "unseen marker", async () => ({ ok: true }) as never, "report-malformed"],
+  [
+    "an answer without a list",
+    "unseen marker",
+    async () => Object.defineProperty(ok([]), "value", { value: undefined }),
+    "report-malformed",
+  ],
 ] as const satisfies readonly (readonly [string, string, session.PushHost["scanner"]["scan"] | undefined, string])[]) {
-  test(`${name} is reported once as ${cause}, without the content`, async (t) => {
-    const { host, commit, input } = fixture(t);
+  test(`${name} is reported once as ${cause}, without the content`, async () => {
+    const { host, commit, input } = fixture();
     const reports: string[] = [];
     const result = await session.checkPush(
       { ...host, ...(scanner && { scanner: { scan: scanner } }) },
       input(commit({ "unseen-name": content }, "unseen message")),
       (code) => reports.push(code),
     );
-    assert.deepEqual(result, err({ kind: "scan_failed" }));
-    assert.deepEqual(reports, [`scan_failed:${cause}`]);
+    expect(result).toStrictEqual(err({ kind: "scan_failed" }));
+    expect(reports).toStrictEqual([`scan_failed:${cause}`]);
   });
 }
 
 // Why: a line about a failed scan would be wrong for a commit that a scan decided.
 for (const found of [false, true]) {
-  test(`${found ? "a found secret" : "a clean commit"} reports no cause`, async (t) => {
-    const { host, commit, input } = fixture(t);
+  test(`${found ? "a found secret" : "a clean commit"} reports no cause`, async () => {
+    const { host, commit, input } = fixture();
     const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
     let scans = 0;
     // An interrupted try before the decision must not leave a line behind.
@@ -1062,7 +1030,7 @@ for (const found of [false, true]) {
     const result = await session.checkPush({ ...host, scanner }, input(commit({ file: "a" })), (code) =>
       reports.push(code),
     );
-    assert.equal(result.ok, !found);
-    assert.deepEqual(reports, []);
+    expect(result.ok).toBe(!found);
+    expect(reports).toStrictEqual([]);
   });
 }

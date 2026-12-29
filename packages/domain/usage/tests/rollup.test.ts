@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { formatUsd, rollupSpend, type SpendRows } from "../src/index.ts";
 
 const item = (name: string) => {
   const id = `item-${name}`;
-  assert.ok(validateItemId(id));
+  if (!validateItemId(id)) expect.unreachable();
   return id;
 };
 const projectId = "project";
@@ -31,11 +30,11 @@ const models = [{ provider: "example", model: "listed", rates: ["2", "2.50", "4"
 const rollup = (rows: SpendRows) => rollupSpend(rows, models);
 
 test("an attempt without its start cannot disappear from project spend", () => {
-  assert.throws(() => rollup({ projectId, starts: [], attempts: [attempt] }), /missing spend start/i);
+  expect(() => rollup({ projectId, starts: [], attempts: [attempt] })).toThrow(/missing spend start/i);
 });
 
 test("a repeated start cannot count the same usage twice", () => {
-  assert.throws(() => rollup({ projectId, starts: [start, start], attempts: [attempt] }), /duplicate spend start/i);
+  expect(() => rollup({ projectId, starts: [start, start], attempts: [attempt] })).toThrow(/duplicate spend start/i);
 });
 
 test("a restart shares the ticket subtotal but gets a fresh limit, even when its identifier changes", () => {
@@ -55,19 +54,16 @@ test("a restart shares the ticket subtotal but gets a fresh limit, even when its
       { ...attempt, itemId: item("unlinked"), runId: "other" },
     ],
   });
-  assert.equal(report.tickets.length, 3);
+  if (report.tickets.length !== 3) expect.unreachable();
   const [first] = report.tickets;
-  assert.ok(first);
-  assert.equal(first.ticketIdentifier, "later");
-  assert.deepEqual(
-    first.starts.map((s) => s.assessment?.crossed),
-    [[0.5], [0.5]],
-  );
-  assert.equal(first.total.tokens, 2500n);
-  assert.equal(formatUsd(first.total.pricedUsd), "0.01");
-  assert.equal(report.tickets[2]?.starts[0]?.total.reports, 0);
-  assert.equal(report.unlinked[0]?.itemId, "item-unlinked");
-  assert.equal(report.total.tokens, 3750n);
+  if (!first) expect.unreachable();
+  if (first.ticketIdentifier !== "later") expect.unreachable();
+  expect(first.starts.map((s) => s.assessment?.crossed)).toStrictEqual([[0.5], [0.5]]);
+  if (first.total.tokens !== 2500n) expect.unreachable();
+  expect(formatUsd(first.total.pricedUsd)).toBe("0.01");
+  if (report.tickets[2]?.starts[0]?.total.reports !== 0) expect.unreachable();
+  if (report.unlinked[0]?.itemId !== "item-unlinked") expect.unreachable();
+  if (report.total.tokens !== 3750n) expect.unreachable();
 });
 
 test("admission month wins across midnight, receipt dates are labeled and old usage has no invented month", () => {
@@ -86,13 +82,12 @@ test("admission month wins across midnight, receipt dates are labeled and old us
     [null, 0, 1],
   ];
   for (const group of [report, report.tickets[0], report.tickets[0]?.starts[0]]) {
-    assert.ok(group);
-    assert.deepEqual(
+    if (!group) expect.unreachable();
+    expect(
       group.months.map(({ month, total }) => [month, total.receiptDatedReports, total.unpricedAttempts]),
-      expected,
-    );
-    assert.equal(group.total.tokens, 3750n);
-    assert.equal(group.total.unpricedAttempts, 1);
+    ).toStrictEqual(expected);
+    if (group.total.tokens !== 3750n) expect.unreachable();
+    if (group.total.unpricedAttempts !== 1) expect.unreachable();
   }
 });
 
@@ -108,9 +103,9 @@ test("only valid counts qualify as reports, even when every attempt has a receip
       { ...received, turn: 3, counts: null },
     ],
   });
-  assert.equal(total.missingAttempts, 1);
-  assert.equal(total.reports, 1);
-  assert.equal(total.receiptDatedReports, 1);
+  if (total.missingAttempts !== 1) expect.unreachable();
+  if (total.reports !== 1) expect.unreachable();
+  if (total.receiptDatedReports !== 1) expect.unreachable();
 });
 
 test("pending and missing calls and legacy turns with gaps keep the limit unknown", () => {
@@ -121,11 +116,11 @@ test("pending and missing calls and legacy turns with gaps keep the limit unknow
     starts: [start],
     attempts: [missing, { ...missing, turn: 2, pending: true }, legacy, { ...legacy }],
   });
-  assert.equal(report.total.pendingAttempts, 1);
-  assert.equal(report.total.missingAttempts, 1);
-  assert.equal(report.total.legacyTurnsWithoutReports, 1);
-  assert.equal(report.total.reports, 0);
-  assert.equal(report.tickets[0]?.starts[0]?.assessment?.state, "unknown");
+  if (report.total.pendingAttempts !== 1) expect.unreachable();
+  if (report.total.missingAttempts !== 1) expect.unreachable();
+  if (report.total.legacyTurnsWithoutReports !== 1) expect.unreachable();
+  if (report.total.reports !== 0) expect.unreachable();
+  if (report.tickets[0]?.starts[0]?.assessment?.state !== "unknown") expect.unreachable();
 });
 
 test("both supported ticket types warn on the soft token budget even with an unpriced model", () => {
@@ -137,6 +132,6 @@ test("both supported ticket types warn on the soft token budget even with an unp
         { ...attempt, model: "unknown", counts: { newInputTokens: 250_000, cachedInputTokens: 0, outputTokens: 0 } },
       ],
     });
-    assert.deepEqual(report.tickets[0]?.starts[0]?.assessment, { state: "warning", crossed: [0.5] });
+    expect(report.tickets[0]?.starts[0]?.assessment).toStrictEqual({ state: "warning", crossed: [0.5] });
   }
 });

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
+import { changedFiles, isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
 import {
   ActivityContractError,
   type ActorRef,
@@ -97,7 +97,9 @@ export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
 export async function cleanFinding(
   bytes: Buffer,
   accounts: ShippingOptions["accountEmails"],
-  scanner: ShippingOptions["scanner"],
+  scanner: {
+    scan(bytes: Buffer): Promise<{ ok: true; value: readonly unknown[] } | { ok: false; error: { kind: string } }>;
+  },
 ) {
   const values = (await accounts()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
   const exact = scanExact(bytes, values);
@@ -151,21 +153,27 @@ export const writesIn =
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
  * host on this machine, and nothing from the workflow.
  */
-export function shipping({
-  projectId,
-  machineId,
-  home = homedir(),
-  dataRoot,
-  repository,
-  workTypes,
-  service,
-  writes,
-  criticalPaths,
-  passthrough,
-  reviewApproval = false,
-  accountEmails,
-  ...joining
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
+export function shipping(
+  {
+    projectId,
+    machineId,
+    home = homedir(),
+    dataRoot,
+    repository,
+    workTypes,
+    service,
+    writes,
+    criticalPaths,
+    passthrough,
+    reviewApproval = false,
+    accountEmails,
+    ...joining
+  }: ShippingOptions,
+  mirror: { publishedTexts: typeof publishedTexts; changedFiles: typeof changedFiles } = {
+    publishedTexts,
+    changedFiles,
+  },
+): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
@@ -463,7 +471,7 @@ export function shipping({
     activity: "gate.planShip.v1" | "effect.propose.v1" | "effect.dispatch.v1",
   ) {
     const { headRevision, baseRevision, mirrorPath } = change;
-    const texts = await publishedTexts({
+    const texts = await mirror.publishedTexts({
       mirrorPath,
       baseSha: baseRevision,
       headSha: headRevision,
@@ -539,7 +547,7 @@ export function shipping({
         return { lines, failedOrUnfinished: ordered.filter((check) => !passed(check)).length };
       },
       review: await reviewOf(change, read),
-      critical: await criticalFacts(change, criticalPaths, undefined),
+      critical: await criticalFacts(change, criticalPaths, undefined, mirror.changedFiles),
     });
     await requireClean(text.title);
     await requireClean(text.body);
@@ -828,7 +836,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && (await criticalFacts(current, criticalPaths, firstFailed)),
+        critical: current && (await criticalFacts(current, criticalPaths, firstFailed, mirror.changedFiles)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },

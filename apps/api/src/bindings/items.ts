@@ -13,7 +13,7 @@ import { commandBindings } from "./commands.ts";
 import { databaseLogin, openDatabase, StartError } from "./database.ts";
 import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
-import { logins } from "./logins.ts";
+import { loginsFor } from "./logins.ts";
 import { ownBindings } from "./own.ts";
 import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
@@ -75,6 +75,7 @@ export async function openItems(
   now = () => performance.now(),
 ) {
   if (env.PGHOST === undefined) return undefined;
+  const logins = loginsFor(env);
   const { served, ready } = readiness;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {

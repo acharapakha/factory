@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
+import { formatFinding } from "../scripts/checks.ts";
+import { workStates } from "../scripts/work-states.ts";
 import { checkRules, validateContract } from "../src/index.ts";
 
 const schemaId = "urn:factory:work:WorkStatus:1";
@@ -14,35 +14,39 @@ const snapshot = waiting.value;
 const { tasks, openSteers, spend } = snapshot;
 const task = tasks.items[0];
 const steer = openSteers.items[0];
-assert.ok(task);
-assert.ok(steer);
+if (!task) expect.unreachable();
+if (!steer) expect.unreachable();
 
+// Why: Older readers need bounded machine codes for states they do not recognize.
 test("future machine states decode and free text is rejected", () => {
-  assert.ok(
-    valid({
+  if (
+    !valid({
       ...snapshot,
       status: "waiting_review",
       stage: { ...snapshot.stage, state: "draining" },
       tasks: { ...tasks, items: [{ ...task, state: "waiting_review", run: { runId: "run-1", phase: "draining" } }] },
-    }),
-  );
+    })
+  )
+    expect.unreachable();
 });
 
+// Why: A short list has room for every visible row.
 test("short lists cannot report omitted rows", () => {
   for (const section of ["tasks", "openSteers"] as const) {
     const list = snapshot[section];
     for (const items of [[], list.items]) {
-      assert.ok(!valid({ ...snapshot, [section]: { ...list, items, omitted: 1 } }));
+      if (valid({ ...snapshot, [section]: { ...list, items, omitted: 1 } })) expect.unreachable();
     }
   }
 });
 
+// Why: A nested object with similar keys may belong to another schema.
 test("work status rules only apply to the root of their own contract", () => {
   const duplicate = { ...snapshot, tasks: { ...tasks, items: [task, task] } };
-  assert.ok(!valid(duplicate));
-  assert.deepEqual(checkRules(duplicate), []);
-  assert.deepEqual(checkRules(duplicate, { schemaId: "urn:factory:evidence:WorkContext:1" }), []);
-  assert.deepEqual(checkRules({ nested: duplicate }, { schemaId }), []);
+  if (valid(duplicate)) expect.unreachable();
+  expect(checkRules(duplicate)).toStrictEqual([]);
+  expect(checkRules(duplicate, { schemaId: "urn:factory:evidence:WorkContext:1" })).toStrictEqual([]);
+  expect(checkRules({ nested: duplicate }, { schemaId })).toStrictEqual([]);
 });
 
 function snapshotFact(value: unknown) {
@@ -56,42 +60,44 @@ function snapshotFact(value: unknown) {
   };
 }
 
+// Why: Wrapping status in a fact must preserve its own validation rules.
 test("a fact enforces work status rules at the payload path", () => {
   const fact = snapshotFact({ ...snapshot, tasks: { ...tasks, omitted: 1 } });
   const result = validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId });
-  assert.deepEqual(result.schemaErrors, []);
-  assert.deepEqual(
-    result.violations.map(({ rule, path }) => [rule, path]),
-    [["work-status", "/data/value/tasks/omitted"]],
-  );
+  expect(result.schemaErrors).toStrictEqual([]);
+  expect(result.violations.map(({ rule, path }) => [rule, path])).toStrictEqual([
+    ["work-status", "/data/value/tasks/omitted"],
+  ]);
 });
 
+// Why: Nested evidence cannot escape the containing project.
 test("a fact payload is checked against the outer project", () => {
   const fact = snapshotFact(snapshot);
-  assert.ok(validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId }).ok);
+  if (!validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId }).ok) expect.unreachable();
   const result = validateContract(evidenceBodySchemaId, fact, { projectId: "other-project" });
-  assert.deepEqual(
-    result.violations.map(({ rule, path }) => [rule, path]),
-    [["ref-in-project", "/data/value"]],
-  );
+  expect(result.violations.map(({ rule, path }) => [rule, path])).toStrictEqual([["ref-in-project", "/data/value"]]);
 });
 
+// Why: The owner cannot have reviewed a steer that arrived later.
 test("an open steer cannot be newer than reviewedThrough", () => {
-  assert.ok(!valid({ ...snapshot, openSteers: { ...openSteers, reviewedThrough: steer.sequence - 1 } }));
+  if (valid({ ...snapshot, openSteers: { ...openSteers, reviewedThrough: steer.sequence - 1 } })) expect.unreachable();
 });
 
+// Why: A sequence must identify a single intervention.
 test("distinct open steers cannot share a sequence", () => {
   const items = [steer, { ...steer, messageId: "msg-2" }];
-  assert.ok(!valid({ ...snapshot, openSteers: { ...openSteers, items } }));
+  if (valid({ ...snapshot, openSteers: { ...openSteers, items } })) expect.unreachable();
 });
 
+// Why: A revision would imply knowledge of a state the producer could not observe.
 test("an unknown item status cannot carry a revision", () => {
-  assert.ok(!valid({ ...snapshot, status: "unknown" }));
+  if (valid({ ...snapshot, status: "unknown" })) expect.unreachable();
 });
 
+// Why: The owner needs a consistent snapshot before issuing commands.
 test("a snapshot carries command revision, steer sequence, and machine reasons", () => {
-  assert.ok(
-    valid({
+  if (
+    !valid({
       ...snapshot,
       status: "paused",
       revision: "rev-4",
@@ -100,10 +106,11 @@ test("a snapshot carries command revision, steer sequence, and machine reasons",
       stage: { ...snapshot.stage, state: "gating", outcome: "failed", failureReason: "cyclic" },
       tasks: { ...tasks, items: [{ ...task, state: "failed", failureReason: "linked_unresolved" }] },
       openSteers: { ...openSteers, reviewedThrough: 5, items: [{ ...openSteers.items[0], sequence: 4 }] },
-    }),
-  );
-  assert.ok(
-    valid({
+    })
+  )
+    expect.unreachable();
+  if (
+    !valid({
       ...snapshot,
       status: "paused",
       pauseReason: "future_pause",
@@ -124,8 +131,9 @@ test("a snapshot carries command revision, steer sequence, and machine reasons",
           },
         ],
       },
-    }),
-  );
+    })
+  )
+    expect.unreachable();
   for (const override of [
     { revision: undefined },
     { revision: 4 },
@@ -139,54 +147,57 @@ test("a snapshot carries command revision, steer sequence, and machine reasons",
     { openSteers: { ...openSteers, reviewedThrough: undefined } },
     { openSteers: { ...openSteers, items: [{ ...openSteers.items[0], sequence: undefined }] } },
   ]) {
-    assert.ok(!valid({ ...snapshot, ...override }), JSON.stringify(override));
+    if (valid({ ...snapshot, ...override })) expect.unreachable(JSON.stringify(override));
   }
 });
 
+// Why: An unmeasured cost must never appear free.
 test("spend distinguishes measured zero from unknown", () => {
-  assert.ok(valid({ ...snapshot, spend: { variant: "known", totalsByCurrency: [] } }));
-  assert.ok(valid({ ...snapshot, spend: { variant: "unknown" } }));
-  assert.ok(!valid({ ...snapshot, spend: undefined }));
-  assert.ok(!valid({ ...snapshot, spend: { ...spend, omitted: 0 } }));
-  assert.ok(!valid({ ...snapshot, spend: { ...spend, variant: "unknown" } }));
+  if (!valid({ ...snapshot, spend: { variant: "known", totalsByCurrency: [] } })) expect.unreachable();
+  if (!valid({ ...snapshot, spend: { variant: "unknown" } })) expect.unreachable();
+  if (valid({ ...snapshot, spend: undefined })) expect.unreachable();
+  if (valid({ ...snapshot, spend: { ...spend, omitted: 0 } })) expect.unreachable();
+  if (valid({ ...snapshot, spend: { ...spend, variant: "unknown" } })) expect.unreachable();
 });
 
 // Why: unknown coverage must never read as no work left, and only visible rows can be counted.
 test("unknown sections carry no counts and known sections require bounded rows and omissions", () => {
   const unknown = { variant: "unknown" };
-  assert.ok(
-    valid({
+  if (
+    !valid({
       projectId: "proj-1",
       itemId: "item-1",
       status: "unknown",
       tasks: unknown,
       openSteers: unknown,
       spend: unknown,
-    }),
-  );
-  assert.ok(valid(snapshot));
+    })
+  )
+    expect.unreachable();
+  if (!valid(snapshot)) expect.unreachable();
   for (const section of ["tasks", "openSteers"]) {
     for (const value of [
       { ...unknown, omitted: 0 },
       { variant: "known", items: [] },
       { ...tasks, items: [], omitted: -1 },
     ])
-      assert.ok(!valid({ ...snapshot, [section]: value }));
+      if (valid({ ...snapshot, [section]: value })) expect.unreachable();
   }
   const items = Array.from({ length: 201 }, (_, i) => ({ assignmentId: `task-${i}`, state: "pending" }));
-  assert.ok(valid({ ...snapshot, tasks: { ...tasks, items: items.slice(1), omitted: 1 } }));
-  assert.ok(!valid({ ...snapshot, tasks: { ...tasks, items } }));
+  if (!valid({ ...snapshot, tasks: { ...tasks, items: items.slice(1), omitted: 1 } })) expect.unreachable();
+  if (valid({ ...snapshot, tasks: { ...tasks, items } })) expect.unreachable();
   const steers = Array.from({ length: 200 }, (_, i) => ({
     messageId: `msg-${i}`,
     createdAt: "2026-01-02T03:05:00.000Z",
     sequence: i,
   }));
-  assert.ok(valid({ ...snapshot, openSteers: { ...openSteers, items: steers, omitted: 1, reviewedThrough: 199 } }));
+  if (!valid({ ...snapshot, openSteers: { ...openSteers, items: steers, omitted: 1, reviewedThrough: 199 } }))
+    expect.unreachable();
 });
 
 // Why: a summary must not smuggle message bodies, guessed phases or unmeasured costs into a reader's view.
 test("a status keeps one item's typed metadata and measured totals only", () => {
-  assert.ok(valid(snapshot));
+  if (!valid(snapshot)) expect.unreachable();
   for (const override of [
     { status: "free text" },
     { stage: { ...snapshot.stage, state: "free text" } },
@@ -197,9 +208,10 @@ test("a status keeps one item's typed metadata and measured totals only", () => 
     { openSteers: { ...openSteers, items: [{ ...openSteers.items[0], createdAt: "2026-01-02" }] } },
     { spend: { ...spend, totalsByCurrency: [{ ...spend.totalsByCurrency[0], measurementQuality: "estimated" }] } },
   ])
-    assert.ok(!valid({ ...snapshot, ...override }), JSON.stringify(override));
+    if (valid({ ...snapshot, ...override })) expect.unreachable(JSON.stringify(override));
 });
 
+// Why: A stale generated enum can misreport a newly added machine state.
 test("contracts freshness refuses a stale generated state list", () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-work-status-"));
   const pkg = join(import.meta.dirname, "..");
@@ -212,15 +224,11 @@ test("contracts freshness refuses a stale generated state list", () => {
     }
     const item = join(dir, work, "ItemStatus.schema.yaml");
     const fresh = readFileSync(item, "utf8");
-    assert.ok(fresh.includes("- running\n"));
+    if (!fresh.includes("- running\n")) expect.unreachable();
     writeFileSync(item, fresh.replace("- running\n", "- stale_running\n"));
-    const result = spawnSync(
-      process.execPath,
-      [join(pkg, "scripts/cli.ts"), "check", "--only", "freshness", "--root", dir],
-      { encoding: "utf8" },
+    expect(workStates(dir).map(formatFinding).join("\n")).toMatch(
+      /^freshness work-states schemas\/work\/ItemStatus\.schema\.yaml: [^\n]+$/,
     );
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout.trim(), /^freshness work-states schemas\/work\/ItemStatus\.schema\.yaml: [^\n]+$/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

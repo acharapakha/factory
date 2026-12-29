@@ -58,7 +58,7 @@ function targetsOf(value: unknown): string[] {
 }
 
 /** What one `exports` value resolves to under `conditions`: the first key that matches wins, as in Node. */
-function resolveTarget(value: unknown, conditions: readonly string[]): string | null | undefined {
+export function resolveTarget(value: unknown, conditions: readonly string[]): string | null | undefined {
   if (typeof value === "string" || value === null) return value;
   if (Array.isArray(value)) return value.map((v) => resolveTarget(v, conditions)).find((v) => typeof v === "string");
   if (typeof value !== "object") return undefined;
@@ -119,6 +119,7 @@ const SINGLE: Readonly<Record<string, readonly [kind: Kind, name: string]>> = {
   contracts: ["contracts", "contracts"],
   ports: ["ports", "ports"],
   testkit: ["testkit", "testkit"],
+  "testkit-processes": ["testkit", "testkit-processes"],
   "platform-db": ["platform", "db"],
 };
 

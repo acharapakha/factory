@@ -1,7 +1,6 @@
 // The remember_rule machine and its within_bounds check through the package entry. A rule replaces repeated
 // lowest-tier action approvals only, within fixed bounds; every bound that does not hold refuses the grant.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   type ActionClassFacts,
@@ -52,7 +51,7 @@ function run(state: RememberRuleState, events: readonly RememberRuleEvent[]): Re
   let current = state;
   for (const event of events) {
     const next = rememberRuleTransition(current, event);
-    assert.ok(next.ok, `${current.tag} refused ${event.type}`);
+    if (!next.ok) expect.unreachable(`${current.tag} refused ${event.type}`);
     current = next.value.state;
   }
   return current;
@@ -61,7 +60,7 @@ function run(state: RememberRuleState, events: readonly RememberRuleEvent[]): Re
 // Why: a rule may only stand in for a T2 action approval; a T3 action, a gate, a release, a shipping effect or a
 // floored cell must always reach the owner, so each refuses the grant with its own reason.
 test("within_bounds holds only for a T2 action approval outside every floor, release and shipping effect", () => {
-  assert.deepEqual(rememberRuleBounds(RULE, FACTS), []);
+  expect(rememberRuleBounds(RULE, FACTS)).toStrictEqual([]);
   const cases: [string, RuleGrantFacts][] = [
     ["action_class_mismatch", facts({ id: "merge" })],
     ["not_t2", facts({ tier: "T3" })],
@@ -71,30 +70,36 @@ test("within_bounds holds only for a T2 action approval outside every floor, rel
     ["shipping_effect", facts({ shipping: true })],
     ["floor", facts({ floored: true })],
   ];
-  for (const [reason, f] of cases) assert.deepEqual(rememberRuleBounds(RULE, f), [reason], reason);
+  for (const [reason, f] of cases) expect<unknown>(rememberRuleBounds(RULE, f), reason).toStrictEqual([reason]);
 });
 
 // Why: a rule whose proposer predicate can match an untrusted and sensitive context would let exactly the context
 // the taint rules distrust act without the owner.
 test("within_bounds refuses a proposer condition that can match an untrusted and sensitive context", () => {
-  assert.deepEqual(rememberRuleBounds(rule({ proposerCondition: { sensitive: false } }), FACTS), []);
-  assert.deepEqual(rememberRuleBounds(rule({ proposerCondition: { untrusted: false, sensitive: true } }), FACTS), []);
+  expect(rememberRuleBounds(rule({ proposerCondition: { sensitive: false } }), FACTS)).toStrictEqual([]);
+  expect(rememberRuleBounds(rule({ proposerCondition: { untrusted: false, sensitive: true } }), FACTS)).toStrictEqual(
+    [],
+  );
   for (const cond of [{}, { sensitive: true }, JSON.parse('{"untrusted":true,"sensitive":true}')])
-    assert.deepEqual(rememberRuleBounds(rule({ proposerCondition: cond }), FACTS), ["proposer_untrusted_sensitive"]);
+    expect(rememberRuleBounds(rule({ proposerCondition: cond }), FACTS)).toStrictEqual([
+      "proposer_untrusted_sensitive",
+    ]);
 });
 
 // Why: a rule names one exact system and object; a pattern there, or an alternation in the ref glob, would cover
 // targets the owner never saw.
 test("within_bounds refuses a target that is not exact, or a ref glob that is more than one pattern", () => {
-  assert.deepEqual(rememberRuleBounds(rule({ target: { system: "github", object: "acme/app" } }), FACTS), []);
+  expect(rememberRuleBounds(rule({ target: { system: "github", object: "acme/app" } }), FACTS)).toStrictEqual([]);
   for (const target of [
     { system: "github", object: "acme/*" },
     { system: "*", object: "acme/app" },
     { system: "github", object: "" },
   ])
-    assert.deepEqual(rememberRuleBounds(rule({ target }), FACTS), ["target_not_exact"], JSON.stringify(target));
+    expect(rememberRuleBounds(rule({ target }), FACTS), JSON.stringify(target)).toStrictEqual(["target_not_exact"]);
   for (const refGlob of ["", "{main,feat/*}"])
-    assert.deepEqual(rememberRuleBounds(rule({ target: { ...RULE.target, refGlob } }), FACTS), ["ref_glob"], refGlob);
+    expect(rememberRuleBounds(rule({ target: { ...RULE.target, refGlob } }), FACTS), refGlob).toStrictEqual([
+      "ref_glob",
+    ]);
 });
 
 // Why: a rule never outlives its bound: the session for a session rule, seven days for a project rule; an expiry
@@ -102,36 +107,36 @@ test("within_bounds refuses a target that is not exact, or a ref glob that is mo
 test("within_bounds refuses an expiry past its scope's bound, in the past, or not finite", () => {
   const sessionEnd = at(1_000 + 3_600_000);
   const session = rule({ scope: "session", expiresAt: sessionEnd });
-  assert.deepEqual(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: sessionEnd }), []);
-  assert.deepEqual(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: at(1_000 + 60_000) }), ["expiry_bound"]);
-  assert.deepEqual(rememberRuleBounds(session, FACTS), ["expiry_bound"], "a session rule needs the session's end");
-  assert.deepEqual(rememberRuleBounds(rule({ expiresAt: at(1_000 + REMEMBER_PROJECT_MAX_MS) }), FACTS), []);
-  assert.deepEqual(rememberRuleBounds(rule({ expiresAt: at(1_001 + REMEMBER_PROJECT_MAX_MS) }), FACTS), [
+  expect(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: sessionEnd })).toStrictEqual([]);
+  expect(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: at(1_000 + 60_000) })).toStrictEqual(["expiry_bound"]);
+  expect(rememberRuleBounds(session, FACTS), "a session rule needs the session's end").toStrictEqual(["expiry_bound"]);
+  expect(rememberRuleBounds(rule({ expiresAt: at(1_000 + REMEMBER_PROJECT_MAX_MS) }), FACTS)).toStrictEqual([]);
+  expect(rememberRuleBounds(rule({ expiresAt: at(1_001 + REMEMBER_PROJECT_MAX_MS) }), FACTS)).toStrictEqual([
     "expiry_bound",
   ]);
-  assert.deepEqual(rememberRuleBounds(rule({ expiresAt: NOW }), FACTS), ["expiry_bound"]);
-  assert.deepEqual(rememberRuleBounds(rule({ expiresAt: JSON.parse("1e400") }), FACTS), ["expiry_bound"]);
-  assert.equal(REMEMBER_PROJECT_MAX_MS, 7 * DAY);
+  expect(rememberRuleBounds(rule({ expiresAt: NOW }), FACTS)).toStrictEqual(["expiry_bound"]);
+  expect(rememberRuleBounds(rule({ expiresAt: JSON.parse("1e400") }), FACTS)).toStrictEqual(["expiry_bound"]);
+  expect(REMEMBER_PROJECT_MAX_MS).toBe(7 * DAY);
 });
 
 // Why: a rule's uses are finite and small; zero, a fraction or more than the cap would let it run unbounded.
 test("within_bounds refuses maxUses outside 1..20", () => {
-  assert.deepEqual(rememberRuleBounds(rule({ maxUses: REMEMBER_MAX_USES }), FACTS), []);
+  expect(rememberRuleBounds(rule({ maxUses: REMEMBER_MAX_USES }), FACTS)).toStrictEqual([]);
   for (const maxUses of [0, 21, 1.5])
-    assert.deepEqual(rememberRuleBounds(rule({ maxUses }), FACTS), ["max_uses"], `${maxUses}`);
-  assert.equal(REMEMBER_MAX_USES, 20);
+    expect(rememberRuleBounds(rule({ maxUses }), FACTS), `${maxUses}`).toStrictEqual(["max_uses"]);
+  if (REMEMBER_MAX_USES !== 20) expect.unreachable();
 });
 
 // Why: the machine applies the same check: a grant out of bounds ends refused and names why; one within bounds
 // activates with all its uses.
 test("owner_grants activates a rule within bounds and refuses one outside them", () => {
-  assert.deepEqual(run(proposeRule(RULE), [{ type: "owner_grants", facts: FACTS }]), {
+  expect(run(proposeRule(RULE), [{ type: "owner_grants", facts: FACTS }])).toStrictEqual({
     tag: "active",
     rule: RULE,
     grantedAt: NOW,
     usesLeft: 3,
   });
-  assert.deepEqual(run(proposeRule(RULE), [{ type: "owner_grants", facts: facts({ tier: "T3" }) }]), {
+  expect(run(proposeRule(RULE), [{ type: "owner_grants", facts: facts({ tier: "T3" }) }])).toStrictEqual({
     tag: "refused",
     rule: RULE,
     violations: ["not_t2"],
@@ -142,18 +147,18 @@ test("owner_grants activates a rule within bounds and refuses one outside them",
 test("each use consumes one; the last use exhausts the rule", () => {
   const active = run(proposeRule(RULE), [{ type: "owner_grants", facts: FACTS }]);
   const use: RememberRuleEvent = { type: "used", at: at(2_000) };
-  assert.deepEqual(run(active, [use]), { tag: "active", rule: RULE, grantedAt: NOW, usesLeft: 2 });
-  assert.equal(run(active, [use, use, use]).tag, "exhausted");
+  expect(run(active, [use])).toStrictEqual({ tag: "active", rule: RULE, grantedAt: NOW, usesLeft: 2 });
+  if (run(active, [use, use, use]).tag !== "exhausted") expect.unreachable();
   const after = rememberRuleTransition(run(active, [use, use, use]), use);
-  assert.ok(!after.ok);
+  if (after.ok) expect.unreachable();
 });
 
 // Why: a use at or after the expiry must not be counted as authorized, even before the expiry timer has fired.
 test("a use at or after the expiry is rejected as rule_expired", () => {
   const active = run(proposeRule(RULE), [{ type: "owner_grants", facts: FACTS }]);
   const late = rememberRuleTransition(active, { type: "used", at: RULE.expiresAt });
-  assert.ok(!late.ok);
-  assert.equal(late.error.rejected, "rule_expired");
+  if (late.ok) expect.unreachable();
+  if (late.error.rejected !== "rule_expired") expect.unreachable();
 });
 
 // Why: a session's end closes only a session rule; a project rule lives to its own expiry. Revocation by the owner
@@ -161,14 +166,14 @@ test("a use at or after the expiry is rejected as rule_expired", () => {
 test("session end expires only a session rule; revocation and tightening revoke any active rule", () => {
   const session = rule({ scope: "session" });
   const grant: RememberRuleEvent = { type: "owner_grants", facts: { ...FACTS, sessionEndsAt: RULE.expiresAt } };
-  assert.equal(run(proposeRule(session), [grant, { type: "session_ended" }]).tag, "expired");
+  if (run(proposeRule(session), [grant, { type: "session_ended" }]).tag !== "expired") expect.unreachable();
   const project = run(proposeRule(RULE), [grant]);
   const ended = rememberRuleTransition(project, { type: "session_ended" });
-  assert.ok(!ended.ok);
-  assert.equal(ended.error.rejected, "invalid_transition");
-  assert.equal(run(project, [{ type: "ttl_elapsed" }]).tag, "expired");
-  assert.deepEqual(run(project, [{ type: "owner_revokes" }]), { tag: "revoked", rule: RULE, by: "owner" });
-  assert.deepEqual(run(project, [{ type: "policy_tightened" }]), { tag: "revoked", rule: RULE, by: "policy" });
+  if (ended.ok) expect.unreachable();
+  if (ended.error.rejected !== "invalid_transition") expect.unreachable();
+  if (run(project, [{ type: "ttl_elapsed" }]).tag !== "expired") expect.unreachable();
+  expect(run(project, [{ type: "owner_revokes" }])).toStrictEqual({ tag: "revoked", rule: RULE, by: "owner" });
+  expect(run(project, [{ type: "policy_tightened" }])).toStrictEqual({ tag: "revoked", rule: RULE, by: "policy" });
 });
 
 // Why: a comparison with NaN, Infinity or a string is false or coerced, so an unreadable clock or session end would
@@ -178,21 +183,21 @@ test("within_bounds refuses a grant time or a session end it cannot order", () =
   const end = RULE.expiresAt;
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, "1000", null]) {
     const t = bad as Instant;
-    assert.deepEqual(rememberRuleBounds(RULE, { ...FACTS, now: t }), ["expiry_bound"], `project now ${bad}`);
-    assert.deepEqual(rememberRuleBounds(session, { ...FACTS, now: t, sessionEndsAt: end }), ["expiry_bound"]);
-    assert.deepEqual(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: t }), ["expiry_bound"], `end ${bad}`);
+    expect(rememberRuleBounds(RULE, { ...FACTS, now: t }), `project now ${bad}`).toStrictEqual(["expiry_bound"]);
+    expect(rememberRuleBounds(session, { ...FACTS, now: t, sessionEndsAt: end })).toStrictEqual(["expiry_bound"]);
+    expect(rememberRuleBounds(session, { ...FACTS, sessionEndsAt: t }), `end ${bad}`).toStrictEqual(["expiry_bound"]);
   }
-  assert.deepEqual(rememberRuleBounds(rule({ expiresAt: JSON.parse('"2000"') }), FACTS), ["expiry_bound"]);
+  expect(rememberRuleBounds(rule({ expiresAt: JSON.parse('"2000"') }), FACTS)).toStrictEqual(["expiry_bound"]);
 });
 
 // Why: a pattern test on a missing or non-string target matches nothing, which would read as an exact target.
 test("within_bounds refuses a target or an action class that is not a string", () => {
   for (const target of ['{"object":"acme/app"}', '{"system":"github"}', '{"system":"github","object":["acme/app"]}'])
-    assert.deepEqual(rememberRuleBounds(rule({ target: JSON.parse(target) }), FACTS), ["target_not_exact"], target);
+    expect(rememberRuleBounds(rule({ target: JSON.parse(target) }), FACTS), target).toStrictEqual(["target_not_exact"]);
   const refGlob = JSON.parse('{"system":"github","object":"acme/app","refGlob":null}');
-  assert.deepEqual(rememberRuleBounds(rule({ target: refGlob }), FACTS), ["ref_glob"]);
+  expect(rememberRuleBounds(rule({ target: refGlob }), FACTS)).toStrictEqual(["ref_glob"]);
   const none = JSON.parse("null");
-  assert.deepEqual(rememberRuleBounds(rule({ actionClass: none }), facts({ id: none })), ["action_class_mismatch"]);
+  expect(rememberRuleBounds(rule({ actionClass: none }), facts({ id: none }))).toStrictEqual(["action_class_mismatch"]);
 });
 
 // Why: a use authorizes an action, so its time must lie between the grant and the expiry, and the stored count must
@@ -201,8 +206,8 @@ test("a use at an unreadable time, before the grant, or on an unreadable count i
   const active = run(proposeRule(RULE), [{ type: "owner_grants", facts: FACTS }]);
   for (const t of [Number.NaN, Number.NEGATIVE_INFINITY, 1.5, "2000", null, 999]) {
     const next = rememberRuleTransition(active, { type: "used", at: t as Instant });
-    assert.ok(!next.ok, `${t}`);
-    assert.equal(next.error.rejected, "invalid_input", `${t}`);
+    if (next.ok) expect.unreachable(`${t}`);
+    expect(next.error.rejected, `${t}`).toBe("invalid_input");
   }
   const once = rule({ maxUses: 1 });
   const broken: [string, RememberRule, Instant, number][] = [
@@ -222,15 +227,15 @@ test("a use at an unreadable time, before the grant, or on an unreadable count i
       { tag: "active", rule: stored, grantedAt, usesLeft },
       { type: "used", at: NOW },
     );
-    assert.ok(!next.ok, what);
-    assert.equal(next.error.rejected, "invalid_input", what);
+    if (next.ok) expect.unreachable(what);
+    expect(next.error.rejected, what).toBe("invalid_input");
   }
   const session = rule({ scope: "session" });
   const used = rememberRuleTransition(
     { tag: "active", rule: session, grantedAt: NOW, usesLeft: 1 },
     { type: "used", at: NOW },
   );
-  assert.ok(used.ok, "a stored session rule needs no session end to be used");
+  if (!used.ok) expect.unreachable("a stored session rule needs no session end to be used");
 });
 
 // Why: every decision a rule makes cites the rule, who granted it and the policy it was granted under; a rule without
@@ -238,5 +243,7 @@ test("a use at an unreadable time, before the grant, or on an unreadable count i
 test("within_bounds refuses a rule without its id, its granter or its policy revision", () => {
   for (const field of ["ruleId", "grantedBy", "policyRevision"])
     for (const bad of ["", null, undefined, 1])
-      assert.deepEqual(rememberRuleBounds({ ...RULE, [field]: bad }, FACTS), ["identity_missing"], `${field} ${bad}`);
+      expect(rememberRuleBounds({ ...RULE, [field]: bad }, FACTS), `${field} ${bad}`).toStrictEqual([
+        "identity_missing",
+      ]);
 });

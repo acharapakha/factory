@@ -1,18 +1,20 @@
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
+import { approvalDeps } from "../src/bindings/activities.ts";
+import { approverStillCounts } from "../src/bindings/critical.ts";
+import { ids, service } from "./fixtures.ts";
 
-// The desk and dispatch must see the same grant, including workers that received none.
+// The desk and dispatch must enforce the same project grant and critical paths.
 test("the worker passes its review switch to the approval request", () => {
-  const script = `
-    import { approvalDeps } from "./src/bindings/activities.ts";
-    const criticalPaths = ["infra/**"];
-    const switches = [{ reviewApproval: true, criticalPaths }, { reviewApproval: false, criticalPaths }, { criticalPaths }];
-    console.log(JSON.stringify(switches.map(options => approvalDeps(options).reviewApproval)));
-  `;
-  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
-    cwd: new URL("../", import.meta.url),
-    encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(result), [{ criticalPaths: ["infra/**"] }, false, false]);
+  const criticalPaths = ["infra/**"];
+  const options = { criticalPaths, context: { projectId: ids.projectId }, build: "build", service, report: () => {} };
+  expect(approvalDeps(options).reviewApproval).toBe(false);
+  expect(approvalDeps({ ...options, reviewApproval: false }).reviewApproval).toBe(false);
+  expect(approvalDeps({ ...options, reviewApproval: true }).reviewApproval).toEqual({ criticalPaths });
+});
+// Delegated decisions expire with their grant. Missing identities can never approve.
+test("distinguishes direct and delegated approvals", () => {
+  expect(approverStillCounts(null, true)).toBe(false);
+  expect(approverStillCounts({ ...service, kind: "human" }, false)).toBe(true);
+  for (const allowed of [false, true])
+    expect(approverStillCounts({ ...service, via: "agent-review" }, allowed)).toBe(allowed);
 });

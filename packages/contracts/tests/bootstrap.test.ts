@@ -1,13 +1,12 @@
 // The error bootstrap and negotiation shapes, black box: the exported validators and status map, and the
-// contracts CLI's `frozen` check over a changed copy of the bootstrap family.
+// the `frozen` check over a changed copy of the bootstrap family.
 
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import { frozen as checkFrozen } from "../scripts/frozen.ts";
 import * as contracts from "../src/index.ts";
 import {
   type BootstrapProblem,
@@ -20,7 +19,6 @@ import {
 } from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
 
 function readJson(path: string): { readonly value: unknown } {
   const parsed: { value: unknown } = JSON.parse(readFileSync(path, "utf8"));
@@ -41,24 +39,24 @@ test("a client decodes a bootstrap problem with a code it does not know, and sti
       retryAfterMs: 1000,
     }),
   );
-  assert.equal(validateBootstrapProblem(later), true);
+  expect(validateBootstrapProblem(later)).toBe(true);
   if (!validateBootstrapProblem(later)) return;
   const code: BootstrapProblem["code"] = later.code;
-  assert.equal(code, "quota_exhausted");
+  if (code !== "quota_exhausted") expect.unreachable();
 
   const extraMember = { ...later, detail: "a member major 1 never had" };
   const notACode = { ...later, code: "quota exhausted" };
-  assert.equal(validateBootstrapProblem(extraMember), false);
-  assert.equal(validateBootstrapProblem(notACode), false);
+  expect(validateBootstrapProblem(extraMember)).toBe(false);
+  expect(validateBootstrapProblem(notACode)).toBe(false);
 });
 
 // Why: a business Problem has members the closed bootstrap does not know; an old client must still read
 // its core (code, title, status) instead of failing to decode the error at all.
 test("the bootstrap core of a business problem decodes, and a body without a valid core does not", () => {
   const stale = readJson(join(PACKAGE, "fixtures", "valid", "common", "Problem", "stale-revision.json")).value;
-  assert.ok(typeof stale === "object" && stale !== null);
-  assert.equal(validateBootstrapProblem(stale), false);
-  assert.deepEqual(decodeProblemCore(stale), {
+  if (!(typeof stale === "object" && stale !== null)) expect.unreachable();
+  expect(validateBootstrapProblem(stale)).toBe(false);
+  expect(decodeProblemCore(stale)).toStrictEqual({
     type: "urn:factory:problem:stale_revision",
     title: "Stale revision",
     status: 409,
@@ -66,30 +64,27 @@ test("the bootstrap core of a business problem decodes, and a body without a val
     retryable: false,
     correlationId: "corr-7",
   });
-  assert.equal(decodeProblemCore({ code: "stale_revision", title: "Stale revision" }), undefined);
+  expect(decodeProblemCore({ code: "stale_revision", title: "Stale revision" })).toBe(undefined);
   const withGetter = Object.defineProperty({ ...stale }, "message", {
     enumerable: true,
     get() {
       throw new Error("a business member was read");
     },
   });
-  assert.equal(decodeProblemCore(withGetter)?.code, "stale_revision");
+  if (decodeProblemCore(withGetter)?.code !== "stale_revision") expect.unreachable();
 });
 
 // Why: the status map is what every HTTP adapter answers with; access_denied answers 404 so a forbidden
 // target looks like a missing one, and a version error must use the codes clients branch on.
 test("the status map answers each code with its documented status", () => {
-  assert.deepEqual(
-    [
-      HTTP_STATUS.access_denied,
-      HTTP_STATUS.unauthenticated,
-      HTTP_STATUS.login_unavailable,
-      HTTP_STATUS.client_too_old,
-      HTTP_STATUS.unsupported_version,
-      HTTP_STATUS.POLICY_STORE_UNAVAILABLE,
-    ],
-    [404, 401, 503, 410, 400, 503],
-  );
+  expect([
+    HTTP_STATUS.access_denied,
+    HTTP_STATUS.unauthenticated,
+    HTTP_STATUS.login_unavailable,
+    HTTP_STATUS.client_too_old,
+    HTTP_STATUS.unsupported_version,
+    HTTP_STATUS.POLICY_STORE_UNAVAILABLE,
+  ]).toStrictEqual([404, 401, 503, 410, 400, 503]);
   const stale: Problem = {
     type: problemType("stale_revision"),
     title: "Stale revision",
@@ -98,7 +93,7 @@ test("the status map answers each code with its documented status", () => {
     retryable: false,
     correlationId: "corr-2",
   };
-  assert.deepEqual([stale.type, stale.status], ["urn:factory:problem:stale_revision", 409]);
+  expect([stale.type, stale.status]).toStrictEqual(["urn:factory:problem:stale_revision", 409]);
 });
 
 // Why: rate_limited is a bootstrap code only (reserved, 429); a business Problem cannot carry it until it
@@ -112,27 +107,17 @@ test("rate_limited has a status and is a bootstrap code, not a business one", ()
     retryable: true,
     correlationId: "corr-3",
   };
-  assert.equal(limited.status, 429);
-  assert.equal(validateBootstrapProblem(limited), true);
-  assert.equal(contracts.validateProblem(limited), false);
+  if (limited.status !== 429) expect.unreachable();
+  expect(validateBootstrapProblem(limited)).toBe(true);
+  expect(contracts.validateProblem(limited)).toBe(false);
 });
 
-interface Finding {
-  readonly rule: string;
-  readonly file: string;
-  readonly what: string;
+async function frozen(root: string) {
+  const findings = await checkFrozen(root);
+  return { code: findings.length ? 1 : 0, findings };
 }
-
-function frozen(root: string): { code: number | null; findings: Finding[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "frozen", "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: { findings: Finding[] } = JSON.parse(r.stdout);
-  return { code: r.status, findings: parsed.findings };
-}
-
 /** A copy of the bootstrap family, its frozen baseline and the format predicates, to change without touching the real tree. */
-function withCopy(body: (dir: string) => void): void {
+async function withCopy(body: (dir: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "contracts-frozen-"));
   try {
     cpSync(join(PACKAGE, "schemas", "bootstrap"), join(dir, "schemas", "bootstrap"), { recursive: true });
@@ -146,7 +131,7 @@ function withCopy(body: (dir: string) => void): void {
     ]) {
       cpSync(join(PACKAGE, file), join(dir, file));
     }
-    body(dir);
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -154,7 +139,7 @@ function withCopy(body: (dir: string) => void): void {
 
 function replaceIn(path: string, from: string, to: string): void {
   const text = readFileSync(path, "utf8");
-  assert.ok(text.includes(from), `${path} contains ${from}`);
+  if (!text.includes(from)) expect.unreachable(`${path} contains ${from}`);
   writeFileSync(path, text.replace(from, to));
 }
 
@@ -165,11 +150,11 @@ function edit(dir: string, name: string, from: string, to: string): void {
 const BASELINE = "published/bootstrap/v1";
 
 // Why: new codes and better documentation are the only changes an old client survives; they must pass.
-test("the frozen check accepts a new code and changed documentation", () => {
-  withCopy((dir) => {
+test("the frozen check accepts a new code and changed documentation", async () => {
+  await withCopy(async (dir) => {
     edit(dir, "BootstrapProblem", "        rate_limited,\n", "        rate_limited,\n        quota_exhausted,\n");
     edit(dir, "VersionsResponse", "description: Every major served", "description: All majors served");
-    assert.deepEqual(frozen(dir), { code: 0, findings: [] });
+    expect(await frozen(dir)).toStrictEqual({ code: 0, findings: [] });
   });
 });
 
@@ -178,7 +163,7 @@ test("the frozen check accepts a new code and changed documentation", () => {
 // removed code, a new code outside the code pattern, a reference into a family that moves on its own, a
 // shape gone or new), in the baseline edited along with it or deleted with it, or in the code that
 // turns the text into a validator (format predicates, generator, format and annotation lists, Ajv version), which the text does not show.
-test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", () => {
+test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", async () => {
   const schema = (name: string): string => `schemas/bootstrap/${name}.schema.yaml`;
   const cases: [string, (dir: string) => void, [string, ...string[]]][] = [
     [
@@ -287,15 +272,14 @@ test("the frozen check rejects any other change to the bootstrap family, at each
     ],
   ];
   for (const [name, change, files] of cases) {
-    withCopy((dir) => {
+    await withCopy(async (dir) => {
       change(dir);
-      const r = frozen(dir);
-      assert.equal(r.code, 1, name);
-      assert.deepEqual(
+      const r = await frozen(dir);
+      expect(r.code, name).toBe(1);
+      expect(
         r.findings.map((f) => [f.rule, f.file]),
-        files.map((file) => ["bootstrap-frozen", file]),
         name,
-      );
+      ).toStrictEqual(files.map((file) => ["bootstrap-frozen", file]));
     });
   }
 });
@@ -314,14 +298,14 @@ test("the generated validators and the published baseline accept and reject exac
   const exported = new Map<string, unknown>(Object.entries(contracts));
   for (const [name, sets] of Object.entries(corpus)) {
     const validate = exported.get(`validate${name}`);
-    assert.ok(isValidator(validate), name);
+    if (!isValidator(validate)) expect.unreachable(name);
     const { accept, reject } = sets;
     const standard = new Ajv2020({ strict: false, formats }).compile(
       JSON.parse(readFileSync(join(PACKAGE, BASELINE, `${name}.schema.json`), "utf8")),
     );
     for (const check of [validate, standard]) {
-      for (const sample of accept) assert.equal(check(sample), true, `${name} accepts ${JSON.stringify(sample)}`);
-      for (const sample of reject) assert.equal(check(sample), false, `${name} rejects ${JSON.stringify(sample)}`);
+      for (const sample of accept) expect(check(sample), `${name} accepts ${JSON.stringify(sample)}`).toBe(true);
+      for (const sample of reject) expect(check(sample), `${name} rejects ${JSON.stringify(sample)}`).toBe(false);
     }
   }
 });

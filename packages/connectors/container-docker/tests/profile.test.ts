@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type TestContext, test } from "node:test";
 import * as docker from "@acharapakha/factory-connectors/container-docker";
 import type {
   ContainerRuntimeResult,
@@ -24,11 +23,11 @@ import type {
 } from "@acharapakha/factory-ports/container-runtime";
 
 function success<T>(result: ContainerRuntimeResult<T>) {
-  if (!result.ok) assert.fail(result.error.kind);
+  if (!result.ok) expect.unreachable(result.error.kind);
   return result.value;
 }
 function failure(result: ContainerRuntimeResult<unknown>) {
-  if (result.ok) assert.fail("expected failure");
+  if (result.ok) expect.unreachable("expected failure");
   return result.error.kind;
 }
 
@@ -99,9 +98,9 @@ const resourceNetwork = {
 const entry = "/usr/local/bin/sandbox-entry";
 const probe = "e".repeat(64);
 
-function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
+function fixture(policy: ImageClassPolicy = manifest) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "docker-")));
-  t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dataRoot, { recursive: true, force: true }));
   const project = join(dataRoot, "projects/project");
   const workspace = join(project, "runs/run/workspace");
   const home = join(project, "runs/run/home/task");
@@ -135,7 +134,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     transport: async (request) => {
       calls.push(request);
       if (request.path === "/networks/create") {
-        assert.ok(isRecord(request.body));
+        if (!isRecord(request.body)) expect.unreachable();
         routes[`/networks/${probe}`] = { ...network, Id: probe, Name: request.body.Name, Labels: request.body.Labels };
       }
       const value = routes[request.path.replace(/(filters)=.+$/, "$1")];
@@ -153,7 +152,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
 
 function readFixture(path: string): Record<string, unknown> {
   const data: unknown = JSON.parse(readFileSync(path, "utf8"));
-  assert.ok(isRecord(data));
+  if (!isRecord(data)) expect.unreachable();
   return data;
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,12 +160,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 const basePolicy = readFixture(join(profileDir, "seccomp.json"));
 const security = `seccomp=${JSON.stringify(basePolicy)}`;
-test("strict payload pins every field, ignores image labels and keeps the environment explicit", async (t) => {
-  const { load, workspace, home, calls } = fixture(t);
+test("strict payload pins every field, ignores image labels and keeps the environment explicit", async () => {
+  const { load, workspace, home, calls } = fixture();
   const body = success(await load().sandbox({ ...sandbox, limits: { cpus: 0.5 } }));
-  assert.match(body.Labels["factory.spec_digest"], /^[a-f0-9]{64}$/);
-  assert.match(body.Labels["factory.created_at_ms"], /^\d+$/);
-  assert.deepEqual(body, {
+  expect(body.Labels["factory.spec_digest"]).toMatch(/^[a-f0-9]{64}$/);
+  expect(body.Labels["factory.created_at_ms"]).toMatch(/^\d+$/);
+  expect<unknown>(body).toStrictEqual({
     Image: imageId,
     Hostname: "sandbox",
     User: "10001:10001",
@@ -223,7 +222,7 @@ test("strict payload pins every field, ignores image labels and keeps the enviro
       ],
     },
   });
-  assert.equal(calls.filter((c) => c.path.startsWith("/images/")).length, 1);
+  if (calls.filter((c) => c.path.startsWith("/images/")).length !== 1) expect.unreachable();
 });
 
 for (const [file, change] of [
@@ -239,15 +238,15 @@ for (const [file, change] of [
   ["seccomp.json", { syscalls: [{ action: "unknown", names: ["clone"] }] }],
   ["seccomp.json", { syscalls: [{ action: "SCMP_ACT_ALLOW", names: ["unshare"] }] }],
 ] as const) {
-  test(`${file} refuses ${Object.keys(change)[0] ?? "empty policy"} drift ${JSON.stringify(change)}`, (t) => {
-    const { options, calls } = fixture(t);
+  test(`${file} refuses ${Object.keys(change)[0] ?? "empty policy"} drift ${JSON.stringify(change)}`, () => {
+    const { options, calls } = fixture();
     const dir = options.dataRoot;
     for (const name of ["profile.json", "profile.schema.json", "seccomp.json"])
       copyFileSync(join(profileDir, name), join(dir, name));
     const path = join(dir, file);
     writeFileSync(path, JSON.stringify(Object.keys(change).length ? { ...readFixture(path), ...change } : {}));
-    assert.equal(failure(docker.dockerProfile({ ...options, profileDir: dir })), "invalid_spec");
-    assert.equal(calls.length, 0);
+    expect(failure(docker.dockerProfile({ ...options, profileDir: dir }))).toBe("invalid_spec");
+    if (calls.length !== 0) expect.unreachable();
   });
 }
 
@@ -264,13 +263,13 @@ for (const [reason, change] of [
   ["sibling assignment", { scope: { ...scope, assignmentId: "../other" } }],
   ["journal override", { mounts: [{ source: "journal" }] }],
 ] as const) {
-  test(`${reason} fails before transport`, async (t) => {
-    const { load, calls } = fixture(t);
+  test(`${reason} fails before transport`, async () => {
+    const { load, calls } = fixture();
     const input = { ...sandbox };
     Object.assign(input, change);
     const result = await load().sandbox(input);
-    assert.equal(result.ok, false);
-    assert.equal(calls.length, 0);
+    if (result.ok !== false) expect.unreachable();
+    if (calls.length !== 0) expect.unreachable();
   });
 }
 
@@ -280,17 +279,16 @@ for (const [path, target] of [
   ["runs/run/home/task", "runs/run/home/other"],
   ["resources/db/data", "resources/other/data"],
 ] as const) {
-  test(`a symlink cannot redirect a mount to ${target}`, async (t) => {
-    const { project, load, calls } = fixture(t);
+  test(`a symlink cannot redirect a mount to ${target}`, async () => {
+    const { project, load, calls } = fixture();
     mkdirSync(join(project, target), { recursive: true, mode: 0o700 });
     rmSync(join(project, path), { recursive: true });
     symlinkSync(join(project, target), join(project, path));
     const translate = load();
-    assert.equal(
+    expect(
       failure(await (path.startsWith("resources") ? translate.resource(resource) : translate.sandbox(sandbox))),
-      "policy_violation",
-    );
-    assert.equal(calls.length, 0);
+    ).toBe("policy_violation");
+    if (calls.length !== 0) expect.unreachable();
   });
 }
 function stagedSkill(project: string) {
@@ -302,11 +300,11 @@ function stagedSkill(project: string) {
   const listing = `${sha("read this\n")} - SKILL.md\n${sha("#!/bin/sh\n")} x scripts/check\n`;
   return { root, skills: [{ skillId: "review", digest: `sha256:${sha(listing)}` }] };
 }
-test("a checking run's workspace and the skills are mounted read-only", async (t) => {
-  const { project, load, workspace, home } = fixture(t);
+test("a checking run's workspace and the skills are mounted read-only", async () => {
+  const { project, load, workspace, home } = fixture();
   const { root, skills } = stagedSkill(project);
   const body = success(await load().sandbox({ ...sandbox, workspace: "read_only_clone", skills }));
-  assert.deepEqual(body.HostConfig.Mounts, [
+  expect(body.HostConfig.Mounts).toStrictEqual([
     { Type: "bind", Source: workspace, Target: "/workspace", ReadOnly: true },
     { Type: "bind", Source: home, Target: "/home/sandbox", ReadOnly: false },
     { Type: "bind", Source: root, Target: "/etc/factory/skills", ReadOnly: true },
@@ -321,21 +319,21 @@ for (const [reason, change] of [
   ["missing", (root: string) => rmSync(join(root, "review"), { recursive: true })],
   ["accompanied by another", (root: string) => mkdirSync(join(root, "extra"))],
 ] as const) {
-  test(`a skill that is ${reason} stops the create before transport`, async (t) => {
-    const { project, load, calls } = fixture(t);
+  test(`a skill that is ${reason} stops the create before transport`, async () => {
+    const { project, load, calls } = fixture();
     const { root, skills } = stagedSkill(project);
     if (reason === "changed") rmSync(join(root, "review/SKILL.md"));
     change(root);
-    assert.equal(failure(await load().sandbox({ ...sandbox, skills })), "policy_violation");
-    assert.equal(calls.length, 0);
+    expect(failure(await load().sandbox({ ...sandbox, skills }))).toBe("policy_violation");
+    if (calls.length !== 0) expect.unreachable();
   });
 }
 
-test("a public ancestor exposes private homes even when the leaf is private", async (t) => {
-  const { project, load, calls } = fixture(t);
+test("a public ancestor exposes private homes even when the leaf is private", async () => {
+  const { project, load, calls } = fixture();
   chmodSync(join(project, "runs/run/home"), 0o755);
-  assert.equal(failure(await load().sandbox(sandbox)), "policy_violation");
-  assert.equal(calls.length, 0);
+  expect(failure(await load().sandbox(sandbox))).toBe("policy_violation");
+  if (calls.length !== 0) expect.unreachable();
 });
 
 const privateAcl = [
@@ -345,8 +343,8 @@ const privateAcl = [
   "mask::rwx",
   "other::---",
   "default:user::rwx",
-  `default:user:${process.getuid?.()}:rwx`,
-  "default:user:10001:rwx",
+  // When the runner is uid 10001, both grants are the same ACL entry.
+  ...new Set([`default:user:${process.getuid?.()}:rwx`, "default:user:10001:rwx"]),
   "default:group::---",
   "default:mask::rwx",
   "default:other::---",
@@ -361,33 +359,41 @@ for (const [reason, acl] of [
   ["a missing mask", privateAcl.replace("mask::rwx\n", "")],
   ["an unreadable ACL", undefined],
 ] as const) {
-  test(`Linux refuses ${reason} on the assignment home before transport`, async (t) => {
-    t.mock.property(process, "platform", "linux");
-    const { home, load, options, calls } = fixture(t);
+  test(`Linux refuses ${reason} on the assignment home before transport`, async () => {
+    const platform = process.platform;
+    onTestFinished(() => {
+      Object.assign(process, { platform });
+    });
+    Object.assign(process, { platform: "linux" });
+    const { home, load, options, calls } = fixture();
     chmodSync(home, 0o770);
     options.fs.readAcl = async () => {
       if (acl === undefined) throw new Error("unavailable");
       return acl;
     };
-    assert.equal(failure(await load().sandbox(sandbox)), "policy_violation");
-    assert.equal(calls.length, 0);
+    expect(failure(await load().sandbox(sandbox))).toBe("policy_violation");
+    if (calls.length !== 0) expect.unreachable();
   });
 }
-test("Linux permits the provisioned ACL mask only on workspace and assignment home", async (t) => {
-  t.mock.property(process, "platform", "linux");
-  const { workspace, home, project, data, routes, load } = fixture(t);
+test("Linux permits the provisioned ACL mask only on workspace and assignment home", async () => {
+  const platform = process.platform;
+  onTestFinished(() => {
+    Object.assign(process, { platform });
+  });
+  Object.assign(process, { platform: "linux" });
+  const { workspace, home, project, data, routes, load } = fixture();
   for (const dir of [home, workspace, data]) chmodSync(dir, 0o770);
   const translator = load();
   success(await translator.sandbox(sandbox));
   chmodSync(join(project, "runs/run/home"), 0o750);
-  assert.equal(failure(await translator.sandbox(sandbox)), "policy_violation");
+  expect(failure(await translator.sandbox(sandbox))).toBe("policy_violation");
   routes[`/networks/${networkId}`] = resourceNetwork;
-  assert.equal(failure(await translator.resource(resource)), "policy_violation");
+  expect(failure(await translator.resource(resource))).toBe("policy_violation");
 });
 
 for (const kind of ["sandbox", "resource"] as const) {
-  test(`${kind} rechecks mounts after daemon calls`, async (t) => {
-    const { project, home, data, options, routes, load } = fixture(t);
+  test(`${kind} rechecks mounts after daemon calls`, async () => {
+    const { project, home, data, options, routes, load } = fixture();
     if (kind === "resource") routes[`/networks/${networkId}`] = resourceNetwork;
     const leaf = kind === "resource" ? data : home;
     const transport = options.transport;
@@ -400,7 +406,7 @@ for (const kind of ["sandbox", "resource"] as const) {
     };
     const translator = load();
     const result = kind === "resource" ? await translator.resource(resource) : await translator.sandbox(sandbox);
-    assert.equal(failure(result), "policy_violation");
+    expect(failure(result)).toBe("policy_violation");
   });
 }
 
@@ -411,51 +417,51 @@ for (const [reason, patch] of [
   ["an effective gateway", { IPAM: { Config: [{ Gateway: "<nil>" }] } }],
   ["an external network", { Internal: false }],
 ] as const) {
-  test(`${reason} cannot supply sandbox networking`, async (t) => {
-    const { routes, load, calls } = fixture(t);
+  test(`${reason} cannot supply sandbox networking`, async () => {
+    const { routes, load, calls } = fixture();
     routes[`/networks/${networkId}`] = { ...network, ...patch };
-    assert.equal((await load().sandbox(sandbox)).ok, false);
-    assert.ok(calls.some((c) => c.path === `/networks/${networkId}`));
-    assert.ok(calls.every((c) => !c.path.startsWith("/containers/create")));
+    if ((await load().sandbox(sandbox)).ok !== false) expect.unreachable();
+    if (!calls.some((c) => c.path === `/networks/${networkId}`)) expect.unreachable();
+    if (!calls.every((c) => !c.path.startsWith("/containers/create"))) expect.unreachable();
   });
 }
 
-test("the daemon must confirm the approved digest", async (t) => {
-  const { routes, load } = fixture(t);
+test("the daemon must confirm the approved digest", async () => {
+  const { routes, load } = fixture();
   routes[`/images/${encodeURIComponent(image)}/json`] = { Id: imageId, RepoDigests: [] };
-  assert.equal(failure(await load().sandbox(sandbox)), "image_digest_mismatch");
+  expect(failure(await load().sandbox(sandbox))).toBe("image_digest_mismatch");
 });
-test("local tags cannot move past an expected immutable ID", async (t) => {
-  const { load } = fixture(t, {
+test("local tags cannot move past an expected immutable ID", async () => {
+  const { load } = fixture({
     mode: "local_dev",
     localTrustedImages: { "sandbox-base": { tag: "base:local", expectedImageId: `sha256:${probe}` } },
   });
-  assert.equal(failure(await load().sandbox(localSandbox)), "image_digest_mismatch");
+  expect(failure(await load().sandbox(localSandbox))).toBe("image_digest_mismatch");
 });
-test("a malformed image inspection is not a missing image", async (t) => {
-  const { routes, load } = fixture(t);
+test("a malformed image inspection is not a missing image", async () => {
+  const { routes, load } = fixture();
   routes[`/images/${encodeURIComponent(image)}/json`] = {};
-  assert.equal(failure(await load().sandbox(sandbox)), "io");
+  expect(failure(await load().sandbox(sandbox))).toBe("io");
 });
 // Why: the daemon's own AppArmor profile applies only while no other one is named.
-test("a host with AppArmor gets the same request", async (t) => {
-  const { routes, load } = fixture(t);
+test("a host with AppArmor gets the same request", async () => {
+  const { routes, load } = fixture();
   routes["/info"] = { ID: "engine", SecurityOptions: ["name=seccomp", "name=apparmor"] };
   const body = success(await load().sandbox(sandbox));
-  assert.deepEqual(body.HostConfig.SecurityOpt, ["no-new-privileges:true", security]);
+  expect(body.HostConfig.SecurityOpt).toStrictEqual(["no-new-privileges:true", security]);
 });
-test("a run's token never enters ownership labels", async (t) => {
-  const { load } = fixture(t);
+test("a run's token never enters ownership labels", async () => {
+  const { load } = fixture();
   const body = success(await load().sandbox({ ...sandbox, env: { FACTORY_RUN_TOKEN: "canary" } }));
-  assert.deepEqual(body.Env, ["FACTORY_RUN_TOKEN=canary"]);
-  assert.ok(!JSON.stringify(body.Labels).includes("canary"));
+  expect(body.Env).toStrictEqual(["FACTORY_RUN_TOKEN=canary"]);
+  if (JSON.stringify(body.Labels).includes("canary")) expect.unreachable();
 });
-test("a one-shot command and an exec go through the entrypoint with an allowlisted environment", async (t) => {
-  const translate = fixture(t).load();
+test("a one-shot command and an exec go through the entrypoint with an allowlisted environment", async () => {
+  const translate = fixture().load();
   const argv = ["node", "--version"];
   const oneshot = success(await translate.sandbox({ ...sandbox, oneshotCommand: argv }));
-  assert.deepEqual(oneshot.Entrypoint, [entry]);
-  assert.deepEqual(oneshot.Cmd, argv);
+  expect(oneshot.Entrypoint).toStrictEqual([entry]);
+  expect(oneshot.Cmd).toStrictEqual(argv);
 
   const state: Extract<ContainerState, { status: "running" }> = {
     status: "running",
@@ -470,13 +476,13 @@ test("a one-shot command and an exec go through the entrypoint with an allowlist
     },
   };
   const body = success(translate.exec(state, { argv }));
-  assert.deepEqual(body.Cmd, [entry, ...argv]);
-  assert.equal(body.User, "10001:10001");
-  assert.equal(body.Privileged, false);
-  assert.equal(failure(translate.exec(state, { argv, env: { PATH: "/tmp" } })), "policy_violation");
+  expect(body.Cmd).toStrictEqual([entry, ...argv]);
+  if (body.User !== "10001:10001") expect.unreachable();
+  if (body.Privileged !== false) expect.unreachable();
+  expect(failure(translate.exec(state, { argv, env: { PATH: "/tmp" } }))).toBe("policy_violation");
 });
-test("resource exec keeps the image user and refuses privilege", (t) => {
-  const { load } = fixture(t);
+test("resource exec keeps the image user and refuses privilege", () => {
+  const { load } = fixture();
   const state: Extract<ContainerState, { status: "running" }> = {
     status: "running",
     operationId: "setup",
@@ -484,26 +490,26 @@ test("resource exec keeps the image user and refuses privilege", (t) => {
     context: { kind: "resource", scope: resource.scope },
   };
   const body = success(load().exec(state, { argv: ["status"] }));
-  assert.equal(body.Privileged, false);
-  assert.ok(!("User" in body));
-  assert.deepEqual(body.Cmd, ["status"]);
+  if (body.Privileged !== false) expect.unreachable();
+  if ("User" in body) expect.unreachable();
+  expect(body.Cmd).toStrictEqual(["status"]);
 });
-test("a resource cannot use a sandbox network even in the same project", async (t) => {
-  assert.equal(failure(await fixture(t).load().resource(resource)), "policy_violation");
+test("a resource cannot use a sandbox network even in the same project", async () => {
+  expect(failure(await fixture().load().resource(resource))).toBe("policy_violation");
 });
-test("resources require a healthy daemon with seccomp support", async (t) => {
-  const { routes, load } = fixture(t);
+test("resources require a healthy daemon with seccomp support", async () => {
+  const { routes, load } = fixture();
   routes[`/networks/${networkId}`] = resourceNetwork;
   routes["/info"] = { ID: "engine", SecurityOptions: [] };
-  assert.equal(failure(await load().resource(resource)), "unsupported");
+  expect(failure(await load().resource(resource))).toBe("unsupported");
   routes["/version"] = {};
-  assert.equal(failure(await load().resource(resource)), "io");
+  expect(failure(await load().resource(resource))).toBe("io");
 });
-test("resources bind only project data and publish only to loopback", async (t) => {
-  const { routes, load, data } = fixture(t);
+test("resources bind only project data and publish only to loopback", async () => {
+  const { routes, load, data } = fixture();
   routes[`/networks/${networkId}`] = resourceNetwork;
   const body = success(await load().resource(resource));
-  assert.deepEqual(body, {
+  expect(body).toStrictEqual({
     Image: "db:local",
     Cmd: ["serve"],
     Env: ["DB=test"],
@@ -534,26 +540,26 @@ test("resources bind only project data and publish only to loopback", async (t) 
   });
 });
 
-test("an explicit undefined limit cannot erase a mandatory ceiling", async (t) => {
-  const { load, calls } = fixture(t);
+test("an explicit undefined limit cannot erase a mandatory ceiling", async () => {
+  const { load, calls } = fixture();
   const input = { ...sandbox };
   Object.assign(input, { limits: { memoryBytes: undefined } });
-  assert.equal(failure(await load().sandbox(input)), "invalid_spec");
-  assert.equal(calls.length, 0);
+  expect(failure(await load().sandbox(input))).toBe("invalid_spec");
+  if (calls.length !== 0) expect.unreachable();
 });
-test("a proxy cannot replace a validated environment during translation", async (t) => {
-  const { load, calls } = fixture(t);
+test("a proxy cannot replace a validated environment during translation", async () => {
+  const { load, calls } = fixture();
   const input = new Proxy(sandbox, {
     get(target, key, receiver) {
       return key === "env" ? { PATH: "/tmp" } : Reflect.get(target, key, receiver);
     },
   });
-  assert.equal(failure(await load().sandbox(input)), "invalid_spec");
-  assert.equal(calls.length, 0);
+  expect(failure(await load().sandbox(input))).toBe("invalid_spec");
+  if (calls.length !== 0) expect.unreachable();
 });
 // Why: the request must be copied before it is checked, or the checked mount is not the one used.
-test("a resource mount cannot replace itself while it is being checked", async (t) => {
-  const { routes, load } = fixture(t);
+test("a resource mount cannot replace itself while it is being checked", async () => {
+  const { routes, load } = fixture();
   routes[`/networks/${networkId}`] = resourceNetwork;
   const mounts = [{ relativeSubpath: "data", target: "/data", readOnly: true }];
   mounts[0] = new Proxy(
@@ -565,16 +571,16 @@ test("a resource mount cannot replace itself while it is being checked", async (
       },
     },
   );
-  assert.equal(failure(await load().resource({ ...resource, mounts })), "invalid_spec");
+  expect(failure(await load().resource({ ...resource, mounts }))).toBe("invalid_spec");
 });
-test("uncloneable nested inputs return a typed error before transport", async (t) => {
-  const { load, calls } = fixture(t);
-  assert.equal(failure(await load().resource({ ...resource, limits: new Proxy(resource.limits, {}) })), "invalid_spec");
-  assert.equal(calls.length, 0);
+test("uncloneable nested inputs return a typed error before transport", async () => {
+  const { load, calls } = fixture();
+  expect(failure(await load().resource({ ...resource, limits: new Proxy(resource.limits, {}) }))).toBe("invalid_spec");
+  if (calls.length !== 0) expect.unreachable();
 });
 
-test("an image policy cannot hold unknown fields or trust another class of image", (t) => {
-  const { options } = fixture(t, local);
+test("an image policy cannot hold unknown fields or trust another class of image", () => {
+  const { options } = fixture(local);
   const entry = { tag: "base:local" };
   for (const localTrustedImages of [
     { "sandbox-base": { ...entry, expectedId: imageId } },
@@ -583,15 +589,15 @@ test("an image policy cannot hold unknown fields or trust another class of image
   ]) {
     const imagePolicy = structuredClone(local);
     Object.assign(imagePolicy, { localTrustedImages });
-    assert.equal(failure(docker.dockerProfile({ ...options, imagePolicy })), "invalid_spec");
+    expect(failure(docker.dockerProfile({ ...options, imagePolicy }))).toBe("invalid_spec");
   }
   const imagePolicy = structuredClone(manifest);
   Object.assign(imagePolicy, { approvedDigests: { "sandbox-base": [image], "sandbox-codex": [] } });
-  assert.equal(failure(docker.dockerProfile({ ...options, imagePolicy })), "invalid_spec");
+  expect(failure(docker.dockerProfile({ ...options, imagePolicy }))).toBe("invalid_spec");
 });
 
-test("scanner inspection cannot change the approved environment", async (t) => {
-  const { load, calls } = fixture(t);
+test("scanner inspection cannot change the approved environment", async () => {
+  const { load, calls } = fixture();
   const env = { ...sandbox.env };
   const outputScanner = new Proxy(
     { overlapBytes: 32, scan: () => ({ kind: "clean" as const }) },
@@ -602,11 +608,11 @@ test("scanner inspection cannot change the approved environment", async (t) => {
       },
     },
   );
-  assert.equal(failure(await load().sandbox({ ...sandbox, env, outputScanner })), "invalid_spec");
-  assert.equal(calls.length, 0);
+  expect(failure(await load().sandbox({ ...sandbox, env, outputScanner }))).toBe("invalid_spec");
+  if (calls.length !== 0) expect.unreachable();
 });
 
-test("inspecting a scanner cannot switch the image after approval", async (t) => {
+test("inspecting a scanner cannot switch the image after approval", async () => {
   class Scanner {
     overlapBytes = 32;
     get scan() {
@@ -615,7 +621,7 @@ test("inspecting a scanner cannot switch the image after approval", async (t) =>
     }
   }
   const input = { ...localSandbox, outputScanner: new Scanner() };
-  const { load: localProfile, routes } = fixture(t, local);
+  const { load: localProfile, routes } = fixture(local);
   routes["/images/other%3Alocal/json"] = { Id: `sha256:${probe}` };
-  assert.equal(success(await localProfile().sandbox(input)).Image, imageId);
+  if (success(await localProfile().sandbox(input)).Image !== imageId) expect.unreachable();
 });

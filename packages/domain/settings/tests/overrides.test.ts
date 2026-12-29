@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ToolCatalogueEntry } from "@acharapakha/factory-contracts";
 import { applyWorkTypeOverrides, type CorePack, type ProjectOverrides, validatePackOverrides } from "../src/index.ts";
 import { COMMON_DEFAULTS, CORE_ROLES, PRESETS, SAMPLE_WORK_TYPE } from "./fixtures.ts";
@@ -76,17 +75,18 @@ test("composes valid loop cap and transition limit overrides without mutating th
     "limits.max_transitions": 6,
     "session.tools": ["pipeline_read"],
   });
-  assert.ok(checked.ok);
+  if (!checked.ok) expect.unreachable();
   const applied = applyWorkTypeOverrides(SAMPLE_WORK_TYPE, checked.value);
-  assert.ok(applied.ok);
-  assert.equal(Object.isFrozen(applied.value), true);
-  assert.equal(applied.value.definition.limits.maxTransitions, 6);
-  assert.equal(applied.value.definition.edges.find((e) => e.edgeId === "val_fix")?.cap, 5);
-  assert.equal(SAMPLE_WORK_TYPE.definition.edges.find((e) => e.edgeId === "val_fix")?.cap, 3);
+  if (!applied.ok) expect.unreachable();
+  expect(Object.isFrozen(applied.value)).toBe(true);
+  if (applied.value.definition.limits.maxTransitions !== 6) expect.unreachable();
+  if (applied.value.definition.edges.find((e) => e.edgeId === "val_fix")?.cap !== 5) expect.unreachable();
+  if (SAMPLE_WORK_TYPE.definition.edges.find((e) => e.edgeId === "val_fix")?.cap !== 3) expect.unreachable();
   for (const k of ["requiredOutputs", "humanCheckpoints", "completionPredicates", "permittedEffectClasses"] as const) {
-    assert.deepEqual(applied.value.definition[k], SAMPLE_WORK_TYPE.definition[k]);
+    expect(applied.value.definition[k]).toStrictEqual(SAMPLE_WORK_TYPE.definition[k]);
   }
-  assert.equal(applyWorkTypeOverrides({ ...SAMPLE_WORK_TYPE, description: "other" }, checked.value).ok, false);
+  if (applyWorkTypeOverrides({ ...SAMPLE_WORK_TYPE, description: "other" }, checked.value).ok !== false)
+    expect.unreachable();
 });
 
 // Why: unknown or uncapped edge overrides, non-positive caps, unreachable transition limits, tool permission violations and incomplete role bindings must be rejected with conflict paths.
@@ -117,12 +117,8 @@ test("validatePackOverrides rejects unknown or uncapped edges, low max_transitio
     ...cases.map(([name, ov, path]) => [name, CORE_PACK, ov, path] as const),
   ]) {
     const res = validatePackOverrides(SAMPLE_WORK_TYPE, core, overrides);
-    assert.equal(res.ok, false, name);
-    if (!res.ok)
-      assert.ok(
-        res.error.some((c) => c.path.startsWith(expectedPath)),
-        name,
-      );
+    expect(res.ok, name).toBe(false);
+    if (!res.ok) if (!res.error.some((c) => c.path.startsWith(expectedPath))) expect.unreachable(name);
   }
 });
 
@@ -142,13 +138,13 @@ test("validatePackOverrides checks project bindings together with the pack entry
     "user.model_profiles.{id}": { c: profile("coding"), r: profile("review") },
     "project.bindings.{role}": { lead: { chain: ["c"] } },
   });
-  assert.equal(res.ok, true);
+  if (res.ok !== true) expect.unreachable();
 });
 
 // Why: a tool whose effect the floor denies must be refused even when the role, stage and work type all permit that effect.
 test("validatePackOverrides refuses a tool whose effect the floor denies", () => {
   const stage = SAMPLE_WORK_TYPE.stageBindings[0];
-  assert.ok(stage);
+  if (!stage) expect.unreachable();
   const entry = {
     ...SAMPLE_WORK_TYPE,
     stageBindings: SAMPLE_WORK_TYPE.stageBindings.map((s) => ({ ...stage, stageId: s.stageId })),
@@ -163,6 +159,6 @@ test("validatePackOverrides refuses a tool whose effect the floor denies", () =>
     );
   const paths = (r: ReturnType<typeof check>) =>
     (r.ok ? [] : r.error.map((c) => c.path)).filter((x) => x.startsWith("/session.tools"));
-  assert.deepEqual(paths(check(COMMON_DEFAULTS.hardDenyFloor)), []);
-  assert.equal(paths(check([...COMMON_DEFAULTS.hardDenyFloor, "effect:git_push"])).length, 3);
+  expect(paths(check(COMMON_DEFAULTS.hardDenyFloor))).toStrictEqual([]);
+  if (paths(check([...COMMON_DEFAULTS.hardDenyFloor, "effect:git_push"])).length !== 3) expect.unreachable();
 });

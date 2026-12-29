@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type CredentialProbeEvent,
   type CredentialProbeState,
@@ -29,9 +28,9 @@ const TUPLE_2: ProbeTuple = {
 // preserving the probe generation counter so earlier results stay stale.
 test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and resets to unprobed on a material change", () => {
   const initial = createCredentialProbe(TUPLE_1);
-  assert.deepEqual(initial, { tag: "unprobed", tuple: TUPLE_1, probeGeneration: 0 });
-  assert.equal(sameProbeTuple(TUPLE_1, { ...TUPLE_1 }), true);
-  assert.equal(sameProbeTuple(TUPLE_1, TUPLE_2), false);
+  expect(initial).toStrictEqual({ tag: "unprobed", tuple: TUPLE_1, probeGeneration: 0 });
+  expect(sameProbeTuple(TUPLE_1, { ...TUPLE_1 })).toBe(true);
+  expect(sameProbeTuple(TUPLE_1, TUPLE_2)).toBe(false);
 
   const verdicts: readonly [CredentialProbeEvent, CredentialProbeState][] = [
     [
@@ -46,14 +45,14 @@ test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and 
 
   for (const [resultEvent, expected] of verdicts) {
     const probing = accept(credentialProbeTransition, initial, { type: "probe_started", tuple: TUPLE_1 }).state;
-    assert.deepEqual(probing, { tag: "probing", tuple: TUPLE_1, probeGeneration: 1 });
+    expect(probing).toStrictEqual({ tag: "probing", tuple: TUPLE_1, probeGeneration: 1 });
     const settled = accept(credentialProbeTransition, probing, resultEvent).state;
-    assert.deepEqual(settled, expected);
+    expect(settled).toStrictEqual(expected);
     // Exact repeat is a no-op.
     const repeated = accept(credentialProbeTransition, settled, resultEvent);
-    assert.deepEqual(repeated, { state: settled, effects: [] });
+    expect(repeated).toStrictEqual({ state: settled, effects: [] });
     const reset = accept(credentialProbeTransition, settled, { type: "material_change", tuple: TUPLE_2 }).state;
-    assert.deepEqual(reset, { tag: "unprobed", tuple: TUPLE_2, probeGeneration: 1 });
+    expect(reset).toStrictEqual({ tag: "unprobed", tuple: TUPLE_2, probeGeneration: 1 });
   }
 });
 
@@ -66,7 +65,7 @@ test("a material change during a probe moves to the new tuple and discards old r
     tuple: TUPLE_1,
   }).state;
   const unprobedNew = accept(credentialProbeTransition, probingOld, { type: "material_change", tuple: TUPLE_2 }).state;
-  assert.deepEqual(unprobedNew, { tag: "unprobed", tuple: TUPLE_2, probeGeneration: 1 });
+  expect(unprobedNew).toStrictEqual({ tag: "unprobed", tuple: TUPLE_2, probeGeneration: 1 });
 
   const probingNew = accept(credentialProbeTransition, unprobedNew, { type: "probe_started", tuple: TUPLE_2 }).state;
   const staleEvents: readonly CredentialProbeEvent[] = [
@@ -75,7 +74,7 @@ test("a material change during a probe moves to the new tuple and discards old r
   ];
   for (const current of [unprobedNew, probingNew]) {
     for (const stale of staleEvents) {
-      assert.deepEqual(credentialProbeTransition(current, stale), {
+      expect(credentialProbeTransition(current, stale)).toStrictEqual({
         ok: false,
         error: { rejected: "late_completion", state: current, event: stale },
       });
@@ -93,7 +92,7 @@ test("a material change during a probe moves to the new tuple and discards old r
     probeGeneration: 1,
     evidenceRef: "ev-gen-1",
   };
-  assert.deepEqual(credentialProbeTransition(returnedToFirst, oldIsolated), {
+  expect(credentialProbeTransition(returnedToFirst, oldIsolated)).toStrictEqual({
     ok: false,
     error: { rejected: "late_completion", state: returnedToFirst, event: oldIsolated },
   });
@@ -102,8 +101,8 @@ test("a material change during a probe moves to the new tuple and discards old r
     type: "probe_started",
     tuple: TUPLE_1,
   }).state;
-  assert.deepEqual(probingAgain, { tag: "probing", tuple: TUPLE_1, probeGeneration: 2 });
-  assert.deepEqual(credentialProbeTransition(probingAgain, oldIsolated), {
+  expect(probingAgain).toStrictEqual({ tag: "probing", tuple: TUPLE_1, probeGeneration: 2 });
+  expect(credentialProbeTransition(probingAgain, oldIsolated)).toStrictEqual({
     ok: false,
     error: { rejected: "late_completion", state: probingAgain, event: oldIsolated },
   });
@@ -114,7 +113,7 @@ test("a material change during a probe moves to the new tuple and discards old r
     probeGeneration: 2,
     evidenceRef: "ev-gen-2",
   }).state;
-  assert.deepEqual(currentFailed, {
+  expect(currentFailed).toStrictEqual({
     tag: "failed",
     tuple: TUPLE_1,
     probeGeneration: 2,
@@ -125,10 +124,9 @@ test("a material change during a probe moves to the new tuple and discards old r
 // Why: missing evidence, timeouts and inconclusive probe runs must fail closed; an isolated result
 // without an evidence reference cannot authorize admission.
 test("missing evidence, timeouts and inconclusive probe runs fail closed", () => {
-  assert.deepEqual(
+  expect(
     probeOutcomeEvent({ tuple: TUPLE_1, probeGeneration: 1, outcome: "isolated", evidenceRef: "ev-1" }),
-    { type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-1" },
-  );
+  ).toStrictEqual({ type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-1" });
   // An outcome that only an older sender knows is no pass either.
   const readable = JSON.parse('"readable_compensated"') as "isolated";
   for (const bad of [
@@ -138,8 +136,8 @@ test("missing evidence, timeouts and inconclusive probe runs fail closed", () =>
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "inconclusive" as const, evidenceRef: "ev-4" },
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "failed" as const },
   ]) {
-    assert.equal(probeOutcomeEvent(bad).type, "result_failed");
-    assert.equal(probeOutcomeEvent(bad).probeGeneration, 1);
+    expect(probeOutcomeEvent(bad).type).toBe("result_failed");
+    expect(probeOutcomeEvent(bad).probeGeneration).toBe(1);
   }
 
   const probing = accept(credentialProbeTransition, createCredentialProbe(TUPLE_1), {
@@ -152,16 +150,15 @@ test("missing evidence, timeouts and inconclusive probe runs fail closed", () =>
     probeGeneration: 1,
     evidenceRef: "",
   }).state;
-  assert.deepEqual(missingRef, { tag: "failed", tuple: TUPLE_1, probeGeneration: 1 });
+  expect(missingRef).toStrictEqual({ tag: "failed", tuple: TUPLE_1, probeGeneration: 1 });
 });
 
 // Why: unaccepted events, future or non-positive probe generations, conflicting same-generation verdicts,
 // mismatched start tuples and incomplete tuples must be rejected rather than silently mutating the probe state.
 test("unaccepted events, future or conflicting generations and malformed tuples are rejected", () => {
-  assert.throws(
-    () => createCredentialProbe({ cliVersion: "1", adapter: "", cliDigest: "sha256:1", config: "sha256:2" }),
-    RangeError,
-  );
+  expect(() =>
+    createCredentialProbe({ cliVersion: "1", adapter: "", cliDigest: "sha256:1", config: "sha256:2" }),
+  ).toThrow(RangeError);
   const unprobed = createCredentialProbe(TUPLE_1);
   const resultBeforeStart: CredentialProbeEvent = {
     type: "result_isolated",
@@ -169,12 +166,12 @@ test("unaccepted events, future or conflicting generations and malformed tuples 
     probeGeneration: 1,
     evidenceRef: "ev-1",
   };
-  assert.deepEqual(credentialProbeTransition(unprobed, resultBeforeStart), {
+  expect(credentialProbeTransition(unprobed, resultBeforeStart)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: unprobed, event: resultBeforeStart },
   });
   const wrongStart: CredentialProbeEvent = { type: "probe_started", tuple: TUPLE_2 };
-  assert.deepEqual(credentialProbeTransition(unprobed, wrongStart), {
+  expect(credentialProbeTransition(unprobed, wrongStart)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: unprobed, event: wrongStart },
   });
@@ -186,7 +183,7 @@ test("unaccepted events, future or conflicting generations and malformed tuples 
     probeGeneration: 2,
     evidenceRef: "ev-future",
   };
-  assert.deepEqual(credentialProbeTransition(probing, futureGen), {
+  expect(credentialProbeTransition(probing, futureGen)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: probing, event: futureGen },
   });
@@ -203,7 +200,7 @@ test("unaccepted events, future or conflicting generations and malformed tuples 
     probeGeneration: 1,
     evidenceRef: "ev-conflict",
   };
-  assert.deepEqual(credentialProbeTransition(isolated, conflicting), {
+  expect(credentialProbeTransition(isolated, conflicting)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: isolated, event: conflicting },
   });
@@ -213,8 +210,8 @@ test("unaccepted events, future or conflicting generations and malformed tuples 
 test("a reserved generation can skip unused attempts but never return", () => {
   const start = { type: "probe_started", tuple: TUPLE_1, probeGeneration: 3 } as const;
   const probing = accept(credentialProbeTransition, createCredentialProbe(TUPLE_1), start).state;
-  assert.equal(probing.probeGeneration, 3);
+  expect(probing.probeGeneration).toBe(3);
   const reset = accept(credentialProbeTransition, probing, { type: "material_change", tuple: TUPLE_1 }).state;
-  assert.equal(credentialProbeTransition(reset, start).ok, false);
-  assert.equal(credentialProbeTransition(reset, { ...start, probeGeneration: 2 }).ok, false);
+  expect(credentialProbeTransition(reset, start).ok).toBe(false);
+  expect(credentialProbeTransition(reset, { ...start, probeGeneration: 2 }).ok).toBe(false);
 });
