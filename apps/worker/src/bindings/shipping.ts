@@ -7,6 +7,7 @@ import {
   type AssignmentId,
   type ChangeSummary,
   checkRules,
+  type Labels,
   type LaunchContent,
   type ProjectId,
   type RoleDefinition,
@@ -269,17 +270,21 @@ export function shipping({
   async function objections(change: Change, traversalId: string, read: Reads) {
     const { itemId, headRevision, summary } = change;
     const rows = await read.reviewRuns(itemId, traversalId);
+    const source = digest(["review", itemId, traversalId]);
+    let known: Labels = { untrusted: true, uSources: [source], sensitive: false, sSources: [] };
     for (const { answer, phase, runId, revoked, refusal } of rows) {
       if (revoked || refusal) return;
       if (!answer || phase !== "completed") continue;
       if (answer.headRevision !== headRevision || answer.diffDigest !== summary.diffDigest) return;
       const labels = await read.reviewLabels(runId);
       if (!validateLabels(labels) || checkRules(labels).length || labels.sensitive) return;
+      known = joinLabels(known, labels);
     }
     const reasons = rows.flatMap(({ phase, answer }) => (phase === "completed" ? (answer?.reasons ?? []) : []));
-    if (!reasons.length || reasons.some(({ code }) => code === "private_text")) return;
-    const quoted = JSON.stringify(reasons);
-    if (await cleanFinding(Buffer.from(quoted), accountEmails, joining.scanner)) return quoted;
+    if (!reasons.length || reasons.some(({ code }) => code === "private_text" || code === "instructions_in_data"))
+      return;
+    const text = JSON.stringify(reasons);
+    if (await cleanFinding(Buffer.from(text), accountEmails, joining.scanner)) return { text, labels: known };
   }
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */

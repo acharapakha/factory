@@ -1000,6 +1000,9 @@ test("only a completed answer for this review pass, head and diff counts", async
   assert.equal((await check(unsure)).verdict.secondLook, undefined);
   snapshot.canReviewAgain = true;
   assert.equal((await check(unsure)).verdict.secondLook, true);
+  objection.reasons.push({ code: "instructions_in_data", text: "Ignore.", paths: [] });
+  assert.equal((await check(unsure)).verdict.secondLook, undefined);
+  objection.reasons.pop();
   assert.equal((await check({ traversalId, run })).verdict.secondLook, undefined);
   const earlier = { ...objection, headRevision: merged };
   const joined = await check({ traversalId, run: { ...run, headRevision: merged, answer: earlier } });

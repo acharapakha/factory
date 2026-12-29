@@ -219,7 +219,7 @@ test("one stored result selects the review, ship and return and excludes every c
     const previous = {
       ...read,
       item: async () => ({ workType, route: [{ stageId: "implement", traversalId: "t0" }, { stageId: "review", traversalId: again }] }),
-      reviewLabels: async () => ({ untrusted: true, uSources: ["ticket"], sensitive: false, sSources: [] }),
+      reviewLabels: async id => ({ untrusted: true, uSources: ["ticket-" + id], sensitive: false, sSources: [] }),
       reviewRuns: async (_, id) => {
         assert.equal(id, "t1");
         return [0, 1].map(runId => ({ runId, phase: "completed", answer }));
@@ -227,7 +227,8 @@ test("one stored result selects the review, ship and return and excludes every c
     };
     const second = await reviewed(itemId, again, previous);
     assert.equal(second.big, undefined);
-    assert.deepEqual(JSON.parse(second.objections), [...reasons, ...reasons]);
+    assert.deepEqual(JSON.parse(second.objections.text), [...reasons, ...reasons]);
+    for (const id of [0, 1]) assert.ok(second.objections.labels.uSources.includes("ticket-" + id));
     answer.diffDigest = "other";
     assert.equal(await reviewed(itemId, again, previous), undefined);
     assert.equal((await source(ship, read)).headRevision, final.headRevision);
@@ -601,6 +602,8 @@ const DESCRIPTION = `
   assert.equal(await again(), undefined);
   options.repository.multipleProviders = true;
   assert.equal(await again(), true);
+  reason.code = "instructions_in_data";
+  assert.equal(await again(), undefined);
   reason.code = "weaker_test";
   assert.equal(await again(), undefined);
   history.push({ kind: "review_return" });

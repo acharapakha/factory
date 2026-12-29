@@ -140,6 +140,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
   const secondLook =
     data?.canReviewAgain &&
     facts.review === "ask_owner" &&
+    !facts.reviewReasons?.includes("instructions_in_data") &&
     !data.reviewer?.run?.refusal &&
     bundle.items.some(({ ref }) => ref.kind === "agent_review") &&
     mark.hits.every(({ rule }) => criticalKind(rule) === "check");
