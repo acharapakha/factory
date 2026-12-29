@@ -101,9 +101,12 @@ delivery and the closing transaction, including late reports and waiter notifica
 
 ### Human steps
 
-`stepActivities` from `./activities` binds one admission waiter to the owner's GitHub read guide.
-It keeps observations, wait deadlines and notices on the desk. A stored withdrawal reserves
-cancellation. Owner declines and shared waiters have no local entry yet.
+`stepActivities` from `./activities` binds one admission waiter to the read guide of the project's code host.
+The step takes its name from the binding that comes with the guide.
+The desk accepts a request for a missing credential by its effect class, `repository_read`, and ignores the name in it.
+It keeps observations, wait deadlines and notices on the desk.
+A stored withdrawal reserves cancellation.
+Owner declines and shared waiters have no local entry yet.
 
 `listHumanSteps` and `getHumanStep` from `./api` read the assignee’s open step and the stored guide, latest observation and notice. A direct read can also name a closed step. `reportHumanStep` accepts a typed outcome from the assignee. A report stays on the local desk. The first judgment determines whether it starts a check. Unjudged reports at closure and later reports are marked late.
 

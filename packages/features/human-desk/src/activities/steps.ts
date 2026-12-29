@@ -49,7 +49,7 @@ export interface StepOptions {
 
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 const now = () => new Date().toISOString();
-const recipe = { variant: "connector_setup", bindingRef: "github_read" } as const;
+const recipeOf = ({ bindingRef }: BindingFacts) => ({ variant: "connector_setup", bindingRef }) as const;
 
 function milliseconds(value: string) {
   const scale = new Map([
@@ -127,7 +127,7 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
       step.observationSeq + 1 !== observationSeq
     )
       invalid();
-    const answer = await reader.guide.observe(recipe, reader.binding);
+    const answer = await reader.guide.observe(recipeOf(reader.binding), reader.binding);
     const base = { stepId, observedAt: now() };
     const evidenceRef = digest([stepId, observationSeq, json(target)]);
 
@@ -166,11 +166,11 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
             scope.sessionId ||
             scope.traversalId ||
             origin.variant !== "missing_credential" ||
-            origin.bindingRef !== recipe.bindingRef ||
             origin.effectClass !== "repository_read"
           )
             return { result: { refused: true, reason: "unsupported_step" } };
           const { binding, guide, reminders } = reader;
+          const recipe = recipeOf(binding);
           const preparation = { recipe, reason: "I cannot fetch the starting commit.", prepared: [] };
           const instructions = renderInstructions(preparation, binding, guide.describe(recipe, binding));
           const stepId = digest(["human-step", context.projectId, commandId]);

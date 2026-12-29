@@ -438,6 +438,7 @@ function readStatus(
     }
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
+    const runs = operations.includes("GetWorkRuns") ? (await client.getWorkRuns(id, call)).runs : undefined;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
     const timing: Timing | null = operations.includes("GetWorkTiming") ? await timingOf(client, id, call) : null;
     const deliveryOrder = operations.includes("GetDeliveryOrder")
@@ -469,6 +470,7 @@ function readStatus(
       ...review,
       openQuestion,
       openQuestionId: talk === null ? null : question?.id,
+      ...(runs && { runs }),
       waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
       returns: [...returns.values()],
       usage,
@@ -484,6 +486,7 @@ function readStatus(
       progress,
       review,
       reviewReason,
+      runs,
       approvals,
       usage,
       timing,

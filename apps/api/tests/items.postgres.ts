@@ -289,7 +289,7 @@ test("only the owner switches automatic starts on, sets how many may be open and
   assert.deepEqual(await owner.getAdmission(), { ...policy, mode: "manual", maxOpen: 3, revision: 2 });
 });
 
-async function waitingStep(t: TestContext) {
+async function waitingStep(t: TestContext, bindingRef?: string) {
   const project = await setup(t, { scan: true });
   const { start, projectId, context, asOwner, actor, baseUrl } = project;
   let restored = false;
@@ -312,6 +312,7 @@ async function waitingStep(t: TestContext) {
     },
   );
   assert.ok(guide);
+  if (bindingRef) guide.binding.bindingRef = bindingRef;
   const desk = registerActivities(
     stepActivities({
       context,
@@ -331,7 +332,7 @@ async function waitingStep(t: TestContext) {
     assignmentId,
     origin: {
       variant: "missing_credential",
-      bindingRef: "github_read",
+      bindingRef: "repository_read",
       effectClass: "repository_read",
       reason: "binding_failing",
     },
@@ -1410,6 +1411,42 @@ test("a review is under way only while its item is in that stage", async (t) => 
   assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
   for (const hidden of [stranger.getWorkReview(itemId), owner.getWorkReview("item-none")])
     await assert.rejects(hidden, problem("access_denied"));
+});
+
+test("status retains the run identities of a finished item across profile changes", async (t) => {
+  const { owner, member, stranger, ...project } = await setup(t);
+  const { asOwner, projectId } = project;
+  const writer = await startRun(project, "history", { provider: "starling", model: "starling-v2" });
+  const { itemId } = writer;
+  const reviewer = await startRun(project, "history-review", {
+    item: "history",
+    provider: "heron",
+    reviews: "a".repeat(40),
+  });
+  await asOwner(
+    `update public.session_assemblies set launch_content=(launch_content-'model') ||
+       '{"account":"review-login","login":"review@example.test"}'
+     where project_id=$1 and run_id=$2`,
+    [projectId, reviewer.runId],
+  );
+  await asOwner("update public.items_projection set status='delivered' where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+  ]);
+  const expected = {
+    projectId,
+    itemId,
+    runs: [
+      { runId: writer.runId, program: "starling", model: "starling-v2", part: "worked" },
+      { runId: reviewer.runId, program: "heron", model: "unknown", part: "reviewed" },
+    ],
+  };
+  assert.deepEqual(await owner.getWorkRuns(itemId), expected);
+  // A later launch in the same project pins a different model for the same profile.
+  await startRun(project, "history-next-ticket", { provider: "starling", model: "starling-v3" });
+  assert.deepEqual(await member.getWorkRuns(itemId), expected);
+  await assert.rejects(stranger.getWorkRuns(itemId), problem("access_denied"));
+  await assert.rejects(owner.getWorkRuns("item-none"), problem("access_denied"));
 });
 
 // Why: an answer that didn't count would look like one that the owner can count on.
@@ -2890,6 +2927,31 @@ test("step reports replay the first receipt and judgment and stay local after cl
   assert.deepEqual((await owner.getHumanStep(stepId, { cursor: nextCursor })).reports, closed.view.reports);
   await asOwner("update public.human_steps set owner_key=sha256('another'::bytea) where step_id=$1", [stepId]);
   await assert.rejects(send(first), problem("access_denied"));
+});
+
+// Why: each code host names its own step. The request only says that access to the repository is missing.
+test("a step opens and closes under the name that another code host's guide gives", async (t) => {
+  const { owner, desk, stepId, scope, restore } = await waitingStep(t, "forge_read");
+  const { view } = await owner.getHumanStepDetails(stepId);
+  assert.deepEqual(view.recipe, { variant: "connector_setup", bindingRef: "forge_read" });
+  restore();
+  const proof = await desk["humanDesk.observeStep.v1"]({ scope, stepId, observationSeq: 2 });
+  assert.ok(proof.variant === "met");
+  const { observedAt, evidenceRef } = proof;
+  await desk["humanDesk.recordStep.v1"]({
+    scope,
+    stepId,
+    workflowId: `hs/${stepId}`,
+    effectSeq: 2,
+    outcome: {
+      stepId,
+      variant: "done",
+      verificationEvidenceRef: { stepId, kind: "observation", result: "met", observedAt, evidenceRef },
+      observationHistory: { count: 2, lastSeq: 2 },
+      reportHistory: { count: 0, lastSeq: 0 },
+    },
+  });
+  assert.equal((await owner.getHumanStep(stepId)).state, "done");
 });
 
 // Why: starting research under a reviewed project must never spend a writer run.
