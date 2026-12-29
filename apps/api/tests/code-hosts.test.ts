@@ -25,54 +25,11 @@ const example = () =>
     .replaceAll(/<account[^>]*>/g, "octo")
     .replaceAll(/<[^>]+>/g, "value");
 
-const secondEntry = `
-  const calls = [];
-  const second = {
-    id: "connector-second",
-    place({ codeHostInstanceId, externalRepoId }) {
-      const [, account] = /^second:([^:]+)$/.exec(codeHostInstanceId) ?? [];
-      const [, owner, name] = /^([^:]+):([^:]+)$/.exec(externalRepoId) ?? [];
-      return account && owner && name ? { account, repo: { owner, name } } : undefined;
-    },
-    repositoryName: ({ repo }) => ("second.example/" + repo.owner + "/" + repo.name).toLowerCase(),
-    pullRequestUrl: (connectorInstanceId, { owner, name }, n) =>
-      connectorInstanceId.startsWith("second:") ? "https://second.example/" + owner + "/" + name + "/pulls/" + n : undefined,
-    open: ({ account, repo }) => ({
-      async mirrorRepository({ branch, path }) {
-        calls.push(["copy", account, repo.owner + "/" + repo.name, branch, path.endsWith("/main")]);
-        return { ok: true, value: { revision: "a".repeat(40) } };
-      },
-      async mergeRule(target, branch) {
-        calls.push(["rule", account, target.owner + "/" + target.name, branch]);
-        return {
-          ok: true,
-          value: {
-            requiresChecks: true,
-            requiresUpToDate: true,
-            requiresMergeQueue: false,
-            requiredApprovals: 0,
-            requiresCodeOwnerReview: false,
-            requiresConversationResolution: false,
-          },
-        };
-      },
-      async dispose() {
-        calls.push(["dispose", account]);
-      },
-    }),
-  };
-  const quiet = {
-    ...second,
-    id: "connector-quiet",
-    pullRequestUrl: () => undefined,
-  };
-`;
-
 test("each entry in the list gives its repository name, its pull request link or nothing, and a sentence for an unknown name", () => {
   const found = answers(`
     import { claimsOf } from "@acharapakha/factory-features/projects/api";
     import { chooseCodeHost, codeHosts, pullRequestUrl, repositoryName } from "./src/bindings/code-hosts.ts";
-    ${secondEntry}
+    import { quiet, second } from "./tests/fixtures/code-hosts.ts";
     const hosts = [...codeHosts, second, quiet];
     const githubRepo = { codeHostInstanceId: "github:gh:github.com:octo", externalRepoId: "Example:Shop" };
     const secondRepo = { codeHostInstanceId: "second:octo", externalRepoId: "Example:Shop" };
@@ -157,7 +114,7 @@ test("setup picks the code host whose connectorInstanceId matches the repository
     import * as projects from "@acharapakha/factory-features/projects/api";
     import * as db from "@acharapakha/factory-platform-db";
     import * as provision from "@acharapakha/factory-platform-db/provision";
-    ${secondEntry}
+    import { calls, second } from "./tests/fixtures/code-hosts.ts";
     const closed = { close: async () => {} };
     mock.module("@acharapakha/factory-features/projects/api", {
       exports: {
