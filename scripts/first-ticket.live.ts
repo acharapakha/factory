@@ -117,6 +117,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     const remote = join(outside, "remote.json");
     return existsSync(remote) ? JSON.parse(readFileSync(remote, "utf8")).writes : [];
   };
+  const kinds = () => writes().map((line) => line.split(" ")[0]);
 
   // An upgrade from a version without a gate starts with an empty policy table.
   const gate = async () => {
@@ -167,13 +168,25 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   first.kill("runner");
   assert.match(await first.ended, /^runner was stopped by SIGKILL/);
 
-  const second = await start();
+  const dying = join(outside, "worker-dies");
+  const died = async ({ ended }: { ended: Promise<string> }) => {
+    assert.match(await ended, /^worker was stopped by SIGKILL/);
+    assert.equal(existsSync(dying), false, "the worker did not die where it should");
+  };
+  // The change is published before anybody approves, so all moments but the join come before the first request.
+  if (!reviewed) writeFileSync(dying, moment);
+  let now = await start();
+  if (!reviewed) {
+    await died(now);
+    now = await start();
+  }
   const approvalIn = (text: string) => /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1];
   /** The run of the review that each request came with. */
   const reviews: string[] = [];
-  const request = async (what: string, other?: string) => {
-    const waiting = await item(what, 300_000, second.ended, (text) => ![undefined, other].includes(approvalIn(text)));
-    assert.deepEqual(writes(), [], "something left before the approval");
+  const request = async (what: string, published: string[], other?: string) => {
+    // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
+    const waiting = await item(what, 900_000, now.ended, (text) => ![undefined, other].includes(approvalIn(text)));
+    assert.deepEqual(kinds(), published, "only the merge waits for the approval");
     const { text: told } = await factory(["status", itemId]);
     if (reviewed) {
       // What the reviewer answered is there in time, and its objection doesn't keep the request from the owner.
@@ -185,7 +198,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     } else assert.doesNotMatch(told, /Review/);
     return approvalIn(JSON.stringify(waiting)) ?? "";
   };
-  const firstId = await request("the first approval request");
+  const firstId = await request("the first approval request", ["push", "open"]);
   // The update must leave this build running. The owner can still send back and approve while drained.
   const owner = { baseUrl: `http://127.0.0.1:${env.FACTORY_PORT}`, token };
   await assert.rejects(waitForUpdate(undefined, projects, inspect, 0), /approvals/);
@@ -198,11 +211,12 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const back = await factory(["send-back", firstId, OWNERS_NOTE]);
   assert.equal(back.code, 0, back.text);
   // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
-  const approvalId = await request("the request for the corrected change", firstId);
+  const corrected = ["push", "open", "push", "update"];
+  const approvalId = await request("the request for the corrected change", corrected, firstId);
   assert.equal(new Set(reviews).size, reviewed ? 2 : 0, "the corrected change is reviewed again");
   const late = await factory(["approve", firstId], codeOf(secret));
   assert.match(late.text, /This approval request is closed/);
-  // The card shows what the push publishes, read from the real mirror. The ticket's title is another text.
+  // The card shows what the push published, read from the real mirror. The ticket's title is another text.
   const shown = await factory(["approve", approvalId, "--full"]);
   assert.match(
     shown.text,
@@ -215,29 +229,26 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   assert.notEqual(unlessCritical.code, 0, unlessCritical.text);
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
-  assert.deepEqual(writes(), []);
-  const dying = join(outside, "worker-dies");
-  writeFileSync(dying, moment);
+  assert.deepEqual(kinds(), corrected);
+  if (reviewed) writeFileSync(dying, moment);
   // Main moves while the owner decides, so their yes is for a commit that no longer fits. The worker dies in the join.
-  const newMain =
-    moment === "during the join" ? await moveBranch({ folder: outside, repo }, { "other.txt": "Other work\n" }) : null;
+  const newMain = reviewed ? await moveBranch({ folder: outside, repo }, { "other.txt": "Other work\n" }) : null;
   const code = codeOf(secret);
   const approved = await factory(["approve", approvalId], code);
   assert.equal(approved.code, 0, approved.text);
-  assert.match(await second.ended, /^worker was stopped by SIGKILL/);
-  assert.equal(existsSync(dying), false, "the worker did not die where it should");
-
-  const third = await start();
-  assert.equal((await gate()).draining, true);
   let card = shown.text;
   let read = "";
   if (newMain) {
+    await died(now);
+    now = await start();
+    assert.equal((await gate()).draining, true);
     let nextId = "";
-    await item("the second approval request", 300_000, third.ended, (text) => {
+    await item("the second approval request", 300_000, now.ended, (text) => {
       nextId = /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1] ?? "";
       return nextId !== "" && nextId !== approvalId;
     });
-    assert.deepEqual(writes(), [], "something left with the approval of the earlier commit");
+    corrected.push("push", "update");
+    assert.deepEqual(kinds(), corrected, "the approval of the earlier commit merged nothing");
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);
     assert.match(card, /no second agent has read it/);
@@ -251,10 +262,10 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     const asked = /^ {2}For commit: ([0-9a-f]{40})$/m.exec(joined)?.[1];
     assert.ok(asked !== undefined && asked !== review.headRevision, joined);
     assert.ok(card.includes(`now:    ${newMain}`), card);
-    // The agent's own commits aren't published: one commit with their messages is. The correction is in it, too.
+    // The join goes on top of the published commits, on the same pull request.
     assert.match(
       card,
-      /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world\\n\\nSay how big the world is"\n/,
+      /Commits: 3, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n\s+[0-9a-f]{12} "Join the updated target branch"\n/,
     );
     // Other people's work is not a part of what the owner approves.
     assert.ok(card.includes("greeting.txt") && !card.includes("other.txt"), card);
@@ -264,12 +275,8 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     const again = await factory(["approve", nextId], fresh);
     assert.equal(again.code, 0, again.text);
   }
-  // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
-  await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
-  assert.deepEqual(
-    writes().map((line) => line.split(" ")[0]),
-    ["push", "open", "merge"],
-  );
+  await item("the merge", 900_000, now.ended, (text) => /"status":"closed"/.test(text));
+  assert.deepEqual(kinds(), [...corrected, "merge"]);
   // The runner's numbers came all the way to the owner's terminal.
   const used = (await factory(["status", itemId])).text;
   assert.match(used, /^Agent time: /m);
@@ -298,7 +305,7 @@ The factory ran none of the ticket's commands on this commit.
 
 No fixed file rule flagged this change.
 
-This change was made by the factory and approved there.`;
+This change was made by the factory.`;
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
   assert.ok(card.includes(`Pull request title: ${JSON.stringify(title)}\n`), card);
   assert.ok(card.includes(`Pull request text: ${JSON.stringify(words)}\n`), card);
@@ -309,9 +316,11 @@ This change was made by the factory and approved there.`;
     const times = (what: string) =>
       calls.filter((line) => line.replace(/^\d+ /, "") === what).map((line) => Number.parseInt(line, 10));
     const [died = 0, again = 0, ...more] = times(lost);
+    // The correction is pushed, too. Its pull request is only updated.
+    const later = lost === "push" ? 1 : 0;
     // The settle time counts from the record just before the call, so a little less than all of it lies between the calls.
     const unsettled = died + SETTLE_TIME_MS - 10_000;
-    assert.ok(again > unsettled && more.length === 0, `sent again too soon or too often:\n${calls.join("\n")}`);
+    assert.ok(again > unsettled && more.length === later, `sent again too soon or too often:\n${calls.join("\n")}`);
     assert.ok(
       times(`no ${lost}`).some((at) => at > died && at < unsettled),
       `nobody looked before the settle time was over:\n${calls.join("\n")}`,
@@ -329,19 +338,20 @@ This change was made by the factory and approved there.`;
   if (newMain) {
     assert.equal(git("show", "main:other.txt"), "Other work\n");
     assert.equal(git("rev-list", "--first-parent", `${newMain}..main`).trim().split("\n").length, 1);
-    // What the owner approved is what was pushed: one commit on the new main, with exactly the diff that they could read.
+    // What the owner approved is what was pushed: the join with the new main, with exactly the diff that they could read.
     const seen = JSON.parse(read);
     const pushed = git("rev-parse", "main^2").trim();
     assert.equal(seen.commit, pushed);
     assert.ok(card.includes(seen.scopeDigest), card);
-    assert.equal(git("show", "-s", "--format=%P", pushed).trim(), newMain);
+    const published = writes()[2]?.split(" ")[2];
+    assert.equal(git("show", "-s", "--format=%P", pushed).trim(), `${published} ${newMain}`);
     const same = ["--no-renames", "--no-ext-diff", "--no-textconv", "--binary", "--full-index"];
     const diff = git("diff", ...same, newMain, pushed);
     assert.equal(Buffer.from(seen.bytes, "base64").toString(), diff);
     assert.equal(seen.diffDigest, `sha256:${createHash("sha256").update(diff).digest("hex")}`);
   }
   await waitForUpdate(owner, projects, inspect, 60_000);
-  assert.equal(await third.stop(), "stopped");
+  assert.equal(await now.stop(), "stopped");
 
   // One run for the killed runner and one after it, or one that both attempts share with a token each.
   assert.equal(new Set(keys).size, 4);

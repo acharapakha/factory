@@ -86,17 +86,18 @@ export const markEvidence = (
 /**
  * Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago.
  * Each mark carries that on, so one that isn't there or isn't the approval's own leaves it unknown from then on.
+ * `returned` names the approvals whose change went back to be corrected. That is no refusal, and `sentBack` tells it.
  */
 export async function takenBack(
   read: Pick<Reads, "approval" | "shipRecords">,
   approvalId: string | undefined,
-  programReturns: readonly string[] = [],
+  returned: readonly string[] = [],
 ): Promise<boolean | "unknown"> {
   if (approvalId === undefined) return false;
   const approval = await read.approval(approvalId);
   const state = approval?.state;
   if (
-    (state?.tag === "denied" && !programReturns.includes(approvalId)) ||
+    (state?.tag === "denied" && !returned.includes(approvalId)) ||
     (state?.tag === "voided" && state.cause === "revoked")
   )
     return true;

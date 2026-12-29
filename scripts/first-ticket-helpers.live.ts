@@ -154,6 +154,7 @@ async function prove(t: TestContext, scenario: Scenario) {
       return undefined;
     });
   const writes = (): string[] => (existsSync(file("remote.json")) ? JSON.parse(read("remote.json")).writes : []);
+  const kinds = () => writes().map((line) => line.split(" ")[0]);
   if (scenario === "timeout") {
     await wait("second");
     // A one-minute limit, plus time to tear down the helper and start the closing run.
@@ -207,7 +208,8 @@ async function prove(t: TestContext, scenario: Scenario) {
     assert.notEqual(shown.code, 0, shown.text);
     assert.match(shown.text, /MAKE A CRITICAL CHANGE.*review_objection:/s);
   }
-  assert.deepEqual(writes(), [], "a write before approval");
+  // The pull request is open for everybody to read. The merge alone waits for the owner.
+  assert.deepEqual(kinds(), ["push", "open"], "only the merge waits for approval");
   const approved = await factory(["approve", approval], codeOf(home.secret));
   assert.equal(approved.code, 0, approved.text);
   await status("closed");
@@ -216,10 +218,7 @@ async function prove(t: TestContext, scenario: Scenario) {
   assert.equal(readFileSync(turns, "utf8"), "turn\n".repeat(all));
   assert.deepEqual(read("agents").trim().split("\n"), scenario === "limit" ? ["writer", "alone"] : expected);
   assert.equal(output.filter((line) => line.startsWith("worker was stopped by SIGKILL")).length, stops.length);
-  assert.deepEqual(
-    writes().map((line) => line.split(" ")[0]),
-    ["push", "open", "merge"],
-  );
+  assert.deepEqual(kinds(), ["push", "open", "merge"]);
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", file("repository.git"), ...args], { encoding: "utf8" }).trim();
   assert.equal(git("rev-parse", "main^2"), diff.commit);

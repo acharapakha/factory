@@ -1599,8 +1599,19 @@ test("a join refuses another traversal or approval and a changed, draft, closed 
   }
 });
 
-async function atQueue() {
-  const f = await atMerge();
+/** A merge after its publication is the only step of its operation. */
+async function mergeAlone() {
+  const f = fixture(true);
+  const merge = f.proposal.steps.pop();
+  assert.ok(merge);
+  f.proposal.steps = [{ ...merge, dependsOn: [] }];
+  f.store.source.expectedOldRevision = f.remote.ref = head;
+  await f.ready();
+  return f;
+}
+
+async function atQueue(alone = false) {
+  const f = await (alone ? mergeAlone() : atMerge());
   const calls: string[] = [];
   const enqueuedAt = new Date(f.time.value).toISOString();
   const entry = {
@@ -1739,6 +1750,31 @@ test("a queued merge leaves the queue when its approval is gone", async () => {
   f.host.dequeuePr = remove;
   assert.equal((await f.dispatch(request)).receiptState, "denied");
   assert.deepEqual(f.calls, ["main", head, "entry"]);
+});
+
+// Why: an open operation keeps every other ticket of the project from its delivery. The stage joins without closing it.
+for (const removed of [true, false]) {
+  test(`a merge alone that ${removed ? "failed" : "turned red"} in the queue closes its operation for the join`, async () => {
+    const f = await atQueue(true);
+    await f.ask();
+    assert.equal(f.store.op.plan.tag, "in_progress");
+    if (removed) f.remove("failed_checks");
+    else {
+      f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+      f.remote.ci = "failed";
+    }
+    assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
+    assert.equal(f.store.op.plan.tag, "refused");
+    assert.equal(f.calls.includes("entry"), !removed);
+  });
+}
+
+test("the sweep of an ended item removes a merge alone from the queue", async () => {
+  const f = await atQueue(true);
+  await f.ask();
+  assert.equal(await sweep(f), "pending");
+  assert.deepEqual(f.calls, ["main", head, "entry"]);
+  assert.equal(await sweep(f), "settled");
 });
 
 const sweep = (f: Awaited<ReturnType<typeof atQueue>>) =>
