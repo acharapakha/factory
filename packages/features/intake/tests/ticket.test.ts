@@ -335,6 +335,22 @@ describe("ticket", () => {
     expect(limits()).toStrictEqual([undefined, 30 * 60_000]);
   });
 
+  it("an own duration budget can shorten review within its existing ceiling", async () => {
+    const ticket = await read();
+    if (!ticket.ok) expect.unreachable();
+    for (const [budget, reviewLimit] of [
+      [60 * 60_000, 30 * 60_000],
+      [2 * 60_000, 2 * 60_000],
+    ] as const) {
+      const own = structuredClone(reviewed);
+      own.defaultBudget.maxDurationMs = budget;
+      const start = buildWorkItemStart(project, own, ticket.value, 1, true);
+      if (!start.ok) expect.unreachable();
+      expect(start.value.stagePlans.implement?.timeLimitMs).toBe(budget);
+      expect(start.value.stagePlans.review?.timeLimitMs).toBe(reviewLimit);
+    }
+  });
+
   // A shared connector and team do not grant access across projects.
   it("reject a ticket from another project", async () => {
     const ticket = await read();
@@ -475,5 +491,27 @@ describe("ticket", () => {
       });
       if (!answer.ok) expect.unreachable(JSON.stringify(answer));
     }
+  });
+
+  it("start a ticket with an own work type and explain a refused one", async () => {
+    const own = structuredClone(entry);
+    own.definition.typeId = "documentation";
+    own.defaultBudget.maxDurationMs = 120_000;
+    const refused = 'Own work type "broken" can\'t be used because the definition has an invalid stage graph.';
+    const reasons = new Map([["broken", refused]]);
+    const types = [entry, own];
+    expect(chooseWorkType(project.workType, types, "broken", reasons)).toStrictEqual({ ok: false, error: refused });
+
+    const chosen = chooseWorkType(project.workType, types, "documentation", reasons);
+    if (!chosen.ok) expect.unreachable();
+    const scope = { ...project, workType: "documentation" };
+    const ticket = await read({}, scope);
+    if (!ticket.ok) expect.unreachable();
+    const start = buildWorkItemStart(scope, chosen.value, ticket.value, 1, true);
+    if (!start.ok) expect.unreachable();
+    expect(start.value.workTypeEntry).toStrictEqual(own);
+    expect(start.value.workDefinition).toStrictEqual(own.definition);
+    expect(start.value.stagePlans.implement?.timeLimitMs).toBe(120_000);
+    expect(start.value.stagePlans.review).toBe(undefined);
   });
 });

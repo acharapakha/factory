@@ -1,9 +1,15 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
-import { validateItemId, validateRoleDefinition } from "@acharapakha/factory-contracts";
+import {
+  validateItemId,
+  validateRoleDefinition,
+  validateSettingsSnapshot,
+  validateWorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import * as db from "@acharapakha/factory-platform-db";
 import { aFence, aLogicalTurn, aRelease } from "@acharapakha/factory-testkit";
 import { parse } from "yaml";
-import { selectProfile } from "../src/activities/index.ts";
+import { schedulingActivities, selectProfile } from "../src/activities/index.ts";
 
 interface Facts {
   itemId?: string;
@@ -142,6 +148,113 @@ async function choose(...cases: Facts[]) {
 const ITEMS = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
 describe("choose profile", () => {
+  afterEach(() => mock.restore());
+
+  it("a stage can pick its profile after the own work type file is removed", async () => {
+    const itemId = "documentation-item";
+    if (!validateItemId(itemId)) expect.unreachable();
+    const reviewed: unknown = parse(
+      readFileSync(new URL("../../../packs/pack-ticket/work-types/ticket-with-review.yaml", import.meta.url), "utf8"),
+    );
+    if (!validateWorkTypePackEntry(reviewed)) expect.unreachable();
+    const pinned = structuredClone(reviewed);
+    pinned.definition.typeId = "documentation";
+    const fence = aFence();
+    const stage = {
+      projectId,
+      itemId,
+      traversalId: "traversal",
+      itemManifestRef: "item-manifest",
+      runtimeManifestRef: "runtime",
+      selectionRevision: 0,
+      settingsSnapshotRef: "settings",
+      compatibilityEvidenceRef: "compatibility",
+    };
+    const { value: snapshot }: { value: unknown } = JSON.parse(
+      readFileSync(
+        new URL("../../../contracts/fixtures/valid/settings/SettingsSnapshot/machine-scoped.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    if (!validateSettingsSnapshot(snapshot)) expect.unreachable();
+    const stored: Partial<db.Reads> = {
+      item: async () => ({
+        workType: "documentation",
+        route: [{ stageId: "implement", traversalId: stage.traversalId }],
+        status: "running",
+        manifestId: stage.itemManifestRef,
+        depth: 0,
+        cohort: { variant: "stable" },
+        revision: 1,
+        factRef: "fact",
+        edges: [],
+        links: [],
+        endReason: null,
+        ciWaitUntil: null,
+      }),
+      itemWorkType: async (_, name, workTypes) => {
+        expect(name).toBe("documentation");
+        expect(workTypes?.some(({ definition }) => definition.typeId === name)).toBe(false);
+        return { entry: pinned, own: true };
+      },
+      settingsSnapshotByRef: async () => ({
+        ...snapshot,
+        projectId,
+        machineId: "mac",
+        values: {
+          ...snapshot.values,
+          "user.model_profiles.{id}": profiles,
+          "project.bindings.{role}": { lead: { chain: ["agy"] } },
+        },
+      }),
+    };
+    spyOn(db, "readTogether").mockImplementation((_, read) => read(stored as db.Reads));
+    spyOn(db, "readRunState").mockResolvedValue({
+      fence,
+      active: true,
+      terminal: false,
+      ended: false,
+      reason: "new_attempt",
+      state: { tag: "requested", runId: fence.runId },
+      revision: 0,
+      turn: null,
+    });
+    spyOn(db, "readStageRuntime").mockResolvedValue(stage);
+    spyOn(db, "readRuntimeRelease").mockResolvedValue({ manifest, releaseId: "release", revoked: false });
+    spyOn(db, "readCapacityPools").mockResolvedValue([
+      { poolId: "agy", profileId: "agy", provider: "agy", providerAccountRef: "login", hostId: "mac", totalSlots: 2 },
+    ]);
+    spyOn(db, "readQuotaAccount").mockResolvedValue(undefined);
+    const choose = schedulingActivities({
+      context: { projectId },
+      hostId: "mac",
+      packs: {
+        roles: Object.values(roles),
+        workTypes: [reviewed],
+        digests: Object.fromEntries(
+          manifest.components
+            .filter(({ kind }) => kind === "work_type_pack")
+            .map(({ family, digest }) => [family, digest]),
+        ),
+      },
+      writers: async () => expect.unreachable(),
+    })["scheduling.chooseProfile.v1"];
+    const { traversalId, runtimeManifestRef, selectionRevision } = stage;
+    expect(
+      await choose({
+        projectId,
+        itemId,
+        traversalId,
+        runtimeManifestRef,
+        selectionRevision,
+        assignmentId,
+        fence,
+        role: "lead",
+        workerStatus,
+      }),
+    ).toMatchObject({ variant: "selected", profileId: "agy" });
+  });
+
   it("each ticket draws two providers, and the one with more quota left does the work", async () => {
     const drawn = await choose(...ITEMS.map((itemId) => ({ itemId })));
     expect(new Set(drawn).size > 1).toBeTruthy();

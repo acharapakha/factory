@@ -183,6 +183,10 @@ async function runWriter(
   let start = pushed;
   let head = revised;
   const read: FixtureReads = {
+    itemWorkType: async (_, name, shipped) => ({
+      entry: shipped?.find(({ definition }) => definition.typeId === name),
+      own: false,
+    }),
     item: async () => ({ route: [writer, scope] }),
     intake: async () => ({
       repository: "repo",

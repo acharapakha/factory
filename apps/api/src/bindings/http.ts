@@ -61,13 +61,15 @@ const titles = {
 };
 type ProblemCode = keyof typeof titles;
 
-/** Thrown by a handler to answer with one of the operation's declared problems. It carries the code and nothing else. */
+/** Thrown by a handler to answer with one of the operation's declared problems. */
 export class OperationProblem extends Error {
   readonly code: ProblemCode;
-  constructor(code: ProblemCode) {
+  readonly publicTitle: string | undefined;
+  constructor(code: ProblemCode, publicTitle?: string) {
     super(code);
     this.name = "OperationProblem";
     this.code = code;
+    this.publicTitle = publicTitle;
   }
 }
 
@@ -86,8 +88,9 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
   };
 }
 
-function problem(request: HttpRequest, response: HttpResponse, code: ProblemCode) {
+function problem(request: HttpRequest, response: HttpResponse, code: ProblemCode, publicTitle?: string) {
   const body = problemBody(code);
+  if (publicTitle) body.title = publicTitle;
   response.setHeader("Cache-Control", "no-store");
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
@@ -386,7 +389,8 @@ export function httpHandler(
   return function handle(request: HttpRequest, response: HttpResponse) {
     request.on("error", () => response.destroy());
     return dispatch(request, response).catch((error: unknown) => {
-      if (error instanceof OperationProblem && !response.headersSent) problem(request, response, error.code);
+      if (error instanceof OperationProblem && !response.headersSent)
+        problem(request, response, error.code, error.publicTitle);
       else response.destroy();
     });
   };

@@ -163,6 +163,7 @@ function scenario() {
   const publications: { body: object; openedAt: number }[] = [];
   let clock = 0;
   const read: FixtureReads = {
+    itemWorkType: async () => ({ entry: type, own: false }),
     publications: async () => publications,
     approval: async (id) => history.find(({ approvalId }) => approvalId === id),
     item: async () => ({

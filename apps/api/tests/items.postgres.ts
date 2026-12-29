@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -23,6 +23,8 @@ import {
 import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
@@ -50,14 +52,18 @@ import {
 import { clean, closeLiveProjects, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { intakeBindings } from "../src/bindings/intake.ts";
+import { spendBindings } from "../src/bindings/spend.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
+import { baseUrl as memoryUrl, serveSdk } from "./fixtures/http.ts";
+import { clientAuth, itemSource } from "./fixtures/items-service.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
-async function setup({ defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {}) {
+async function projectWithRelease() {
   const project = await openProject();
   const { projectId, asOwner, context } = project;
   const { shippedPacks } = await loadPacks();
@@ -76,6 +82,13 @@ async function setup({ defaultWorkType = "ticket_without_validation", scan = fal
     await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
     await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [key, projectId, right]);
   }
+
+  return { ...project, release };
+}
+
+async function setup({ defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {}) {
+  const project = await projectWithRelease();
+  const { projectId } = project;
 
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
@@ -207,7 +220,6 @@ async function setup({ defaultWorkType = "ticket_without_validation", scan = fal
     ...project,
     baseUrl,
     client,
-    release,
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
@@ -2620,6 +2632,109 @@ describe("items", () => {
         }),
     ])
       await expect(command).rejects.toMatchObject(problem("access_denied"));
+  });
+
+  it("an own work type keeps the role, tools and merge policy it started with", async () => {
+    const root = await mkdtemp(join(tmpdir(), "factory-own-type-"));
+    fixtureCleanups.push(() => rm(root, { recursive: true, force: true }));
+    const folder = join(root, "work-types");
+    await mkdir(folder);
+    const file = join(folder, "docs.yaml");
+    const source = (name: string) =>
+      readFile(new URL(`../../../packages/packs/pack-ticket/work-types/${name}.yaml`, import.meta.url), "utf8");
+    await writeFile(
+      file,
+      (await source("ticket-with-review"))
+        .replace("typeId: ticket_with_review", "typeId: docs")
+        .replace("softTokenBudget: 500000", "softTokenBudget: 42000"),
+    );
+    await writeFile(join(folder, "broken.yaml"), "definition: {}\n");
+    const packs = await loadPacks();
+    const load = () => loadOwnWorkTypes(root, packs, whyOwnWorkTypeCannotRun);
+    const [original] = (await load()).entries;
+    if (!original) expect.unreachable();
+    expect(original.stageBindings.find(({ stageId }) => stageId === "review")?.primaryRole).toBe("validator");
+
+    const { db, context, projectId, actor } = await projectWithRelease();
+    const intake = await itemSource(projectId, undefined, root);
+    serveSdk({ clientAuth: clientAuth(projectId), visibleProjects: () => [{ projectId, name: "test" }] }, [
+      ...intakeBindings({
+        db,
+        servingBuild: "test",
+        ready: (id) => id === projectId,
+        researchAvailable: true,
+        source: async () => intake,
+      }),
+      ...spendBindings(db),
+    ]);
+    const owner = createClient({ baseUrl: memoryUrl, token: "token-owner", projectId, onDeprecation: () => {} });
+    const start = (commandId: string, ticketRef: string, workType: string) => {
+      if (!validateCommandId(commandId)) expect.unreachable();
+      return owner.submitIntake({
+        commandId,
+        schemaId: "urn:factory:intake:SubmitIntake:1",
+        payload: { ticketRef, workType },
+      });
+    };
+    const broken = start("broken-type", "EX-1", "broken");
+    await expect(broken).rejects.toBeInstanceOf(ApiError);
+    await expect(broken).rejects.toMatchObject({
+      problem: {
+        title: `Own work type "broken" can't be used because the file does not match the work type format.`,
+      },
+    });
+    const itemId = (await start("own-type", "EX-6", "docs")).resultingRef?.id;
+    if (!validateItemId(itemId)) expect.unreachable();
+    const causation = { variant: "root", correlationId: "corr" } as const;
+    await recordItemTransition(
+      context,
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: 1,
+        causation,
+        fromState: "received",
+        toState: "running",
+      },
+      {},
+      {
+        eventId: "own-type-started",
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clean,
+        servingBuild: "test",
+        causation,
+        provenance: {
+          provenanceId: "own-type-started",
+          sourceKind: "test",
+          producer: actor,
+          parentRefs: [],
+          observedAt: now,
+          labels: clean,
+        },
+      },
+    );
+
+    await writeFile(
+      file,
+      (await source("ticket-first"))
+        .replace("typeId: ticket_without_validation", "typeId: docs")
+        .replace("mergePolicy: human_only", "mergePolicy: ship_gate")
+        .replace("workTypeTools: []", "workTypeTools: [usage_get]"),
+    );
+    const edited = (await load()).entries;
+    expect(edited[0]?.mergePolicy).toBe("ship_gate");
+    expect(edited[0]?.workTypeTools).toStrictEqual(["usage_get"]);
+    expect(edited[0]?.stageBindings.find(({ stageId }) => stageId === "review")).toBeUndefined();
+    const resolved = (shipped: typeof packs.workTypes) =>
+      readTogether(context, (read) => read.itemWorkType(itemId, "docs", shipped));
+    expect(await resolved([...packs.workTypes, ...edited])).toStrictEqual({ own: true, entry: original });
+
+    await rm(file);
+    expect((await load()).entries).toStrictEqual([]);
+    expect(await resolved(packs.workTypes)).toStrictEqual({ own: true, entry: original });
+    const spend = await owner.getProjectSpend();
+    expect(spend.tickets[0]?.starts[0]?.limit).toStrictEqual({ unit: "tokens", amount: "42000", hard: false });
   });
 
   // Why: a start may pick another released work type, as long as it never weakens the project's review or changes an open item's type.

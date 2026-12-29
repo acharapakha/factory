@@ -70,7 +70,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
   /** Whether the agents of a stage change the repository. */
-  readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
+  readonly writes: (workType: string | null | undefined, stageId: string, entry?: WorkTypePackEntry) => boolean;
   /** Paths of the repository that the project file calls critical. Whoever approves has to look at them. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what leaves the owner nothing to decide. */
@@ -145,10 +145,9 @@ function leadsBack({ definition }: WorkTypePackEntry, { route }: Item, traversal
 
 /** Answers whether a stage's agents change the repository, by the role that its work type gives the stage. */
 export const writesIn =
-  (workTypes: readonly WorkTypePackEntry[], roles: readonly RoleDefinition[]): ShippingOptions["writes"] =>
-  (workType, stageId) => {
-    const type = workTypes.find(({ definition }) => definition.typeId === workType);
-    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
+  (roles: readonly RoleDefinition[]): ShippingOptions["writes"] =>
+  (_workType, stageId, entry) => {
+    const role = entry?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
     const access = roles.find(({ roleId }) => roleId === role)?.writeAccess;
     return access === undefined || access === "task_branch";
   };
@@ -181,8 +180,7 @@ export function shipping(
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
-  function secondWriter(item: Item) {
-    const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
+  function secondWriter(type: WorkTypePackEntry | undefined) {
     if (type?.definition.initialStage !== "implement") return undefined;
     return type.stageBindings.find(
       ({ primaryRole, stageId }) => primaryRole === "lead" && stageId !== "implement" && stageId !== "ship",
@@ -197,14 +195,15 @@ export function shipping(
     const item = itemId ? await read.item(itemId) : null;
     if (!itemId || !item) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
-    const second = secondWriter(item);
+    const { entry } = await read.itemWorkType(itemId, item.workType, workTypes);
+    const second = secondWriter(entry);
     if (second) {
       // An absent second result must never make the first writer's commit eligible for delivery.
       const [first, last, review] = item.route;
       if (first?.stageId !== "implement" || last?.stageId !== second || review?.stageId !== "review" || at < 2)
         return null;
       const [prior, change] = await Promise.all(
-        [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read)),
+        [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read, entry)),
       );
       return prior && change && prior.headRevision !== change.headRevision ? change : null;
     }
@@ -212,8 +211,9 @@ export function shipping(
     const change = await changeIn(
       itemId,
       item,
-      before.filter(({ stageId }) => writes(item.workType, stageId)).map((step) => step.traversalId),
+      before.filter(({ stageId }) => writes(item.workType, stageId, entry)).map((step) => step.traversalId),
       read,
+      entry,
     );
     // The gate binds a missing review to the review pass immediately before shipping.
     const review = change?.reviewStage;
@@ -221,10 +221,15 @@ export function shipping(
     return change;
   }
   /** The change of the first of these passes that had a run. */
-  async function changeIn(itemId: string, item: Item, passes: readonly string[], read: Reads) {
+  async function changeIn(
+    itemId: string,
+    item: Item,
+    passes: readonly string[],
+    read: Reads,
+    type: WorkTypePackEntry | undefined,
+  ) {
     const intake = await read.intake(itemId);
     if (intake?.repository !== repoId || !intake.baseRevision) return null;
-    const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
     for (const pass of passes) {
       const runs = await read.traversalRuns(itemId, pass);
       const change = await stageChange(read, itemId, pass, runs, type);
@@ -246,7 +251,7 @@ export function shipping(
       )
         return null;
       if (
-        secondWriter(item) &&
+        secondWriter(type) &&
         (summary.repository !== repoId ||
           summary.headRevision !== headRevision ||
           headRevision === baseRevision ||
@@ -311,10 +316,11 @@ export function shipping(
     const { itemId, item, assignmentId } = change;
     const providers = new Set(change.providers);
     let delegated = change.reviewStage !== undefined;
-    if (secondWriter(item)) {
+    const { entry } = await read.itemWorkType(itemId, item.workType, workTypes);
+    if (secondWriter(entry)) {
       const attempts = (await read.itemAttemptUsage(itemId)).filter(({ review }) => !review);
       const first = item.route[0];
-      const prior = first && (await changeIn(itemId, item, [first.traversalId], read));
+      const prior = first && (await changeIn(itemId, item, [first.traversalId], read, entry));
       if (
         !prior ||
         ![prior, change].every((writer) =>
@@ -327,12 +333,11 @@ export function shipping(
       return { delegated, providers: [...providers] };
     }
     if (itemRound(item) || (await read.returns(itemId)).length) {
-      const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
       const attempts = await read.itemAttemptUsage(itemId);
       for (const pass of new Set(attempts.filter((a) => a.stageId === null).map((a) => a.traversalId))) {
         const runs = await read.traversalRuns(itemId, pass);
         if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
-        const prior = await stageChange(read, itemId, pass, runs, type);
+        const prior = await stageChange(read, itemId, pass, runs, entry);
         if (prior === null) return undefined;
         if (prior?.reviewStage) delegated = true;
         for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
@@ -603,9 +608,10 @@ export function shipping(
       const item = await read.item(itemId);
       if (!item) return;
       const round = itemRound(item);
+      const { entry } = await read.itemWorkType(itemId, item.workType, workTypes);
       for (const step of item.route.toReversed()) {
-        if (writes(item.workType, step.stageId)) {
-          const finished = await changeIn(itemId, item, [step.traversalId], read);
+        if (writes(item.workType, step.stageId, entry)) {
+          const finished = await changeIn(itemId, item, [step.traversalId], read, entry);
           if (finished) {
             const joined = await lastJoin(read, { itemId, traversalId: step.traversalId });
             return joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision;
@@ -617,7 +623,7 @@ export function shipping(
       const current = item.route.at(-1);
       if (current && current.traversalId !== round?.traversalId && (await read.returns(itemId)).length) {
         const previous = await read.earlierPass(itemId, null, current.traversalId);
-        const change = previous && (await changeIn(itemId, item, [previous], read));
+        const change = previous && (await changeIn(itemId, item, [previous], read, entry));
         if (change) {
           const joined = (await joinsOf(read, itemId))
             .filter((j) => j.from === change.headRevision)
@@ -659,10 +665,11 @@ export function shipping(
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);
       const stage = item?.route.find((step) => step.traversalId === traversalId);
-      if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
+      const entry = item ? (await read.itemWorkType(itemId, item.workType, workTypes)).entry : undefined;
+      if (item && stage && !writes(item.workType, stage.stageId, entry)) return undefined;
       const pushed = await lastPush(itemId, read);
       const round = item && itemRound(item);
-      const second = item && secondWriter(item);
+      const second = secondWriter(entry);
       // A new implementation supersedes the second writer's pass from the preceding round.
       const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
@@ -670,7 +677,7 @@ export function shipping(
         const [first, next] = item.route;
         if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
-        const prior = await changeIn(itemId, item, [first.traversalId], read);
+        const prior = await changeIn(itemId, item, [first.traversalId], read, entry);
         if (!prior || prior.assignmentId === assignmentId)
           throw new StorageRefusal(
             "invalid_request",
@@ -679,7 +686,7 @@ export function shipping(
         return { headRevision: prior.headRevision, journalId: prior.journalId };
       }
       if (!pass && !pushed) return undefined;
-      const change = pass && item && (await changeIn(itemId, item, [pass], read));
+      const change = pass && item && (await changeIn(itemId, item, [pass], read, entry));
       // Begun anew it would lose the change that somebody wants corrected.
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
@@ -893,8 +900,8 @@ export function shipping(
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
       const protectedPaths = await protectedNow(read, values["policy.protected_paths"]);
-      const workType = workTypes.find(({ definition }) => definition.typeId === change?.item.workType);
-      const mergePolicy = workType?.mergePolicy;
+      const workType = itemId && (await read.itemWorkType(itemId, change?.item.workType, workTypes)).entry;
+      const mergePolicy = workType ? workType.mergePolicy : undefined;
       const current = change?.headRevision === source.headRevision ? change : null;
       const answer = reviewer?.run?.answer;
       const back = workType?.definition.edges.find((edge) => edge.onOutcome === "sent_back");

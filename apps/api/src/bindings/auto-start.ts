@@ -93,7 +93,11 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
   let stopped = false;
 
   /** Returns false if there was nothing to decide, which says nothing about an earlier reason. */
-  async function lookAt(projectId: ProjectId, known: Known, report: (reason: string, key?: string) => void) {
+  async function lookAt(
+    projectId: ProjectId,
+    known: Known,
+    report: (reason: string, key?: string, sentence?: string) => void,
+  ) {
     const opened = await db.resolveScope(principal, projectId);
     if (!opened.ok) {
       report(opened.error);
@@ -117,9 +121,9 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       report("unsupported_tracker");
       return true;
     }
-    const workType = chooseWorkType(project.workType, setup.workTypes);
+    const workType = chooseWorkType(project.workType, setup.workTypes, undefined, setup.refusedWorkTypes);
     if (!workType.ok) {
-      report(workType.error);
+      report(workType.error, undefined, setup.refusedWorkTypes?.get(project.workType));
       return true;
     }
     const atWork = await storage.tickets(context, project.connectorInstanceId);
@@ -137,6 +141,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         project,
         workType: workType.value,
         workTypes: setup.workTypes,
+        ...(setup.refusedWorkTypes && { refusedWorkTypes: setup.refusedWorkTypes }),
         local,
         onLabelRefusal: report,
       });
@@ -167,7 +172,11 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         continue;
       }
       // Only an ended try needs the owner, so only that line names its ticket.
-      report(result.reason, result.reason === "earlier_try" ? key : undefined);
+      report(
+        result.reason,
+        result.reason === "earlier_try" ? key : undefined,
+        "sentence" in result ? result.sentence : undefined,
+      );
       const [code = ""] = result.reason.split(":", 1);
       if (!ONE_TICKET.has(result.reason) && !(ticket.workType !== project.workType && KIND_SPECIFIC.has(code))) break;
       local.set(ticket.id, "failed");
@@ -253,23 +262,24 @@ ${quoteRetroData({ title, change, expect })}`,
       const known = projects.get(projectId) ?? { said: new Set<string>() };
       projects.set(projectId, known);
       const reasons = new Set<string>();
-      const report = (reason: string, key?: string) => {
+      const report = (reason: string, key?: string, sentence?: string) => {
         // A stop cancels reads. What fails because of that is nothing to tell.
         if (stopped) return;
-        // Only the code. What may follow it is not needed here.
-        const [code = reason] = reason.split(":", 1);
+        const code = sentence ?? reason.split(":", 1)[0] ?? reason;
         const entry = key === undefined ? code : `${code} ${key}`;
         if (!known.said.has(entry) && !reasons.has(entry))
           process.stderr.write(
-            code === "incomplete_queue"
-              ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
-              : code === "conflicting_work_types"
-                ? `Ticket ${key} cannot start automatically because its labels select different kinds of work.\n`
-                : code === "work_type_not_allowed"
-                  ? `Ticket ${key} cannot start automatically because its label selects a kind of work this project cannot start.\n`
-                  : key === undefined
-                    ? `No automatic start for ${projectId} (${code}).\n`
-                    : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+            sentence
+              ? `${key === undefined ? `No automatic start for ${projectId}` : `Ticket ${key} cannot start automatically`}. ${sentence}\n`
+              : code === "incomplete_queue"
+                ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
+                : code === "conflicting_work_types"
+                  ? `Ticket ${key} cannot start automatically because its labels select different kinds of work.\n`
+                  : code === "work_type_not_allowed"
+                    ? `Ticket ${key} cannot start automatically because its label selects a kind of work this project cannot start.\n`
+                    : key === undefined
+                      ? `No automatic start for ${projectId} (${code}).\n`
+                      : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
           );
         reasons.add(entry);
       };

@@ -29,7 +29,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `readTicket(reader, scope, identifier, workType?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues. The preview carries the raw text under the same untrusted labels as the quoted objective. Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them. It is independent of tracker revisions and planning fields.
 - `readQueue(reader)` orders the open tickets through `domain-work` by priority (none last), age and key. It keeps source IDs separate from the display list. `withQueueWork` matches current work by source ID where available and by key otherwise, including dependencies the tracker reported closed.
-- `chooseLabeledWorkType(labels, projectKind, workTypes)` checks the label choice and whether the chosen kind can run.
+- `chooseLabeledWorkType(labels, projectKind, workTypes, refused?)` checks the label choice and whether the chosen kind can run.
+  A label for a refused own work type carries its startup diagnostic.
   The automatic selector and queue use the same check.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
   Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
@@ -56,7 +57,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   With several, the task names the role so each new run can choose from the pinned chain.
   A missing profile or an empty choice for another role is refused.
   Each single execution stage gets one assignment.
-  A review stage has 30 minutes, because at its provider's limit a run waits for days.
+  A review stage has at most 30 minutes, because at its provider's limit a run waits for days.
+  An own work type's duration budget limits each stage with an assignment and can shorten the review.
   A ship stage gets no agent because the item workflow plans the ship step from the work.
   Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.

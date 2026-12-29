@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { recoverShipment } from "@acharapakha/factory-features/broker/activities";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   enabledProviders,
   machineDefaults,
@@ -10,6 +11,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { canAbandonTurn, hostClean, readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -114,6 +116,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const host = openHost();
     closing.push(async () => host.dispose?.());
     const packs = await loadPacks();
+    await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun, report);
     const activities = controlActivities({
       context,
       brokerContext,

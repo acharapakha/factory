@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { type ChangeSummary, validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { Reads } from "@acharapakha/factory-platform-db";
-import { type ShippingOptions, shipping } from "../src/bindings/shipping.ts";
+import { type ShippingOptions, shipping, writesIn } from "../src/bindings/shipping.ts";
 import { fixture, ids, intake, service } from "./fixtures.ts";
 import { database } from "./reads.ts";
 
@@ -113,9 +114,25 @@ describe("joining", () => {
   });
 
   it("an automatic return resumes only the writer's own commit, also when a stored join was pushed", async () => {
-    const resolver = shipping(options);
+    const { roles, workTypes } = await loadPacks();
+    const [shipped] = workTypes;
+    const binding = shipped?.stageBindings[0];
+    if (!shipped || !binding) expect.unreachable();
+    const entry = {
+      ...shipped,
+      definition: { ...shipped.definition, typeId: "work", initialStage: "writer" },
+      stageBindings: (
+        [
+          { stageId: "writer", primaryRole: "lead" },
+          { stageId: "reader", primaryRole: "validator" },
+          { stageId: "reporter", primaryRole: "researcher" },
+        ] as const
+      ).map((role) => ({ ...binding, ...role })),
+    };
+    const resolver = shipping({ ...options, writes: writesIn(roles) });
     const read = (change = own, pushed = change, from?: string) =>
       store(change, {
+        itemWorkType: async () => ({ entry, own: true }),
         returns: async () => [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }],
         shipRecords: async () => (from ? [record(from)] : []),
         shipRecord: async () => ({

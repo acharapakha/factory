@@ -206,6 +206,16 @@ export function isReadOnlyTicketWork(workType: WorkTypePackEntry): boolean {
   return kind.ok && kind.value.variant === "report";
 }
 
+/** Whether the current runtime can carry a schema-checked own work type. */
+export function whyOwnWorkTypeCannotRun(entry: WorkTypePackEntry): string | undefined {
+  if (entry.definition.typeId === "bug") return "that name is reserved for the bug investigation workflow";
+  if (!validateWorkType(entry.definition).ok) return "the definition has an invalid stage graph";
+  const kind = kindOfWork(entry);
+  if (!kind.ok) return kind.error;
+  if (kind.value.variant === "change" && kind.value.secondWriter) return "it has a second writing stage";
+  return undefined;
+}
+
 function checkRunnableWorkType(workType: WorkTypePackEntry) {
   const { definition, stageBindings } = workType;
   const cannotRun = (why: string) =>
@@ -236,7 +246,14 @@ function checkRunnableWorkType(workType: WorkTypePackEntry) {
 }
 
 /** The project file sets the minimum: a project whose kind has a review never starts a kind without one. */
-export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
+export function chooseWorkType(
+  projectWorkType: string,
+  workTypes: readonly WorkTypePackEntry[],
+  requested?: string,
+  refused?: ReadonlyMap<string, string>,
+) {
+  const refusal = refused?.get(requested ?? projectWorkType) ?? refused?.get(projectWorkType);
+  if (refusal) return err(refusal);
   // Only a ticket can choose research, whatever its stages are.
   if (projectWorkType === "research") return err("unsupported_work_type");
   const typeId = requested ?? projectWorkType;
@@ -260,6 +277,7 @@ export function buildWorkItemStart(
   workType: WorkTypePackEntry,
   ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id">,
   tryNumber = 1,
+  own = false,
 ) {
   const {
     projectId,
@@ -327,8 +345,9 @@ export function buildWorkItemStart(
         chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
       tasks.push({ taskId, ...choice, roleMode: researching ? ("code" as const) : ("default" as const) });
     }
-    const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
-    plans.push([stageId, { gates, tasks, ...limit }] as const);
+    const budget = own && tasks.length ? workType.defaultBudget.maxDurationMs : undefined;
+    const timeLimitMs = primaryRole === "validator" ? Math.min(budget ?? REVIEW_LIMIT_MS, REVIEW_LIMIT_MS) : budget;
+    plans.push([stageId, { gates, tasks, ...(timeLimitMs !== undefined && { timeLimitMs }) }] as const);
   }
   return ok({
     kind: "start" as const,
@@ -336,6 +355,7 @@ export function buildWorkItemStart(
     itemId,
     correlationId: `corr-${digest}`,
     workDefinition: definition,
+    ...(own && { workTypeEntry: workType }),
     stagePlans: Object.fromEntries(plans),
     intake: { projectId, sourceConnectorId: connectorInstanceId, sourceObjectId: ticket.id },
     lineageDepth: 0,
@@ -352,7 +372,20 @@ export function chooseLabeledWorkType(
   labels: readonly string[] | undefined,
   workType: WorkTypePackEntry,
   workTypes: readonly WorkTypePackEntry[],
+  refused?: ReadonlyMap<string, string>,
 ) {
+  const blocked = refused && Array.isArray(labels) ? labels.find((label) => refused.has(label)) : undefined;
+  if (blocked !== undefined) {
+    if (
+      labels?.some(
+        (label) =>
+          label !== blocked && (refused?.has(label) || workTypes.some(({ definition }) => definition.typeId === label)),
+      )
+    )
+      return err("conflicting_work_types" as const);
+    const sentence = refused?.get(blocked);
+    if (sentence) return err({ sentence });
+  }
   const choice = selectLabeledWorkType(labels, workType, workTypes);
   if (choice.ok && choice.value && (!validWorkTypeEntry(choice.value) || !checkRunnableWorkType(choice.value).ok))
     return err("work_type_not_allowed" as const);
@@ -364,7 +397,12 @@ export interface ReadyTicketQuery {
   readonly project: Project;
   readonly workType: WorkTypePackEntry;
   readonly workTypes?: readonly WorkTypePackEntry[];
-  readonly onLabelRefusal?: (reason: "conflicting_work_types" | "work_type_not_allowed", key: string) => void;
+  readonly refusedWorkTypes?: ReadonlyMap<string, string>;
+  readonly onLabelRefusal?: (
+    reason: "conflicting_work_types" | "work_type_not_allowed",
+    key: string,
+    sentence?: string,
+  ) => void;
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
 }
 
@@ -386,6 +424,7 @@ export async function selectReadyTicket({
   project,
   workType,
   workTypes = [workType],
+  refusedWorkTypes,
   onLabelRefusal,
   local,
 }: ReadyTicketQuery) {
@@ -444,9 +483,10 @@ export async function selectReadyTicket({
       continue;
     }
     // The verified issue has the revision of the queue entry that supplied the labels and title.
-    const choice = chooseLabeledWorkType(candidate.labels, workType, workTypes);
+    const choice = chooseLabeledWorkType(candidate.labels, workType, workTypes, refusedWorkTypes);
     if (!choice.ok) {
-      onLabelRefusal?.(choice.error, key);
+      if (typeof choice.error === "string") onLabelRefusal?.(choice.error, key);
+      else onLabelRefusal?.("work_type_not_allowed", key, choice.error.sentence);
       continue;
     }
     const labeled = choice.value;

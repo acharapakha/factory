@@ -30,6 +30,7 @@ import { deviceLogins } from "../../packages/connectors/client-auth-file/src/ind
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
+import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -42,6 +43,7 @@ import {
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
+import { loadOwnWorkTypes } from "../../packages/platform/own/src/index.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
@@ -986,9 +988,22 @@ type Found =
     }
   | { readonly missing: string[]; readonly projects: LocalProject[] };
 
+export async function localProjectDefaults(at: Places, load = loadPacks) {
+  const packs = await load();
+  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
+    join(at.home, "own"),
+    packs,
+    whyOwnWorkTypeCannotRun,
+  );
+  return {
+    ...machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] }),
+    refusedWorkTypes,
+  };
+}
+
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
 export async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft, packs = loadPacks) {
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await packs());
+  const defaults = await localProjectDefaults(at, packs);
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
@@ -1047,7 +1062,7 @@ export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
   }
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const defaults = await localProjectDefaults(at);
   return readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS).projects.map(
     ({ project: { projectId }, approvalCode }) => ({ projectId, approvalCode }),
   );

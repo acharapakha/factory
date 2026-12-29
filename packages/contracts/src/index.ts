@@ -72,3 +72,5 @@ export function epochMilliseconds(value: string): number | undefined {
 
 /** Largest count accepted in one turn usage report. */
 export const MAX_TURN_USAGE_COUNT = 1e10;
+
+export { checkPackNumber, checkWorkTypePackRules } from "./rules-pack.ts";

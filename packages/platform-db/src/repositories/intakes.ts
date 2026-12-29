@@ -483,7 +483,7 @@ async function repairSource(tx: Tx, input: MainVerificationRequest): Promise<Rep
   const { mode, draining } = await policy(tx);
   if (mode !== "auto" || !(await tx.query(projectActive))[0]) return refused;
   if (draining) return { variant: "refused", reason: "draining" };
-  const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId);
+  const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId, true);
   if (start?.kind !== "start" || start.itemId !== itemId || start.projectId !== input.projectId) return refused;
   return { original, target: merge.target, start };
 }

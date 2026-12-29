@@ -96,7 +96,7 @@ function acrossReview(
 }
 async function ticketShipping() {
   const { workTypes, roles } = await loadPacks();
-  return shipping({ ...options, workTypes, writes: writesIn(workTypes, roles) });
+  return shipping({ ...options, workTypes, writes: writesIn(roles) });
 }
 
 const proof = {
@@ -587,7 +587,7 @@ describe("shipped commit", () => {
     doc.to = { variant: "stage", stageId: "edit" };
     expect(chooseWorkType(workType, [third]).ok).toBe(false);
 
-    const ship = shipping({ ...options, workTypes, writes: writesIn(workTypes, roles) });
+    const ship = shipping({ ...options, workTypes, writes: writesIn(roles) });
     const second = { ...run, assignmentId };
     const journal = (id: string) => `journal-${(id === prior.runId ? "1" : "2").repeat(64)}`;
     const attempts = [attempt(prior, "implement"), attempt(second, "document")];
@@ -737,7 +737,7 @@ describe("shipped commit", () => {
       shipping({
         ...options,
         workTypes: [entry],
-        writes: writesIn([entry], roles),
+        writes: writesIn(roles),
       });
     const resolver = ship(pack);
     const scope = stage();

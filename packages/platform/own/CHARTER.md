@@ -1,10 +1,10 @@
 ---
 kind: platform
 name: own
-purpose: Store, list, undo and read the user's own entries, with a Git history, and run the tools the user accepted.
-imports: []
+purpose: Store, list, undo and read the user's own entries, with a Git history, track connector and tool approvals and run approved tools.
+imports: [contracts]
 external:
-  - { name: yaml, verdict: direct, reason: Parse own tool manifests }
+  - { name: yaml, verdict: direct, reason: Parse own work type files and tool manifests }
   - { name: ajv, verdict: direct, reason: Check calls against the approved tool's JSON Schema }
 ---
 
@@ -14,9 +14,9 @@ One place to read and change what the user of this factory keeps in the own fold
 
 ## Boundary
 
-- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, which connectors and tools the user accepted, loading accepted connectors and executing approved tools.
-- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills and work types are loaded or how applications use a connector.
-- **May import:** Node's built-in modules, YAML for tool manifests and Ajv for their input schemas.
+- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, validating work type files, recording, listing and undoing changes in `root`'s Git repository, which connectors and tools the user accepted, loading accepted connectors and executing approved tools.
+- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), how work types run, how skills are loaded or how applications use a connector.
+- **May import:** Node's built-in modules, contracts, YAML for work type files and tool manifests and Ajv for their input schemas.
   It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
 ## Interface
@@ -52,6 +52,10 @@ One place to read and change what the user of this factory keeps in the own fold
   More than 256 KiB across standard output and error, 60 seconds elapsed, or cancellation stops the process group.
   The caller scans arguments and results before dispatch and delivery.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
+- `loadOwnWorkTypes(root, packs, checkRunnable, report?)` reads named YAML files in `work-types` and checks each against the shipped roles, tools and work types.
+  The app supplies the check of whether the runtime can carry the entry.
+  It returns the usable entries and the refusal sentences keyed by name, and reports those sentences at startup.
+  A file using a shipped name is reported without adding a refusal for that name.
 
 - `loadOwnConnectors(root, kind, builtInIds, parse)` imports the named `connector` export from `index.ts` of each accepted connector of the requested kind from a private copy of the exact bytes that matched its approved digest.
   It keeps the copy available for relative imports until process exit.

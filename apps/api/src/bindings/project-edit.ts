@@ -1,6 +1,8 @@
 // The launcher's step that writes the next version of a project's file. It changes no project and opens no database.
 import { dirname } from "node:path";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import { changeProjectFile, machineDefaults } from "@acharapakha/factory-features/projects/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type Discovery, replace, team } from "./project-find.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
@@ -55,8 +57,10 @@ export async function editProject(
     teamIds.push(...linear.settings.allowedTeamIds);
   }
 
-  const { common, presets, roles, workTypes } = await loadPacks();
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets, roles, workTypes });
+  const packs = await loadPacks();
+  const { entries } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun, console.error);
+  const workTypes = [...packs.workTypes, ...entries];
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
   const result = changeProjectFile(
     await readFile(earlier),
     { ...change, ...(linearTeams && { teamIds: [...new Set(teamIds)] }) },

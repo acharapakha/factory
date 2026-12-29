@@ -27,6 +27,7 @@ import { machineDefaults } from "../../../packages/features/projects/src/api/ind
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "../addition-effects.ts";
 import {
+  localProjectDefaults,
   makeSecrets,
   places,
   plan,
@@ -277,6 +278,21 @@ async function runningFactory() {
 }
 
 describe("projects", () => {
+  it("project discovery skips only the project that uses a broken own work type", async () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    mkdirSync(join(home, "own", "work-types"), { recursive: true, mode: 0o700 });
+    write("own/work-types/broken.yaml", "[");
+    write("projects/broken.yaml", file(1).replace(/^workType: .*/m, "workType: broken"));
+    write("projects/working.yaml", file(2));
+
+    const { projects, notices } = readProjects(home, await localProjectDefaults(places(home)));
+    expect(projects.map(({ label }) => label)).toStrictEqual(["working"]);
+    expect(notices).toStrictEqual([
+      `Project "broken" can't start. Own work type "broken" can't be used because the file is not valid YAML.`,
+    ]);
+  });
+
   // A compromised API must not inherit operator privileges.
   it("the API gets only its own secrets while project setup keeps the operator login", async () => {
     const { home, write } = installation();
