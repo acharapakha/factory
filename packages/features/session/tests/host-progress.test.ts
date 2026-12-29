@@ -531,7 +531,7 @@ for (const mode of [
   });
 
 // Why: the work of the try before was finished and only clashed or met a joined-review objection. Begun anew, it would be paid twice.
-for (const mode of ["clash", "no clash", "objected", "unusable", "gone"] as const)
+for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
   test(`a new try begins with the finished change of the one before (${mode})`, { timeout: 10000 }, async (t) => {
     const f = watching(t);
     const { git, source, baseRevision } = repository(f, mode);
@@ -546,7 +546,7 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone"] as cons
     const target = git(source, "rev-parse", "HEAD");
     const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
     const objection =
-      mode === "objected" || mode === "unusable"
+      mode === "objected" || mode === "unusable" || mode === "rejected"
         ? JSON.stringify({
             summary: "Joined change misses a check.",
             reasons: [{ code: "not_the_ticket", text: "Fix the joined file.", paths: ["file"] }],
@@ -561,7 +561,10 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone"] as cons
     const index = `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`;
     const stored = mode === "unusable" ? change.replaceAll(/^index .*$/gm, index) : change;
     f.options.reproduction = {
-      read: async (digest) => (digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined),
+      read: async (digest) => {
+        if (mode === "rejected") throw new Error("unreadable");
+        return digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined;
+      },
       open: () => assert.fail("nothing is reproduced"),
     };
     const host = await f.open();

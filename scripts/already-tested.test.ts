@@ -6,17 +6,16 @@ import { decision, releaseAllowed } from "./already-tested.ts";
 const sha = "a".repeat(64);
 const before = "b".repeat(64);
 const head = "c".repeat(64);
-const tree = "d".repeat(64);
 const workflow = "actions/workflows/ci.yml/runs";
 const now = Date.parse("2026-01-03T00:00:00Z");
 const repo = { id: 1 };
 const run = {
   id: 5,
   created_at: "2026-01-03T00:00:00Z",
-  head_sha: head,
-  head_branch: "topic",
+  head_sha: sha,
+  head_branch: "gh-readonly-queue/main/pr-12",
   path: ".github/workflows/ci.yml",
-  event: "pull_request",
+  event: "merge_group",
   repository: repo,
   head_repository: repo,
   status: "completed",
@@ -29,26 +28,15 @@ let id = 0;
 const job = (name: string, conclusion = "success") => ({ id: ++id, name, conclusion });
 const jobs = (...names: ReturnType<typeof job>[]) => ({ total_count: names.length, jobs: names });
 const runs = (...list: (typeof run)[]) => ({ total_count: list.length, workflow_runs: list });
-const pull = {
-  number: 12,
-  merge_commit_sha: sha,
-  merged_at: "2026-01-03T00:00:00Z",
-  draft: false,
-  base: { ref: "main", repo },
-  head: { sha: head, ref: "topic", repo },
-};
-const tested = [job("prepare (main #12)"), job("ci-ok")];
+const tested = [job("prepare (queue for main)"), job("ci-ok")];
 const dispatches = `${workflow}?branch=main&event=workflow_dispatch`;
 const finished = `${dispatches}&per_page=100`;
 const green = `${dispatches}&status=success&per_page=100`;
 const since = `${workflow}?branch=main&created=%3E%3D${full.created_at}&per_page=100`;
+const checks = `${workflow}?head_sha=${sha}&per_page=100`;
 const answers: Record<string, unknown> = {
-  [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: tree } } },
-  [`commits/${head}`]: { commit: { tree: { sha: tree } } },
-  [`commits/${sha}/pulls`]: [pull],
-  [`compare/${before}...${head}`]: { behind_by: 0 },
-  [`${workflow}?head_sha=${head}&per_page=100`]: runs(run),
-  [`${workflow}?head_sha=${sha}&per_page=100`]: runs(push),
+  [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }] },
+  [checks]: runs(push, run),
   [finished]: runs(full),
   [green]: runs(full),
   [since]: runs(push, full),
@@ -63,9 +51,31 @@ const get =
     if (!value) throw new Error(path);
     return value as T;
   };
-const pr = (changes: Partial<typeof run>) => ({
-  [`${workflow}?head_sha=${head}&per_page=100`]: runs({ ...run, ...changes }),
-});
+const queued = (changes: Partial<typeof run>) => ({ [checks]: runs(push, { ...run, ...changes }) });
+/** All that once let the run of a pull request stand for main's. Its ci-ok can be green without the long jobs. */
+const pullRequest = {
+  [checks]: runs(push),
+  [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: head } } },
+  [`commits/${head}`]: { commit: { tree: { sha: head } } },
+  [`compare/${before}...${head}`]: { behind_by: 0 },
+  [`commits/${sha}/pulls`]: [
+    {
+      number: 12,
+      merge_commit_sha: sha,
+      merged_at: run.created_at,
+      draft: false,
+      base: { ref: "main", repo },
+      head: { sha: head, ref: "topic", repo },
+    },
+  ],
+  [`${workflow}?head_sha=${head}&per_page=100`]: runs({
+    ...run,
+    head_sha: head,
+    event: "pull_request",
+    head_branch: "topic",
+  }),
+  "actions/runs/5/jobs?per_page=100": jobs(job("prepare (main #12)"), job("ci-ok")),
+};
 const latest = (changes: Partial<typeof full>) => ({
   [finished]: runs({ ...full, ...changes }),
 });
@@ -75,36 +85,20 @@ test("only a green run of the same files can shorten main", async () => {
   const decide = (changes: Record<string, unknown>) => decision(get(changes), sha, before, now);
   assert.equal(await decide({}), 5);
   assert.equal(await decision(get({}), sha, head, now), undefined);
-  const queue = { ...push, id: 8, event: "merge_group", head_branch: "gh-readonly-queue/main/pr-12" };
-  const queued = {
-    [`${workflow}?head_sha=${sha}&per_page=100`]: runs(push, queue),
-    "actions/runs/8/jobs?per_page=100": jobs(job("prepare (queue for main)"), job("ci-ok")),
-  };
-  assert.equal(await decide({ ...queued, [`commits/${head}`]: undefined }), 8);
-  const missing = { [`${workflow}?head_sha=${head}&per_page=100`]: runs() };
   for (const [reason, changes] of Object.entries({
     direct: { [`commits/${sha}`]: { parents: [{ sha: before }] } },
-    files: { [`commits/${head}`]: { commit: { tree: { sha: head } } } },
-    behind: { [`compare/${before}...${head}`]: { behind_by: 1 } },
-    older: { [`commits/${sha}/pulls`]: [{ ...pull, head: { ...pull.head, sha: before } }] },
-    draft: { [`commits/${sha}/pulls`]: [{ ...pull, draft: true }] },
-    base: { [`commits/${sha}/pulls`]: [{ ...pull, base: { ref: "other", repo } }] },
-    fork: pr({ head_repository: { id: 2 } }),
-    branch: pr({ head_branch: "other" }),
-    wrong: pr({ head_sha: sha }),
-    event: pr({ event: "push" }),
-    path: pr({ path: "other" }),
-    red: pr({ conclusion: "failure" }),
-    waiting: pr({ status: "queued" }),
-    missing,
-    second: { [`${workflow}?head_sha=${head}&per_page=100`]: runs(run, { ...run, id: 10, conclusion: "failure" }) },
-    truncated: { [`${workflow}?head_sha=${head}&per_page=100`]: { ...runs(run), total_count: 101 } },
+    pullRequest,
+    fork: queued({ head_repository: { id: 2 } }),
+    branch: queued({ head_branch: "other" }),
+    red: queued({ conclusion: "failure" }),
+    waiting: queued({ status: "queued" }),
+    missing: { [checks]: runs(push) },
+    second: { [checks]: runs(push, run, { ...run, id: 10, conclusion: "failure" }) },
+    truncated: { [checks]: { ...runs(push, run), total_count: 101 } },
     error: { "actions/runs/5/jobs?per_page=100": undefined },
     partial: { "actions/runs/5/jobs?per_page=100": { ...jobs(...tested), total_count: 3 } },
-    gate: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare (main #12)"), job("ci-ok", "cancelled")) },
-    ambiguous: { "actions/runs/5/jobs?per_page=100": jobs(...tested, job("ci-ok (draft)")) },
+    gate: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare (queue for main)"), job("ci-ok", "cancelled")) },
     target: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
-    otherQueue: { ...missing, ...queued, "actions/runs/8/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
     none: { [finished]: runs() },
     stale: latest({ created_at: "2025-12-31T23:59:59Z" }),
     cancelled: latest({ conclusion: "cancelled" }),
@@ -124,11 +118,15 @@ test("only a green run of the same files can shorten main", async () => {
 // Why: the release must still have both halves of a short push when it starts.
 test("the client needs main's green push and its proof", async () => {
   assert.ok(await releaseAllowed(get({}), sha));
-  assert.ok(!(await releaseAllowed(get(pr({ conclusion: "failure" })), sha)));
-  assert.ok(!(await releaseAllowed(get({ [`${workflow}?head_sha=${sha}&per_page=100`]: runs() }), sha)));
+  assert.ok(!(await releaseAllowed(get(pullRequest), sha)));
+  assert.ok(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha)));
+  assert.ok(!(await releaseAllowed(get({ [checks]: runs() }), sha)));
   assert.ok(
     await releaseAllowed(
-      get({ ...pr({ conclusion: "failure" }), "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images")) }),
+      get({
+        ...queued({ conclusion: "failure" }),
+        "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images")),
+      }),
       sha,
     ),
   );
@@ -179,32 +177,6 @@ test("only a complete green full run makes main short again", async () => {
     );
   assert.equal(await paged(101), 5);
   assert.equal(await paged(100), undefined);
-});
-
-// Why: the same commit often runs as a draft before it is ready.
-test("ignore drafts but require at least one ready run and every ready run green", async () => {
-  const draft = { ...run, id: 8 };
-  const decide = (...checks: (typeof run)[]) =>
-    decision(
-      get({
-        [`${workflow}?head_sha=${head}&per_page=100`]: runs(draft, ...checks),
-        "actions/runs/8/jobs?per_page=100": jobs(job("prepare"), job("ci-ok (draft)", draft.conclusion)),
-        "actions/runs/9/jobs?per_page=100": jobs(...tested),
-      }),
-      sha,
-      before,
-      now,
-    );
-  for (const conclusion of ["success", "failure", "cancelled"]) {
-    draft.conclusion = conclusion;
-    assert.equal(await decide(run), 5);
-    assert.equal(await decide(), undefined);
-  }
-  const other = { ...run, id: 9 };
-  assert.equal(await decide(run, other), 5);
-  for (const conclusion of ["failure", "cancelled"])
-    assert.equal(await decide(run, { ...other, conclusion }), undefined);
-  assert.equal(await decide(run, { ...other, status: "in_progress" }), undefined);
 });
 
 // Why: a full run can expire or a new one start while the push runs.

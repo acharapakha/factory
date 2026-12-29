@@ -150,7 +150,7 @@ export function freshStarts(host: SessionHostOptions) {
 
   /** Lays the finished change of the ticket's try before over today's target branch. */
   async function goOn(writer: Sandbox, revision: string, diffDigest: Digest, objection?: string) {
-    const patch = await host.reproduction?.read(diffDigest);
+    const patch = await (async () => host.reproduction?.read(diffDigest))().catch(() => undefined);
     if (!patch || !(await apply(writer, revision, patch, ["sh", "-c", merge]))) return;
     const where =
       "It is in /workspace as uncommitted changes. Files that `git status` shows as unmerged hold conflict markers: keep what both sides meant.";

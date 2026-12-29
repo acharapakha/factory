@@ -412,6 +412,16 @@ export const runReport = declare<[string], C.Digest>(
     return report;
   },
 );
+/** The effective labels recorded on each committed turn of a review run, if verifiable. */
+export const reviewLabels = declare<[string], { labels: C.Labels | null; reviewed: boolean }>(
+  "callback",
+  `select checkpoint->'disposition'->'labels' as labels, checkpoint->'review' is not null as reviewed
+ from public.turns where run_id=$1 and checkpoint is not null`,
+  ({ labels, reviewed }) => ({
+    labels: C.validateLabels(labels) && !C.checkRules(labels).length ? labels : null,
+    reviewed: reviewed === true,
+  }),
+);
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});
 export const adopt = declare<[string, number, number, string, string, Buffer | null], boolean>(
   "callback",

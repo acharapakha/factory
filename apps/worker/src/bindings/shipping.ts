@@ -6,11 +6,13 @@ import {
   type ActorRef,
   type AssignmentId,
   type ChangeSummary,
+  checkRules,
   type LaunchContent,
   type ProjectId,
   type RoleDefinition,
   validateAssignmentId,
   validateDigest,
+  validateLabels,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -89,6 +91,18 @@ export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
   "decode-depth-exceeded",
   "decode-budget-exceeded",
 ]);
+export async function cleanFinding(
+  bytes: Buffer,
+  accounts: ShippingOptions["accountEmails"],
+  scanner: ShippingOptions["scanner"],
+) {
+  const values = (await accounts()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
+  const exact = scanExact(bytes, values);
+  if (!exact.ok || exact.value.length) return false;
+  const secrets = await scanner.scan(bytes);
+  if (!secrets.ok && !CONTENT_LIMITS.has(secrets.error.kind)) throw new Error("Review finding scan failed");
+  return secrets.ok && secrets.value.length === 0;
+}
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -541,12 +555,26 @@ export function shipping({
         review.headRevision !== change.headRevision
       )
         return undefined;
+      const reviewLabels = await read.reviewLabels(review.runId);
+      if (
+        !reviewLabels ||
+        !validateLabels(reviewLabels) ||
+        checkRules(reviewLabels).length > 0 ||
+        reviewLabels.sensitive
+      )
+        return undefined;
       const objection = reviewFinding(review.answer, change.summary);
-      if (objection === null) return undefined;
+      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
+        return undefined;
       const provenanceId = digest(["review", before.itemId, review.traversalId, review.runId]);
       return {
         diffDigest,
-        labels: joinLabels(labels, { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] }),
+        labels: joinLabels(joinLabels(labels, reviewLabels), {
+          untrusted: true,
+          sensitive: false,
+          uSources: [provenanceId],
+          sSources: [],
+        }),
         objection,
       };
     },

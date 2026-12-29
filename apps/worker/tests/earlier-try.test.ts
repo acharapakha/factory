@@ -14,6 +14,8 @@ const SETUP = `
   const { clashed } = shipping({
     projectId: "project", dataRoot: "/data", criticalPaths: [], writes: (_, stage) => stage === "work",
     workTypes: [{ definition: { typeId: "work", edges: [] } }],
+    accountEmails: async () => ["secret@example.org"],
+    scanner: { scan: async (b) => ({ ok: true, value: b.includes("SECRET_KEY") ? [{}] : [] }) },
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
   });
   const given = (before = {}, now = {}, summary = {}, extra = {}) => clashed("second", {
@@ -30,6 +32,7 @@ const SETUP = `
       : { baseRevision: base, headRevision: head, diffDigest: diff, labels, truncated: false, ...summary },
     earlierLabels: async () => [{ ...labels, uSources: ["pass before"] }],
     review: async (_, evenRevoked = false) => evenRevoked && "review" in extra ? extra.review : null,
+    reviewLabels: async (id) => id !== "reviewer" ? null : "reviewLabels" in extra ? extra.reviewLabels : { ...labels, uSources: ["website", "reviewer-input"] },
   });
 `;
 
@@ -78,7 +81,7 @@ test("a try after an objection to the joined change gets the joined diff, object
     const next = await objected();
     assert.equal(next.diffDigest, joinedDiff);
     assert.deepEqual(JSON.parse(next.objection), { summary: answer.summary, reasons: [reason], omittedReasons: 0 });
-    assert.deepEqual(new Set(next.labels.uSources), new Set(["website", "pass before", digest(["review", "first", "r2", "reviewer"])]));
+    assert.deepEqual(new Set(next.labels.uSources), new Set(["website", "pass before", "reviewer-input", digest(["review", "first", "r2", "reviewer"])]));
     for (const [why, before, extra] of [
       ["changed ticket", { ticket: { objective: { text: text("1", "Other") } } }, {}],
       ["missing review", {}, { review: null }],
@@ -90,6 +93,11 @@ test("a try after an objection to the joined change gets the joined diff, object
       ["unjoined", {}, { joins: [] }],
       ["unsure", {}, { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "unsure" }] } } }],
       ["private_text", {}, { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "private_text" }] } } }],
+      ["withheld secret", {}, { review: { ...review, answer: { ...answer, summary: "Quotes SECRET_KEY." } } }],
+      ["withheld email", {}, { review: { ...review, answer: { ...answer, reasons: [{ ...reason, text: "Mentions secret@example.org." }] } } }],
+      ["sensitive reviewer", {}, { reviewLabels: { ...labels, sensitive: true, sSources: ["private"] } }],
+      ["unverified review labels", {}, { reviewLabels: null }],
+      ["invalid review labels", {}, { reviewLabels: { ...labels, sensitive: false, sSources: ["private"] } }],
     ]) assert.equal(await objected(before, extra), undefined, why);
   `);
 });
