@@ -150,12 +150,17 @@ function movedPullRequestBase(op: BrokerOperation, { action, live }: Snapshot) {
 }
 
 /** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
-function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
+function targetFacts(
+  op: BrokerOperation,
+  planned: Snapshot,
+  current: Snapshot,
+  target: string | null = null,
+): readonly (boolean | null)[] {
   const { source } = op;
   const { live, action, facts } = current;
-  // The queue tests the change on the newest target. A red one is joined with it first, because the target can be the reason.
-  const anyBase = op.viaQueue && facts.checks?.status !== "red";
   if (!live) return [null];
+  // The queue tests the change on the newest target. Only a red one whose old target is the reason is joined with it first.
+  const anyBase = op.viaQueue && !(target === CI_BASE_FAILED && baseMoved(live, source.baseRevision));
   const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
   // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
   const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
@@ -292,10 +297,10 @@ export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksS
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
-function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null = null) {
   const { reach } = planned.destination;
   return {
-    targetPreconditionsMatch: targetFacts(op, planned, current).every((fact) => fact === true),
+    targetPreconditionsMatch: targetFacts(op, planned, current, target).every((fact) => fact === true),
     digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
     // Who reads the repository now says nothing about a merge that is done.
     audienceMatches:
@@ -364,7 +369,7 @@ export function check(
   }
   if (auth.tag !== "rechecking") throw new Refusal("authorization_incomplete");
 
-  const same = changes(op, planned, current);
+  const same = changes(op, planned, current, target);
   const { targetPreconditionsMatch, digestMatches, audienceMatches } = same;
   // A merge that is done needs no check any more. The connector sends nothing then, and a probe adopts it.
   const conditionsSatisfied =
