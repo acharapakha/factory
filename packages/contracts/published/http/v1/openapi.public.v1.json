@@ -8809,12 +8809,6 @@
         "type": "string",
         "pattern": "^sha256:[0-9a-f]{64}$"
       },
-      "Duration_v1": {
-        "title": "Duration",
-        "description": "A duration in the compact settings form: a whole number and its unit (ms, s, m, h, d, mo). Wire fields that hold a duration otherwise use integer milliseconds in a field named ...Ms.",
-        "type": "string",
-        "pattern": "^[0-9]+(ms|s|m|h|d|mo)$"
-      },
       "Id_v1": {
         "title": "Id",
         "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
@@ -8980,239 +8974,10 @@
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
         "x-factory-brand": "RunId"
       },
-      "ScheduleDuration_v1": {
-        "title": "ScheduleDuration",
-        "description": "A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].",
-        "type": "string",
-        "pattern": "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$"
-      },
       "Text_v1": {
         "title": "Text",
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
-      },
-      "ComposeConfiguration_v1": {
-        "title": "ComposeConfiguration",
-        "$comment": "lifecycle: draft.",
-        "description": "Select repository defaults, checked enrollments, and profile revisions. Enrollment generations are compared against verified server records.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["repos", "enrollments", "profileImports"],
-        "properties": {
-          "repos": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["repoId", "codeHostInstanceId", "externalRepoId", "baseRef"],
-              "properties": {
-                "repoId": { "$ref": "#/components/schemas/Id_v1" },
-                "codeHostInstanceId": { "$ref": "#/components/schemas/Id_v1" },
-                "externalRepoId": { "$ref": "#/components/schemas/Id_v1" },
-                "baseRef": {
-                  "type": "string",
-                  "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
-                }
-              }
-            }
-          },
-          "enrollments": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["connectorInstanceId", "enrollmentGeneration"],
-              "properties": {
-                "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" },
-                "enrollmentGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
-              }
-            }
-          },
-          "profileImports": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["profileId", "sourceRevision"],
-              "properties": {
-                "profileId": { "$ref": "#/components/schemas/Id_v1" },
-                "sourceRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
-              }
-            }
-          }
-        }
-      },
-      "ConfigurationPreview_v1": {
-        "title": "ConfigurationPreview",
-        "$comment": "lifecycle: draft.",
-        "description": "The checked configuration, its digest for review, and the changed selections.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["configuration", "configDigest", "diff"],
-        "properties": {
-          "configuration": { "$ref": "#/components/schemas/ProjectConfiguration_v1" },
-          "configDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
-          "diff": {
-            "type": "array",
-            "uniqueItems": true,
-            "x-factory-set": true,
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "id", "change"],
-              "properties": {
-                "kind": { "type": "string", "enum": ["repo", "enrollment", "profile"] },
-                "id": { "$ref": "#/components/schemas/Id_v1" },
-                "change": { "type": "string", "enum": ["added", "changed", "removed"] }
-              }
-            }
-          }
-        }
-      },
-      "EnrollmentPrepare_v1": {
-        "title": "EnrollmentPrepare",
-        "$comment": "lifecycle: draft.",
-        "description": "Prepare a candidate using one registered connector and a closed non-secret configuration.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["port", "connector", "slot", "requiredCapabilities", "config"],
-        "properties": {
-          "port": { "type": "string", "enum": ["code-host", "work-source", "secret-store"] },
-          "connector": { "type": "string", "enum": ["connector-github", "connector-linear", "connector-secrets-file"] },
-          "slot": { "$ref": "#/components/schemas/Id_v1" },
-          "requiredCapabilities": {
-            "type": "array",
-            "uniqueItems": true,
-            "x-factory-set": true,
-            "items": { "$ref": "#/components/schemas/Id_v1" }
-          },
-          "config": {
-            "type": "object",
-            "discriminator": { "propertyName": "variant" },
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "owner", "repository", "baseRef", "appId", "installationId", "mergeMethod"],
-                "properties": {
-                  "variant": { "const": "connector-github" },
-                  "owner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
-                  "repository": { "$ref": "#/components/schemas/Id_v1" },
-                  "baseRef": {
-                    "type": "string",
-                    "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
-                  },
-                  "appId": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
-                  "installationId": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
-                  "apiOrigin": { "const": "https://api.github.com" },
-                  "mergeMethod": { "type": "string", "enum": ["merge", "squash", "rebase"] },
-                  "pocBranchPrefix": { "type": "string", "pattern": "^poc/[a-z0-9_-]{1,63}$" },
-                  "pocGuardCheckName": { "$ref": "#/components/schemas/Id_v1" }
-                }
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "organizationId", "clientId", "allowedTeamIds"],
-                "properties": {
-                  "variant": { "const": "connector-linear" },
-                  "organizationId": { "$ref": "#/components/schemas/Id_v1" },
-                  "clientId": { "$ref": "#/components/schemas/Id_v1" },
-                  "allowedTeamIds": {
-                    "type": "array",
-                    "minItems": 1,
-                    "uniqueItems": true,
-                    "x-factory-set": true,
-                    "items": { "$ref": "#/components/schemas/Id_v1" }
-                  },
-                  "pollingFallback": { "type": "boolean" }
-                }
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "storeId"],
-                "properties": {
-                  "variant": { "const": "connector-secrets-file" },
-                  "storeId": { "$ref": "#/components/schemas/Id_v1" }
-                }
-              }
-            ]
-          }
-        }
-      },
-      "ProjectConfiguration_v1": {
-        "title": "ProjectConfiguration",
-        "$comment": "lifecycle: draft.",
-        "description": "An immutable selection of repository defaults, checked connectors, and pinned profiles.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["configId", "repos", "connectors", "profileImports"],
-        "properties": {
-          "configId": { "$ref": "#/components/schemas/Id_v1" },
-          "repos": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["repoId", "codeHostInstanceId", "externalRepoId", "baseRef"],
-              "properties": {
-                "repoId": { "$ref": "#/components/schemas/Id_v1" },
-                "codeHostInstanceId": { "$ref": "#/components/schemas/Id_v1" },
-                "externalRepoId": { "$ref": "#/components/schemas/Id_v1" },
-                "baseRef": {
-                  "type": "string",
-                  "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
-                }
-              }
-            }
-          },
-          "connectors": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "port",
-                "connector",
-                "slot",
-                "requiredCapabilities",
-                "connectorInstanceId",
-                "enrollmentGeneration",
-                "configDigest"
-              ],
-              "properties": {
-                "port": { "type": "string", "enum": ["code-host", "work-source", "secret-store"] },
-                "connector": {
-                  "type": "string",
-                  "enum": ["connector-github", "connector-linear", "connector-secrets-file"]
-                },
-                "slot": { "$ref": "#/components/schemas/Id_v1" },
-                "requiredCapabilities": {
-                  "type": "array",
-                  "uniqueItems": true,
-                  "x-factory-set": true,
-                  "items": { "$ref": "#/components/schemas/Id_v1" }
-                },
-                "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" },
-                "enrollmentGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-                "configDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
-              }
-            }
-          },
-          "profileImports": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["profileId", "sourceRevision"],
-              "properties": {
-                "profileId": { "$ref": "#/components/schemas/Id_v1" },
-                "sourceRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
-              }
-            }
-          }
-        }
       },
       "StreamCursor_v1": {
         "title": "StreamCursor",
@@ -10575,14 +10340,6 @@
           "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" }
         }
       },
-      "RemindSchedule_v1": {
-        "title": "RemindSchedule",
-        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
-        "description": "Reminder schedule for a human step: non-empty list of positive durations, matching the bounds of OpenStepResult.remindAfterMs.",
-        "type": "array",
-        "minItems": 1,
-        "items": { "$ref": "#/components/schemas/ScheduleDuration_v1" }
-      },
       "SendBackApproval_v1": {
         "title": "SendBackApproval",
         "$comment": "lifecycle: draft.",
@@ -10768,6 +10525,17 @@
         "additionalProperties": false,
         "required": ["draining"],
         "properties": { "draining": { "type": "boolean" } }
+      },
+      "SetAdmission_v1": {
+        "title": "SetAdmission",
+        "description": "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode", "maxOpen"],
+        "properties": {
+          "mode": { "type": "string", "enum": ["manual", "auto"] },
+          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+        }
       },
       "SubmitIntake_v1": {
         "title": "SubmitIntake",
@@ -11038,42 +10806,6 @@
             }
           }
         }
-      },
-      "ProjectLifecycleCommand_v1": {
-        "title": "ProjectLifecycleCommand",
-        "$comment": "lifecycle: draft.",
-        "description": "Request one lifecycle transition for the project at the revision in the command envelope.",
-        "type": "object",
-        "discriminator": { "propertyName": "variant" },
-        "oneOf": [
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant", "provisioningOperationId"],
-            "properties": {
-              "variant": { "const": "retry" },
-              "provisioningOperationId": { "$ref": "#/components/schemas/Id_v1" }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant"],
-            "properties": { "variant": { "const": "suspend" } }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant"],
-            "properties": { "variant": { "const": "resume" } }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant", "stepUpProof"],
-            "properties": { "variant": { "const": "archive" }, "stepUpProof": { "$ref": "#/components/schemas/Id_v1" } }
-          }
-        ]
       },
       "ProjectName_v1": {
         "title": "ProjectName",
@@ -11388,79 +11120,6 @@
           "asOf": { "$ref": "#/components/schemas/Instant_v1" },
           "freshness": { "type": "string", "enum": ["absent", "running", "stale", "finished"] },
           "rows": { "type": "array", "maxItems": 200, "items": { "$ref": "#/components/schemas/ActivityRow_v1" } }
-        }
-      },
-      "EnrollmentControl_v1": {
-        "title": "EnrollmentControl",
-        "$comment": "lifecycle: draft.",
-        "description": "Request verification, cancellation, or disablement of the enrollment named in the route at the expected revision. The server resolves its generation.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["variant", "connectorInstanceId"],
-        "properties": {
-          "variant": { "type": "string", "enum": ["verify", "cancel", "disable"] },
-          "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" }
-        }
-      },
-      "IssueSettingsChallenge_v1": {
-        "title": "IssueSettingsChallenge",
-        "$comment": "lifecycle: draft.",
-        "description": "Request one proof for a project settings or lifecycle command, or for an atomic grant and project settings write.",
-        "type": "object",
-        "discriminator": { "propertyName": "variant" },
-        "oneOf": [
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant", "operation", "targetCommandId", "expectedDigest"],
-            "properties": {
-              "variant": { "const": "settings_write" },
-              "operation": { "type": "string", "enum": ["UpdateProjectSettings", "ControlProjectLifecycle"] },
-              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["variant", "operation", "targetCommandId", "expectedDigest", "citationRef"],
-            "properties": {
-              "variant": { "const": "privileged_grant" },
-              "operation": { "const": "UpdateProjectSettings" },
-              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
-              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
-            }
-          }
-        ]
-      },
-      "SettingsChallenge_v1": {
-        "title": "SettingsChallenge",
-        "$comment": "lifecycle: draft.",
-        "description": "Project challenge status and the references available while verified.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["projectId", "subject", "challengeId", "method", "expiresAt", "state"],
-        "properties": {
-          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
-          "subject": { "$ref": "#/components/schemas/IssueSettingsChallenge_v1" },
-          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
-          "method": { "const": "totp" },
-          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
-          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled", "consumed"] },
-          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
-          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
-        }
-      },
-      "VerifySettingsChallenge_v1": {
-        "title": "VerifySettingsChallenge",
-        "$comment": "lifecycle: draft.",
-        "description": "Verify the subject digest using the protected challenge and step-up headers.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["expectedDigest"],
-        "properties": {
-          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
       },
       "CriticalMark_v1": {
@@ -12843,6 +12502,911 @@
               "enum": ["clock", "missing_sample", "incomplete", "conflict", "ambiguous_lineage"]
             }
           }
+        }
+      },
+      "ContentOfText_v1": {
+        "title": "ContentOfText",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:common:Text:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": { "variant": { "const": "inline" }, "data": { "$ref": "#/components/schemas/Text_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:common:Text:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ContentOfDeskBody_v1": {
+        "title": "ContentOfDeskBody",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:human-desk:DeskBody:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": {
+                  "variant": { "const": "inline" },
+                  "data": { "$ref": "#/components/schemas/DeskBody_v1" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:human-desk:DeskBody:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "CommandOfSubmitIntake_v1": {
+        "title": "CommandOfSubmitIntake",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:intake:SubmitIntake:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitIntake_v1" }
+        }
+      },
+      "CommandOfDrainAdmission_v1": {
+        "title": "CommandOfDrainAdmission",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:intake:DrainAdmission:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/DrainAdmission_v1" }
+        }
+      },
+      "CommandOfSetAdmission_v1": {
+        "title": "CommandOfSetAdmission",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:intake:SetAdmission:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SetAdmission_v1" }
+        }
+      },
+      "CommandOfSubmitDirection_v1": {
+        "title": "CommandOfSubmitDirection",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:SubmitDirection:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitDirection_v1" }
+        }
+      },
+      "CommandOfAskDesk_v1": {
+        "title": "CommandOfAskDesk",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:AskDesk:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AskDesk_v1" }
+        }
+      },
+      "CommandOfDiscardDraft_v1": {
+        "title": "CommandOfDiscardDraft",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:DiscardDraft:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/DiscardDraft_v1" }
+        }
+      },
+      "CommandOfSubmitSteer_v1": {
+        "title": "CommandOfSubmitSteer",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:SubmitSteer:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitSteer_v1" }
+        }
+      },
+      "CommandOfPauseWork_v1": {
+        "title": "CommandOfPauseWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:PauseWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/PauseWork_v1" }
+        }
+      },
+      "CommandOfStopWork_v1": {
+        "title": "CommandOfStopWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:StopWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/StopWork_v1" }
+        }
+      },
+      "CommandOfResumeWork_v1": {
+        "title": "CommandOfResumeWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:ResumeWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResumeWork_v1" }
+        }
+      },
+      "CommandOfCancelWork_v1": {
+        "title": "CommandOfCancelWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:CancelWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/CancelWork_v1" }
+        }
+      },
+      "CommandOfAnswerAsk_v1": {
+        "title": "CommandOfAnswerAsk",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:AnswerAsk:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AnswerAsk_v1" }
+        }
+      },
+      "CommandOfIssueApprovalChallenge_v1": {
+        "title": "CommandOfIssueApprovalChallenge",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:IssueApprovalChallenge:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/IssueApprovalChallenge_v1" }
+        }
+      },
+      "CommandOfSubmitApprovalDecision_v1": {
+        "title": "CommandOfSubmitApprovalDecision",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:security:SubmitApprovalDecision:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitApprovalDecision_v1" }
+        }
+      },
+      "CommandOfWithdrawApproval_v1": {
+        "title": "CommandOfWithdrawApproval",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:WithdrawApproval:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/WithdrawApproval_v1" }
+        }
+      },
+      "CommandOfSendBackApproval_v1": {
+        "title": "CommandOfSendBackApproval",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:SendBackApproval:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SendBackApproval_v1" }
+        }
+      },
+      "CommandOfHumanReportRequest_v1": {
+        "title": "CommandOfHumanReportRequest",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:HumanReportRequest:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/HumanReportRequest_v1" }
+        }
+      },
+      "CommandOfAttachInteractivePayload_v1": {
+        "title": "CommandOfAttachInteractivePayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachInteractivePayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachInteractivePayload_v1" }
+        }
+      },
+      "CommandOfAttachInstructionPayload_v1": {
+        "title": "CommandOfAttachInstructionPayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachInstructionPayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachInstructionPayload_v1" }
+        }
+      },
+      "CommandOfAttachClosePayload_v1": {
+        "title": "CommandOfAttachClosePayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachClosePayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachClosePayload_v1" }
+        }
+      },
+      "CommandOfResourceRegisterInput_v1": {
+        "title": "CommandOfResourceRegisterInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:ResourceRegisterInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResourceRegisterInput_v1" }
+        }
+      },
+      "CommandOfResourceRetireInput_v1": {
+        "title": "CommandOfResourceRetireInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:ResourceRetireInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResourceRetireInput_v1" }
+        }
+      },
+      "CommandOfLeaseAcquireInput_v1": {
+        "title": "CommandOfLeaseAcquireInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseAcquireInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseAcquireInput_v1" }
+        }
+      },
+      "CommandOfLeaseRenewInput_v1": {
+        "title": "CommandOfLeaseRenewInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseRenewInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseRenewInput_v1" }
+        }
+      },
+      "CommandOfLeaseReleaseInput_v1": {
+        "title": "CommandOfLeaseReleaseInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseReleaseInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseReleaseInput_v1" }
+        }
+      },
+      "CommandOfLeaseForceReleaseInput_v1": {
+        "title": "CommandOfLeaseForceReleaseInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseForceReleaseInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseForceReleaseInput_v1" }
+        }
+      },
+      "Duration_v1": {
+        "title": "Duration",
+        "description": "A duration in the compact settings form: a whole number and its unit (ms, s, m, h, d, mo). Wire fields that hold a duration otherwise use integer milliseconds in a field named ...Ms.",
+        "type": "string",
+        "pattern": "^[0-9]+(ms|s|m|h|d|mo)$"
+      },
+      "ScheduleDuration_v1": {
+        "title": "ScheduleDuration",
+        "description": "A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].",
+        "type": "string",
+        "pattern": "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$"
+      },
+      "ComposeConfiguration_v1": {
+        "title": "ComposeConfiguration",
+        "$comment": "lifecycle: draft.",
+        "description": "Select repository defaults, checked enrollments, and profile revisions. Enrollment generations are compared against verified server records.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repos", "enrollments", "profileImports"],
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repoId", "codeHostInstanceId", "externalRepoId", "baseRef"],
+              "properties": {
+                "repoId": { "$ref": "#/components/schemas/Id_v1" },
+                "codeHostInstanceId": { "$ref": "#/components/schemas/Id_v1" },
+                "externalRepoId": { "$ref": "#/components/schemas/Id_v1" },
+                "baseRef": {
+                  "type": "string",
+                  "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
+                }
+              }
+            }
+          },
+          "enrollments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["connectorInstanceId", "enrollmentGeneration"],
+              "properties": {
+                "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" },
+                "enrollmentGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+              }
+            }
+          },
+          "profileImports": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["profileId", "sourceRevision"],
+              "properties": {
+                "profileId": { "$ref": "#/components/schemas/Id_v1" },
+                "sourceRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              }
+            }
+          }
+        }
+      },
+      "ConfigurationPreview_v1": {
+        "title": "ConfigurationPreview",
+        "$comment": "lifecycle: draft.",
+        "description": "The checked configuration, its digest for review, and the changed selections.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["configuration", "configDigest", "diff"],
+        "properties": {
+          "configuration": { "$ref": "#/components/schemas/ProjectConfiguration_v1" },
+          "configDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "diff": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "id", "change"],
+              "properties": {
+                "kind": { "type": "string", "enum": ["repo", "enrollment", "profile"] },
+                "id": { "$ref": "#/components/schemas/Id_v1" },
+                "change": { "type": "string", "enum": ["added", "changed", "removed"] }
+              }
+            }
+          }
+        }
+      },
+      "EnrollmentPrepare_v1": {
+        "title": "EnrollmentPrepare",
+        "$comment": "lifecycle: draft.",
+        "description": "Prepare a candidate using one registered connector and a closed non-secret configuration.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "connector", "slot", "requiredCapabilities", "config"],
+        "properties": {
+          "port": { "type": "string", "enum": ["code-host", "work-source", "secret-store"] },
+          "connector": { "type": "string", "enum": ["connector-github", "connector-linear", "connector-secrets-file"] },
+          "slot": { "$ref": "#/components/schemas/Id_v1" },
+          "requiredCapabilities": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "config": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "owner", "repository", "baseRef", "appId", "installationId", "mergeMethod"],
+                "properties": {
+                  "variant": { "const": "connector-github" },
+                  "owner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+                  "repository": { "$ref": "#/components/schemas/Id_v1" },
+                  "baseRef": {
+                    "type": "string",
+                    "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
+                  },
+                  "appId": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+                  "installationId": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+                  "apiOrigin": { "const": "https://api.github.com" },
+                  "mergeMethod": { "type": "string", "enum": ["merge", "squash", "rebase"] },
+                  "pocBranchPrefix": { "type": "string", "pattern": "^poc/[a-z0-9_-]{1,63}$" },
+                  "pocGuardCheckName": { "$ref": "#/components/schemas/Id_v1" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "organizationId", "clientId", "allowedTeamIds"],
+                "properties": {
+                  "variant": { "const": "connector-linear" },
+                  "organizationId": { "$ref": "#/components/schemas/Id_v1" },
+                  "clientId": { "$ref": "#/components/schemas/Id_v1" },
+                  "allowedTeamIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "x-factory-set": true,
+                    "items": { "$ref": "#/components/schemas/Id_v1" }
+                  },
+                  "pollingFallback": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "storeId"],
+                "properties": {
+                  "variant": { "const": "connector-secrets-file" },
+                  "storeId": { "$ref": "#/components/schemas/Id_v1" }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ProjectConfiguration_v1": {
+        "title": "ProjectConfiguration",
+        "$comment": "lifecycle: draft.",
+        "description": "An immutable selection of repository defaults, checked connectors, and pinned profiles.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["configId", "repos", "connectors", "profileImports"],
+        "properties": {
+          "configId": { "$ref": "#/components/schemas/Id_v1" },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repoId", "codeHostInstanceId", "externalRepoId", "baseRef"],
+              "properties": {
+                "repoId": { "$ref": "#/components/schemas/Id_v1" },
+                "codeHostInstanceId": { "$ref": "#/components/schemas/Id_v1" },
+                "externalRepoId": { "$ref": "#/components/schemas/Id_v1" },
+                "baseRef": {
+                  "type": "string",
+                  "pattern": "^(?!refs/)(?!.*\\.\\.)(?!.*\\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
+                }
+              }
+            }
+          },
+          "connectors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "port",
+                "connector",
+                "slot",
+                "requiredCapabilities",
+                "connectorInstanceId",
+                "enrollmentGeneration",
+                "configDigest"
+              ],
+              "properties": {
+                "port": { "type": "string", "enum": ["code-host", "work-source", "secret-store"] },
+                "connector": {
+                  "type": "string",
+                  "enum": ["connector-github", "connector-linear", "connector-secrets-file"]
+                },
+                "slot": { "$ref": "#/components/schemas/Id_v1" },
+                "requiredCapabilities": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "x-factory-set": true,
+                  "items": { "$ref": "#/components/schemas/Id_v1" }
+                },
+                "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" },
+                "enrollmentGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "configDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+              }
+            }
+          },
+          "profileImports": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["profileId", "sourceRevision"],
+              "properties": {
+                "profileId": { "$ref": "#/components/schemas/Id_v1" },
+                "sourceRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              }
+            }
+          }
+        }
+      },
+      "RemindSchedule_v1": {
+        "title": "RemindSchedule",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Reminder schedule for a human step: non-empty list of positive durations, matching the bounds of OpenStepResult.remindAfterMs.",
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "#/components/schemas/ScheduleDuration_v1" }
+      },
+      "ProjectLifecycleCommand_v1": {
+        "title": "ProjectLifecycleCommand",
+        "$comment": "lifecycle: draft.",
+        "description": "Request one lifecycle transition for the project at the revision in the command envelope.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "provisioningOperationId"],
+            "properties": {
+              "variant": { "const": "retry" },
+              "provisioningOperationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "suspend" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "resume" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepUpProof"],
+            "properties": { "variant": { "const": "archive" }, "stepUpProof": { "$ref": "#/components/schemas/Id_v1" } }
+          }
+        ]
+      },
+      "EnrollmentControl_v1": {
+        "title": "EnrollmentControl",
+        "$comment": "lifecycle: draft.",
+        "description": "Request verification, cancellation, or disablement of the enrollment named in the route at the expected revision. The server resolves its generation.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "connectorInstanceId"],
+        "properties": {
+          "variant": { "type": "string", "enum": ["verify", "cancel", "disable"] },
+          "connectorInstanceId": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "IssueSettingsChallenge_v1": {
+        "title": "IssueSettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Request one proof for a project settings or lifecycle command, or for an atomic grant and project settings write.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operation", "targetCommandId", "expectedDigest"],
+            "properties": {
+              "variant": { "const": "settings_write" },
+              "operation": { "type": "string", "enum": ["UpdateProjectSettings", "ControlProjectLifecycle"] },
+              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operation", "targetCommandId", "expectedDigest", "citationRef"],
+            "properties": {
+              "variant": { "const": "privileged_grant" },
+              "operation": { "const": "UpdateProjectSettings" },
+              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
+      },
+      "SettingsChallenge_v1": {
+        "title": "SettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Project challenge status and the references available while verified.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "subject", "challengeId", "method", "expiresAt", "state"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "subject": { "$ref": "#/components/schemas/IssueSettingsChallenge_v1" },
+          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
+          "method": { "const": "totp" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled", "consumed"] },
+          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
+          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "VerifySettingsChallenge_v1": {
+        "title": "VerifySettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Verify the subject digest using the protected challenge and step-up headers.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedDigest"],
+        "properties": {
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
       },
       "SettingsLayer_v1": {
@@ -15536,542 +16100,6 @@
           }
         ]
       },
-      "ContentOfText_v1": {
-        "title": "ContentOfText",
-        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
-        "properties": {
-          "schemaId": {
-            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
-            "const": "urn:factory:common:Text:1"
-          },
-          "value": {
-            "type": "object",
-            "discriminator": { "propertyName": "variant" },
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "data"],
-                "properties": { "variant": { "const": "inline" }, "data": { "$ref": "#/components/schemas/Text_v1" } }
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "ref"],
-                "properties": {
-                  "variant": { "const": "ref" },
-                  "ref": {
-                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
-                    "properties": {
-                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
-                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
-                      "id": { "$ref": "#/components/schemas/Id_v1" },
-                      "revision": { "$ref": "#/components/schemas/Id_v1" },
-                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
-                      "schemaId": { "const": "urn:factory:common:Text:1" },
-                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
-                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
-                      "released": { "$ref": "#/components/schemas/Id_v1" }
-                    }
-                  }
-                }
-              }
-            ]
-          },
-          "labels": { "$ref": "#/components/schemas/Labels_v1" },
-          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
-          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
-          "released": { "$ref": "#/components/schemas/Id_v1" }
-        }
-      },
-      "ContentOfDeskBody_v1": {
-        "title": "ContentOfDeskBody",
-        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
-        "properties": {
-          "schemaId": {
-            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
-            "const": "urn:factory:human-desk:DeskBody:1"
-          },
-          "value": {
-            "type": "object",
-            "discriminator": { "propertyName": "variant" },
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "data"],
-                "properties": {
-                  "variant": { "const": "inline" },
-                  "data": { "$ref": "#/components/schemas/DeskBody_v1" }
-                }
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["variant", "ref"],
-                "properties": {
-                  "variant": { "const": "ref" },
-                  "ref": {
-                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
-                    "properties": {
-                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
-                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
-                      "id": { "$ref": "#/components/schemas/Id_v1" },
-                      "revision": { "$ref": "#/components/schemas/Id_v1" },
-                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
-                      "schemaId": { "const": "urn:factory:human-desk:DeskBody:1" },
-                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
-                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
-                      "released": { "$ref": "#/components/schemas/Id_v1" }
-                    }
-                  }
-                }
-              }
-            ]
-          },
-          "labels": { "$ref": "#/components/schemas/Labels_v1" },
-          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
-          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
-          "released": { "$ref": "#/components/schemas/Id_v1" }
-        }
-      },
-      "CommandOfSubmitIntake_v1": {
-        "title": "CommandOfSubmitIntake",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:intake:SubmitIntake:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SubmitIntake_v1" }
-        }
-      },
-      "CommandOfDrainAdmission_v1": {
-        "title": "CommandOfDrainAdmission",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:intake:DrainAdmission:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/DrainAdmission_v1" }
-        }
-      },
-      "CommandOfSubmitDirection_v1": {
-        "title": "CommandOfSubmitDirection",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:SubmitDirection:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SubmitDirection_v1" }
-        }
-      },
-      "CommandOfAskDesk_v1": {
-        "title": "CommandOfAskDesk",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:AskDesk:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/AskDesk_v1" }
-        }
-      },
-      "CommandOfDiscardDraft_v1": {
-        "title": "CommandOfDiscardDraft",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:DiscardDraft:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/DiscardDraft_v1" }
-        }
-      },
-      "CommandOfSubmitSteer_v1": {
-        "title": "CommandOfSubmitSteer",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:SubmitSteer:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SubmitSteer_v1" }
-        }
-      },
-      "CommandOfPauseWork_v1": {
-        "title": "CommandOfPauseWork",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:PauseWork:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/PauseWork_v1" }
-        }
-      },
-      "CommandOfStopWork_v1": {
-        "title": "CommandOfStopWork",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:StopWork:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/StopWork_v1" }
-        }
-      },
-      "CommandOfResumeWork_v1": {
-        "title": "CommandOfResumeWork",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:ResumeWork:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/ResumeWork_v1" }
-        }
-      },
-      "CommandOfCancelWork_v1": {
-        "title": "CommandOfCancelWork",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:work:CancelWork:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/CancelWork_v1" }
-        }
-      },
-      "CommandOfAnswerAsk_v1": {
-        "title": "CommandOfAnswerAsk",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:AnswerAsk:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/AnswerAsk_v1" }
-        }
-      },
-      "CommandOfIssueApprovalChallenge_v1": {
-        "title": "CommandOfIssueApprovalChallenge",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:IssueApprovalChallenge:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/IssueApprovalChallenge_v1" }
-        }
-      },
-      "CommandOfSubmitApprovalDecision_v1": {
-        "title": "CommandOfSubmitApprovalDecision",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:security:SubmitApprovalDecision:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SubmitApprovalDecision_v1" }
-        }
-      },
-      "CommandOfWithdrawApproval_v1": {
-        "title": "CommandOfWithdrawApproval",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:WithdrawApproval:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/WithdrawApproval_v1" }
-        }
-      },
-      "CommandOfSendBackApproval_v1": {
-        "title": "CommandOfSendBackApproval",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:SendBackApproval:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SendBackApproval_v1" }
-        }
-      },
-      "CommandOfHumanReportRequest_v1": {
-        "title": "CommandOfHumanReportRequest",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:human-desk:HumanReportRequest:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/HumanReportRequest_v1" }
-        }
-      },
-      "CommandOfAttachInteractivePayload_v1": {
-        "title": "CommandOfAttachInteractivePayload",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:attach:AttachInteractivePayload:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/AttachInteractivePayload_v1" }
-        }
-      },
-      "CommandOfAttachInstructionPayload_v1": {
-        "title": "CommandOfAttachInstructionPayload",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:attach:AttachInstructionPayload:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/AttachInstructionPayload_v1" }
-        }
-      },
-      "CommandOfAttachClosePayload_v1": {
-        "title": "CommandOfAttachClosePayload",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:attach:AttachClosePayload:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/AttachClosePayload_v1" }
-        }
-      },
-      "CommandOfResourceRegisterInput_v1": {
-        "title": "CommandOfResourceRegisterInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:ResourceRegisterInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/ResourceRegisterInput_v1" }
-        }
-      },
-      "CommandOfResourceRetireInput_v1": {
-        "title": "CommandOfResourceRetireInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:ResourceRetireInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/ResourceRetireInput_v1" }
-        }
-      },
-      "CommandOfLeaseAcquireInput_v1": {
-        "title": "CommandOfLeaseAcquireInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:LeaseAcquireInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/LeaseAcquireInput_v1" }
-        }
-      },
-      "CommandOfLeaseRenewInput_v1": {
-        "title": "CommandOfLeaseRenewInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:LeaseRenewInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/LeaseRenewInput_v1" }
-        }
-      },
-      "CommandOfLeaseReleaseInput_v1": {
-        "title": "CommandOfLeaseReleaseInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:LeaseReleaseInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/LeaseReleaseInput_v1" }
-        }
-      },
-      "CommandOfLeaseForceReleaseInput_v1": {
-        "title": "CommandOfLeaseForceReleaseInput",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:tools:LeaseForceReleaseInput:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/LeaseForceReleaseInput_v1" }
-        }
-      },
       "CommandOfProjectLifecycleCommand_v1": {
         "title": "CommandOfProjectLifecycleCommand",
         "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
@@ -16189,34 +16217,6 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/UpdateProjectSettings_v1" }
-        }
-      },
-      "SetAdmission_v1": {
-        "title": "SetAdmission",
-        "description": "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["mode", "maxOpen"],
-        "properties": {
-          "mode": { "type": "string", "enum": ["manual", "auto"] },
-          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
-        }
-      },
-      "CommandOfSetAdmission_v1": {
-        "title": "CommandOfSetAdmission",
-        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["commandId", "schemaId", "payload"],
-        "properties": {
-          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "schemaId": {
-            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:intake:SetAdmission:1"
-          },
-          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
-          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/SetAdmission_v1" }
         }
       }
     }
