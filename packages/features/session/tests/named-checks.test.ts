@@ -157,9 +157,10 @@ test("the ticket's commands run on the clean commit, and a new test runs on the 
     ),
   );
   const { checks, left } = await w.finish();
+  assert.match(checks?.[1]?.output ?? "", /Cannot find module.*missing\.test\.mjs/);
   assert.deepEqual(checks, [
     { command: PASSES, end: passed, oldCode: failed },
-    { command: FAILS, end: failed },
+    { command: FAILS, end: failed, output: checks?.[1]?.output },
     { command: DIRTY, end: passed },
   ]);
   assert.deepEqual(w.ran, [PASSES, PASSES, FAILS, DIRTY]);
@@ -252,8 +253,10 @@ test("the change is kept when the sandbox is lost or the time is over", async (t
     const now = Date.now() + 10 * 60_000;
     t.mock.method(Date, "now", () => now);
   };
-  assert.deepEqual((await late.finish()).checks, [
-    { command: FAILS, end: failed },
+  const lateChecks = (await late.finish()).checks;
+  assert.match(lateChecks?.[0]?.output ?? "", /Cannot find module.*missing\.test\.mjs/);
+  assert.deepEqual(lateChecks, [
+    { command: FAILS, end: failed, output: lateChecks?.[0]?.output },
     { command: DIRTY, end: { variant: "not_finished", reason: "time_limit" } },
   ]);
 });
@@ -277,17 +280,22 @@ test("the writer gets one second go when a command fails, and its correction is 
   assert.match(w.f.inputs[1]?.objective.text ?? "", /node --test tests\/missing\.test\.mjs` ended with exit code 1/);
 });
 
-// Why: without the cause the writer has to run everything again to find it. The output is untrusted and can hold secrets.
-for (const name of ["shown", "networked", "secret", "exact", "unscanned"])
-  test(`the writer gets only scanned output from a failed command (${name})`, async (t) => {
+// Why: without the cause the writer and whoever reviews the card have to run everything again to find it. The output is
+// untrusted and can hold secrets.
+for (const name of ["shown", "long", "networked", "secret", "exact", "unscanned"])
+  test(`the writer and the stored checks get only scanned output from a failed command (${name})`, async (t) => {
     const w = writer(t, objective(`- [ ] \`${FAILS}\``));
     w.write("value.mjs", `export { value } from "./added.mjs";\n`);
+    const body =
+      name === "long"
+        ? `for (let i = 0; i < 20; i++) console.log("wide " + i + " " + "x".repeat(300));`
+        : `for (let i = 0; i < 500; i++) console.log("line " + i);`;
     w.write(
       "tests/missing.test.mjs",
-      `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\nfor (let i = 0; i < 500; i++) console.log("line " + i);\nthrow new Error("the cause " + value);\n`,
+      `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\n${body}\nthrow new Error("\\u001b[31mthe cause \\u001b[0m\\u0007" + value);\n`,
     );
     w.f.state.head = w.commit();
-    if (name !== "shown") {
+    if (name !== "shown" && name !== "long") {
       w.f.options.proxy = { containerId: "proxy", settingsFile: join(w.f.root, "settings.json") };
       w.f.options.repository = async () => ({ path: w.f.workspace, hosts: ["registry.npmjs.org"] });
     }
@@ -300,10 +308,24 @@ for (const name of ["shown", "networked", "secret", "exact", "unscanned"])
     };
     w.f.options.output = () => ({ ...sink, scanner: { scan } });
     const { checks } = await w.finish();
-    assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed }]);
+    const shown = name === "shown" || name === "long" || name === "networked";
+    if (shown) {
+      const stored = checks?.[0]?.output ?? "";
+      assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed, output: stored }]);
+      assert.ok(stored.includes("Error: the cause 2") && !/\p{Cc}/u.test(stored.replaceAll("\n", "")));
+      assert.ok(!stored.includes("early value") && !stored.includes("the cause 1"));
+      assert.ok(Buffer.byteLength(stored) <= 2000);
+      if (name === "long") {
+        assert.ok(stored.split("\n").length < 20 && stored.startsWith("wide "));
+      } else {
+        assert.equal(stored.split("\n").length, 20);
+        assert.ok(stored.startsWith("line 495\n") && !stored.includes("line 494"));
+      }
+    } else {
+      assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed }]);
+    }
     assert.equal(w.f.inputs.length, 2);
     const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
-    const shown = name === "shown" || name === "networked";
     assert.match(
       note,
       shown ? /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/ : /Its output is withheld\./,
@@ -312,6 +334,32 @@ for (const name of ["shown", "networked", "secret", "exact", "unscanned"])
     assert.ok(!note.includes("early value") && !note.includes("the cause 1"));
     assert.ok(Buffer.byteLength(note) < 5000);
   });
+
+test("when a second go commits a change that fails too, the second run's scanned output is stored", async (t) => {
+  for (const cleanSecond of [true, false]) {
+    const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+    w.write("tests/missing.test.mjs", `throw new Error("first run");\n`);
+    w.f.state.head = w.commit();
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes === 2) {
+        const suffix = cleanSecond ? `""` : `" previous-" + "bearer"`;
+        w.write("tests/missing.test.mjs", `throw new Error("second run" + ${suffix});\n`);
+        w.f.state.head = w.commit();
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const { checks, head } = await w.finish();
+    assert.deepEqual([goes, head], [2, w.f.state.head]);
+    if (cleanSecond) {
+      assert.match(checks?.[0]?.output ?? "", /Error: second run/);
+      assert.doesNotMatch(checks?.[0]?.output ?? "", /first run/);
+    } else {
+      assert.deepEqual(checks, [{ command: FAILS, end: failed, oldCode: failed }]);
+    }
+  }
+});
 
 // Why: a credential can be split over both goes, and a second start must not forget that a check failed.
 for (const early of [false, true])
@@ -384,7 +432,8 @@ test("the first commit is kept when the second go doesn't come to an end", async
       } else yield { type: "turn.completed", stopReason: "end" };
     };
     const { checks, head } = await w.finish();
-    assert.deepEqual([goes, head, checks], [2, first, [{ command: FAILS, end: failed }]]);
+    assert.match(checks?.[0]?.output ?? "", /Cannot find module.*missing\.test\.mjs/);
+    assert.deepEqual([goes, head, checks], [2, first, [{ command: FAILS, end: failed, output: checks?.[0]?.output }]]);
   }
 });
 

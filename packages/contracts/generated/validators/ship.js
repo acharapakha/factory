@@ -2075,6 +2075,7 @@ const schema52 = {
           command: { type: "string", minLength: 1, maxLength: 1000 },
           end: { $ref: "urn:factory:ship:CheckEnd:1" },
           oldCode: { $ref: "urn:factory:ship:CheckEnd:1" },
+          output: { type: "string", maxLength: 2000 },
         },
       },
     },
@@ -3257,7 +3258,7 @@ function validate24(
               errors++;
             }
             for (const key2 in data16) {
-              if (!(key2 === "command" || key2 === "end" || key2 === "oldCode")) {
+              if (!(key2 === "command" || key2 === "end" || key2 === "oldCode" || key2 === "output")) {
                 const err47 = {
                   instancePath: instancePath + "/checks/" + i1,
                   schemaPath: "#/properties/checks/items/additionalProperties",
@@ -3922,8 +3923,42 @@ function validate24(
                 errors++;
               }
             }
+            if (data16.output !== undefined) {
+              let data28 = data16.output;
+              if (typeof data28 === "string") {
+                if (func2(data28) > 2000) {
+                  const err87 = {
+                    instancePath: instancePath + "/checks/" + i1 + "/output",
+                    schemaPath: "#/properties/checks/items/properties/output/maxLength",
+                    keyword: "maxLength",
+                    params: { limit: 2000 },
+                    message: "must NOT have more than 2000 characters",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err87];
+                  } else {
+                    vErrors.push(err87);
+                  }
+                  errors++;
+                }
+              } else {
+                const err88 = {
+                  instancePath: instancePath + "/checks/" + i1 + "/output",
+                  schemaPath: "#/properties/checks/items/properties/output/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err88];
+                } else {
+                  vErrors.push(err88);
+                }
+                errors++;
+              }
+            }
           } else {
-            const err87 = {
+            const err89 = {
               instancePath: instancePath + "/checks/" + i1,
               schemaPath: "#/properties/checks/items/type",
               keyword: "type",
@@ -3931,15 +3966,15 @@ function validate24(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err87];
+              vErrors = [err89];
             } else {
-              vErrors.push(err87);
+              vErrors.push(err89);
             }
             errors++;
           }
         }
       } else {
-        const err88 = {
+        const err90 = {
           instancePath: instancePath + "/checks",
           schemaPath: "#/properties/checks/type",
           keyword: "type",
@@ -3947,15 +3982,15 @@ function validate24(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err88];
+          vErrors = [err90];
         } else {
-          vErrors.push(err88);
+          vErrors.push(err90);
         }
         errors++;
       }
     }
   } else {
-    const err89 = {
+    const err91 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3963,9 +3998,9 @@ function validate24(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err89];
+      vErrors = [err91];
     } else {
-      vErrors.push(err89);
+      vErrors.push(err91);
     }
     errors++;
   }

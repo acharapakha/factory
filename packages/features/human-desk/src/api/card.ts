@@ -371,7 +371,7 @@ function describe(
           `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
           `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
         ]),
-    ...(joined ? checkLines(joined.checks, quoted, true) : checkLines(summary.checks, quoted)),
+    ...checkLines(joined ? joined.checks : summary.checks, quoted, !!joined, true),
     ...(named.length > 0
       ? []
       : op.searchedText
