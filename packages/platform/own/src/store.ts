@@ -207,7 +207,7 @@ async function runGit(
   root: string,
   args: readonly string[],
   stdin?: Buffer,
-): Promise<{ readonly code: number; readonly stdout: string }> {
+): Promise<{ readonly code: number; readonly stdout: string; readonly bytes: Buffer }> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...GIT_FLAGS, "-C", root, ...args], {
       env: gitEnv(),
@@ -226,7 +226,8 @@ async function runGit(
         reject(new Error("Try again."));
         return;
       }
-      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8") });
+      const bytes = Buffer.concat(out);
+      resolve({ code: code ?? 1, stdout: bytes.toString("utf8"), bytes });
     });
     child.stdin.on("error", () => {});
     child.stdin.end(stdin);
@@ -661,22 +662,41 @@ export async function undoOwn(root: string, commit: string): Promise<string> {
         throw new Error("That commit is not in the own history.");
       }
 
-      const restoreHead = async () => {
+      // Exclude approvals before applying a mixed change, even if they have changed again since then.
+      const approvals = await git(root, ["diff-tree", "--root", target, "--", ":(icase)accepted.yaml"]);
+      let patch: Buffer | undefined;
+      if (approvals) {
+        const diff = await runGit(root, [
+          "diff-tree",
+          "--root",
+          "--no-commit-id",
+          "--binary",
+          "--no-renames",
+          target,
+          "--",
+          ":(exclude,icase)accepted.yaml",
+        ]);
+        if (diff.code !== 0) throw new Error("Git failed on the own folder.");
+        if (!diff.bytes.length) throw new Error("A change to accepted.yaml alone cannot be undone.");
+        patch = diff.bytes;
+      }
+
+      const conflict = new Error("Later changes stand in the way of undoing that commit.");
+      try {
+        if (patch) {
+          const applied = await runGit(root, ["apply", "--reverse", "--3way", "--index"], patch);
+          if (applied.code !== 0 || !(await hasStagedChanges(root))) throw conflict;
+          const subject = await git(root, ["log", "-1", "--format=%s", target]);
+          return await commitStaged(root, `Revert "${subject.trim()}"\n\nThis reverts commit ${target}.`);
+        }
+        // A later rename into accepted.yaml must not redirect an ordinary revert there.
+        const reverted = await runGit(root, ["revert", "--no-edit", "-Xno-renames", target]);
+        if (reverted.code !== 0) throw conflict;
+      } catch (error) {
         await runGit(root, ["revert", "--abort"]).catch(() => {});
         await runGit(root, ["read-tree", "--reset", "-u", head]).catch(() => {});
         await runGit(root, ["clean", "-ffd", "--quiet"]).catch(() => {});
-      };
-
-      let reverted: { readonly code: number; readonly stdout: string };
-      try {
-        reverted = await runGit(root, ["revert", "--no-edit", target]);
-      } catch (error) {
-        await restoreHead();
         throw error;
-      }
-      if (reverted.code !== 0) {
-        await restoreHead();
-        throw new Error("Later changes stand in the way of undoing that commit.");
       }
 
       const nextHead = await revParse(root, "HEAD");

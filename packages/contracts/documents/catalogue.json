@@ -295,6 +295,12 @@
       "major": 1,
       "digest": "sha256:548b2a3111c2365d8c1f9fad0acf518443f39175b4a4e9b25a60670fb0130b99"
     },
+    "urn:factory:configuration:AddOwnInput:1": {
+      "family": "configuration",
+      "name": "AddOwnInput",
+      "major": 1,
+      "digest": "sha256:8c8febb7eaea7e4a34e0a1ca15c8eb6a2736731f3bfb97381ae18d9be7973ffd"
+    },
     "urn:factory:configuration:ComposeConfiguration:1": {
       "family": "configuration",
       "name": "ComposeConfiguration",
@@ -313,11 +319,29 @@
       "major": 1,
       "digest": "sha256:0b7cf1900aefccf08f481837f1be716d63cff92cf8e26c52441e44dab11b865a"
     },
+    "urn:factory:configuration:OwnChange:1": {
+      "family": "configuration",
+      "name": "OwnChange",
+      "major": 1,
+      "digest": "sha256:0eb1d594d683c8e11d1d8e76c51f12707badfe32cfe21f5de09786ae0bd3982e"
+    },
+    "urn:factory:configuration:OwnList:1": {
+      "family": "configuration",
+      "name": "OwnList",
+      "major": 1,
+      "digest": "sha256:f6f305850f3d7c0fb9710cc2ee21da0e5bff4f519b7df6256852913c20aa002b"
+    },
     "urn:factory:configuration:ProjectConfiguration:1": {
       "family": "configuration",
       "name": "ProjectConfiguration",
       "major": 1,
       "digest": "sha256:9fdc864ada0fb226799d0a8192533ca8880295d308cec884e9e0ae7c0d6895f6"
+    },
+    "urn:factory:configuration:UndoOwnInput:1": {
+      "family": "configuration",
+      "name": "UndoOwnInput",
+      "major": 1,
+      "digest": "sha256:f7455589c9f8f0b8d1a6d000e05d99c2f8ed71c9d1ee393be99fb7d3726a41cd"
     },
     "urn:factory:context:RecordSummaryRequest:1": {
       "family": "context",
@@ -1475,7 +1499,7 @@
       "family": "projects",
       "name": "NonProjectOperationId",
       "major": 1,
-      "digest": "sha256:e84f31e5a35c83605100ef37f1a176e53499ffcdd5f85e7e04d29c9fc57cadf7"
+      "digest": "sha256:bae1e65f0ca2e0c0013c70e36e3d8ca7f389efa523af5472aec5f5fe1428e051"
     },
     "urn:factory:projects:ProjectCapabilities:1": {
       "family": "projects",
@@ -6665,6 +6689,32 @@
       "resultDigest": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59"
     },
     {
+      "operationId": "AddOwn",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/instance/own",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:configuration:AddOwnInput:1",
+      "outputSchemaId": "urn:factory:configuration:OwnChange:1",
+      "inputDigest": "sha256:8c8febb7eaea7e4a34e0a1ca15c8eb6a2736731f3bfb97381ae18d9be7973ffd",
+      "outputDigest": "sha256:0eb1d594d683c8e11d1d8e76c51f12707badfe32cfe21f5de09786ae0bd3982e"
+    },
+    {
       "operationId": "AnswerAsk",
       "method": "POST",
       "path": "/v1/projects/{projectId}/pipelines/{id}/answers",
@@ -8081,6 +8131,27 @@
       "outputDigest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b"
     },
     {
+      "operationId": "ListOwn",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/instance/own",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:configuration:OwnList:1",
+      "outputDigest": "sha256:f6f305850f3d7c0fb9710cc2ee21da0e5bff4f519b7df6256852913c20aa002b"
+    },
+    {
       "operationId": "ListSuggestions",
       "method": "GET",
       "path": "/v1/projects/{projectId}/suggestions",
@@ -8584,6 +8655,32 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "UndoOwn",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/instance/own/undo",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:configuration:UndoOwnInput:1",
+      "outputSchemaId": "urn:factory:configuration:OwnChange:1",
+      "inputDigest": "sha256:f7455589c9f8f0b8d1a6d000e05d99c2f8ed71c9d1ee393be99fb7d3726a41cd",
+      "outputDigest": "sha256:0eb1d594d683c8e11d1d8e76c51f12707badfe32cfe21f5de09786ae0bd3982e"
     },
     {
       "operationId": "UpdateMachineSettings",

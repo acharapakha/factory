@@ -1743,6 +1743,64 @@ operations:
     status: 200
     outputSchemaId: urn:factory:projects:InstanceProjects:1
 
+  - operationId: ListOwn
+    draft: true
+    method: GET
+    path: /v1/instance/own
+    actors: [human_owner]
+    scope: instance
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:configuration:OwnList:1
+
+  - operationId: AddOwn
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/instance/own
+    actors: [human_owner]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:configuration:AddOwnInput:1
+    outputSchemaId: urn:factory:configuration:OwnChange:1
+
+  - operationId: UndoOwn
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/instance/own/undo
+    actors: [human_owner]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:configuration:UndoOwnInput:1
+    outputSchemaId: urn:factory:configuration:OwnChange:1
+
   - operationId: IssueInstanceSettingsChallenge
     draft: true
     method: POST

@@ -4,6 +4,7 @@ import { settingsVerb } from "./commands.ts";
 import { connectorVerb } from "./connector.ts";
 import { guideVerb } from "./guide.ts";
 import { commandVerb, createCommands, createRegistry } from "./index.ts";
+import { ownVerb } from "./own.ts";
 import { projectVerb } from "./project.ts";
 import { queueVerb } from "./queue.ts";
 import { spendVerb } from "./spend-verb.ts";
@@ -16,6 +17,7 @@ export function factoryRegistry(...options: Parameters<typeof createCommands>) {
   const commands = createCommands(...options);
   const verbs = [guideVerb(), connectorVerb(), commandVerb(commands), projectVerb(commands), admissionVerb(commands)];
   verbs.push(
+    ownVerb(commands),
     attachVerb(commands),
     queueVerb(commands),
     waitingVerb(commands),

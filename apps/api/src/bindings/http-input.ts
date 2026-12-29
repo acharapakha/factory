@@ -33,6 +33,8 @@ export function readStepUp(request: IncomingMessage, operation: string): { reado
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** An own entry has at most 1 MiB, and JSON writes a line break or a quote with two characters. */
+const MAX_OWN_BYTES = 2 * 1024 * 1024 + MAX_BODY_BYTES;
 const integer = /^-?(?:0|[1-9]\d*)$/;
 const callerHeaders = new Set([
   "actor",
@@ -91,7 +93,7 @@ function decodeCommand(
   return { value };
 }
 
-function readBody(request: IncomingMessage, timeout: number): Promise<Buffer | undefined> {
+function readBody(request: IncomingMessage, timeout: number, limit: number): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -103,7 +105,7 @@ function readBody(request: IncomingMessage, timeout: number): Promise<Buffer | u
     };
     const data = (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) finish();
+      if (size > limit) finish();
       else chunks.push(chunk);
     };
     const end = () => finish(Buffer.concat(chunks, size));
@@ -159,18 +161,19 @@ export async function readInput(
     if (expect !== undefined || encoding !== undefined || !/^0*$/.test(length ?? "")) return;
     return readQuery(input, query, params);
   }
+  const limit = route.operationId === "AddOwn" ? MAX_OWN_BYTES : MAX_BODY_BYTES;
   if (
     query !== undefined ||
     contentTypes?.length !== 1 ||
     (expect !== undefined && expect.toLowerCase() !== "100-continue") ||
     (encoding !== undefined && encoding.toLowerCase() !== "chunked") ||
-    (length !== undefined && (Number(length) === 0 || Number(length) > MAX_BODY_BYTES)) ||
+    (length !== undefined && (Number(length) === 0 || Number(length) > limit)) ||
     !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentTypes?.[0] ?? "")
   )
     return;
 
   if (expect !== undefined) response.writeContinue();
-  const bytes = await readBody(request, timeout);
+  const bytes = await readBody(request, timeout, limit);
   if (
     !bytes ||
     claimsCaller(request.trailers) ||

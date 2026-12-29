@@ -418,6 +418,7 @@ function programs(
           FACTORY_DATA_ROOT: data,
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
+          FACTORY_OWN_ROOT: join(at.home, "own"),
           ...database,
           FACTORY_SECRETS_ROOT: apiSecrets(at),
           // Enrollment replaces this file while the API is running.
@@ -427,7 +428,6 @@ function programs(
           ...(projects.length &&
             !recoveryOnly && {
               FACTORY_MCP_PORT: String(own.tools),
-              FACTORY_OWN_ROOT: join(at.home, "own"),
               FACTORY_RUNNER_PORT: String(own.runner),
               // An empty list switches off outstanding updates. Recovery omits the setting.
               FACTORY_TRACKER_STATUS: JSON.stringify(permissions),
