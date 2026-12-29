@@ -52,6 +52,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   Other types are refused with `unsupported_work_type`.
 - `buildWorkItemStart(project, workType, ticket, tryNumber = 1)` uses the primary profile for every agent unless the caller supplies role choices.
   The code researcher uses the models chosen for its role and falls back to the primary profile when no models are chosen.
+  Automatic admission tries the accounts of the initial stage's role in chain order and checks that the account can run at least one of its profiles.
   A single profile for a role gives its task that exact provider and profile.
   With several, the task names the role so each new run can choose from the pinned chain.
   A missing profile or an empty choice for another role is refused.
