@@ -498,6 +498,8 @@ export interface ConformanceProvider {
   readonly env: Readonly<Record<string, string>>;
   /** From now on the program is signed out. Until then it says how much of its plan is left. */
   signOut(): void;
+  /** Makes the stand-in fail on a short question. */
+  failQuestion?(): void;
 }
 
 /** Registers what every provider must fulfil to join the pool, also one that isn't in this repository. */
@@ -527,6 +529,18 @@ export function providerConformance(label: string, open: (t: TestContext) => Con
         connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)),
         (error) => error instanceof RuntimeFault && error.errorClass === "auth",
       );
+    });
+    // Why: only a complete answer can influence the look before review.
+    test("a short question requires a successful exit", async (t) => {
+      const { connector, env, failQuestion } = open(t);
+      const ask = connector.ask?.bind(connector);
+      if (!ask && !failQuestion) return t.skip("provider has no short-question support");
+      assert.ok(ask && failQuestion);
+      const path = connector.find(env) ?? "";
+      const question = { rules: "Answer briefly.", text: "Question for the model" };
+      assert.equal(await ask(path, question, 10_000, t.signal), "answer");
+      failQuestion();
+      assert.equal(await ask(path, question, 10_000, t.signal), undefined);
     });
     // Why: a provider with nothing left would get work that it can't do, and one that gave no answer would get none.
     test("the program says how much of its plan is left, and a signed-out one that it can't", async (t) => {

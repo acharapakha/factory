@@ -3276,6 +3276,9 @@ helpers: true
   );
   assert.equal(next.settings["project.parallelism.max_sessions"], 1);
   assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
+  assert.ok(
+    !next.settings["policy.hard_deny"]?.some((entry) => entry.startsWith("skill:") || entry.startsWith("tool:")),
+  );
   assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
   // A chat can ask for this draft, and only the owner's own line may switch helpers on.
   assert.deepEqual(launch, {

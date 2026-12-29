@@ -20,21 +20,25 @@ export type Frame =
   | { readonly kind: "session"; readonly id: string }
   /** A piece of an answer of the model. An answer has several pieces and may have no words at all. */
   | { readonly kind: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly usage: Usage }
-  | {
+  /** An answer that broke off and may have used tokens. */
+  | { readonly kind: "broken_answer"; readonly id: string; readonly text: string; readonly usage: Usage }
+  | ({
       readonly kind: "tool";
       readonly id: string;
       /** The program's name for it. */
       readonly name: string;
       /** `missing`: the program has no such tool, so nothing ran. */
-      readonly state: "open" | "ok" | "error" | "missing" | "other";
-    }
+    } & (
+      | { readonly state: "open" | "ok" | "error" | "missing" }
+      | { readonly state: "other"; readonly reportedState: string }
+    ))
   /** A tool of the program that it doesn't name. */
   | { readonly kind: "unnamed" }
   /** The model could not be reached or gave nothing. The program tries again by itself. */
   | { readonly kind: "retry" }
   /** The program shortened a long conversation. */
   | { readonly kind: "shortened" }
-  | { readonly kind: "completed"; readonly usage: Usage }
+  | { readonly kind: "completed"; readonly usage: Usage; readonly response: string }
   | ({ readonly kind: "failed"; readonly usage: Usage } & Reason);
 
 export interface Reason {
@@ -63,7 +67,7 @@ function tool(step: Fields): Frame {
     }
     // Of a host tool even this is a sign that it ran.
     default:
-      return { kind: "tool", id, name, state: "other" };
+      return { kind: "tool", id, name, state: "other", reportedState: stateName(state) };
   }
 }
 
@@ -72,9 +76,11 @@ function step(step: Fields): readonly Frame[] {
   switch (step.step_type) {
     case "agent_response": {
       const { text_delta: words = "", state } = step;
-      if (typeof words !== "string" || (state !== "ACTIVE" && state !== "DONE")) throw unknown();
+      if (typeof words !== "string") throw unknown();
+      const id = stepId(step);
       const usage = isFields(step.usage) ? counts(step.usage) : {};
-      return [{ kind: "text", id: stepId(step), text: words, done: state === "DONE", usage }];
+      if (state !== "ACTIVE" && state !== "DONE") return [{ kind: "broken_answer", id, text: words, usage }];
+      return [{ kind: "text", id, text: words, done: state === "DONE", usage }];
     }
     case "tool":
       return [tool(step)];
@@ -146,7 +152,7 @@ function result(result: Fields): Frame {
   const usage = counts(result.usage);
   const plain = error === undefined && reason === undefined && denied === undefined;
   if (status === "SUCCESS" && plain && typeof response === "string" && response.trim() !== "")
-    return { kind: "completed", usage };
+    return { kind: "completed", usage, response };
   const said = typeof error === "string" ? error : "";
   const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
   return { kind: "failed", usage, ...(cause === "quota" ? usedUp(said) : { cause }) };
@@ -161,15 +167,18 @@ function known(fields: Fields): readonly Frame[] {
 }
 
 /** An unknown name is the program's or the provider's word, and a reason is stored. So only these are told. */
-const NAMES: readonly unknown[] = ["init", "step_update", "result", "agent_response", "tool"];
+const EVENTS: readonly unknown[] = ["init", "step_update", "result"];
+const STEPS: readonly unknown[] = ["agent_response", "tool"];
+const STATES = ["ACTIVE", "DONE", "ERROR", "CANCELLED", "CANCELED", "INTERRUPTED", "PENDING"];
+const stateName = (state: unknown) => STATES.find((known) => known === state) ?? "other";
 
 /** What one line says. Lines that only report progress give nothing. */
 export function readFrames(line: string): readonly Frame[] {
   const fields = parseLine(line);
   const { event, step_update } = fields;
-  const types = [event, isFields(step_update) ? step_update.step_type : undefined];
-  return readNamed(
-    types.map((type) => (NAMES.includes(type) ? type : undefined)),
-    () => known(fields),
-  );
+  const types = [EVENTS.includes(event) ? event : undefined];
+  if (event === "step_update" && isFields(step_update)) {
+    types.push(STEPS.includes(step_update.step_type) ? step_update.step_type : "other", stateName(step_update.state));
+  }
+  return readNamed(types, () => known(fields));
 }

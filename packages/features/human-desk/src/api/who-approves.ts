@@ -117,12 +117,17 @@ async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly
   const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
   if (review !== "approve" || !reviewRunId) return null;
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
-  const reviewers = attempts.filter(({ runId }) => runId === reviewRunId);
-  const provider = reviewers[0]?.provider;
-  if (!provider || reviewers.some((attempt) => !attempt.review || attempt.provider !== provider)) return null;
+  const other = (await read.review(stored.waiter.itemId, given))?.other;
+  const providers = new Set<string>();
+  for (const id of other ? [reviewRunId, other.runId] : [reviewRunId]) {
+    const reviewers = attempts.filter(({ runId }) => runId === id);
+    const provider = reviewers[0]?.provider;
+    if (!provider || reviewers.some((attempt) => !attempt.review || attempt.provider !== provider)) return null;
+    providers.add(provider);
+  }
   // An earlier pass has left the route. What the attempt was started for still says whether it only read the change.
   const writers = attempts.filter(({ review }) => !review);
-  if (!writers.length || writers.some((writer) => !writer.provider || writer.provider === provider)) return null;
+  if (!writers.length || writers.some((writer) => !writer.provider || providers.has(writer.provider))) return null;
   const rules = await programHits(read, stored, paths, review);
   return rules && { reviewRunId, rules: [...new Set(rules)] };
 }

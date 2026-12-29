@@ -71,6 +71,10 @@ properties:
       joinedMirror: { $ref: "urn:factory:common:Id:1" }
       diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+      focus:
+        description: What this one of the two reviewers of a big change judges. Absent means a single reviewer.
+        type: string
+        enum: [correctness, design]
   delegation:
     description: >-
       Present when this run belongs to a published delegation in this traversal.

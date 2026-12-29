@@ -26,6 +26,11 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `start` refuses another profile or a tool that isn't in the list. The program is looked at again directly before it starts, and another one than at the beginning is refused with `program_changed`.
 - `pollQuota(account)` asks the installed program.
 - `resume` is refused: every turn is a new conversation.
+- `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
+  The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
+  It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.
+  The private directory is removed when the question ends.
+  A refused, failed or timed-out question gives nothing.
 
 It is made of these parts, which the entry point also gives to the tests:
 
@@ -56,7 +61,10 @@ The program runs the hooks and tool servers of its user in every session. Even t
 
 No answer, or one in an unknown form, is refused as `user_programs_unknown`. A change by another process of the same user, between this look and the start, is not seen.
 
-The program finds its login only through the user's home, so a session can't get a home of its own. Its records of a conversation and its copies of tool descriptions stay in `.gemini/antigravity-cli` of that home. The run token was in none of them. The check shows that such a copy doesn't reach a later session.
+The program finds its Keychain login through the user's home, so sessions use that home.
+Regular turns keep conversation records and copies of tool descriptions in `.gemini/antigravity-cli` of that home.
+The run token was in none of them.
+The check shows that such a copy doesn't reach a later session.
 
 ## Several programs with one login
 
@@ -89,8 +97,19 @@ The program never puts a file into the prompt only because the prompt names it, 
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`. The lines are read to the end for this, also after another problem or a stop.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. Only the check by hand can find one.
 - After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
-- A line of an unknown type ends the turn with `unknown_frame`. Only names that are known here can follow, because the reason is stored. Run `pnpm run live-agy` for every new version of the program.
-- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work. The program tries again by itself after too many requests, so such a turn reports no tokens. Nothing is told before the session has started. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
+- An answer step outside `ACTIVE` and `DONE` counts as broken off.
+  Its token counts are kept, its unsent words are dropped with the other words held back, and the turn continues to the program's result.
+  A broken answer counts as work begun.
+- A line of an unknown type or an answer with a non-string text fragment ends the turn with `unknown_frame`.
+  The stored reason uses only fixed names for the line type, step type and state, with `other` for unrecognized step types and states.
+  Run `pnpm run live-agy` for every new version of the program.
+- Cached input is part of the input, and thinking is part of the output.
+  A turn reports its tokens once, at its end.
+  They are the program's sum, or the tokens reported by the answer steps if those are higher.
+  After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work.
+  The program tries again by itself after too many requests, so such a turn reports no tokens.
+  Nothing is told before the session has started.
+  If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
 
 ## State
 

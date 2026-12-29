@@ -77,6 +77,7 @@ const text = (value: Json | undefined): string => {
   if (typeof value !== "string") throw new Error("fake: text expected");
   return value;
 };
+const labelName = (id: string) => `Name of ${id}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** Linear's field selection: `id` always, then only what was asked for. */
@@ -214,7 +215,7 @@ export class FakeLinear {
       ],
       statusType: state?.stateType ?? "?",
       priority: PRIORITIES[issue.priority] ?? "?",
-      labels: issue.labelIds.map((id) => ({ id })),
+      labels: issue.labelIds.map((id) => ({ id, name: labelName(id) })),
       archivedAt: issue.archived ? iso(issue.updatedAt) : null,
       createdAt: iso(issue.createdAt),
       updatedAt: iso(issue.updatedAt),
@@ -502,6 +503,7 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
       canceled: state("canceled"),
       duplicate: state("duplicate"),
     },
+    labelName,
     mutationDispatchCount: () => fake.mutations,
     async seedIssue({ author, createdAtMs, updatedAtMs, stateId, labelIds, milestoneId, priority, archived, ...rest }) {
       const issue = fake.addIssue({

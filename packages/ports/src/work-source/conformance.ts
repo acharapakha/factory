@@ -157,6 +157,8 @@ export interface ConformanceWorkSource {
    * Only for a tool that gives out these IDs itself; without it the suite uses its names as IDs.
    */
   idFor?(name: string): string;
+  /** The name of a seeded label. Omitted if the queue doesn't give the labels of its tickets. */
+  readonly labelName?: (labelId: string) => string;
   /** Total remote write dispatches sent by the connector to the backing tracker. */
   mutationDispatchCount(): number;
   seedIssue(input: ConformanceSeedIssueInput): Promise<{ readonly id: string; readonly identifier: string }>;
@@ -1037,6 +1039,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           category: "unstarted",
           priority: 2,
           createdAtMs,
+          ...(harness.labelName === undefined ? {} : { labels: [] }),
         });
         const byKey = (a: { readonly key: string }, b: { readonly key: string }) => (a.key < b.key ? -1 : 1);
         assert.deepEqual(
@@ -1060,6 +1063,33 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           failed(await harness.source.listQueue());
         }
         harness.setFault(null);
+      },
+    ),
+
+    define(
+      "listQueue names all labels of a ticket or leaves them out",
+      "a label says which kind of work a ticket is, so a list that was cut must not look like the whole one",
+      async (harness) => {
+        const { labelName } = harness;
+        const read = async (labelIds: readonly string[]) => {
+          const { identifier } = await harness.seedIssue({
+            teamId: harness.inScopeTeamId,
+            title: "Labelled",
+            description: "Text",
+            stateId: harness.workflowStateIdsByCategory.unstarted,
+            labelIds,
+          });
+          const { tickets } = succeeded(await harness.source.listQueue());
+          const ticket = tickets.find(({ key }) => key === identifier) ?? assert.fail("the ticket is missing");
+          return ticket.labels?.toSorted();
+        };
+        const idFor = idsOf(harness);
+        const two = ["lbl-a", "lbl-b"].map(idFor);
+        const many = Array.from({ length: 51 }, (_, index) => idFor(`lbl-${index}`));
+        assert.deepEqual(await read(two), labelName && two.map(labelName).toSorted());
+        assert.deepEqual(await read([]), labelName && []);
+        const long = await read(many);
+        if (long !== undefined) assert.deepEqual(long, labelName && many.map(labelName).toSorted());
       },
     ),
 

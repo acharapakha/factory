@@ -38,7 +38,12 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
   - `getIssueFacts(ids)` reads identity, team, state, revision and relations in one tracker call without text or comments. Missing or out-of-team tickets refuse the batch.
   - `listQueue()` reads up to 500 tickets that are to do or in progress, 20 per call. It counts up to 50 in triage and backlog in one separate call. Linear gives no total, so each page after the first repeats the last ticket of the previous page. If the overlap shows that the list moved, the reader immediately discards the pages and starts again once, keeping the backlog count. If the list moves again, the reader finishes the second read and marks it incomplete. A list cut short by the limit alone is incomplete and is not read again. Reading 250 tickets takes 13 calls plus the count. A full list that moves can take up to 51 calls including the count.
 
-    Linear gives the state of a related ticket in the same answer. Only a completed one is closed. The original of a duplicate is not in that answer, so its state is unknown. A ticket of the list is open whatever a relation says, a relation counts when only one of the two tickets names it, and one with an unknown name makes its ticket wait for something unknown.
+    Linear gives the state of a related ticket in the same answer.
+    Only a completed one is closed.
+    The original of a duplicate is not in that answer, so its state is unknown.
+    A ticket of the list is open whatever a relation says, a relation counts when only one of the two tickets names it, and one with an unknown name makes its ticket wait for something unknown.
+    The names of a ticket's labels come in the same answer too.
+    If Linear cut that list at 50, the ticket has no `labels`.
 
 ## What the agent can do
 
