@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { hash } from "node:crypto";
 import { EXACT_LIMITS, scanExact } from "@acharapakha/factory-platform/scan";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import type { Access } from "./access.ts";
@@ -106,8 +107,12 @@ async function bounded(response: Response, limit = MAX_ANSWER_BYTES) {
   return Buffer.concat(chunks);
 }
 
+async function jsonText(response: Response) {
+  return new TextDecoder().decode(await bounded(response));
+}
+
 async function json(response: Response): Promise<unknown> {
-  return JSON.parse(new TextDecoder().decode(await bounded(response)));
+  return JSON.parse(await jsonText(response));
 }
 
 export interface Reply {
@@ -148,33 +153,84 @@ export async function withinRead<T>(ms: number, read: (signal: AbortSignal) => P
   }
 }
 
+interface KeptAnswer {
+  etag: string;
+  text: string;
+  bytes: number;
+  oauthScopes: string | null;
+}
+
+function fullPage(url: URL, body: unknown) {
+  const size = url.searchParams.get("per_page");
+  if (Array.isArray(body)) return body.length >= Number(size ?? 30);
+  return size !== null && record(body) && Object.values(body).some((v) => Array.isArray(v) && v.length >= Number(size));
+}
+
 export function client(transport: HttpTransport, timeoutMs: number, now: () => number) {
+  const answers = new Map<string, KeptAnswer>();
+  let bytes = 0;
+  function forget(key: string) {
+    bytes -= answers.get(key)?.bytes ?? 0;
+    answers.delete(key);
+  }
+
+  function replace(key: string, answer: KeptAnswer | undefined) {
+    // Reinsertion moves a confirmed answer to the newest end.
+    forget(key);
+    if (!answer) return;
+    answers.set(key, answer);
+    bytes += answer.bytes;
+    for (const oldest of answers.keys()) {
+      if (answers.size <= 500 && bytes <= 32 * 1024 * 1024) break;
+      forget(oldest);
+    }
+  }
+
   return async function request(
     url: string,
     method: "POST" | "GET" | "GET_LOG" | "DELETE" | "PATCH" | "PUT",
     bearer: string,
     body?: unknown,
   ): Promise<CodeHostResult<Reply>> {
+    const endpoint = method === "GET" ? URL.parse(url) : null;
+    const key = endpoint?.pathname.startsWith("/repos/") ? hash("sha256", `${bearer}\n${url}`) : undefined;
+    let kept = key ? answers.get(key) : undefined;
+    let next: KeptAnswer | undefined;
     try {
       readCheckpoint();
       const signal = readDeadline.getStore()?.controller.signal ?? AbortSignal.timeout(timeoutMs);
       const log = method === "GET_LOG";
-      const response = await transport(
-        new Request(url, {
-          method: log ? "GET" : method,
-          redirect: log ? "manual" : "error",
-          cache: "no-store",
-          signal,
-          headers: {
-            Accept: "application/vnd.github+json",
-            "X-GitHub-Api-Version": log ? "2026-03-10" : "2022-11-28",
-            "User-Agent": "factory-connector-github/1",
-            Authorization: `Bearer ${bearer}`,
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-          },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        }),
-      );
+      const send = (etag?: string) =>
+        transport(
+          new Request(url, {
+            method: log ? "GET" : method,
+            redirect: log ? "manual" : "error",
+            cache: "no-store",
+            signal,
+            headers: {
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": log ? "2026-03-10" : "2022-11-28",
+              "User-Agent": "factory-connector-github/1",
+              Authorization: `Bearer ${bearer}`,
+              ...(etag && { "If-None-Match": etag }),
+              ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          }),
+        );
+      let response = await send(kept?.etag);
+      if (response.status === 304 && key && kept) {
+        const { headers } = response;
+        if (!headers.has("link") && (headers.get("age") ?? "0") === "0") {
+          const oauthScopes = headers.get("x-oauth-scopes") ?? kept.oauthScopes;
+          next = kept;
+          return ok({ status: 200, body: JSON.parse(kept.text), link: null, oauthScopes });
+        }
+        if (answers.get(key) === kept) forget(key);
+        kept = undefined;
+        readCheckpoint();
+        response = await send();
+      }
       if (log) {
         void response.body?.cancel().catch(() => undefined);
         if (response.status !== 302 || response.redirected) return rejected(response, now());
@@ -210,19 +266,25 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
       const { status } = response;
       if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))
         return unavailable("Unexpected GitHub status", status);
-      const payload: unknown = status === 204 ? null : await json(response);
+      const text = status === 204 ? "null" : await jsonText(response);
+      const payload: unknown = JSON.parse(text);
       if (JSON.stringify(payload).includes(bearer)) return unavailable("Invalid GitHub response");
-      return ok({
-        status,
-        body: payload,
-        link: response.headers.get("link"),
-        oauthScopes: response.headers.get("x-oauth-scopes"),
-      });
+      const link = response.headers.get("link");
+      const oauthScopes = response.headers.get("x-oauth-scopes");
+      const etag = response.headers.get("etag");
+      if (key && endpoint && status === 200 && etag && link === null && !fullPage(endpoint, payload)) {
+        const size = Buffer.byteLength(text);
+        if (size <= 2 * 1024 * 1024) next = { etag, text, bytes: size, oauthScopes };
+      }
+      return ok({ status, body: payload, link, oauthScopes });
     } catch (error) {
       // No status code, as for a broken answer: a write then counts as unknown and isn't sent again.
       if (error instanceof TooLarge) return unavailable("GitHub response too large");
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       return unavailable(timedOut ? "GitHub request timed out" : "GitHub request or response failed");
+    } finally {
+      // Drop the previous answer on any failure, but leave a concurrent replacement alone.
+      if (key && answers.get(key) === kept) replace(key, next);
     }
   };
 }

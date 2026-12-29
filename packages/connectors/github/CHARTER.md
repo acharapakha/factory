@@ -70,6 +70,8 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 
 ## State
 
+For repository GETs, each client keeps a bounded set of complete JSON answers in memory by credential and exact URL and reuses one only when GitHub confirms its ETag on that read.
+
 The App caches one in-memory installation token per repository and permission set, private to the instance. Concurrent callers share a mint. Expiry or a rejected token invalidates that entry. The login binding shares one in-memory token for at most a minute. A rejected credential allows one refresh and a fresh check of the operation's preconditions. An uncertain write is never replayed.
 
 Disposal cancels active Git and CLI commands, waits for exit and temporary directory cleanup, drops the cache and attempts revocation only for App tokens. Cleanup errors leave the Git outcome unchanged.
