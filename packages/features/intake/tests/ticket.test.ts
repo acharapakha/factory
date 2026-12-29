@@ -207,6 +207,8 @@ test("build a stable start", async () => {
   assert(ticket.ok);
   const start = buildWorkItemStart(project, entry, ticket.value);
   assert(start.ok, JSON.stringify(start));
+  const codex = buildWorkItemStart({ ...project, provider: "codex" }, entry, ticket.value);
+  assert.equal(codex.ok && codex.value.stagePlans.implement?.tasks[0]?.provider, "codex");
   const edited = await read({ title: "Edited" });
   assert(edited.ok);
   assert.deepEqual(buildWorkItemStart(project, entry, edited.value), start);

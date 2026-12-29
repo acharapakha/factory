@@ -15,6 +15,7 @@ import type {
 import {
   checkUrls,
   faultsOf,
+  findProgram,
   HostProblem,
   isLeftBehind,
   type ServerUrls,
@@ -22,12 +23,14 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
 import {
+  type ProviderConnector,
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { runCheck } from "./check.ts";
+import { readModels } from "./models.ts";
 import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program, programReader, userHome } from "./program.ts";
 import { readQuota } from "./quota.ts";
@@ -79,6 +82,7 @@ export type AgyPins = Pick<
 >;
 
 export interface AgyRuntime extends WorkerRuntime<AgyValues> {
+  probe(request: SessionProbeRequest): Promise<SessionProbeResult>;
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<AgyPins>;
   /** Reads the checked program's plan. The host supplies the opaque reference for its login. */
@@ -238,3 +242,11 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
       }),
   };
 }
+
+export const agyProvider: ProviderConnector<typeof agyRuntime> = {
+  id: "agy",
+  title: "Antigravity",
+  find: (env) => findProgram("agy", env),
+  models: readModels,
+  open: agyRuntime,
+};

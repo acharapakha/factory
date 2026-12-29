@@ -462,6 +462,14 @@ export interface CodeHostLiveFacts {
 
 export type BranchPushPolicy = "standard" | "poc_only";
 
+export interface RepositoryMirror {
+  readonly repo: CodeHostRepo;
+  /** The one branch the copy holds. */
+  readonly branch: string;
+  /** Absolute path of the bare copy. Its folder belongs to this user alone. */
+  readonly path: string;
+}
+
 export interface PushBranchRequest {
   readonly repo: CodeHostRepo;
   readonly mirrorPath: string;
@@ -900,6 +908,11 @@ export interface CodeHost {
   health(repo?: CodeHostRepo): Promise<CodeHostHealth>;
   render(req: RenderRequest): CodeHostResult<RenderedBody>;
   liveFacts(target: CodeHostLiveFactsTarget): Promise<CodeHostResult<CodeHostLiveFacts>>;
+  /**
+   * Makes or updates a bare copy of one branch and gives the commit that this call fetched. A failed fetch is an error,
+   * never the commit of an earlier call.
+   */
+  mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: GitObjectId }>>;
   pushBranch(req: PushBranchRequest): Promise<CodeHostResult<PushReceipt>>;
   probeRef(req: ProbeRefRequest): Promise<CodeHostProbeOutcome>;
   openPr(req: OpenPrRequest): Promise<CodeHostResult<PrReceipt>>;

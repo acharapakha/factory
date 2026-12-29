@@ -135,40 +135,6 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
     assert.deepEqual(reports, [2, 3]);
     return;
   }
-  if (scenario === "withdraw") {
-    const received = Promise.withResolvers<void>();
-    const withdrawn = Promise.withResolvers<void>();
-    const post = fetch;
-    mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
-      const answer = await post(url, request);
-      const { passed } = read(request);
-      if (passed.length === 2) {
-        received.resolve();
-        await withdrawn.promise;
-      }
-      if (passed.length === 1) withdrawn.resolve();
-      return answer;
-    });
-    void connected();
-    await received.promise;
-    const probe = registerActivities(first.activities)["session.probe.v1"] as ActivityHandler<"session.probe.v1">;
-    const changed = `sha256:${"1".repeat(64)}` as const;
-    await probe({
-      projectId: first.projectId,
-      requestId: "again",
-      profileId: "reviewer",
-      provider: "claude",
-      cliDigest: changed,
-      configDigest: changed,
-      adapterVersion: "1",
-      cliVersion: "1",
-      expectedTools: ["other"],
-      probeGeneration: 2,
-      trigger: "material_change",
-    });
-    await withdrawn.promise;
-    return;
-  }
   if (scenario === "skipped") {
     // The host that could not recover must not leave its observer behind. The other one ends with the runner.
     const [skipped, serving] = observers;

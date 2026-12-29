@@ -63,6 +63,9 @@ if (args[0] === "--version") {
     ...(existsSync(join(path, "mcp_config.json")) && { mcpServers: ["bait"] }),
   }));
   console.log(JSON.stringify(list));
+} else if (args[0] === "models") {
+  if (control.models === undefined) process.exitCode = 1;
+  else process.stdout.write(control.models);
 } else if (args[0] === "usage") {
   if (control.usage === undefined) process.exitCode = 1;
   else console.log(JSON.stringify(control.usage));

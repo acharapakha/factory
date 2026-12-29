@@ -1,7 +1,7 @@
 // Sessions through the port, on a stand-in for the program that plays cleaned recordings of the real one.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { CodexValues } from "@acharapakha/factory-connectors/runtime-codex";
@@ -18,15 +18,11 @@ import { alive, type Control, type Installed, input, install, MODEL, PROFILE, TO
 type Events = RuntimeEvent<CodexValues>[];
 const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
 
-// Both installations stay for the whole file: each check takes a second, and a session doesn't change it.
 let fake: Installed;
-let withdrawals = 0;
 let shared: Installed | undefined;
 before(async () => {
   shared = install();
-  assert.equal((await shared.probe()).outcome, "isolated");
-  fake = install(() => withdrawals++);
-  assert.equal((await fake.probe()).outcome, "isolated");
+  fake = install();
 });
 after(() => {
   // The last one gives the home back that was there before.
@@ -41,7 +37,7 @@ test("the runtime allows 30 minutes, far more than the 544 seconds of the longes
 });
 
 workerRuntimeConformance("codex", async () => {
-  const installed = shared ?? assert.fail("the check did not pass");
+  const installed = shared ?? assert.fail("no installation");
   installed.set({ scenario: "completed", text: DECEPTIVE_TEXT });
   const count = () => installed.launches().length;
   const opened = count();
@@ -119,17 +115,6 @@ describe("recordings of the real program", () => {
     test(`${scenario} ends with its own cause`, async () => {
       assert.deepEqual((await play({ scenario })).at(-1), end);
     });
-
-  // Why: models make up names. The check saw the program refuse these, so the turn may go on.
-  test("a call of a tool that the check saw refused is recorded as denied", async () => {
-    const events = await play({ scenario: "stray-tools" });
-    const ended = events.flatMap((event) => (event.type === "tool.completed" ? [[event.tool, event.status]] : []));
-    assert.deepEqual(ended, [
-      ["shell", "denied"],
-      ["apply_patch", "denied"],
-    ]);
-    assert.equal(events.at(-1)?.type, "turn.completed");
-  });
 });
 
 // Why: a limit can follow paid input. Only the counts the program supplies belong in the report.
@@ -159,7 +144,6 @@ test("a failed turn reports measured input before the limit, including cache wri
 describe("the program did something it must not", () => {
   const stray = (tool: string) => ({ type: "item.completed", item: { id: "item_3", type: "tool_call", tool } });
   const own = { id: "item_3", type: "mcp_tool_call", tool: "x", status: "in_progress" };
-  // Why: a tool of the host may have run, so neither this turn nor the check can be trusted any more.
   for (const [name, control] of [
     [
       "a reader's name on a server of ours",
@@ -176,7 +160,8 @@ describe("the program did something it must not", () => {
       },
     ],
     ["it ran a command", { scenario: "host-tool" }],
-    ["a tool that no check has tried", { scenario: "unknown_frame", frame: stray("brand_new") }],
+    ["a shell call", { scenario: "stray-tools" }],
+    ["an unknown tool", { scenario: "unknown_frame", frame: stray("brand_new") }],
     [
       "a third tool server",
       { scenario: "unknown_frame", frame: { type: "item.started", item: { ...own, server: "x" } } },
@@ -186,15 +171,18 @@ describe("the program did something it must not", () => {
       { scenario: "unknown_frame", frame: { type: "item.started", item: { ...own, server: "factory" } } },
     ],
   ] satisfies readonly (readonly [string, Partial<Control>])[])
-    test(`${name}: the turn fails and the pass is gone`, async () => {
-      const before = withdrawals;
+    test(`${name}: the turn fails`, async () => {
       const last = (await play(control)).at(-1);
       assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail: "host_tool_answered" });
-      assert.equal(withdrawals, before + 1);
-      assert.deepEqual(await fake.runtime.health(), { status: "unavailable", checkId: "codex.check_missing" });
-      await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
-      assert.equal((await fake.probe()).outcome, "isolated");
     });
+
+  // Why: Codex really makes this call. It reads only what the two servers offer.
+  test("a list of what the servers offer doesn't end the turn", async () => {
+    const item = { ...own, server: "codex", tool: "list_mcp_resources" };
+    const events = await play({ scenario: "unknown_frame", frame: { type: "item.started", item } });
+    assert.ok(events.some((e) => e.type === "tool.requested" && e.tool === "mcp__codex__list_mcp_resources"));
+    assert.ok(!events.some((e) => e.type === "error" && e.detail === "host_tool_answered"));
+  });
 
   // Why: the name shows which line ended the ticket. It is stored, so nothing else of the line may be in it.
   for (const [frame, detail] of [
@@ -204,20 +192,6 @@ describe("the program did something it must not", () => {
   ] as const)
     test(`an unknown line ends the turn: ${detail}`, async () => {
       const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
-      assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
-    });
-});
-
-// Why: the host pairs what was asked for with what came of it by name and ID.
-describe("lines about a refused call that don't fit together end the turn", () => {
-  const line = (type: string, tool: string) => ({ type, item: { id: "item_3", type: "tool_call", tool } });
-  const begun = line("item.started", "shell");
-  for (const [name, list, detail] of [
-    ["another name at the end", [begun, line("item.completed", "apply_patch")], "answer_without_call"],
-    ["begun twice", [begun, begun], "call_repeated"],
-  ] as const)
-    test(name, async () => {
-      const last = (await play({ scenario: "frames", list })).at(-1);
       assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
     });
 });
@@ -244,7 +218,7 @@ test("only the beginning of a complaint is read", async () => {
 });
 
 describe("the start", () => {
-  // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.
+  // Why: this is the whole list. An argument or a variable more could open a route to the host.
   test("has exactly the closed arguments and the allowed variables, and the token in one variable", async () => {
     process.env.FACTORY_TEST_PARENT = "secret";
     fake.set({ scenario: "hold" });
@@ -328,22 +302,22 @@ describe("the start", () => {
     assert.equal(model.default_service_tier ?? null, null);
   });
 
-  // Why: each of these would run something other than what was checked, or give the token away.
+  // Why: each of these would run something other than what was configured, or give the token away.
   const refused: readonly (readonly [string, Partial<SessionSpec<CodexValues>>, string])[] = [
-    ["another model", { profile: { model: "gpt-6-sol", effort: "low" } }, "profile_not_checked"],
+    ["another model", { profile: { model: "gpt-6-sol", effort: "low" } }, "profile_mismatch"],
     ["no rules", { prompt: " " }, "prompt_missing"],
     ["a gateway on another machine", { gatewayUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
     ["a name that could lead elsewhere", { workspaceToolsUrl: "http://localhost:1/mcp" }, "tool_server_url_invalid"],
     ["an address with a variable", { gatewayUrl: "http://127.0.0.1/$HOME" }, "tool_server_url_invalid"],
-    ["a tool that was not checked", { tools: ["mcp__factory__other"] }, "tools_not_checked"],
-    ["a session without a tool", { tools: [] }, "tools_not_checked"],
+    ["a tool that was not configured", { tools: ["mcp__factory__other"] }, "tools_mismatch"],
+    ["a session without a tool", { tools: [] }, "tools_mismatch"],
   ];
   for (const [name, change, reason] of refused)
     test(`refuses ${name}`, async () => {
       await assert.rejects(fake.runtime.start({ ...fake.spec, ...change }), refusal(reason));
     });
 
-  // Why: a reviewer has fewer tools than were checked, and must not be offered the others.
+  // Why: a reviewer has fewer tools than were configured, and must not be offered the others.
   test("a session with fewer tools enables only those", async () => {
     await play({ scenario: "called" }, { ...fake.spec, tools: [TOOLS[0]] });
     assert.ok(
@@ -357,17 +331,6 @@ describe("the start", () => {
     assert.throws(() => fake.open({ tools: ["exec_command"] }), refusal("tools_invalid"));
   });
 
-  // Why: the user may write rules of their own long after the check.
-  test("looks for the user's rules again before each turn", async () => {
-    const launched = fake.launches().length;
-    const rules = join(fake.home, ".codex", "AGENTS.md");
-    writeFileSync(rules, "");
-    const ruled = (await play({})).at(-1);
-    rmSync(rules);
-    assert.ok(ruled?.type === "error" && ruled.detail === "user_rules_present");
-    assert.equal(fake.launches().length, launched);
-  });
-
   // Why: the wait for the token is long enough for an update to replace the file.
   test("a program file replaced while the token is fetched isn't started", async () => {
     const launched = fake.launches().length;
@@ -377,11 +340,9 @@ describe("the start", () => {
         return TOKEN;
       },
     });
-    await runtime.probe(await fake.request());
     const last = (await read(await runtime.start(fake.spec))).at(-1);
     assert.ok(last?.type === "error" && last.detail === "program_changed");
     assert.equal(fake.launches().length, launched);
-    assert.equal((await fake.probe()).outcome, "isolated");
   });
 });
 
@@ -417,7 +378,6 @@ describe("a turn that can't begin says why", () => {
     ];
     for (const [runToken, detail] of answers) {
       const runtime = fake.open({ runToken });
-      await runtime.probe(await fake.request());
       const events = await read(await runtime.start(fake.spec));
       assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
     }
@@ -515,7 +475,6 @@ describe("stopping", () => {
         return new Promise(() => {});
       },
     });
-    await runtime.probe(await fake.request());
     const handle = await runtime.start(fake.spec);
     const events = read(handle);
     await asked.promise;

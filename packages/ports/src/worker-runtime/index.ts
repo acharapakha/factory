@@ -107,7 +107,7 @@ export interface SessionSpec<V extends RuntimeValues> {
   readonly profile: SessionProfile;
   /** The original authority ceiling. */
   readonly ceiling: V["ref"];
-  /** The checked tools that this session gets, when it is not all of them. A name outside the checked list is refused. */
+  /** The configured tools that this session gets, when it is not all of them. A name outside the configured list is refused. */
   readonly tools?: readonly string[];
 }
 
@@ -203,7 +203,8 @@ export interface WorkerRuntime<V extends RuntimeValues> {
   readonly quietMs?: number;
   capabilities(): V["capabilities"];
   health(): Promise<RuntimeHealth>;
-  probe(input: V["probeInput"]): Promise<V["probeResult"]>;
+  /** Only runtimes that require a preflight check implement this. */
+  probe?(input: V["probeInput"]): Promise<V["probeResult"]>;
   /** Prepares a new session identity. Sends nothing to the model. */
   start(spec: SessionSpec<V>): Promise<SessionHandle<V>>;
   /**
@@ -213,4 +214,31 @@ export interface WorkerRuntime<V extends RuntimeValues> {
   resume(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
   /** Reads an account's quota; absent when the provider has no such reading. */
   pollQuota?(account: V["account"]): Promise<V["quota"] | null>;
+}
+
+/** One model that the user's installed program offers, at the effort the factory runs it with. */
+export interface PoolModel {
+  readonly model: string;
+  readonly effort: string;
+  /** Models of one tier can stand in for each other, whoever makes them. */
+  readonly tier: "deep" | "strong" | "fast";
+  readonly strengths: readonly ("coding" | "review" | "research")[];
+  readonly description: string;
+  /** The program says that this model costs money beyond the user's plan. It is listed, but never chosen for work. */
+  readonly beyondPlan: boolean;
+}
+
+/**
+ * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
+ * provider's {@link WorkerRuntime}.
+ */
+export interface ProviderConnector<Open = unknown> {
+  readonly id: string;
+  /** The name its user knows. */
+  readonly title: string;
+  /** Where the installed program is, or undefined. It starts nothing. */
+  find(env: Readonly<Record<string, string | undefined>>): string | undefined;
+  /** The models of the login, without a model turn. A {@link RuntimeFault} says why there is no answer. */
+  models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
+  readonly open: Open;
 }
