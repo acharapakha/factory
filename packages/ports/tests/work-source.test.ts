@@ -59,6 +59,8 @@ workSourceConformance("polling-only-stub", (canaries) =>
 workSourceConformance("webhooks-only-stub", (canaries) =>
   openInMemoryWorkSource(canaries, { polling: false, milestones: false }),
 );
+const LIMITED_TOOL: StubOptions = { limitedTool: true, clientSuppliedIds: false, perRevisionAuthor: false };
+workSourceConformance("limited-tool-stub", (canaries) => openInMemoryWorkSource(canaries, LIMITED_TOOL));
 
 async function runSuiteAgainst(open: OpenWorkSource): Promise<{ readonly failedCases: readonly string[] }> {
   const failedCases: string[] = [];
@@ -121,6 +123,11 @@ describe("the conformance suite refuses faulty connectors", () => {
     { fault: "queue_calls_every_dependency_open", expectedCase: "listQueue gives" },
     { fault: "queue_calls_cancelled_closed", expectedCase: "listQueue gives" },
     { fault: "queue_shows_foreign_tickets", expectedCase: "listQueue gives" },
+    {
+      fault: "sends_issue_again_after_lost_reply",
+      expectedCase: "all five write operations",
+      options: LIMITED_TOOL,
+    },
   ];
 
   for (const entry of faultyConnectors) {
