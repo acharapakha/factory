@@ -51,7 +51,7 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   assert.match(invalid.stderr, /ci\.testShards must be an integer/);
 });
 
-// Why: a dependency can break a caller’s types without changing its tests.
+// Why: a package that is left out of the list is not tested before the merge.
 test("discover selects what a pull request changes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "discover-change-"));
   const output = `${root}.output`;
@@ -96,7 +96,7 @@ test("discover selects what a pull request changes", (t) => {
   };
   assert.deepEqual(selected("docs/page.md"), []);
   const full = (name: string) => [name, ["build", "test", "typecheck"], ["1/1"]];
-  assert.deepEqual(selected("packages/one/cases.json"), [full("one"), ["other", ["typecheck"], []]]);
+  assert.deepEqual(selected("packages/one/cases.json"), [full("one")]);
   assert.deepEqual(selected("scripts/tool.ts"), []);
   assert.deepEqual(selected("scripts/ci-jobs.ts"), [full("one"), full("other")]);
   assert.deepEqual(selected(".nvmrc"), [full("one"), full("other")]);

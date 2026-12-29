@@ -577,21 +577,6 @@ function packagesOf(event: string, changed: readonly string[]): string[] {
     .filter((dir) => all || touched.has(dir));
 }
 
-/** The packages that depend on these, directly or through others. Their types can break. */
-function dependentsOf(folders: readonly string[]): string[] {
-  const all = packagesOf("push", []).map((dir) => {
-    const { name, dependencies, devDependencies } = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
-    return { dir, name, needs: Object.keys({ ...dependencies, ...devDependencies }) };
-  });
-  const found = new Set(folders);
-  // The set grows while it is read.
-  for (const folder of found) {
-    const name = all.find(({ dir }) => dir === folder)?.name;
-    for (const { dir, needs } of all) if (needs.includes(name)) found.add(dir);
-  }
-  return [...found].filter((dir) => !folders.includes(dir));
-}
-
 /** Tests that need other packages in a way that their text doesn't show. */
 const READERS = [
   // The worker runs nearly every workflow and activity together in one process.
@@ -650,7 +635,6 @@ export function affected(files: string[]) {
     ),
   );
   const full = packagesOf("pull_request", files);
-  const typed = dependentsOf(full);
   return (name: string) => {
     if (name === "audit")
       return files.some((path) =>
@@ -664,11 +648,8 @@ export function affected(files: string[]) {
           ".github/workflows/ci.yml",
         ].includes(path),
       );
-    const match = /^package \(([^)]+)\) \/ (.+)$/.exec(name);
-    if (match) {
-      const folders = match[2] === "typecheck" ? [...full, ...typed] : full;
-      return folders.some((dir) => dir.endsWith(`/${match[1]}`));
-    }
+    const match = /^package \(([^)]+)\) \/ /.exec(name);
+    if (match) return full.some((dir) => dir.endsWith(`/${match[1]}`));
     if (name.startsWith("launcher-tests (")) return names.has("launcher-tests");
     return long.includes(name.split(" ")[0] ?? "") ? names.has(name) : true;
   };
@@ -697,11 +678,11 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   });
   if (proven && (!packages || packages.length !== full.length || prepare.outputs.packages !== prepare.outputs.releases))
     return ["the release packages do not match"];
-  const left = (proven ? full : [...full, ...dependentsOf(full)]).filter((folder) => {
+  const left = full.filter((folder) => {
     const entry = packages?.find(({ dir }) => dir === folder);
     const { scripts = {}, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
     if (proven && !entry?.publishable) return true;
-    const wanted = full.includes(folder) ? Object.keys(scripts) : scripts.typecheck ? ["typecheck"] : [];
+    const wanted = Object.keys(scripts);
     if (!wanted.every((script) => entry?.scripts?.includes(script))) return true;
     const count = ci?.testShards ?? 1;
     const shards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
@@ -709,7 +690,7 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   });
   if (left.length > 0) return [`prepare left out ${left.join(", ")}`];
   const asked: Record<string, unknown[] | null | undefined> = { ...jobs, package: packages };
-  const always = ["prepare", "audit", "lint", "boundaries", "security", "cross-package"];
+  const always = ["prepare", "audit", "lint", "typecheck", "boundaries", "security", "cross-package"];
   const chosen = ["package", ...long];
   const missing = [...always, ...chosen].filter((name) => !needs[name]).map((name) => `${name} is not a part of ci-ok`);
   return [

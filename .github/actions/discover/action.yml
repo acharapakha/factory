@@ -4,9 +4,8 @@ description: >
   as JSON matrices. A package entry is {name, version, dir, id, publishable, scripts, bins, testShards};
   A package can set ci.testShards in package.json; the default is one test job.
   releases lists the publishable ones that have a build script.
-  With "since" set (pull requests and merge groups), packages holds only the affected ones: those with a
-  changed file since that commit, plus every package that depends on them (pnpm's
-  "...[<since>]" filter). Dependents only typecheck. A changed file outside every package that could still change
+  With "since" set (pull requests and merge groups), packages holds only those with a
+  changed file since that commit. A changed file outside every package that could still change
   a package's result (lockfile, root config, CI) selects all of them.
   Needs pnpm, jq and the "since" commit in the checkout.
 inputs:
@@ -15,7 +14,7 @@ inputs:
     default: ""
 outputs:
   packages:
-    description: JSON array of package entries (only the affected ones when since is set)
+    description: JSON array of package entries (only the changed ones when since is set)
     value: ${{ steps.list.outputs.packages }}
   releases:
     description: JSON array of the publishable package entries that build a tarball (all packages)
@@ -69,7 +68,7 @@ runs:
         releases="$(echo "$packages" | jq -c '[.[] | select(.publishable and (.scripts | index("build")))]')"
         all="$(echo "$packages" | jq length)"
         if [ -n "$SINCE" ]; then
-          # Use the diff for ownership, including both sides of a rename. pnpm adds dependents.
+          # Use the diff for ownership, including both sides of a rename.
           touched="$(
             git diff --name-only --no-renames -z "$SINCE" HEAD | jq -Rsc --argjson packages "$packages" '
               split("\u0000") | map(select(length > 0)) as $files
@@ -82,12 +81,8 @@ runs:
                 end'
           )"
           if [ "$touched" != null ]; then
-            affected="$(pnpm -r ls --depth -1 --json --filter "...[$SINCE]" | jq -c '[.[].name]')"
-            packages="$(echo "$packages" | jq -c --argjson touched "$touched" --argjson affected "$affected" '
-              map(if .dir as $d | $touched | index($d) then .
-                  elif .name as $n | $affected | index($n) then
-                    .scripts |= map(select(. == "typecheck")) | .testShards = []
-                  else empty end)')"
+            packages="$(echo "$packages" | jq -c --argjson touched "$touched" \
+              'map(select(.dir as $d | $touched | index($d)))')"
           fi
         fi
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
