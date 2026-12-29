@@ -16,7 +16,7 @@ const value = <T>(result: WorkSourceResult<T>): T => {
 const kind = <T>(result: WorkSourceResult<T>) => (result.ok ? "ok" : result.error.kind);
 
 /** A folder `tickets` with these files, next to a ticket outside it. */
-async function open(t: TestContext, files: Record<string, string>) {
+async function open(t: TestContext, files: Record<string, string>, name = "shop") {
   const root = await mkdtemp(join(tmpdir(), "tickets-folder-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const folder = join(root, "tickets");
@@ -24,7 +24,7 @@ async function open(t: TestContext, files: Record<string, string>) {
   await writeFile(join(root, "outside.md"), "# Outside secret\n");
   for (const [file, text] of Object.entries(files)) await writeFile(join(folder, file), text);
   const said: string[] = [];
-  const source = ticketsFolderWorkSource({ folder, name: "shop", report: (sentence) => said.push(sentence) });
+  const source = ticketsFolderWorkSource({ folder, name, report: (sentence) => said.push(sentence) });
   return { root, folder, source, said };
 }
 
@@ -50,43 +50,64 @@ test("the queue has the ready and the blocked ticket, and names the broken file 
   const [socks, shoes, ...more] = queue.tickets.toSorted((a, b) => a.key.localeCompare(b.key));
   assert.equal(more.length, 0);
   assert.deepEqual(
-    [socks?.key, socks?.title, socks?.category, socks?.priority, socks?.dependsOn],
-    ["shop-1", "Sell socks", "unstarted", 0, []],
+    [socks?.key, socks?.title, socks?.category, socks?.priority, socks?.dependsOn, socks?.url],
+    ["SHOP-1", "Sell socks", "unstarted", 0, [], "https://folder.invalid/shop/1.md"],
   );
   assert.equal(socks?.sourceRevision, `sha256:${createHash("sha256").update(ready).digest("hex")}`);
   assert.equal(shoes?.priority, 2);
   assert.deepEqual(
     shoes?.dependsOn.map(({ key, state }) => [key, state]),
     [
-      ["shop-1", "open"],
-      ["shop-3", "closed"],
-      ["shop-4", "open"],
-      ["shop-9", "unknown"],
+      ["SHOP-1", "open"],
+      ["SHOP-3", "closed"],
+      ["SHOP-4", "open"],
+      ["SHOP-9", "unknown"],
     ],
   );
 
-  const issue = value(await source.getIssue({ kind: "identifier", identifier: "shop-2" }));
+  const issue = value(await source.getIssue({ kind: "identifier", identifier: "SHOP-2" }));
   assert.deepEqual(
     [issue.id, issue.teamId, issue.title, issue.description, issue.state.category, issue.comments],
-    ["shop-2", "shop", "Sell shoes", "", "unstarted", []],
+    ["SHOP-2", "shop", "Sell shoes", "", "unstarted", []],
   );
   assert.equal(issue.sourceRevision, shoes?.sourceRevision);
-  assert.equal(value(await source.getIssue({ kind: "id", id: "shop-1" })).description, "In all sizes.");
-  const facts = value(await source.getIssueFacts(["shop-2", "shop-3"]));
+  assert.equal(value(await source.getIssue({ kind: "id", id: "SHOP-1" })).description, "In all sizes.");
+  const facts = value(await source.getIssueFacts(["SHOP-2", "SHOP-3"]));
   assert.deepEqual(
     facts.map(({ category, relations }) => [category, relations.map(({ issueId }) => issueId)]),
     [
-      ["unstarted", ["shop-1", "shop-3", "shop-4", "shop-9"]],
+      ["unstarted", ["SHOP-1", "SHOP-3", "SHOP-4", "SHOP-9"]],
       ["completed", []],
     ],
   );
 
-  const linked = await source.getIssue({ kind: "id", id: "shop-6" });
+  const linked = await source.getIssue({ kind: "id", id: "SHOP-6" });
   assert.equal(kind(linked), "malformed_payload");
   assert.doesNotMatch(JSON.stringify(linked), /Outside secret/);
-  for (const id of ["shop-9", "other-1", "shop-../outside"])
+  for (const id of ["SHOP-9", "shop-1", "other-1", "SHOP-../outside"])
     assert.equal(kind(await source.getIssue({ kind: "id", id })), "not_found");
-  assert.equal(kind(await source.getIssueFacts(["shop-1", "shop-9"])), "not_found");
+  assert.equal(kind(await source.getIssueFacts(["SHOP-1", "SHOP-9"])), "not_found");
+});
+
+test("any valid case of the folder name keeps its connection and team and uses a capital ticket key", async (t) => {
+  for (const name of ["notes", "Notes", "NOTES"]) {
+    const { folder, source } = await open(t, { "12.md": "# Write it down\n" }, name);
+    assert.equal(source.instanceId, `folder:${name}`);
+    const [queued] = value(await source.listQueue()).tickets;
+    assert.deepEqual(
+      [queued?.key, queued?.sourceId, queued?.url],
+      ["NOTES-12", "NOTES-12", `https://folder.invalid/${name}/12.md`],
+    );
+    const issue = value(await source.getIssue({ kind: "identifier", identifier: "NOTES-12" }));
+    assert.deepEqual(
+      [issue.id, issue.identifier, issue.teamId, issue.state.teamId, issue.authorship.connectorInstanceId],
+      ["NOTES-12", "NOTES-12", name, name, `folder:${name}`],
+    );
+    const [fact] = value(await source.getIssueFacts(["NOTES-12"]));
+    assert.deepEqual([fact?.id, fact?.identifier, fact?.teamId], ["NOTES-12", "NOTES-12", name]);
+    for (const invalid of ["my-notes", "my_notes", "1notes", "a".repeat(17)])
+      assert.throws(() => ticketsFolderWorkSource({ folder, name: invalid, report: assert.fail }), /name is not valid/);
+  }
 });
 
 test("a file that can't be read as a ticket says why", async (t) => {
@@ -158,8 +179,8 @@ test("a folder that is a link is refused", async (t) => {
   const source = ticketsFolderWorkSource({ folder: `${folder}/`, name: "shop", report: assert.fail });
   assert.equal((await source.health()).status, "unavailable");
   assert.equal(kind(await source.listQueue()), "unavailable");
-  assert.equal(kind(await source.getIssue({ kind: "id", id: "shop-1" })), "unavailable");
-  assert.equal(kind(await source.getIssueFacts(["shop-1"])), "unavailable");
+  assert.equal(kind(await source.getIssue({ kind: "id", id: "SHOP-1" })), "unavailable");
+  assert.equal(kind(await source.getIssueFacts(["SHOP-1"])), "unavailable");
 });
 
 // Why: after a link the system and Node's path functions read `..` as two different folders.
@@ -186,7 +207,7 @@ test("a head that the YAML parser warns about is refused, and none of its text i
 
 test("a code block below the title keeps its indentation", async (t) => {
   const { source } = await open(t, { "1.md": "# Title\n\n    code\n" });
-  assert.equal(value(await source.getIssue({ kind: "id", id: "shop-1" })).description, "    code");
+  assert.equal(value(await source.getIssue({ kind: "id", id: "SHOP-1" })).description, "    code");
 });
 
 // The suite is for a whole `WorkSource`, and this connector only reads. Only its health case runs. Left out:

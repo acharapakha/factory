@@ -235,7 +235,12 @@ Neither opens another tracker instead.
 
 The first entry is Linear (`src/bindings/linear-tracker.ts`). Its `connectorInstanceId` is `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. Ordinary setup skips that call for an unchanged active project.
 
-The second is a folder of Markdown files (`src/bindings/folder-tracker.ts`). Its `connectorInstanceId` is `folder:<NAME>`, with a name in capitals because a ticket's key is `<NAME>-12`. `allowedTeamIds` holds the same name. The folder is `tickets/<NAME>` in `FACTORY_DATA_ROOT`, and setup says so if it is missing. The factory never changes a file there. A delivered ticket doesn't start again by itself, but a ticket that waits for it stays blocked until its user sets it to `done`.
+The second is a folder of Markdown files (`src/bindings/folder-tracker.ts`).
+Its `connectorInstanceId` is `folder:<name>`, with a name of at most 16 letters and digits that begins with a letter, and a ticket's key is `<NAME>-12` in capitals.
+`allowedTeamIds` holds `<name>`.
+The folder is `tickets/<name>` in `FACTORY_DATA_ROOT`, and setup says so if it is missing.
+The factory never changes a file there.
+A delivered ticket doesn't start again by itself, but a ticket that waits for it stays blocked until its user sets it to `done`.
 
 Linear status changes are off by default. After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart. This permits To Do, In Progress and Done for that team, including outstanding work. The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`. An empty array switches off updates for every configured project. A recovery-only start omits the setting and leaves outstanding updates alone.
 

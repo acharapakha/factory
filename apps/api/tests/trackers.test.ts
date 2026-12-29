@@ -165,14 +165,32 @@ test("a project file may name each connector of the list, and another name is re
   ]);
 });
 
-test("a folder of tickets needs a name in capitals, its name as team, and the folder itself", (t) => {
+test("a folder of tickets takes a name of letters and digits, its name as team, and the folder itself", (t) => {
   const data = mkdtempSync(join(tmpdir(), "trackers-"));
   t.after(() => rmSync(data, { recursive: true }));
-  mkdirSync(join(data, "tickets/NOTES"), { recursive: true });
-  const [names, ...said] = answers(
+  mkdirSync(join(data, "tickets/notes"), { recursive: true });
+  mkdirSync(join(data, "tickets/TASK"), { recursive: true });
+  const project = readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
+    .replace("<uuid>", crypto.randomUUID())
+    .replace("connector-linear", "connector-tickets-folder")
+    .replace("<owner>:<repository>", "octo:widget")
+    .replaceAll(/<account[^>]*>/g, "octo");
+  const files = ["notes", "my-notes"].map((name) => {
+    const file = join(data, `${name}.yaml`);
+    writeFileSync(
+      file,
+      project
+        .replace("<team ID>", name)
+        .replace("linear:agent:<organization ID>:<organization name>", `folder:${name}`),
+    );
+    return file;
+  });
+  const [names, refused, checked, ...said] = answers(
     `
+    import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
     import { trackerNamed, trackers } from "./src/bindings/trackers.ts";
-    const entry = trackerNamed(trackers({ FACTORY_DATA_ROOT: process.argv[1] }), "connector-tickets-folder");
+    const [, data, ...files] = process.argv;
+    const entry = trackerNamed(trackers({ FACTORY_DATA_ROOT: data }), "connector-tickets-folder");
     const open = entry.connect();
     const ask = async (name, team) => {
       const reader = open({ connectorInstanceId: "folder:" + name, allowedTeamIds: [team] });
@@ -180,16 +198,42 @@ test("a folder of tickets needs a name in capitals, its name as team, and the fo
       const health = await reader.health();
       return health.status === "ok" ? "ok" : entry.advice(health.reason);
     };
-    const names = ["folder:NOTES", "folder:notes", "folder:../X", "linear:agent:a:b"];
+    const names = [
+      "folder:NOTES",
+      "folder:notes",
+      "folder:Notes16789012345",
+      "folder:my-notes",
+      "folder:my_notes",
+      "folder:1notes",
+      "folder:abcdefghijklmnopq",
+      "folder:../X",
+      "linear:agent:a:b",
+    ];
+    const checked = [];
+    for (const file of files) checked.push(await projectCommand(["check", file]).catch(setupMessage));
     console.log(JSON.stringify([
       names.filter((id) => entry.refuseId(id) === undefined),
-      await ask("NOTES", "NOTES"), await ask("NOTES", "OTHER"), await ask("GONE", "GONE"),
+      [...new Set(names.flatMap((id) => entry.refuseId(id) ?? []))],
+      checked,
+      await ask("notes", "notes"),
+      await ask("notes", "NOTES"),
+      await ask("TASK", "TASK"),
+      await ask("TASK", "OTHER"),
+      await ask("GONE", "GONE"),
     ]));
   `,
     data,
+    ...files,
   );
-  assert.deepEqual(names, ["folder:NOTES"]);
+  const sentence =
+    "The folder of tickets needs connectorInstanceId folder:<name>, with a name of at most 16 letters " +
+    "and digits that begins with a letter, such as folder:notes.";
+  assert.deepEqual(names, ["folder:NOTES", "folder:notes", "folder:Notes16789012345"]);
+  assert.deepEqual(refused, [sentence]);
+  assert.deepEqual(checked, ["The project file is well formed.", sentence]);
   assert.deepEqual(said, [
+    "ok",
+    "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES.",
     "ok",
     "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES.",
     `Make the folder ${join(data, "tickets/GONE")} for the tickets, and not as a link.`,

@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { ticketsFolderWorkSource } from "@acharapakha/factory-connectors/tickets-folder";
 import type { TrackerEntry } from "./trackers.ts";
 
-/** The published key of a ticket allows only such a name: `NOTES-12`. */
-const FOLDER = /^folder:([A-Z][A-Z0-9]{0,15})$/;
+/** In capitals, the name is the prefix of a ticket's published key, such as `NOTES-12`. */
+const FOLDER = /^folder:([A-Za-z][A-Za-z0-9]{0,15})$/;
 
 /** Folders of Markdown files, each in `tickets/<name>` of the factory's data folder. */
 export const folderTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
@@ -34,8 +34,8 @@ export const folderTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
   refuseId: (connectorInstanceId) =>
     FOLDER.test(connectorInstanceId)
       ? undefined
-      : "The folder of tickets needs connectorInstanceId folder:<NAME>, with a name of at most 16 capital letters " +
-        "and digits that begins with a letter, such as folder:NOTES.",
+      : "The folder of tickets needs connectorInstanceId folder:<name>, with a name of at most 16 letters " +
+        "and digits that begins with a letter, such as folder:notes.",
   advice: (folder) =>
     folder === undefined
       ? "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES."

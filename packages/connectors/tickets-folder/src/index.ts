@@ -20,13 +20,13 @@ import { parseDocument } from "yaml";
 export interface TicketsFolderOptions {
   /** Absolute path of the folder with the files. */
   readonly folder: string;
-  /** The connection is `folder:<name>`, its team `<name>` and its ticket `12.md` `<name>-12`. */
+  /** The connection is `folder:<name>`, its team `<name>` and its ticket `12.md` `<NAME>-12` in capitals. */
   readonly name: string;
   /** Gets one sentence for each file that the queue can't read as a ticket. */
   readonly report: (sentence: string) => void;
 }
 
-const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const NAME = /^[A-Za-z][A-Za-z0-9]{0,15}$/;
 const NUMBER = /^[1-9]\d{0,8}$/;
 const MAX_BYTES = 65_536;
 /** What one answer about the queue can hold. */
@@ -154,7 +154,8 @@ export function ticketsFolderWorkSource({
     throw new Error("ticketsFolderWorkSource: the folder must be an absolute path without ..");
   if (!NAME.test(name)) throw new Error("ticketsFolderWorkSource: the name is not valid");
   const instanceId = `folder:${name}`;
-  const keyOf = (number: number) => `${name}-${number}`;
+  const prefix = name.toUpperCase();
+  const keyOf = (number: number) => `${prefix}-${number}`;
 
   /** A link in the folder's place would lead every read elsewhere. */
   async function checkFolder() {
@@ -165,8 +166,8 @@ export function ticketsFolderWorkSource({
   }
 
   async function byKey(key: string) {
-    const number = key.slice(name.length + 1);
-    if (key !== `${name}-${number}` || !NUMBER.test(number)) throw notFound(key);
+    const number = key.slice(prefix.length + 1);
+    if (key !== `${prefix}-${number}` || !NUMBER.test(number)) throw notFound(key);
     await checkFolder();
     return readTicket(folder, `${number}.md`).catch((error: unknown) => {
       throw errorCode(error) === "ENOENT" ? notFound(key) : error;
