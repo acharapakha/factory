@@ -1343,7 +1343,11 @@ test("the launcher checks projects with own trackers and gives the API only the 
     .replaceAll(/<[^>]+>/g, "value")
     .replace("connector-linear", name);
   writeFileSync(file, example, { mode: 0o600 });
-  const up = () => factory("up", user, "/bin:/usr/bin", { FACTORY_OWN_ROOT: "/unrelated" }).stderr;
+  // Without Docker the start ends at its checks, also on a machine that has it.
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const up = () => factory("up", user, `${tools}:/bin:/usr/bin`, { FACTORY_OWN_ROOT: "/unrelated" }).stderr;
   assert.match(up(), /factory\.ts own accept connector-jira/);
   const found = await findOwnConnector(root, name);
   assert.ok(found);
