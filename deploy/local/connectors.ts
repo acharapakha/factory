@@ -106,7 +106,6 @@ export const INTERNAL: readonly string[] = [
   "artifacts-fs",
   "attach-tmux",
   "client-auth-file",
-  "comms-cli",
   "container-docker",
   // The other way to Linear, with an app and a key. The local factory doesn't offer it.
   "linear",
