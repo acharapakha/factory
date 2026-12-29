@@ -24,6 +24,7 @@ const GUARDED = [
   "packages/domain/policy/src/mode-guard.ts",
   "packages/domain/policy/src/workflows.ts",
   "packages/domain/decisions/src/assess-gate.ts",
+  "packages/features/pipeline/src/activities/change.ts",
   "packages/features/ship/src/activities/bind.ts",
   "packages/features/ship/src/activities/mark.ts",
   "packages/features/session/src/activities/host/change-checks.ts",

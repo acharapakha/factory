@@ -14,7 +14,7 @@
     "format": "biome check --write .",
     "typecheck": "tsc -p scripts && tsc -p deploy/local && turbo run typecheck",
     "test": "turbo run test --concurrency=1 --continue=always && turbo_status=0 || turbo_status=$?; pnpm run test:scripts && exit \"$turbo_status\"",
-    "test:changed": "bun test --changed=${BASE:-origin/main} --parallel ./apps ./packages ./scripts ./deploy/local/test",
+    "test:changed": "bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=${BASE:-origin/main} --parallel ./apps ./packages ./scripts ./deploy/local/test",
     "check:changed": "status=0; for check in test:changed typecheck boundaries boundaries:bundle lint; do pnpm run \"$check\" || status=1; done; exit \"$status\"",
     "test:scripts": "bun test --parallel ./scripts/*.test.ts ./deploy/local/test/*.test.ts",
     "build": "turbo run build",

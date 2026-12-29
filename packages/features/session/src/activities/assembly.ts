@@ -645,8 +645,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     const { reason, headRevision } = stage.round;
     content.rules = `Previous round ended with ${reason}.\n${content.rules}`;
     if (headRevision && workspace && !reviews) {
-      const summary = await stored(readTogether(context, (read) => read.changeSummary(itemId, headRevision)));
-      const note = previousCheckFailure(summary?.checks);
+      const note = await stored(readTogether(context, (read) => previousCheckFailure(read, itemId, headRevision)));
       if (note) content.rules += `\n${note}`;
     }
   }

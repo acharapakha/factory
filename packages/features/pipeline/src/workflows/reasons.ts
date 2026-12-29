@@ -30,6 +30,8 @@ const GATE: Gate = {
 };
 
 const REASONS = [
+  // Before shipping.
+  "change_checks_failed",
   // Before the approval.
   "nothing_to_ship",
   "non_fast_forward",

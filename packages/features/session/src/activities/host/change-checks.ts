@@ -19,12 +19,10 @@ const STORED_LINES = 20;
 // Keep the container's proxy and certificates. Personal settings and caches belong to one invocation only.
 // The installed pnpm must work offline even when the pinned version isn't in the new home.
 // It lies in the agent's home: /tmp runs no programs, and some packages load native code from a cache in the home.
-const HOME_FAILED = "factory check could not prepare its home";
-const freshHome = `home_failed() { echo "${HOME_FAILED}" >&2; exit 125; }
-HOME=$(mktemp -d "$HOME/check.XXXXXXXXXX") || home_failed
+const freshHome = `HOME=$(mktemp -d "$HOME/check.XXXXXXXXXX") || exit 1
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
-mkdir "$HOME/tmp" || home_failed
+mkdir "$HOME/tmp" || exit 1
 export TMPDIR="$HOME/tmp"
 if [[ -n $XDG_CONFIG_HOME ]]; then export XDG_CONFIG_HOME="$HOME/.config"; fi
 if [[ -n $XDG_CACHE_HOME ]]; then export XDG_CACHE_HOME="$HOME/.cache"; fi
@@ -48,8 +46,7 @@ const prepareGit = [
 
 function endOf(end: CommandEnd): End {
   if (end.kind === "exited")
-    return end.outOfMemory ||
-      (end.exitCode === 125 && Buffer.from(end.output.tail).toString().trimEnd().endsWith(HOME_FAILED))
+    return end.outOfMemory
       ? { variant: "not_finished", reason: "sandbox_failed" }
       : { variant: "exited", exitCode: end.exitCode };
   if (end.kind === "container_lost") return { variant: "not_finished", reason: "sandbox_failed" };
