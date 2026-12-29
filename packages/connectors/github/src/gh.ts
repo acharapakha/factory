@@ -174,7 +174,11 @@ export function ghCredentials(
     return pending;
   }
 
-  async function access(repo?: CodeHostRepo, permission: PermissionSet = "read"): Promise<CodeHostResult<Access>> {
+  async function access(
+    repo?: CodeHostRepo,
+    permission: PermissionSet = "read",
+    verify = true,
+  ): Promise<CodeHostResult<Access>> {
     if (!base.ok) return base;
     if (repo !== undefined) {
       repo = { ...repo };
@@ -219,7 +223,7 @@ export function ghCredentials(
       token.verified = true;
     }
     const session = { token, invalidated, send };
-    if (!repo) return ok({ ...session, grantedPermissions: {} });
+    if (!repo || !verify) return ok({ ...session, grantedPermissions: {} });
     const { owner, name } = repo;
     const url = `${base.value}/repos/${owner}/${name}`;
     async function readRole() {

@@ -144,6 +144,25 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
   const noQueue = async (): Promise<never> => {
     throw new Error("No merge queue");
   };
+  const headChecks = () =>
+    ({
+      status: "known",
+      checks: {
+        headSha: tip.head,
+        overall: checks.failed ? "failed" : ref ? "green" : "none",
+        entries: ref
+          ? [
+              {
+                name: "test",
+                kind: "check_run",
+                status: "completed",
+                ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
+                conclusion: checks.failed ? "failure" : "success",
+              } as const,
+            ]
+          : [],
+      },
+    }) as const;
   const host: BrokerDependencies["host"] = {
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
@@ -158,7 +177,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         probe: probes[effectClass],
       })),
     // The target branch itself is fine: a failed check is the change's own fault.
-    getChecks: async (_repo, headSha) => ({ ok: true, value: { headSha, overall: "green", entries: [] } }),
+    getChecks: async (_repo, headSha) => ({
+      ok: true,
+      value: headSha === tip.head ? headChecks().checks : { headSha, overall: "green", entries: [] },
+    }),
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
@@ -174,24 +196,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
           baseBranch: "main",
           includesBase: !isMerged,
         },
-        checks_on_head: {
-          status: "known",
-          checks: {
-            headSha: tip.head,
-            overall: checks.failed ? "failed" : ref ? "green" : "none",
-            entries: ref
-              ? [
-                  {
-                    name: "test",
-                    kind: "check_run",
-                    status: "completed",
-                    ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
-                    conclusion: checks.failed ? "failure" : "success",
-                  },
-                ]
-              : [],
-          },
-        },
+        checks_on_head: headChecks(),
         pr_state:
           prNumber && pr
             ? {
@@ -580,8 +585,8 @@ async function factory(
   });
   const gate = shipActivities(gateStore, host, undefined, undefined, {
     system: "host",
-    async getChecks(repo, sha, branch) {
-      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "main"]);
+    async getChecks(repo, sha) {
+      assert.deepEqual([repo, sha], [{ owner: "org", name: "repo" }, merged]);
       return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
     },
   });
@@ -1241,19 +1246,20 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string, op
 test("a late failed check and the released merge use are stored together", async (t) => {
   const f = await factory(t, "red");
   await shipToMerge(f);
-  const { liveFacts } = f.host;
+  const { liveFacts, getChecks } = f.host;
   let red = true;
+  const checks = {
+    headSha: head,
+    overall: "failed",
+    entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
+  } as const;
+  f.host.getChecks = async (repo, sha) => (sha === head && red ? { ok: true, value: checks } : getChecks(repo, sha));
   f.host.liveFacts = async (target) => {
     const read = await liveFacts(target);
     if (!read.ok || !red) return read;
-    const checks = {
-      headSha: head,
-      overall: "failed",
-      entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
-    } as const;
     return {
       ok: true,
-      value: { ...read.value, checkedAtMs: at + f.after.waited, checks_on_head: { status: "known", checks } },
+      value: { ...read.value, checkedAtMs: Date.now() + f.after.waited, checks_on_head: { status: "known", checks } },
     };
   };
   assert.equal((await f.dispatch("merge")).receiptState, "proposed");
@@ -3132,7 +3138,8 @@ async function failedMerge(t: TestContext, itemId: string) {
   await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
     itemId,
   ]);
-  f.checks.at += 31 * MINUTE;
+  f.after.waited += 31 * MINUTE;
+  f.checks.at = Date.now() + f.after.waited;
   assert.equal((await f.dispatch("merge")).receiptState, "denied");
   assert.equal((await f.operation()).state, "superseded_by_route");
   const { service, approvalId, operationId } = f;

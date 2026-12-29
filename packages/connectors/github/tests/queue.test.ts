@@ -63,11 +63,11 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
     write: () => Response.json(success),
     last: {},
     check: "success",
+    required: [] as string[],
   };
   const writes: { query: string; variables: unknown }[] = [];
   const calls: string[] = [];
-  let pulls = 0,
-    checks = 0;
+
   const pull = { ...text, number: 1, state: "open", merged: false, draft: false };
   const host = githubCodeHost({
     gh: { hostname, account: "owner", allowedRepos: [repo], exec: async () => "synthetic-login\n" },
@@ -87,8 +87,8 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
         return Response.json({
           ...pull,
           head: { ref: "topic", sha: headSha, repo: repository },
-          base: { ref: "main", sha: String(++pulls).repeat(40), repo: repository },
-          ...(pulls === 3 && replies.last),
+          base: { ref: "main", sha: group, repo: repository },
+          ...replies.last,
         });
       if (path === "/git/ref/heads/topic")
         return Response.json({
@@ -99,11 +99,12 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
       if (path.endsWith("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
       if (path.endsWith("/check-suites")) return Response.json({ total_count: 0, check_suites: [] });
       if (path.endsWith("/status")) {
-        const statuses = [{ context: "build", state: ++checks === 2 ? replies.check : "success" }];
+        const statuses = [{ context: "build", state: replies.check }];
         return Response.json({ repository, sha: headSha, total_count: 1, statuses });
       }
       if (path === "/rules/branches/main") return Response.json([]);
-      if (path === "/branches/main") return Response.json({ name: "main" });
+      if (path === "/branches/main")
+        return Response.json({ name: "main", protection: { required_status_checks: { contexts: replies.required } } });
       return Response.json({}, { status: 404 });
     },
   });
@@ -111,11 +112,11 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
 }
 
 // Why: the queue combines the approved head with a moving main and must never jump ahead.
-test("enqueue checks twice and sends only the pinned head and pull request", async () => {
+test("enqueue checks the pull request once and sends only the pinned head and pull request", async () => {
   const { host, calls, writes } = fixture();
   assert.deepEqual(await host.enqueuePr(enqueue), { ok: true, value: receipt });
-  assert.equal(calls.filter((url) => url.endsWith("/pulls/1")).length, 3);
-  assert.equal(calls.filter((url) => url.includes("/status?")).length, 2);
+  assert.equal(calls.filter((url) => url.endsWith("/pulls/1")).length, 1);
+  assert.equal(calls.filter((url) => url.includes("/status?")).length, 1);
   assert.equal(calls.at(-1), "https://api.github.com/graphql");
   assert.equal(writes.length, 1);
   assert.match(writes[0]?.query ?? "", /enqueuePullRequest/);
@@ -125,7 +126,6 @@ test("enqueue checks twice and sends only the pinned head and pull request", asy
 for (const [why, last] of Object.entries({
   head: { head: { ref: "topic", sha: group, repo: { full_name: "octo/widget" } } },
   text: { body: "Edited" },
-  marker: { body: `${text.body}\n\n<!-- factory:open-pr:${digest("other")} -->` },
   draft: { draft: true },
 })) {
   // Why: even a change on the final read voids the approval.
@@ -137,8 +137,17 @@ for (const [why, last] of Object.entries({
   });
 }
 
-// Why: a passing first run cannot cover a red check at dispatch.
-test("enqueue refuses a check that turns red", async () => {
+test("enqueue waits for a missing branch check before sending the mutation", async () => {
+  const { host, replies, writes } = fixture();
+  replies.required.push("slow");
+  assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), {
+    error: { reason: "ci_not_green_on_head", checks: { overall: "pending", awaited: "ci_check_missing:slow" } },
+  });
+  assert.equal(writes.length, 0);
+});
+
+// A red check at dispatch must stop the enqueue.
+test("enqueue refuses a red check", async () => {
   const { host, replies, writes } = fixture();
   replies.check = "failure";
   assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), { error: { reason: "ci_not_green_on_head" } });

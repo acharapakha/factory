@@ -197,7 +197,6 @@ export function pullOperations(
   | "probePr"
   | "probeMerge"
   | "getPr"
-  | "getChecks"
   | "listPrReviews"
   | "listPrComments"
   | "verifyPocBranchProtection"

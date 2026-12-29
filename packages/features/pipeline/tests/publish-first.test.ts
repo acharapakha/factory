@@ -6,15 +6,7 @@ import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ACCEPTED, ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, shipPlan, shippedType } from "./harness.ts";
-
-const revocation = {
-  revocationId: "revo-1",
-  componentDigest: DIGEST,
-  scope: { projectId: PROJECT },
-  effectiveAt: AT,
-  affectedManifestRefs: ["rt-1"],
-};
+import { type Item, Lab, shipPlan, shippedType } from "./harness.ts";
 
 /** The gate's two plans for one head: push and pull request first, and the merge alone once those are on the host. */
 function publishing(ci: "green" | "red" = "green") {
@@ -68,146 +60,12 @@ describe("a change that is published first", () => {
       await approve(item, "publish-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+      assert.equal(item.inputs("gate.outsideReview.v1").length, 0);
+      assert.equal(item.inputs("pipeline.startWait.v1").length, 0);
+      assert.equal(item.inputs("gate.verifyMain.v1").length, 1);
       assert.equal(turns(item) - published, 1);
       assert.ok(published - before <= 1, "only the agent's turn");
     });
-  });
-
-  for (const outcome of ["reviewed", "merged", "red", "cancelled", "withdrawn", "expired"] as const) {
-    test(`an outside review wait ends when ${outcome}`, async () => {
-      const { host, fakes } = publishing();
-      let disposition: "wait" | "merged" | "go_on" = "wait";
-      const waiting: Fakes = {
-        ...fakes,
-        "gate.outsideReview.v1": async () => disposition,
-        "pipeline.startWait.v1": async () => ({ variant: "waiting" }),
-        "gate.returnCi.v1": async () => ({ variant: "ineligible", reason: "ci_evidence_unsupported" }),
-        "pipeline.endWait.v1": async () => ({ status: "granted" }),
-      };
-      await lab.item(given, waiting, async (item) => {
-        await approve(item, "publish-1");
-        await item.until("merge approval", (s) => s.approval?.approvalId === "publish-1-next");
-        const published = turns(item);
-        await approve(item, "publish-1-next");
-        await item.called("pipeline.startWait.v1");
-        assert.partialDeepStrictEqual(item.inputs("pipeline.startWait.v1"), [{ publication: "publish-1" }]);
-        assert.equal(turns(item), published);
-        assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr"]);
-
-        if (outcome === "cancelled") {
-          await item.command({ variant: "cancel" });
-          assert.equal((await item.result()).item.tag, "cancelled");
-          assert.equal(item.inputs("pipeline.endWait.v1").length, 0);
-          return;
-        }
-        if (outcome === "expired") {
-          assert.partialDeepStrictEqual((await item.result()).item, {
-            tag: "failed",
-            reasonRef: "outside_review_wait_exhausted",
-          });
-          assert.equal(item.inputs("gate.outsideReview.v1").length, 30 * 48);
-          assert.equal(turns(item), published);
-          return;
-        }
-        disposition = outcome === "merged" ? "merged" : "go_on";
-        if (outcome === "red") host.checks = ["red"];
-        if (outcome === "withdrawn") {
-          const { approval } = await item.state();
-          assert.ok(approval);
-          await item.resolveApproval("voided", {
-            approvalId: approval.approvalId,
-            scopeDigest: approval.scopeDigest,
-            voidCause: "revoked",
-          });
-          await approve(item, "publish-1-next-next");
-        } else {
-          await item.sleep("31 minutes");
-        }
-        const result = await item.result();
-        assert.equal(item.inputs("pipeline.endWait.v1").length, 1);
-        assert.equal(turns(item) - published, outcome === "merged" ? 0 : 1);
-        if (outcome === "red") {
-          assert.partialDeepStrictEqual(result.item, { tag: "failed", reasonRef: "ci_evidence_unsupported" });
-          assert.ok(
-            item.inputs("effect.dispatch.v1").some((input) => (input as { stepId: string }).stepId === "merge"),
-          );
-        } else {
-          assert.equal(result.item.tag, "closed");
-          assert.equal(item.inputs("gate.recordAccepted.v1").length, 1);
-          assert.equal(item.inputs("gate.verifyMain.v1").length, 1);
-          assert.equal(host.sent.includes("op-key-1 merge"), outcome !== "merged");
-        }
-      });
-    });
-  }
-
-  test("a replacement runtime reclaims the place released for outside review", async () => {
-    const { host, fakes } = publishing();
-    let waiting = false;
-    let reviewed = false;
-    await lab.item(
-      given,
-      {
-        ...fakes,
-        ...ANOTHER_RUNTIME,
-        "gate.outsideReview.v1": async () => (reviewed ? "go_on" : "wait"),
-        "pipeline.startWait.v1": async () => {
-          waiting = true;
-          return { variant: "waiting" };
-        },
-        "pipeline.endWait.v1": async () => {
-          waiting = false;
-          return { status: "granted" };
-        },
-        "pipeline.takeTurn.v1": async () => {
-          if (waiting) throw ApplicationFailure.nonRetryable("delivery still waiting", "invalid_request");
-          return "granted";
-        },
-      },
-      async (item) => {
-        await approve(item, "publish-1");
-        await approve(item, "publish-1-next");
-        await item.called("pipeline.startWait.v1");
-        await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        await item.until("new merge approval", (s) => s.approval?.approvalId === "publish-1-next-next");
-        reviewed = true;
-        await approve(item, "publish-1-next-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(item.inputs("pipeline.endWait.v1").length, 1);
-        assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
-      },
-    );
-  });
-
-  test("a revocation during acceptance lets an outside merge finish", async () => {
-    const { host, fakes } = publishing();
-    const recording = Promise.withResolvers<void>();
-    const recorded = Promise.withResolvers<void>();
-    await lab.item(
-      given,
-      {
-        ...fakes,
-        "gate.outsideReview.v1": async () => "merged",
-        "gate.recordAccepted.v1": async ({ approvalId }) => {
-          recording.resolve();
-          await recorded.promise;
-          return { ...ACCEPTED, integrityDecisionRef: approvalId };
-        },
-      },
-      async (item) => {
-        await approve(item, "publish-1");
-        await approve(item, "publish-1-next");
-        await recording.promise;
-        try {
-          await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        } finally {
-          recorded.resolve();
-        }
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(item.inputs("gate.verifyMain.v1").length, 1);
-        assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr"]);
-      },
-    );
   });
 
   // Why: a busy host says nothing about the change, and an owner can pause at any time. Neither may cost the ticket or

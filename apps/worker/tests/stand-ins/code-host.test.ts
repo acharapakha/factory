@@ -113,7 +113,7 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
   const receipt = value(await merge(open()));
   const remote = join(folder, "repository.git");
   assert.equal(git(remote, "rev-parse", "main"), receipt.mergeCommitSha);
-  assert.equal(value(await open().getChecks(repo, receipt.mergeCommitSha, "main")).overall, "green");
+  assert.equal(value(await open().getChecks(repo, receipt.mergeCommitSha)).overall, "green");
   assert.equal(git(remote, "rev-parse", "main^1"), base);
   assert.equal(git(remote, "show", "main:README.md"), "Hello, reader");
   assert.equal((await merge(open())).ok, false);
