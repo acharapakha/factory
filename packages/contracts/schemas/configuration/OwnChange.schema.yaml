@@ -1,0 +1,31 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:OwnChange:1
+title: OwnChange
+$comment: "lifecycle: draft."
+description: What came of a change to the owner's own layer.
+type: object
+additionalProperties: false
+required: [requestId, answer]
+properties:
+  requestId: { type: string, format: uuid }
+  answer:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, commit]
+        properties:
+          variant: { const: changed }
+          commit: { type: string, pattern: "^[0-9a-f]{40,64}$" }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: unchanged }
+      - type: object
+        additionalProperties: false
+        required: [variant, reason]
+        properties:
+          variant: { const: refused }
+          reason: { type: string, description: The sentence of the own layer. }

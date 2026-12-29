@@ -17,7 +17,7 @@ export const RULES = [
 export const LOGIN = [
   "Ask the owner for a separate chat login made with login create <device> --chats.",
   "The owner sets up the very first project of a factory. After that a chat can ask for more.",
-  "Never use the owner's login or a program login made with --via.",
+  "Never use the owner's login or a program login made with --via. Only the factory_own tools need the owner's login, and only the owner sets that up.",
   "Never print a login or the file that holds it.",
 ];
 
