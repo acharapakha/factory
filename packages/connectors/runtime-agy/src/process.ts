@@ -11,6 +11,7 @@ import {
   type Reading,
   type RunFolder,
   readLines,
+  readNamed,
   receiveToken,
   SERVERS,
   type ServerUrls,
@@ -126,10 +127,11 @@ function meter() {
   let result: Result | undefined;
   return {
     read(frame: Frame): void {
-      if (["text", "tool", "unnamed", "shortened"].includes(frame.kind)) begun = true;
+      if (["text", "broken_answer", "tool", "unnamed", "shortened"].includes(frame.kind)) begun = true;
       // One such line comes with a refusal. With more of them nobody knows how the earlier tries ended.
       if (frame.kind === "retry" && ++retries > 1) begun = true;
-      if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
+      if (frame.kind === "text" || frame.kind === "broken_answer")
+        answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
       else if (frame.kind === "completed" || frame.kind === "failed") result = frame;
     },
     /** `readable`: every line was understood. Another one could stand for work. */
@@ -220,14 +222,16 @@ class Output {
       case "text":
         return this.#text(frame);
       case "retry":
-        // Without an answer in between, the model wasn't reached. The program gives that up by itself.
-        if (this.#blank) this.#empty += 1;
+      case "broken_answer":
+        // Only a provider retry after a blank answer counts toward the empty-answer limit.
+        if (frame.kind === "retry" && this.#blank) this.#empty += 1;
         this.#blank = false;
-        // The program asks again from the start, so what the model said before is no answer.
+        // The program can ask again from the start. Drop the words that have not been told.
         this.#answered = false;
         this.#held = [];
         this.#words = "";
         this.#writing = undefined;
+        this.#nextUpdate = 0;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
         return [];
       case "tool":
@@ -275,8 +279,12 @@ class Output {
     return [{ type: "working" }];
   }
 
-  #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): readonly Event[] {
-    if (state === "other") throw unknown();
+  #tool(frame: Extract<Frame, { kind: "tool" }>): readonly Event[] {
+    const { id, name, state } = frame;
+    if (state === "other")
+      return readNamed(["step_update", "tool", frame.reportedState], () => {
+        throw unknown();
+      });
     if (state === "open") this.#expectFinished();
     this.#blank = false;
     this.#answered = false;
@@ -339,7 +347,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     try {
       for (const frame of readFrames(line)) {
         tokens.read(frame);
-        if (frame.kind === "text") plan.heard?.("model", frame.text);
+        if (frame.kind === "text" || frame.kind === "broken_answer") plan.heard?.("model", frame.text);
         if (host.ran(frame)) throw hostTool();
         if (problem !== undefined || reading.state === "stopping") continue;
         events.push(...output.read(frame));
