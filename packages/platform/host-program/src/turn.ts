@@ -67,8 +67,6 @@ export interface TurnPlan<P, E> {
     signal: AbortSignal,
     keep: (folder: RunFolder) => void,
   ): Promise<{ command: Omit<Command, "input">; program: P }>;
-  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
-  stillChecked?(): void;
   /** The task on standard input, from parts whose first has a fixed beginning. No text of a ticket stands first. */
   format(parts: readonly string[]): string;
   /** The turn's events. Returns how the turn ended by its output alone. */
@@ -241,7 +239,6 @@ class Turn<P, E> {
     const { command, program } = await this.#plan.prepare(signal, (folder) => {
       this.#folder = folder;
     });
-    this.#plan.stillChecked?.();
     this.#tried = true;
     const running = await launch({ ...command, input });
     this.#running = running;

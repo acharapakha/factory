@@ -38,16 +38,12 @@ export interface SessionPlan {
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
   readonly runDir: string;
-  /** Gives the program to start, or refuses when it isn't the one that was checked. */
+  /** Gives the program to start, or refuses when it is no longer the one that the turn was opened with. */
   program(signal: AbortSignal): Promise<Program>;
-  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
-  stillChecked?(): void;
   readonly rules: string;
   readonly urls: ServerUrls;
   /** Only the wait for the token is given up at a stop. A check that has to follow it comes back as a function. */
   token(signal: AbortSignal): Promise<string | (() => Promise<string>)>;
-  /** The program used a tool it must not have. The check no longer holds. */
-  onHostTool?(): void;
   /** Every line of the program, and the model's words on their own: a word can be split over two lines. */
   heard?(from: "line" | "model", text: string): void;
   /** Files that only the check puts into the work folder. */
@@ -154,8 +150,8 @@ function meter() {
 }
 
 /**
- * Looks for signs that a tool of the host ran. It reads every line to the end, also after a problem or a stop: the
- * next turn would start with the same pass.
+ * Looks for signs that a tool of the host ran. It reads every line to the end, also after a problem or a stop, because
+ * the owner has to hear of it.
  */
 function watchHost(tools: readonly string[]) {
   const ours = [...tools.map(programName), ...INERT_TOOLS];
@@ -328,14 +324,9 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
   const tokens = meter();
   const host = watchHost(plan.tools);
   let problem: unknown;
-  let withdrawn = false;
   const stop = () => void reading.running.stop().catch(() => {});
   const fail = (error: unknown) => {
     const answered = error instanceof OutputProblem && error.reason === "host_tool_answered";
-    if (answered && !withdrawn) {
-      withdrawn = true;
-      plan.onHostTool?.();
-    }
     // Nothing outranks this one.
     if (problem !== undefined && !answered) return;
     problem = error;
@@ -373,9 +364,8 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
   try {
     for (let line = await next(); line !== undefined; line = await next()) yield* take(line);
   } finally {
-    // Whoever reads the turn has left. What the program still says about the host counts all the same.
+    // Whoever reads the turn has left.
     if (more) stop();
-    for (let line = more ? await next() : undefined; line !== undefined; line = await next()) take(line);
     if (host.left()) fail(hostTool());
   }
   yield* output.rest();
@@ -397,7 +387,6 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
   const { profile, tools, urls, rules, runDir } = plan;
   const handle = openTurn<Program, Event>({
     format: (parts) => programInput(parts.join("\n\n")),
-    ...(plan.stillChecked && { stillChecked: plan.stillChecked }),
     prepare: async (signal, keep) => {
       await stoppable(plan.program(signal), signal);
       const token = await receiveToken(plan.token(signal), signal);
