@@ -981,9 +981,9 @@ export function shipping(
       }
       // An update before a carried merge must still qualify for automatic publication at dispatch.
       let publicationAllowed = true;
-      if (given && !given.state.scope.steps.some((step) => step.stepId === stepId)) {
+      if (approval && given && !given.state.scope.steps.some((step) => step.stepId === stepId)) {
         const effect = await read.effect({ operationKey });
-        const carried = effect && (await carriedApproval(read, given, effect));
+        const carried = effect && (await carriedApproval(read, given, effect, approval.stepScopeDigest));
         publicationAllowed =
           !!carried?.republish &&
           (await publicationApprovalHolds(read, {

@@ -16,7 +16,7 @@ export async function carriedApproval(
   read: Pick<Reads, "shipRecords">,
   original: StoredApproval,
   effect: NonNullable<Awaited<ReturnType<Reads["effect"]>>>,
-  stepScopeDigest?: Digest,
+  stepScopeDigest: Digest | undefined,
 ) {
   const {
     proposal: { scope, operationKey },

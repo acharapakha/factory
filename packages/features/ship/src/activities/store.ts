@@ -341,7 +341,7 @@ export function shipStore(
     const { effect, source } = found;
     const { completion, prNumber, mergeTried } = shipment("gate.recordAccepted.v1", effect.body);
     const direct = approval.bundle.operationKey === input.operationKey;
-    const carried = direct ? null : await carriedApproval(read, approval, effect);
+    const carried = direct ? null : await carriedApproval(read, approval, effect, undefined);
     if (!direct && !carried) return null;
     const assessment = carried?.assessment ?? assessed.assessment;
     if (!validateGateAssessment(assessment)) return null;

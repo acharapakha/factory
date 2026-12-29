@@ -107,7 +107,7 @@ describe("join", () => {
     const tree = "e".repeat(40);
     const entry = (from: string, to: string, modes = "100644 100644") =>
       `:${modes} ${from.repeat(40)} ${to.repeat(40)} M\0f\0`;
-    for (const [name, before, after, valid] of [
+    for (const [name, before, after, valid, previousTooLarge] of [
       ["keeps the proof when the target touched only other files", entry("1", "2"), entry("1", "2"), true],
       ["gives no proof when the target touched the same file", entry("1", "2"), entry("3", "4"), false],
       [
@@ -116,6 +116,13 @@ describe("join", () => {
         entry("1", "2"),
         false,
       ],
+      [
+        "keeps the join when the previous mirror exceeds the remaining budget",
+        entry("1", "2"),
+        entry("1", "2"),
+        false,
+        true,
+      ],
     ] as const) {
       it(name, async () => {
         const root = mkdtempSync(join(tmpdir(), "join-proof-"));
@@ -123,6 +130,13 @@ describe("join", () => {
         const change = join(root, "change");
         const main = join(root, "main");
         for (const repo of [change, main]) mkdirSync(join(repo, "objects"), { recursive: true });
+        const previous = join(root, "previous");
+        if (previousTooLarge) {
+          mkdirSync(join(previous, "objects"), { recursive: true });
+          writeFileSync(join(change, "objects", "object"), "a");
+          writeFileSync(join(main, "objects", "object"), "b");
+          writeFileSync(join(previous, "objects", "object"), "cd");
+        }
         const made = await joinBase(
           {
             scanner: { scan: async () => ok([]) },
@@ -171,6 +185,10 @@ describe("join", () => {
             main: { path: main, revision: target },
             labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
             protectedPaths: [".github/**"],
+            ...(previousTooLarge && {
+              previous: { path: previous, baseRevision: base, headRevision: approved },
+              maxBytes: 3,
+            }),
           },
         );
         if (made.variant !== "joined") expect.unreachable(JSON.stringify(made));

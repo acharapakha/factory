@@ -144,7 +144,14 @@ export async function joinBase(
     // Bind the actual sealed commit, including every byte and mode, to Git's conflict-free result.
     // An unsent join stays out of the history, but can itself be the reviewed or approved head.
     const { previous } = request;
-    if (previous) await git.take(previous.path, previous.headRevision, remaining);
+    if (previous) {
+      try {
+        await git.take(previous.path, previous.headRevision, remaining);
+      } catch (error) {
+        if (error instanceof TooLarge) return { variant: "joined", summary };
+        throw error;
+      }
+    }
     const approved = previous?.headRevision ?? headRevision;
     const expected = previous ? await git.merge(main.revision, approved) : merged;
     const exact =

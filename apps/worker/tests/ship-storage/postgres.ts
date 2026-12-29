@@ -28,6 +28,7 @@ import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   answerFoundPush,
   type BrokerDependencies,
+  type BrokerResolver,
   type BrokerStore,
   brokerActivities,
   brokerStore,
@@ -73,6 +74,8 @@ import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { shipping } from "../../src/bindings/shipping.ts";
+import { options as shippingOptions } from "../shipping-fixture.ts";
 
 describe("ship storage", () => {
   const cleanups: (() => unknown)[] = [];
@@ -683,7 +686,7 @@ describe("ship storage", () => {
         return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
       },
     });
-    const stored = brokerStore(service, {
+    const resolver: BrokerResolver = {
       async resolve(proposal, read) {
         // Proves that a resolver can read the item on the operation's own transaction.
         const { traversalId } = proposal.scope;
@@ -710,7 +713,8 @@ describe("ship storage", () => {
         const { access = "allow" } = after;
         return { identity: "valid", access, policyRevision, revocationClear: true, approverEligible: true };
       },
-    });
+    };
+    const stored = brokerStore(service, resolver);
     const store: BrokerStore = {
       async transaction(id, work) {
         const answer = await stored.transaction(id, work);
@@ -837,6 +841,7 @@ describe("ship storage", () => {
         dispatch,
         gate,
         gateStore,
+        resolver,
       },
       ...{ host, joins, tip, checks, pull, comparison },
       ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
@@ -3497,6 +3502,12 @@ describe("ship storage", () => {
       };
     };
     await publish(0);
+    f.resolver.access = shipping({
+      ...shippingOptions,
+      projectId: f.service.projectId,
+      machineId: `machine-${itemId}`,
+      service: control,
+    }).access;
     let merge = await plan(f.tip);
     assert.equal(merge.proposal.steps.length, 1);
     await f.approve(merge.verdict);

@@ -503,7 +503,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           return changed;
         const covered = state.scope.steps.every((step) => step.operationKey === effect.proposal.operationKey)
           ? { scope: state.scope, bindingDigest: approval.bindingDigest }
-          : await carriedApproval(read, approval, effect);
+          : await carriedApproval(read, approval, effect, undefined);
         if (!covered || effect.bindingDigest !== covered.bindingDigest) return changed;
         // An early refusal never reserves the merge. A late one must have given its use back.
         const uses = await tx.query(effects.invocations, approvalId);
