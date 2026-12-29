@@ -151,10 +151,21 @@ const marked = (text: string, key: string) =>
 const encode = (fields: WorkSourceRenderPayload) =>
   new TextEncoder().encode(JSON.stringify(fields, Object.keys(fields).sort()));
 
-const sent = <K extends WorkSourceRenderPayload["kind"]>({ renderedFields, bytes }: RenderedWorkSourcePayload, k: K) =>
-  renderedFields.kind === k && Buffer.from(encode(renderedFields)).equals(bytes)
-    ? (renderedFields as Extract<WorkSourceRenderPayload, { kind: K }>)
+/** The user approves an effect on one target. Fields that name another one must never be written. */
+const isFor = (
+  { effectClass, targetRef }: Pick<RenderedWorkSourcePayload, "effectClass" | "targetRef">,
+  fields: WorkSourceRenderPayload,
+) =>
+  fields.kind === KINDS[effectClass] && targetRef === (fields.kind === "create_issue" ? fields.teamId : fields.issueId);
+
+/** A copy of the fields to write, only if they are the approved ones. Use nothing else of `rendered` for a write. */
+function sent<K extends WorkSourceRenderPayload["kind"]>(rendered: RenderedWorkSourcePayload, k: K) {
+  // Copied before the check: the caller can still change its own object while a lookup is under way.
+  const fields = structuredClone(rendered.renderedFields);
+  return fields.kind === k && isFor(rendered, fields) && Buffer.from(encode(fields)).equals(rendered.bytes)
+    ? (fields as Extract<WorkSourceRenderPayload, { kind: K }>)
     : undefined;
+}
 
 export function connect(
   api: TrackerApi,
@@ -287,7 +298,7 @@ export function connect(
 
     // Text that is untrusted and sensitive could carry a secret out through a link, an image or HTML.
     render: (destination, payload, labels) => {
-      if (payload.kind !== KINDS[destination.effectClass]) return invalid("payload", "wrong kind for this effect");
+      if (!isFor(destination, payload)) return invalid("payload", "it is for another effect or target");
       const fields: Record<string, unknown> = { ...payload };
       const markerKey = "markerKey" in payload ? payload.markerKey : undefined;
       if (markerKey !== undefined && !MARKER_KEY.test(markerKey)) return invalid("markerKey", "not a marker key");

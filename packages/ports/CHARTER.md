@@ -41,7 +41,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 - **Owns:** port interfaces, their capability declarations, their error unions, their conformance suites.
 - **Does not own:** any implementation (connectors), the choice of connector (apps register, settings bind).
-- **May import:** nothing at run time; no runtime dependencies (C2). Each port is its own entry point, with no barrel. A conformance suite may use Node's built-in test modules: it runs only inside a connector's tests or `scripts/check-connector.ts`. That script may use Node's built-in modules; a user's command line program starts it. The example in `guide/` takes only types from the ports and may use Node's built-in modules.
+- **May import:** nothing at run time; no runtime dependencies (C2). Each port is its own entry point, with no barrel. A conformance suite may use Node's built-in test modules: it is dev-only and runs only inside a connector's tests or `scripts/check-connector.ts`. That script is dev-only too and may use Node's built-in modules. The command line program starts it as a process of its own for a user who develops a connector, and never imports it. The example in `guide/` takes only types from the ports and may use Node's built-in modules.
 
 ## Interface
 
