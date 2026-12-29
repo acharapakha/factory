@@ -102,7 +102,7 @@ describe("code-host conformance rejects faulty connectors", () => {
     {
       fault: "live-facts-caches-by-target",
       expectedFailedTest:
-        "liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown",
+        "liveFacts returns fresh ref, check and pull request state when a caller repeats the same repository observation",
       why: "a connector that caches liveFacts responses for identical target parameters must be rejected",
     },
     {
@@ -110,11 +110,6 @@ describe("code-host conformance rejects faulty connectors", () => {
       expectedFailedTest:
         "liveFacts reports known headIncludesBase across base movement and unknown when ancestry cannot be proved",
       why: "a connector that reports headIncludesBase=true after base advances past the branch point must be rejected",
-    },
-    {
-      fault: "webhook-signature-mismatch-leaks-secret",
-      expectedFailedTest: secretTest,
-      why: "a connector leaking the webhook secret on a signature-mismatch failure must be rejected",
     },
   ];
 

@@ -238,4 +238,18 @@ describe("public text", () => {
       expect(run.status, run.stdout).toBe(0);
     });
   });
+
+  // Why: an agent runs the checks before its commit; a file it removed must not stop them, nor hide a leak behind it.
+  it("the CLI goes on after a tracked file that is gone, and still finds a leak", () => {
+    withRepo((dir, track, check) => {
+      writeFileSync(join(dir, "gone.md"), "text\n");
+      writeFileSync(join(dir, "kept.md"), `${id("SR", "02")}\n`);
+      track("gone.md", "kept.md");
+      rmSync(join(dir, "gone.md"));
+      const run = check();
+      expect(run.status, run.stdout).toBe(1);
+      expect(run.stdout).toMatch(/^kept\.md:1: review-id: /m);
+      expect(run.stdout).not.toMatch(/gone/);
+    });
+  });
 });

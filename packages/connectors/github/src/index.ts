@@ -3,7 +3,6 @@ import type {
   CheckEvidenceReader,
   CodeHost,
   CodeHostGrantedPermissions,
-  CodeHostHealth,
   CodeHostRepo,
   CodeHostResult,
   MergeQueue,
@@ -57,7 +56,6 @@ import { pullOperations } from "./pulls.ts";
 import { queueOperations } from "./queue.ts";
 import { renderPr } from "./render.ts";
 import { type ReviewThread, reviewThreadReader } from "./review-threads.ts";
-import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
 
 /** For a stand-in of this host, which has to judge its checks in the same way. */
@@ -90,7 +88,6 @@ export interface Credential {
 }
 export interface GitHubAuthProvider {
   getPrivateKey(): Promise<Credential>;
-  getWebhookSecret?(): Promise<Credential>;
 }
 interface CommonOptions {
   readonly checkLogs?: CheckLogs;
@@ -113,7 +110,6 @@ export interface GitHubCliOptions extends CommonOptions {
   readonly gh: GhLogin;
   /** Keep missing repositories and malformed replies distinct for setup checks. */
   readonly diagnoseAccess?: boolean;
-  readonly auth?: Pick<GitHubAuthProvider, "getWebhookSecret">;
 }
 
 const permissions = {
@@ -131,7 +127,6 @@ const permissions = {
   pr_write: { pull_requests: "write", metadata: "read" },
   merge: { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" },
 } satisfies Record<PermissionSet, CodeHostGrantedPermissions>;
-const required: CodeHostGrantedPermissions = Object.freeze({ ...permissions.read, ...permissions.merge });
 const refreshMarginMs = 300_000;
 
 interface Scope {
@@ -235,7 +230,7 @@ function appCredentials(
   const tokens = new Set<Minting | Token | Rejected>();
   let disposed = false;
 
-  async function appRequest(method: "GET" | "POST", body?: unknown): Promise<CodeHostResult<Reply>> {
+  async function appRequest(body: unknown): Promise<CodeHostResult<Reply>> {
     if (!base.ok) return base;
     if (disposed) return authFailed("Installation disposed");
     try {
@@ -249,8 +244,8 @@ function appCredentials(
       const jwt = Buffer.from(`${data}.${signature.toString("base64url")}`);
       signature.fill(0);
       try {
-        const path = `/app/installations/${installationId}${method === "POST" ? "/access_tokens" : ""}`;
-        return await request(base.value + path, method, jwt.toString(), body);
+        const path = `/app/installations/${installationId}/access_tokens`;
+        return await request(base.value + path, "POST", jwt.toString(), body);
       } finally {
         jwt.fill(0);
       }
@@ -270,7 +265,7 @@ function appCredentials(
 
   async function mint({ key, fullName, name, permissionSet }: Scope): Promise<CodeHostResult<Token>> {
     const expected = permissions[permissionSet];
-    const response = await appRequest("POST", { repositories: [name], permissions: expected });
+    const response = await appRequest({ repositories: [name], permissions: expected });
     if (!response.ok) return response;
     const { body, status } = response.value;
     const refused =
@@ -377,34 +372,6 @@ function appCredentials(
     return authFailed("Installation token rejected after refresh");
   }
 
-  async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
-    if (repo !== undefined && !validRepo(repo.owner, repo.name))
-      return { status: "unavailable", reason: "invalid_spec" };
-    const response = await appRequest("GET");
-    if (disposed) return { status: "unavailable", reason: "auth_failed" };
-    if (!response.ok) return { status: "unavailable", reason: response.error.kind };
-    const { body } = response.value;
-    if (
-      !record(body) ||
-      body.id !== Number(installationId) ||
-      body.app_id !== Number(appId) ||
-      typeof body.app_slug !== "string" ||
-      !/^[a-zA-Z0-9-]+$/.test(body.app_slug)
-    )
-      return { status: "unavailable", reason: "installation_mismatch" };
-    if (body.suspended_at !== null) return { status: "unavailable", reason: "installation_suspended" };
-    if (!grants(body.permissions, required)) return { status: "unavailable", reason: "invalid_permissions" };
-    const access = repo ? await verifiedToken(repo, "read") : ok({ grantedPermissions: required });
-    if (!access.ok) return { status: "unavailable", reason: access.error.kind };
-    return {
-      status: "ok",
-      appId,
-      appSlug: body.app_slug,
-      installationId,
-      grantedPermissions: access.value.grantedPermissions,
-    };
-  }
-
   async function access(
     repo: CodeHostRepo,
     permissionSet: PermissionSet,
@@ -442,7 +409,7 @@ function appCredentials(
     await Promise.all(pending);
   }
 
-  return { access, health, dispose, guard: undefined };
+  return { access, dispose, guard: undefined };
 }
 
 /**
@@ -450,7 +417,7 @@ function appCredentials(
  * the merged commit cannot prove which base the replay started from.
  */
 export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions): GitHubCodeHost {
-  const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000, mirrorTimeoutMs = 600_000 } = options;
+  const { now = Date.now, maxPages = 20, timeoutMs = 15000, mirrorTimeoutMs = 600_000 } = options;
   const base = configuration(options);
   const transport = options.transport ?? fetch;
   const request = client(transport, timeoutMs, now);
@@ -544,23 +511,14 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     await Promise.all([runner.dispose(), mirrorRunner.dispose(), source.dispose()]);
   }
   return {
-    capabilities: () => ({
-      port: "code-host",
-      connector: "connector-github",
-      authKind: gh ? "service_account" : "github_app",
-      supportsSha256Repos: true,
-      supportsBranchProtectionCheck: true,
-      supportsPerRevisionEditAuthorship: false,
-    }),
     getChecks: checkReader(deliveryRead),
     ...queueOperations(deliveryRead, openWriter, now),
-    ...pullOperations(deliveryRead, openWriter, instanceId, now),
+    ...pullOperations(deliveryRead, openWriter, now),
     ...gitOperations((repo, permission) => access(repo, permission, false), runner, base, now, hostname, source.guard),
     async mirrorIncludes(path, base, head) {
       const result = await checkMirrorAncestry(runner, path, base, head);
       return result.status === "known" ? result.includesBase : null;
     },
-    health: source.health,
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
@@ -637,10 +595,5 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     mergeRule: (repo, branch) =>
       readWith(openReadSession)(repo, async (session, target) => ok(await fetchMergeRule(session, target, branch))),
     dispose,
-    async verifyWebhook(input) {
-      const event = await verifyWebhook(auth, input);
-      if (!event.ok || event.value.kind === "ignored") return event;
-      return source.guard?.(event.value.repo) ?? event;
-    },
   };
 }

@@ -4,25 +4,19 @@ import {
   type CodeHostResult,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
-  type PrComment,
-  type PrReview,
-  type RevisionAuthorship,
 } from "@acharapakha/factory-ports/code-host";
 import { rejected, renewOnce } from "./access.ts";
 import {
-  entity,
   fetchChecksOnHead,
   fetchRepoVisibility,
   is404,
   isPositiveInt,
-  matchesUrl,
   type OpenReadSession,
   parsePr,
   type ReadSession,
 } from "./facts.ts";
 import { fail, invalid, ok, record, unavailable, validRepo } from "./http.ts";
 import { splitOperation } from "./operation.ts";
-import { author, reviewState } from "./webhook.ts";
 
 export const branch = (value: unknown): value is string => typeof value === "string" && GIT_BRANCH_NAME.test(value);
 export const sha = (value: unknown): value is string =>
@@ -131,144 +125,5 @@ export function checkReader(open: OpenReadSession): CodeHost["getChecks"] {
       });
       return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
     });
-  };
-}
-
-export function provenance(
-  open: OpenReadSession,
-  connectorInstanceId: string,
-): Pick<CodeHost, "getPr" | "listPrComments" | "listPrReviews"> {
-  const read = readWith(open);
-  async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>) {
-    return read(repo, async (s, target) => {
-      const visibility = await fetchRepoVisibility(s, target.owner, target.name);
-      return visibility.status === "known" ? run(s, target) : unavailable("Cannot verify repository");
-    });
-  }
-  function identity(raw: Record<string, unknown>, kind: string) {
-    const authorId = author(raw.user);
-    if (authorId === undefined || !isPositiveInt(raw.id)) return;
-    const authorship: RevisionAuthorship = {
-      status: "unknown",
-      connectorInstanceId,
-      sourceObjectId: `github:${kind}:${raw.id}`,
-      reportedAuthorAccountId: authorId,
-      reason: "per_revision_authorship_unproven",
-    };
-    return { authorId, authorship };
-  }
-  async function list<T>(
-    s: ReadSession,
-    path: string,
-    decode: (row: Record<string, unknown>) => T | undefined,
-  ): Promise<CodeHostResult<T[]>> {
-    const pages = await s.getPages(`${s.repoUrl}${path}?per_page=100`);
-    if (!pages.ok) return pages;
-    const values: T[] = [];
-    const ids = new Set<number>();
-    for (const rows of pages.value) {
-      if (!Array.isArray(rows)) return malformed();
-      for (const row of rows) {
-        if (!record(row) || !isPositiveInt(row.id) || ids.has(row.id)) return malformed();
-        ids.add(row.id);
-        const item = decode(row);
-        if (!item) return malformed();
-        values.push(item);
-      }
-    }
-    return ok(values);
-  }
-  return {
-    async getPr(target, n) {
-      if (!isPositiveInt(n)) return invalid("prNumber");
-      return read(target, async (s, repo) => {
-        const result = await readPr(s, repo, n);
-        if (!result.ok) return result;
-        const { pr, raw } = result.value;
-        const by = identity(raw, "pr"),
-          url = prUrl(s.hostname, repo, n, raw);
-        if (
-          !by ||
-          !url ||
-          !timestamp(raw.created_at) ||
-          !timestamp(raw.updated_at) ||
-          !(raw.merged_at === null || timestamp(raw.merged_at))
-        )
-          return malformed();
-        const { representationDigest: _, ...details } = pr;
-        return ok({
-          ...details,
-          url,
-          ...by,
-          createdAtIso: raw.created_at,
-          updatedAtIso: raw.updated_at,
-          mergedAtIso: raw.merged_at,
-        });
-      });
-    },
-    async listPrReviews(repo, prNumber) {
-      if (!isPositiveInt(prNumber)) return invalid("prNumber");
-      return paged(repo, (s) =>
-        list<PrReview>(s, `/pulls/${prNumber}/reviews`, (row) => {
-          const by = identity(row, "review"),
-            state = reviewState(row.state);
-          const { body, commit_id, submitted_at } = row;
-          if (
-            !by ||
-            !state ||
-            !(body === null || typeof body === "string") ||
-            !(commit_id === null || sha(commit_id)) ||
-            !(timestamp(submitted_at) || (state === "PENDING" && submitted_at === null)) ||
-            (row.pull_request_url !== undefined && !matchesUrl(row.pull_request_url, s.repoUrl, `/pulls/${prNumber}`))
-          )
-            return;
-          return {
-            ...by,
-            prNumber,
-            reviewId: String(row.id),
-            state,
-            body: body ?? "",
-            commitSha: commit_id,
-            submittedAt: submitted_at,
-          };
-        }),
-      );
-    },
-    async listPrComments(repo, prNumber) {
-      if (!isPositiveInt(prNumber)) return invalid("prNumber");
-      return paged(repo, async (s) => {
-        const result: PrComment[] = [];
-        for (const [path, kind, field] of [
-          ["issues", "issue_comment", "issue_url"],
-          ["pulls", "review_comment", "pull_request_url"],
-        ] as const) {
-          const parent = `/${path}/${prNumber}`;
-          const comments = await list<PrComment>(s, `${parent}/comments`, (row) => {
-            const by = identity(row, kind);
-            if (
-              !by ||
-              typeof row.body !== "string" ||
-              !timestamp(row.created_at) ||
-              !timestamp(row.updated_at) ||
-              (row[field] !== undefined && !matchesUrl(row[field], s.repoUrl, parent)) ||
-              !entity(row, s.repoUrl, `/${path}/comments/${row.id}`)
-            )
-              return;
-            return {
-              ...by,
-              prNumber,
-              kind,
-              commentId: String(row.id),
-              body: row.body,
-              createdAtIso: row.created_at,
-              updatedAtIso: row.updated_at,
-            };
-          });
-          if (!comments.ok) return comments;
-          result.push(...comments.value);
-        }
-        return ok(result);
-      });
-    },
   };
 }

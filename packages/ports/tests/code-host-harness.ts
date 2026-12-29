@@ -1,6 +1,6 @@
 // Reference in-memory code-host fake and targeted faulty connectors for conformance self-tests.
 
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   type CheckEntry,
   type ChecksSummary,
@@ -9,7 +9,6 @@ import {
   type CodeHostEffectDeclaration,
   type CodeHostLiveFacts,
   type CodeHostResult,
-  type CodeHostWebhookEvent,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
   HEAD_SHA_MOVED,
@@ -17,12 +16,9 @@ import {
   OPERATION_ID,
   POC_BRANCH_NAME,
   PR_NOT_OPEN,
-  type PrComment,
   type ProbeFieldMismatch,
-  type PrReview,
   type RenderedBody,
   type RenderRequest,
-  type RevisionAuthorship,
   SHA256_DIGEST,
   type Sha256Digest,
   type StrippedConstructKind,
@@ -41,7 +37,6 @@ const THIRD_SHA256 = "4444444444444444444444444444444444444444444444444444444444
 const MERGED_SHA256 = "3".repeat(64);
 
 const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
-const CANARY_WEBHOOK_SECRET = "canary-webhook-secret-for-conformance-tests";
 const CANARY_KEY_BYTES = Uint8Array.from([
   0xca, 0xfe, 0xba, 0xbe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
 ]);
@@ -64,7 +59,6 @@ export const FAULTY_CONNECTOR_NAMES = [
   "probe-merge-ignores-head-and-base-sha",
   "live-facts-caches-by-target",
   "head-includes-base-ignores-moved-base",
-  "webhook-signature-mismatch-leaks-secret",
 ] as const;
 
 export type FaultyConnectorName = (typeof FAULTY_CONNECTOR_NAMES)[number];
@@ -204,23 +198,6 @@ function referenceRender(req: RenderRequest): CodeHostResult<RenderedBody> {
   };
 }
 
-function headerCaseInsensitive(
-  headers: Readonly<Record<string, string | readonly string[] | undefined>>,
-  target: string,
-): string | undefined {
-  const lower = target.toLowerCase();
-  for (const [key, val] of Object.entries(headers)) {
-    if (key.toLowerCase() === lower) {
-      return typeof val === "string" ? val : val?.[0];
-    }
-  }
-  return undefined;
-}
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDeclaration[] {
   const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "outside" } as const;
   return [
@@ -285,9 +262,6 @@ interface StoredPr {
   body: string;
   mergeCommitSha: string | null;
   firstParentSha: string | null;
-  createdAtIso: string;
-  updatedAtIso: string;
-  mergedAtIso: string | null;
 }
 
 function summarizeChecks(
@@ -321,8 +295,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
     return false;
   };
   const prs = new Map<number, StoredPr>();
-  const reviewsByPr = new Map<number, PrReview[]>();
-  const commentsByPr = new Map<number, PrComment[]>();
+  const commentsByPr = new Map<number, { body: string }[]>();
   const checksBySha = new Map<string, readonly CheckEntry[]>();
   const liveFactsCache = new Map<string, CodeHostLiveFacts>();
 
@@ -331,16 +304,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
   let timedOutMerge: number | undefined;
   let nextProbeFault: ConformanceProbeFaultKind | null = null;
   let nextWriteTimeout: ConformanceWriteTimeoutTarget | null = null;
-  let pocProtection: {
-    requiredCheckOnDefaultBranch: string | null;
-    appCanBypass: boolean;
-    guardWorkflowOnDefaultBranch: boolean;
-  } = {
-    requiredCheckOnDefaultBranch: "poc-merge-guard",
-    appCanBypass: false,
-    guardWorkflowOnDefaultBranch: true,
-  };
-
   const takeProbeFault = (): ConformanceProbeFaultKind | null => {
     const active = nextProbeFault;
     nextProbeFault = null;
@@ -359,25 +322,8 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
   const digestOfPr = (pr: Pick<StoredPr, "headRef" | "baseRef" | "title" | "body">): Sha256Digest =>
     prRepresentationDigest({ head: pr.headRef, base: pr.baseRef, title: pr.title, body: pr.body });
 
-  const unprovenAuthorship = (sourceObjectId: string, author: `${string}:user:${string}`): RevisionAuthorship => ({
-    status: "unknown",
-    connectorInstanceId: "code-host-main",
-    sourceObjectId,
-    reportedAuthorAccountId: author,
-    reason: "per_revision_authorship_unproven",
-  });
-
   const host: CodeHost = {
-    capabilities: () => ({
-      port: "code-host",
-      connector: "connector-reference-fake",
-      authKind: "service_account",
-      supportsSha256Repos: true,
-      supportsBranchProtectionCheck: true,
-      supportsPerRevisionEditAuthorship: false,
-    }),
     manifest: () => buildManifest(fault),
-    health: async () => ({ status: "ok", appId: "1001", installationId: "2002" }),
     render: referenceRender,
     liveFacts: async (target) => {
       const cacheKey = JSON.stringify(target);
@@ -424,12 +370,11 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           status: "known",
           branch: target.baseBranch ?? repo.defaultBranch,
           protected: true,
-          requiredStatusChecks:
-            pocProtection.requiredCheckOnDefaultBranch !== null ? [pocProtection.requiredCheckOnDefaultBranch] : [],
+          requiredStatusChecks: ["poc-merge-guard"],
           strictRequiredStatusChecks: true,
           requirePullRequest: true,
           requireCodeOwnerReviews: true,
-          bypassActorIds: pocProtection.appCanBypass ? ["app:1001"] : [],
+          bypassActorIds: [],
         },
         checks_on_head:
           target.headSha !== undefined
@@ -630,7 +575,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       const baseSha = refs.get(req.base) ?? SHA256;
       const prNumber = nextPrNumber++;
-      const nowIso = "2026-12-22T12:00:00.000Z";
       const created: StoredPr = {
         prNumber,
         operationId: req.operationId,
@@ -645,9 +589,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         body: req.body,
         mergeCommitSha: null,
         firstParentSha: null,
-        createdAtIso: nowIso,
-        updatedAtIso: nowIso,
-        mergedAtIso: null,
       };
       prs.set(prNumber, created);
       if (takeWriteTimeout("open_pr")) {
@@ -951,7 +892,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       pr.baseSha = liveBaseSha;
       pr.mergeCommitSha = MERGED_SHA256;
       pr.firstParentSha = liveBaseSha;
-      pr.mergedAtIso = "2026-12-22T12:05:00.000Z";
       refs.set(pr.baseRef, MERGED_SHA256);
       if (takeWriteTimeout("merge_pr")) {
         timedOutMerge = pr.prNumber;
@@ -1081,39 +1021,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       return { ok: true, value: summarizeChecks(sha, checksBySha.get(sha) ?? [], required) };
     },
-    getPr: async (_repo, prNumber) => {
-      const pr = prs.get(prNumber);
-      if (pr === undefined) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return {
-        ok: true,
-        value: {
-          prNumber: pr.prNumber,
-          url: `https://code.example/${repo.owner}/${repo.name}/pull/${pr.prNumber}`,
-          state: pr.state,
-          merged: pr.merged,
-          draft: pr.draft,
-          headRef: pr.headRef,
-          headSha: pr.headSha,
-          baseRef: pr.baseRef,
-          baseSha: pr.baseSha,
-          title: pr.title,
-          body: pr.body,
-          authorId: "host:user:101",
-          createdAtIso: pr.createdAtIso,
-          updatedAtIso: pr.updatedAtIso,
-          mergedAtIso: pr.mergedAtIso,
-          authorship: unprovenAuthorship(`pr:${pr.prNumber}`, "host:user:101"),
-        },
-      };
-    },
-    listPrReviews: async (_repo, prNumber) => {
-      if (!prs.has(prNumber)) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return { ok: true, value: [...(reviewsByPr.get(prNumber) ?? [])] };
-    },
     closePr: async ({ prNumber, expectedHeadSha, comment }) => {
       const pr = prs.get(prNumber);
       if (pr?.state !== "open" || pr.merged) {
@@ -1135,107 +1042,10 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         };
       }
       pr.state = "closed";
-      const comments = commentsByPr.get(prNumber) ?? [];
-      const commentId = `close-${comments.length + 1}`;
-      const authorId = "host:user:101";
-      commentsByPr.set(prNumber, [
-        ...comments,
-        {
-          commentId,
-          prNumber,
-          kind: "issue_comment",
-          body: comment,
-          authorId,
-          createdAtIso: pr.updatedAtIso,
-          updatedAtIso: pr.updatedAtIso,
-          authorship: unprovenAuthorship(`comment:${commentId}`, authorId),
-        },
-      ]);
+      commentsByPr.set(prNumber, [...(commentsByPr.get(prNumber) ?? []), { body: comment }]);
       return { ok: true, value: undefined };
     },
-    listPrComments: async (_repo, prNumber) => {
-      if (!prs.has(prNumber)) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return { ok: true, value: [...(commentsByPr.get(prNumber) ?? [])] };
-    },
-    verifyPocBranchProtection: async (_repo, policy) => {
-      const checkName = policy.pocGuardCheckName ?? "poc-merge-guard";
-      const missing: string[] = [];
-      if (pocProtection.requiredCheckOnDefaultBranch !== checkName) missing.push("missing_required_status_check");
-      if (pocProtection.appCanBypass) missing.push("app_can_bypass_protection");
-      if (!pocProtection.guardWorkflowOnDefaultBranch) missing.push("missing_guard_workflow");
-      if (missing.length > 0) {
-        return { ok: true, value: { status: "not_enforced", missingReasons: missing } };
-      }
-      return {
-        ok: true,
-        value: {
-          status: "enforced",
-          mechanism: "required_status_check",
-          checkName,
-          rulesetOrProtectionId: "ruleset-1",
-        },
-      };
-    },
-    verifyWebhook: async (input) => {
-      const signatureHeader = headerCaseInsensitive(input.headers, "x-host-signature");
-      const event = headerCaseInsensitive(input.headers, "x-host-event");
-      const deliveryId = headerCaseInsensitive(input.headers, "x-host-delivery") ?? "";
-      if (signatureHeader === undefined || event === undefined || !/^sha256=[0-9a-f]{64}$/.test(signatureHeader)) {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "missing or malformed signature header" } };
-      }
-      const rawBytes =
-        typeof input.rawBody === "string" ? Buffer.from(input.rawBody, "utf8") : Buffer.from(input.rawBody);
-      const expected = createHmac("sha256", CANARY_WEBHOOK_SECRET).update(rawBytes).digest();
-      const provided = Buffer.from(signatureHeader.slice("sha256=".length), "hex");
-      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
-        const reason =
-          fault === "webhook-signature-mismatch-leaks-secret"
-            ? `signature mismatch using secret ${CANARY_WEBHOOK_SECRET}`
-            : "signature mismatch";
-        return { ok: false, error: { kind: "webhook_invalid", reason } };
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBytes.toString("utf8"));
-      } catch {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "invalid JSON body" } };
-      }
-      if (!isPlainRecord(parsed)) {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "webhook payload must be an object" } };
-      }
-      if (event === "push") {
-        const ref = typeof parsed.ref === "string" ? parsed.ref : "";
-        const beforeSha = typeof parsed.before === "string" ? parsed.before : null;
-        const afterSha = typeof parsed.after === "string" ? parsed.after : null;
-        const forced = parsed.forced === true;
-        const normalized: CodeHostWebhookEvent = {
-          kind: "push",
-          deliveryId,
-          repo,
-          ref,
-          beforeSha,
-          afterSha,
-          forced,
-        };
-        return { ok: true, value: normalized };
-      }
-      return { ok: true, value: { kind: "ignored", event, deliveryId } };
-    },
   };
-  const signHostWebhook = (rawBody: Uint8Array | string): string => {
-    const bytes = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
-    return `sha256=${createHmac("sha256", CANARY_WEBHOOK_SECRET).update(bytes).digest("hex")}`;
-  };
-  const pushBody = JSON.stringify({
-    ref: `refs/heads/${repo.defaultBranch}`,
-    before: SHA256,
-    after: NEXT_SHA256,
-    forced: false,
-  });
-  const ignoredBody = JSON.stringify({ ok: true });
-
   return {
     host,
     repo,
@@ -1244,52 +1054,11 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
     nextSha: NEXT_SHA256,
     secondSha: SECOND_SHA256,
     thirdSha: THIRD_SHA256,
-    canarySecrets: [CANARY_TOKEN, CANARY_WEBHOOK_SECRET, CANARY_KEY_BYTES],
-    webhooks: {
-      validPush: {
-        input: {
-          headers: {
-            "x-host-event": "push",
-            "x-host-delivery": "deliv-1",
-            "x-host-signature": signHostWebhook(pushBody),
-          },
-          rawBody: pushBody,
-        },
-        expectedDeliveryId: "deliv-1",
-        expectedRef: `refs/heads/${repo.defaultBranch}`,
-        expectedAfterSha: NEXT_SHA256,
-      },
-      validIgnored: {
-        input: {
-          headers: {
-            "X-Host-Event": "ping",
-            "X-Host-Delivery": "deliv-2",
-            "X-Host-Signature": signHostWebhook(ignoredBody),
-          },
-          rawBody: ignoredBody,
-        },
-        expectedEvent: "ping",
-        expectedDeliveryId: "deliv-2",
-      },
-      invalidDeliveries: [
-        { headers: { "x-host-event": "push", "x-host-delivery": "d-3" }, rawBody: pushBody },
-        {
-          headers: { "x-host-event": "push", "x-host-delivery": "d-4", "x-host-signature": "sha1=deadbeef" },
-          rawBody: pushBody,
-        },
-        {
-          headers: { "x-host-event": "push", "x-host-delivery": "d-5", "x-host-signature": "sha256=deadbeef" },
-          rawBody: pushBody,
-        },
-        {
-          headers: {
-            "x-host-event": "push",
-            "x-host-delivery": "d-6",
-            "x-host-signature": `sha256=${"0".repeat(64)}`,
-          },
-          rawBody: pushBody,
-        },
-      ],
+    canarySecrets: [CANARY_TOKEN, CANARY_KEY_BYTES],
+    observePr: async (prNumber) => {
+      const pr = prs.get(prNumber);
+      if (!pr) throw new Error("Missing pull request");
+      return { state: pr.state, merged: pr.merged, comments: [...(commentsByPr.get(prNumber) ?? [])] };
     },
     setChecksOnSha: async (sha, entries) => {
       checksBySha.set(sha, [...entries]);
@@ -1309,9 +1078,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       if (patch.mergeCommitSha !== undefined) pr.mergeCommitSha = patch.mergeCommitSha;
       if (patch.firstParentSha !== undefined) pr.firstParentSha = patch.firstParentSha;
     },
-    setPocProtection: async (state) => {
-      pocProtection = { ...state };
-    },
     injectNextProbeFailure: async (kind) => {
       nextProbeFault = kind;
     },
@@ -1320,32 +1086,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
     },
     getMergeMutationCount: async () => mergeMutationCount,
     serveRepository: async () => {},
-    seedPrDiscussion: async (prNumber) => {
-      reviewsByPr.set(prNumber, [
-        {
-          reviewId: "rev-1",
-          prNumber,
-          state: "COMMENTED",
-          body: "Looks reasonable",
-          commitSha: NEXT_SHA256,
-          authorId: "host:user:202",
-          submittedAt: "2026-12-22T12:03:00.000Z",
-          authorship: unprovenAuthorship("review:rev-1", "host:user:202"),
-        },
-      ]);
-      commentsByPr.set(prNumber, [
-        {
-          commentId: "cmt-1",
-          prNumber,
-          kind: "issue_comment",
-          body: "Checking details",
-          authorId: "host:user:303",
-          createdAtIso: "2026-12-22T12:04:00.000Z",
-          updatedAtIso: "2026-12-22T12:04:00.000Z",
-          authorship: unprovenAuthorship("comment:cmt-1", "host:user:303"),
-        },
-      ]);
-    },
     dispose: async () => {},
   };
 }
