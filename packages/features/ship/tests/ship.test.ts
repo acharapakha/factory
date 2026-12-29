@@ -1250,6 +1250,77 @@ test("a clash names its files as far as they fit", () => {
     assert.ok(validateId(reason), reason);
 });
 
+test("a strict queue keeps the critical review attached to the published head after the target advances", async () => {
+  for (const situation of [
+    "behind",
+    "direct",
+    "unreadable",
+    "conflict",
+    "rewrite",
+    "timeout",
+    "ancestry_timeout",
+  ] as const) {
+    const { snapshot, assess, store } = await fixture({ openPr: 17, expectedOldRevision: head });
+    assert.ok(snapshot.critical && snapshot.summary);
+    snapshot.critical.paths = ["src/**"];
+    const { diffDigest } = snapshot.summary;
+    const runId = "review-1";
+    assert.ok(validateRunId(runId));
+    snapshot.reviewer = {
+      traversalId: "reading",
+      run: {
+        runId,
+        traversalId: "reading",
+        headRevision: head,
+        phase: "completed",
+        answer: {
+          schemaVersion: 1,
+          headRevision: head,
+          diffDigest,
+          answer: "approve",
+          summary: "Read.",
+          reasons: [],
+          lookedAt: [],
+        },
+      },
+    };
+    store.live = { ...store.live, ref_state: { status: "known", state: "present", sha: head } };
+    store.moveBase();
+    store.pr = {
+      ok: true,
+      value: { state: "open", headSha: head, mergeability: situation === "conflict" ? "conflict" : "behind" },
+    };
+    store.queueRule = {
+      ok: true,
+      value: {
+        requiresUpToDate: true,
+        requiresMergeQueue:
+          situation === "unreadable"
+            ? { status: "unknown", reason: "missing_permission" }
+            : situation === "timeout"
+              ? { status: "unknown", reason: "timeout" }
+              : situation !== "direct",
+      },
+    };
+    store.includesBase = situation === "ancestry_timeout" ? null : situation !== "rewrite";
+    if (situation === "timeout" || situation === "ancestry_timeout") {
+      await assert.rejects(assess(), { code: "host_unreadable" });
+      continue;
+    }
+    const result = await assess();
+    if (situation !== "behind") {
+      assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "head_moved" });
+      continue;
+    }
+    assert.equal(result.variant, "owner_required");
+    assert.equal(result.approvalScope.steps[0]?.artifactRevision, head);
+    const record = store.records.get(result.assessmentRef);
+    assert.ok(record?.mark?.hits.some(({ rule }) => rule === "project_path"));
+    assert.equal(record?.facts?.review, "approve");
+    assert.ok(record?.bundle?.items.some(({ ref }) => ref.kind === "agent_review"));
+  }
+});
+
 // Why: the queue can advance the branch but it cannot dispense with a real parent.
 test("a queued merge accepts another valid first parent", async () => {
   const { merge, accept } = await completed();

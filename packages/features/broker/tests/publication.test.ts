@@ -240,6 +240,58 @@ test("a publication accepts the live pull request base and refuses an unrelated 
 const noJobs = { status: "known", triggeredJobs: [] } as const;
 const workflows = { ...noJobs, workflowDigest: digest("workflows") };
 
+test("a required queue lets publication push only the approved head after the target advances", async () => {
+  for (const change of [
+    "advance",
+    "foreign",
+    "absent",
+    "rewrite",
+    "workflow",
+    "edited_pr",
+    "unreadable",
+    "timeout",
+    "ancestry_timeout",
+  ] as const) {
+    const f = publication(change === "edited_pr");
+    f.remote.facts.triggers_executor = workflows;
+    f.host.mergeRule = async () => ({
+      ok: true,
+      value: {
+        requiresMergeQueue:
+          change === "unreadable"
+            ? { status: "unknown", reason: "missing_permission" }
+            : change === "timeout"
+              ? { status: "unknown", reason: "timeout" }
+              : true,
+      },
+    });
+    f.host.includesCommit = async (_repo, branch, before, after) => {
+      assert.deepEqual([branch, before, after], ["main", base, advanced]);
+      return change === "ancestry_timeout" ? null : change !== "rewrite";
+    };
+    await f.ready();
+    moveBase(f);
+    if (change === "foreign") f.remote.ref = old;
+    if (change === "absent") f.remote.facts.base_ref = { status: "known", state: "absent" };
+    if (change === "workflow") f.remote.facts.triggers_executor = { ...workflows, workflowDigest: digest("changed") };
+    if (change === "edited_pr") {
+      f.remote.prBase = advanced;
+      f.remote.bodyDigest = digest("edited");
+    }
+    if (change === "advance") {
+      await f.send("push");
+      assert.partialDeepStrictEqual(f.sends[0], { headSha: head, expectedOldSha: null });
+      await finishPublication(f);
+    } else {
+      const result = await f.dispatch(f.request("push"));
+      if (change === "timeout" || change === "ancestry_timeout")
+        assert.partialDeepStrictEqual(result, { receiptState: "proposed", recoveryRef: "host_unreadable" });
+      else assert.equal(result.receiptState, "denied");
+      assert.equal(f.sends.length, 0);
+    }
+  }
+});
+
 // Why: a fresh reading cannot supply evidence that was missing when the owner approved the stored plan.
 test("a stored approval without a workflow digest still publishes only on the original base", async () => {
   for (const refresh of [true, false]) {

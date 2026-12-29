@@ -91,12 +91,26 @@ export class Store implements ShipStore {
   /** What happens while the pull request is read. */
   duringRead = () => {};
   firstParent = base;
+  includesBase: boolean | null = true;
+  queueRule?: Awaited<ReturnType<NonNullable<GateHost["mergeRule"]>>>;
+  moveBase() {
+    this.live = {
+      ...this.live,
+      base_ref: { status: "known", state: "present", sha: merged },
+      headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: merged, includesBase: false },
+    };
+  }
   run = shipActivities(this, {
     prStatus: async () => {
       this.duringRead();
       return this.pr;
     },
     firstParent: async () => this.firstParent,
+    includesCommit: async (_repo: ShipSource["repo"], branch: string, before: string, after: string) => {
+      assert.deepEqual([branch, before, after], ["main", base, merged]);
+      return this.includesBase;
+    },
+    mergeRule: async () => this.queueRule ?? { ok: true, value: { requiresMergeQueue: false } },
     liveFacts: async (target) => {
       this.targets.push(target);
       return { ok: true, value: this.live };
