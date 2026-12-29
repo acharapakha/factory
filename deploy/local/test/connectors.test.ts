@@ -76,7 +76,7 @@ test("only what is certain counts as ready or as signed out, and no error's own 
         throw new Error("/private/path");
       },
     }),
-    githubEntry(async () => ({ ok: false })),
+    githubEntry(async () => ({ ok: false, code: "github_login" })),
   ]);
   const [empty, silent, paid, old, broken, lost, github, ...more] = text.split("\n");
   assert.deepEqual(more, []);

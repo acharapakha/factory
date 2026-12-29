@@ -30,6 +30,7 @@ import type { WorkProgress } from "../types/work/WorkProgress.ts";
 import type { WorkReason } from "../types/work/WorkReason.ts";
 import type { WorkResult } from "../types/work/WorkResult.ts";
 import type { WorkReview } from "../types/work/WorkReview.ts";
+import type { WorkRuns } from "../types/work/WorkRuns.ts";
 import type { WorkStatus } from "../types/work/WorkStatus.ts";
 import type { WorkTiming } from "../types/work/WorkTiming.ts";
 
@@ -70,5 +71,6 @@ export declare const validateWorkProgress: Validator<WorkProgress>;
 export declare const validateWorkReason: Validator<WorkReason>;
 export declare const validateWorkResult: Validator<WorkResult>;
 export declare const validateWorkReview: Validator<WorkReview>;
+export declare const validateWorkRuns: Validator<WorkRuns>;
 export declare const validateWorkStatus: Validator<WorkStatus>;
 export declare const validateWorkTiming: Validator<WorkTiming>;

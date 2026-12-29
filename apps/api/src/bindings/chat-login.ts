@@ -28,6 +28,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetWorkProgress",
   "GetWorkReason",
   "GetWorkReview",
+  "GetWorkRuns",
   "GetWorkStatus",
   // A chat can show the choices. AnswerAsk stays with the verified owner.
   "GetWriterConversation",

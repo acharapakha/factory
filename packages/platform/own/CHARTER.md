@@ -1,25 +1,29 @@
 ---
 kind: platform
 name: own
-purpose: Read the user's own instructions that are added to the rules of a run.
+purpose: Store, list, undo and read the user's own entries, with a Git history.
 imports: []
 ---
 
 # platform-own (platform)
 
-One way to read what the user of this factory wrote for its agents.
+One place to read and change what the user of this factory keeps in the own folder, with a Git history.
 
 ## Boundary
 
-- **Owns:** which files of the user's own folder count for a run, and reading them.
-- **Does not own:** where the folder is (the launcher), or how the text stands in the rules (`feature-session`).
-- **May import:** nothing. It only reads files.
+- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, and recording, listing and undoing changes in `root`'s Git repository.
+- **Does not own:** where the folder is (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types, tools and connectors are loaded by their units.
+- **May import:** nothing besides Node's built-in modules. It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
 ## Interface
 
 - `readOwnText(root, { roleId, stageId })` reads `instructions/all.md`, then the file of the role (`lead`, `validator`, `researcher`), then that of the stage (`implement`, `review`, `investigate`) below `root`. Files with another name are not used. It returns their trimmed texts, separated by an empty line, or `undefined` if there are none, also without the folder.
 - A file that can't be read, is larger than 64 KiB or isn't UTF-8 throws an error with one sentence that names the instruction and no path. At most one byte more than the limit is read.
+- `addOwn(root, { kind, name, files, why })` writes the files of the entry (`instructions/<name>.md`, `work-types/<name>.yaml`, or one folder in `skills/`, `tools/` or `connectors/`), replaces any earlier version and makes one commit with `why` as its message, returning the commit ID or `undefined` when the content is unchanged. Its first write creates `root` closed to other users (mode `0700`) and initializes its Git repository. Names may contain only lowercase letters, digits and hyphens; instructions share the allowed names, 64 KiB limit and UTF-8 check of `readOwnText`; and a path leaving the entry, a symbolic link, a nested Git repository, more than 64 files or more than 1 MiB is refused in one sentence.
+- `listOwn(root)` returns each entry with its `kind`, `name`, `digest` (SHA-256 over `<sha256> <x|-> <path>\n` in byte order of paths) and last change (`commit`, `time`, `why`), or `[]` when `root` has no entries.
+- `undoOwn(root, commit)` reverts one commit with a new commit and returns the new commit ID, or changes nothing and throws one sentence when later changes stand in the way.
+- Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
 
 ## State
 
-none
+A private folder (mode `0700`) with a Git repository on disk at `root`.

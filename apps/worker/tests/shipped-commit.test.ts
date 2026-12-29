@@ -27,7 +27,7 @@ const SETUP = `
     stageFinal: async () => null,
     delegation: async () => null,
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
-    changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
+    changeSummary: async (_item, head) => ({ files: [], baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
     earlierLabels: async () => [],
     publications: async () => [],
     returns: async () => [],
@@ -104,10 +104,10 @@ test("one stored result selects the review, ship and return and excludes every c
     read.stageFinal = async () => final;
     read.earlierPass = async () => "t0";
     read.delegation = async id => id === "planner" ? { decision: { reason: "accepted" } } : null;
-    read.changeSummary = async (_, head) => ({ baseRevision: base, diffDigest: "diff-" + head });
+    read.changeSummary = async (_, head) => ({ files: [{ path: "a.ts", additions: 601 }], baseRevision: base, diffDigest: "diff-" + head });
     const writers = { delegated: true, providers: ["first", "last", "second"] };
     assert.deepEqual(await reviewed(itemId, "t1", read), {
-      writers, workspace: { repository: "repo", baseRevision: final.headRevision },
+      writers, big: true, workspace: { repository: "repo", baseRevision: final.headRevision },
       review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
     });
     assert.equal((await source(ship, read)).headRevision, final.headRevision);

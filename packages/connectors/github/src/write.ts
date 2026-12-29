@@ -27,7 +27,7 @@ export const ambiguous = (operation: string) =>
 export function writeWith(writer: OpenWriter, now: () => number) {
   return async function run<T>(
     repo: CodeHostRepo,
-    operation: "open_pr" | "update_pr" | "merge" | "enqueue_pr" | "dequeue_pr",
+    operation: "open_pr" | "update_pr" | "close_pr" | "merge" | "enqueue_pr" | "dequeue_pr",
     act: (s: ReadSession, send: Writer) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
     const queue = operation === "enqueue_pr" || operation === "dequeue_pr";

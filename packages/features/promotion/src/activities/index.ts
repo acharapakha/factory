@@ -30,6 +30,8 @@ export interface PromotionHost {
   ): Promise<SettingsSnapshotResult>;
   /** Whether the writers of this project may ask for helpers. */
   readonly helpers?: boolean;
+  /** Whether the item is at its review, and the change is big enough for two reviewers. */
+  bigReview?(itemId: string, traversalId: string): Promise<boolean>;
 }
 
 function refuse(message: string, type = "invalid_request"): never {
@@ -81,7 +83,7 @@ async function resolveItemManifest({ context, workTypes }: PromotionHost, scope:
   return stored(recordItemManifest(context, scope, item));
 }
 
-async function resolveRuntime({ context, snapshot, helpers }: PromotionHost, scope: ResolutionScope) {
+async function resolveRuntime({ context, snapshot, helpers, bigReview }: PromotionHost, scope: ResolutionScope) {
   const { projectId, itemId, traversalId } = scope;
   const prior = await stored(readStageRuntime(context, itemId, traversalId));
   const key = `runtime/${itemId}/${traversalId}`;
@@ -101,7 +103,9 @@ async function resolveRuntime({ context, snapshot, helpers }: PromotionHost, sco
       pinnedAt: new Date().toISOString(),
     }),
   );
-  return helpers && resolution.variant === "resolved" ? { ...resolution, helpers } : resolution;
+  if (resolution.variant !== "resolved") return resolution;
+  const bigChange = await stored(Promise.resolve(bigReview?.(itemId, traversalId)));
+  return { ...resolution, ...(helpers && { helpers }), ...(bigChange && { bigChange }) };
 }
 
 export function promotionActivities(host: PromotionHost) {

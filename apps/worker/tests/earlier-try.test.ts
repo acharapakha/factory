@@ -32,7 +32,7 @@ const SETUP = `
       : { baseRevision: base, headRevision: head, diffDigest: diff, labels, truncated: false, ...summary },
     earlierLabels: async () => [{ ...labels, uSources: ["pass before"] }],
     review: async (_, evenRevoked = false) => evenRevoked && "review" in extra ? extra.review : null,
-    reviewLabels: async (id) => id !== "reviewer" ? null : "reviewLabels" in extra ? extra.reviewLabels : { ...labels, uSources: ["website", "reviewer-input"] },
+    reviewLabels: async (id) => id === "other" ? extra.otherLabels ?? null : id !== "reviewer" ? null : "reviewLabels" in extra ? extra.reviewLabels : { ...labels, uSources: ["website", "reviewer-input"] },
   });
 `;
 
@@ -82,6 +82,10 @@ test("a try after an objection to the joined change gets the joined diff, object
     assert.equal(next.diffDigest, joinedDiff);
     assert.deepEqual(JSON.parse(next.objection), { summary: answer.summary, reasons: [reason], omittedReasons: 0 });
     assert.deepEqual(new Set(next.labels.uSources), new Set(["website", "pass before", "reviewer-input", digest(["review", "first", "r2", "reviewer"])]));
+    const both = { ...review, other: { runId: "other", answer } };
+    const second = await objected({}, { review: both, otherLabels: { ...labels, uSources: ["other-input"] } });
+    assert.ok(second.labels.uSources.includes("reviewer-input") && second.labels.uSources.includes("other-input"));
+    assert.ok(await objected({}, { review: { ...both, other: { runId: "other", answer: null } } }), "a silent reviewer adds no words");
     for (const [why, before, extra] of [
       ["changed ticket", { ticket: { objective: { text: text("1", "Other") } } }, {}],
       ["missing review", {}, { review: null }],
@@ -98,6 +102,8 @@ test("a try after an objection to the joined change gets the joined diff, object
       ["sensitive reviewer", {}, { reviewLabels: { ...labels, sensitive: true, sSources: ["private"] } }],
       ["unverified review labels", {}, { reviewLabels: null }],
       ["invalid review labels", {}, { reviewLabels: { ...labels, sensitive: false, sSources: ["private"] } }],
+      ["sensitive second reviewer", {}, { review: both, otherLabels: { ...labels, sensitive: true, sSources: ["private"] } }],
+      ["unverified labels of the second reviewer", {}, { review: both }],
     ]) assert.equal(await objected(before, extra), undefined, why);
   `);
 });

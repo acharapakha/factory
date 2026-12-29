@@ -4,8 +4,8 @@ import { dirname, resolve } from "node:path";
 import { findGitHubRepository } from "@acharapakha/factory-connectors/github";
 import { findLinearTeam } from "@acharapakha/factory-connectors/linear-agent";
 import { formats } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import {
+  connections,
   draftProjectFile,
   machineDefaults,
   parseProjectFileWithLaunch,
@@ -119,34 +119,17 @@ export async function findProject(
   if (!stored?.snapshot) return answer(invalid);
 
   const { account, repo, baseBranch, settings: codeHost } = repository;
-  const { connectorInstanceId: codeHostInstanceId, externalRepoId, baseRef } = codeHost;
   const {
     team: { key, name },
     settings: tracker,
   } = linear;
-  const connector = (connectorInstanceId: string) => ({
-    connectorInstanceId,
-    slot: "main",
-    requiredCapabilities: [],
-    enrollmentGeneration: 1,
-    configDigest: digest({ connectorInstanceId }),
-  });
   const result = draftProjectFile(
     parsed.value,
     defaults,
     { digest: stored.digest, values: stored.snapshot.values },
     {
       projectId,
-      allowedTeamIds: tracker.allowedTeamIds,
-      configuration: {
-        configId: "main",
-        repos: [{ repoId: "main", codeHostInstanceId, externalRepoId, baseRef }],
-        connectors: [
-          { port: "code-host", connector: codeHost.connector, ...connector(codeHostInstanceId) },
-          { port: "work-source", connector: tracker.connector, ...connector(tracker.connectorInstanceId) },
-        ],
-        profileImports: [],
-      },
+      ...connections(codeHost, tracker),
     },
   );
   if (!result || Buffer.byteLength(result.text) > 64 * 1024) return answer(invalid);

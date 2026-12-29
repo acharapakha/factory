@@ -14,6 +14,10 @@ export type RuntimeResolution =
        * The writer of this project may ask for helpers. Absent means no.
        */
       helpers?: true;
+      /**
+       * The change that this review stage looks at is big, so two reviewers look at it at once. Absent means one.
+       */
+      bigChange?: true;
     }
   | {
       variant: "unavailable";

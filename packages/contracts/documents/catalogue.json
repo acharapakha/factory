@@ -1505,7 +1505,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:5ebd66b0627c5e2da09561c40c6a630c79b17c90efd48b3f1f2469fc49a19d3b"
+      "digest": "sha256:e4a03bfd55ab5890696e242c3498975f914e41436cd90ceae4b8d6c93d0ff3d3"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -1817,7 +1817,7 @@
       "family": "releases",
       "name": "RuntimeResolution",
       "major": 1,
-      "digest": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
+      "digest": "sha256:e8727a5a155772484d30836de481ae68848385a9ee80e5947b246fdf28ca8711"
     },
     "urn:factory:releases:SelectionCommit:1": {
       "family": "releases",
@@ -2297,7 +2297,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:fe3b2f4679c2e32abeb2975bde2ee623b6b81561003f274481347102bf06c066"
+      "digest": "sha256:bf6abcce2b38a67483e10029129ebeabb73b9db88699d4a4bc595ce1b7bef24a"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3432,6 +3432,12 @@
       "name": "WorkReview",
       "major": 1,
       "digest": "sha256:87b4e12bef826ab8b57d1829a5fab4c03e32900fd57a337bb3b40cee7ec3aa60"
+    },
+    "urn:factory:work:WorkRuns:1": {
+      "family": "work",
+      "name": "WorkRuns",
+      "major": 1,
+      "digest": "sha256:01b9b7e2453b3fd64b7cc00ceb3dedd6bf935283570c66a2bba342a8b0f47d53"
     },
     "urn:factory:work:WorkStatus:1": {
       "family": "work",
@@ -5196,7 +5202,7 @@
       "inputDigest": "sha256:1626f477be9906f57390760575930a7f07d337686faebf0552f3ea10cb62ebe6",
       "output": ["urn:factory:releases:RuntimeResolution:1"],
       "outputDigests": {
-        "urn:factory:releases:RuntimeResolution:1": "sha256:f097e26c636bc6b288bfd9ef6fa9e0a559d375ed5054fde1b54501edb8245963"
+        "urn:factory:releases:RuntimeResolution:1": "sha256:e8727a5a155772484d30836de481ae68848385a9ee80e5947b246fdf28ca8711"
       },
       "identity": "workflowEffectSeq",
       "authority": "workflowControl",
@@ -7698,6 +7704,28 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkReview:1",
       "outputDigest": "sha256:87b4e12bef826ab8b57d1829a5fab4c03e32900fd57a337bb3b40cee7ec3aa60"
+    },
+    {
+      "operationId": "GetWorkRuns",
+      "description": "Check that GetProjectCapabilities lists GetWorkRuns before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/runs",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkRuns:1",
+      "noStore": true,
+      "outputDigest": "sha256:01b9b7e2453b3fd64b7cc00ceb3dedd6bf935283570c66a2bba342a8b0f47d53"
     },
     {
       "operationId": "GetWorkStatus",
