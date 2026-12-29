@@ -19,7 +19,7 @@ import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
-import { recordedNo, ship } from "./ship-stage.ts";
+import { type DeliveryPlace, recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
 /** Shared by the original writer, every helper and the closing runs. An explicit stage limit wins. */
@@ -45,6 +45,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   );
   state.approval = null;
   state.operation = null;
+  run.outsideMerged = false;
   run.reviewReturn = state.stage?.traversal.stageId === "review" ? "available" : null;
   state.stage = {
     tag: "pending",
@@ -55,9 +56,13 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   // Taskless deliveries claim with each approval ID.
   const claimId = uuid4();
   let claim = deferred ? null : { ...scope, claimId };
-  const deliveryTurn = deferred
-    ? (approval: Approval) => takeTurn(run, { ...scope, claimId: approval.approvalId }, approval)
-    : undefined;
+  const place: DeliveryPlace = {
+    released: false,
+    async takeTurn(approval) {
+      if (!deferred && !place.released) return true;
+      return takeTurn(run, { ...scope, claimId: deferred ? approval.approvalId : claimId }, approval);
+    },
+  };
   await run.enterStage({
     stageId,
     traversalId: scope.traversalId,
@@ -109,7 +114,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (tag === "cancelled" || (stageId === "review" && (tag === "done" || tag === "failed")))
           state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, runtime, limit, deliveryTurn);
+      exit = await passThrough(run, def, plan, scope, runtime, limit, place);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -177,10 +182,10 @@ async function passThrough(
   scope: Parameters<typeof selectRuntime>[1],
   runtime: StageRuntime,
   limit: Limit,
-  deliveryTurn?: (approval: Approval) => Promise<boolean>,
+  place: DeliveryPlace,
 ): Promise<GateExit> {
   if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
-  const exit: GateExit = ships(plan) ? await ship(run, def, scope, deliveryTurn) : { result: "clean" };
+  const exit: GateExit = ships(plan) ? await ship(run, def, scope, place) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }
 

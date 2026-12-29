@@ -17,6 +17,7 @@ activities:
   implements:
     - gate.assess.v1
     - gate.joinBase.v1
+    - gate.outsideReview.v1
     - gate.planPublication.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
@@ -86,6 +87,8 @@ and uses the actual first parent, which can differ from the approved base.
   The record also says whether the work type can take the change back (`mayReturn`, from the
   app). The desk offers that way only then. A `review_return` records a finding before approval
   and counts toward the return limit. It proves neither an owner decision nor a push.
+- `gate.outsideReview.v1` reads the approved pull request and returns whether it merged, is blocked under a review rule, or should go through normal dispatch.
+  A changed head or base, failed checks or missing observations leave the decision to dispatch.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before

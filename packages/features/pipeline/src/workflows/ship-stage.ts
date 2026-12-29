@@ -7,6 +7,7 @@ import type {
   EffectProposal,
   GateVerdict,
   Id,
+  RecordAcceptedInput,
   Scope,
   StepReconciliation,
 } from "@acharapakha/factory-contracts";
@@ -20,7 +21,7 @@ import {
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
 import { route, type ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
   dispatchEvents,
@@ -77,6 +78,8 @@ const ANSWER_POLL_MS = 6 * 60 * 60_000;
 const HELD_POLL_MS = 60 * 60_000;
 const HELD_POLLS = 24;
 const HELD_LATER_MS = 24 * 60 * 60_000;
+const OUTSIDE_REVIEW_POLL_MS = 30 * 60_000;
+const OUTSIDE_REVIEW_MAX_MS = 30 * 24 * 60 * 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -90,11 +93,16 @@ interface PassPlan {
 
 type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; readonly traversalId: Id };
 
+export interface DeliveryPlace {
+  released: boolean;
+  takeTurn(approval: Approval): Promise<boolean>;
+}
+
 export async function ship(
   run: ItemRun,
   def: ValidWorkType,
   scope: StageScope,
-  deliveryTurn?: (approval: Approval) => Promise<boolean>,
+  place: DeliveryPlace,
 ): Promise<GateExit> {
   const { state } = run;
   const joinReviewed = state.reviewingJoin === true;
@@ -276,14 +284,43 @@ export async function ship(
       case "expired":
         return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {
-        // Several items can publish at once. Only a merge takes a turn.
-        if (mergeStepId && deliveryTurn && !(await deliveryTurn(state.approval))) break;
+        const approval = state.approval;
+        const acceptance = mergeStepId ? { scope, operationKey, approvalId, mergeStepId } : null;
+        let outsideMerged = false;
+        const checksOutside = acceptance && proposal.steps.length === 1 && patched("wait-for-outside-review");
+        if (checksOutside) {
+          const outside = await waitForOutsideReview(run, acceptance, place);
+          if (outside === "expired") {
+            return leaveUnsent(run, scope, "approval_unusable", escalated("outside_review_wait_exhausted", approvalId));
+          }
+          outsideMerged = outside === "merged";
+        }
+        if (checksOutside && state.approval?.state !== "approved") break;
+        if (mergeStepId && place.released) {
+          const lost = () => state.approval?.state !== "approved";
+          while (!lost()) {
+            const answer = await run.outlast(run.call.endWait(scope));
+            await run.waitUntil(lost, answer.status === "granted" ? 0 : OUTSIDE_REVIEW_POLL_MS);
+            if (answer.status === "granted") break;
+          }
+          if (lost()) break;
+        }
+        // Several items can publish at once. Only dispatching a merge takes a turn.
+        if (mergeStepId && !outsideMerged && !(await place.takeTurn(approval))) break;
+        if (checksOutside && state.approval?.state !== "approved") break;
+        if (mergeStepId) place.released = false;
         move(run, "approved");
-        const end = await dispatchAll(run, def, scope, plan.answer, {
-          operationId: proposed.operationId,
-          approvalId,
-          digestOf: (stepId) => stepScopeDigest(decision.scope, proposal, stepId),
-        });
+        if (outsideMerged) {
+          run.outsideMerged = true;
+          move(run, "all_steps_verified");
+        }
+        const end = outsideMerged
+          ? "complete"
+          : await dispatchAll(run, def, scope, plan.answer, {
+              operationId: proposed.operationId,
+              approvalId,
+              digestOf: (stepId) => stepScopeDigest(decision.scope, proposal, stepId),
+            });
         if (end === "base_moved") {
           const joined = await join(run, scope, baseMoved(approvalId));
           if (joined === "joined") continue;
@@ -292,16 +329,14 @@ export async function ship(
         if (end === "joined") continue;
         if (end === "not_started") break;
         if (end !== "complete") return end;
-        if (!mergeStepId) {
+        if (!acceptance) {
           const used = state.usedApprovals.at(-1);
           if (used) used.published = true;
           state.pushProved = true;
           await run.operationClosed();
           continue;
         }
-        const accepted = await run.finish(
-          orNull(run.call.recordAccepted({ scope, operationKey, approvalId, mergeStepId })),
-        );
+        const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
         // A stored revision proves this ship only when it names the approval just used.
         if (accepted?.integrityDecisionRef !== approvalId)
           return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
@@ -314,6 +349,40 @@ export async function ship(
     move(run, "approval_lost", voids < MAX_VOIDS);
     if (voids >= MAX_VOIDS) return escalated("approval_voided_repeatedly", approvalId);
   }
+}
+
+/** Polls before any merge dispatch. The delivery gives up its place for the whole host wait. */
+async function waitForOutsideReview(
+  run: ItemRun,
+  input: RecordAcceptedInput & { scope: StageScope },
+  place: { released: boolean },
+) {
+  const { scope } = input;
+  const approved = () => run.state.approval?.state === "approved";
+  const read = () => run.during(orNull(run.call.outsideReview(input)));
+  let result = await read();
+  if (result !== "wait" || !approved()) return result;
+
+  const until = now() + OUTSIDE_REVIEW_MAX_MS;
+  const publication = run.state.usedApprovals.findLast(
+    (used) => used.published && used.traversalId === scope.traversalId,
+  )?.operationKey;
+  if (publication !== undefined) {
+    // Capture the stored release before a revocation can restart this traversal's gate.
+    const answer = await run.outlast(run.call.startWait({ ...scope, publication }));
+    if (answer.variant === "waiting") place.released = true;
+    await run.waitUntil(() => true);
+  }
+
+  while (result === "wait" && approved()) {
+    await run.waitUntil(() => !approved(), Math.max(0, Math.min(OUTSIDE_REVIEW_POLL_MS, until - now())));
+    if (!approved()) break;
+    if (now() >= until) return "expired" as const;
+    await recordedNo(run, scope, input.approvalId);
+    if (approved()) result = await read();
+  }
+
+  return result;
 }
 
 async function verifyMain(

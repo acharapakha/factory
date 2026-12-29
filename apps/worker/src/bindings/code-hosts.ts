@@ -1,6 +1,7 @@
 import { type CheckLogs, githubEntry, type githubReadGuide } from "@acharapakha/factory-connectors/github";
 import type { ProjectConfiguration } from "@acharapakha/factory-contracts";
 import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
+import type { GateHost } from "@acharapakha/factory-features/ship/activities";
 import type { CodeHost, CodeHostRepo } from "@acharapakha/factory-ports/code-host";
 import type { CheckLogHost } from "./check-log.ts";
 
@@ -10,6 +11,7 @@ export interface Place {
 
 /** What the worker needs of a code host. A test on this machine brings another one. */
 export type WorkerHost = BrokerDependencies["host"] &
+  GateHost &
   Pick<CodeHost, "liveFacts" | "getChecks"> &
   Pick<ReturnType<typeof githubEntry.open>, "mirrorRepository"> &
   CheckLogHost;

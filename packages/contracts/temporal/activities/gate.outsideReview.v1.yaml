@@ -1,0 +1,15 @@
+id: gate.outsideReview.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:RecordAcceptedInput:1
+output: urn:factory:ship:OutsideReview:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

@@ -352,6 +352,7 @@ export function healthy(): Fakes {
       completionEvidenceRef: "ev-probe",
     }),
     "gate.verifyMain.v1": async () => ({ variant: "passed" }),
+    "gate.outsideReview.v1": async () => "go_on",
     "gate.recordAccepted.v1": async ({ approvalId }) => ({ ...ACCEPTED, integrityDecisionRef: approvalId }),
   };
 }
@@ -558,7 +559,16 @@ export class Item {
   }
 
   sleep(
-    duration: "2 days" | "3 hours" | "29 minutes" | "10 minutes" | "3 minutes" | "2 minutes" | "1 minute" | "2 seconds",
+    duration:
+      | "2 days"
+      | "3 hours"
+      | "31 minutes"
+      | "29 minutes"
+      | "10 minutes"
+      | "3 minutes"
+      | "2 minutes"
+      | "1 minute"
+      | "2 seconds",
   ): Promise<void> {
     return this.#env.sleep(duration);
   }
