@@ -7,7 +7,11 @@ type Ticket = TicketList["tickets"][number];
 /** By the tracker's number: 1 is the most urgent, and 0 is none. */
 const PRIORITIES: readonly Ticket["priority"][] = ["none", "urgent", "high", "medium", "low"];
 
-export async function readCandidates(reader: Pick<WorkSource, "listQueue">, automatic: boolean) {
+export async function readCandidates(
+  reader: Pick<WorkSource, "listQueue">,
+  automatic: boolean,
+  first?: ReadonlySet<string>,
+) {
   const result = await reader.listQueue();
   if (!result.ok) return err(result.error.kind);
   const { tickets, complete, backlog } = result.value;
@@ -17,7 +21,7 @@ export async function readCandidates(reader: Pick<WorkSource, "listQueue">, auto
     return [{ ...ticket, state: category, priority: named }];
   });
   if (candidates.length !== tickets.length) return err("malformed_payload");
-  const ordered = orderCandidates(candidates, automatic);
+  const ordered = orderCandidates(candidates, automatic, first);
   return ordered.ok ? ok({ ...ordered.value, complete, backlog }) : ordered;
 }
 

@@ -38,6 +38,7 @@ let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
 const width = mode === "four" ? 4 : 2;
 if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
+if (mode === "clashed") tickets = [queued("EX-3", 1), queued("EX-2", 3), { ...queued("EX-1", 3), createdAtMs: 9 }];
 if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
 if (mode === "nothing" || mode === "slow") tickets = [];
 // The plan modes: one title asks for a plan, and one only mentions it.
@@ -104,6 +105,7 @@ mock.module("@acharapakha/factory-platform-db", {
             ? 0
             : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
         ticketsAtWork: async () => new Map(atWork.get(projectId)),
+        clashedTickets: async () => new Set(mode === "clashed" ? ["id-EX-1"] : []),
       }),
     readProjectSetup: async () => ({
       digest: "setup",

@@ -88,7 +88,11 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       report(workType.error);
       return true;
     }
-    const atWork = await readTogether(context, (read) => read.ticketsAtWork(project.connectorInstanceId));
+    const { atWork, first } = await readTogether(context, async (read) => ({
+      atWork: await read.ticketsAtWork(project.connectorInstanceId),
+      // Their work is finished. The longer they wait, the more the target branch moves away from it.
+      first: await read.clashedTickets(project.connectorInstanceId),
+    }));
     const local = new Map<string, "working" | "failed">();
     for (const id of atWork.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
@@ -97,7 +101,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
     while (!stopped && places > 0) {
-      const selected = await selectReadyTicket({ reader: kept, project, workType: workType.value, local });
+      const selected = await selectReadyTicket({ reader: kept, project, workType: workType.value, local, first });
       if (!selected.ok) {
         report(selected.error);
         break;
