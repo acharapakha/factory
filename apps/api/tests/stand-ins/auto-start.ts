@@ -58,6 +58,7 @@ const atWork = new Map<string, Map<string, string>>([
 ]);
 let agents = 0;
 let broken = mode === "failure";
+const connector = mode === "no-tracker" ? "connector-other" : "connector-linear";
 const gate = Promise.withResolvers<void>();
 
 /** What the start hands to storage. */
@@ -108,7 +109,7 @@ mock.module("@acharapakha/factory-platform-db", {
         profileId: "profile",
         workType: "ticket_without_validation",
         allowedTeamIds: [teamId],
-        configuration: { connectors: [{ port: "work-source", connectorInstanceId }] },
+        configuration: { connectors: [{ port: "work-source", connector, connectorInstanceId }] },
       },
     }),
     readRuntimeRelease: async () => ({

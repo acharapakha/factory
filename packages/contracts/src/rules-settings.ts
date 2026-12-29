@@ -30,7 +30,7 @@ export function settingsRules(node: Readonly<Record<string, unknown>>, path: str
   if (typeof connector === "string" && typeof slot === "string" && typeof port === "string") {
     const prepared = record(config) && typeof config.variant === "string";
     const selected = typeof configDigest === "string" && typeof enrollmentGeneration === "number";
-    // Unknown registrations are rejected by the schema.
+    // A project configuration may name a connector that isn't known here. Opening it checks that it is there.
     const expectedPort = registeredPorts.get(connector);
     if ((prepared || selected) && expectedPort && port !== expectedPort)
       out.push({ rule: "connector-registration", path: `${path}/port`, what: "Port must match the connector" });

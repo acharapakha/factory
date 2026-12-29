@@ -248,7 +248,7 @@ export function additionEffects({
       const { repositories, teams } = project.claims;
       const repository = claims.repositories.find((each) => repositories.includes(each));
       if (!repository && !claims.teams.some((each) => teams.includes(each))) continue;
-      say(`Project ${id} (${lifecycle}) already has ${repository ?? "the Linear team"} that ${name} asks for.`);
+      say(`Project ${id} (${lifecycle}) already has ${repository ?? "the team"} that ${name} asks for.`);
       return { ...checking(repository ? "repository_in_use" : "team_in_use"), subjectId: id };
     }
     read_.set(projectId, project);

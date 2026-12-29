@@ -200,6 +200,21 @@ test("the preview names the project file's Linear project, and its digest covers
   assert.equal(fake.mutations, 0);
 });
 
+// Why: the ID of another tracker can look like Linear's. Its tickets must never go to Linear.
+test("a project that names another tracker after the preview gets no ticket in Linear", async (t) => {
+  const { at, fake, opened, run, digest } = await home(t);
+  const shown = await run([ITEM]);
+  writeFileSync(
+    join(at.home, "project.yaml"),
+    projectFile([TEAM]).replace("connector: connector-linear", "connector: connector-other"),
+  );
+  const out = "This command creates tickets only in Linear. The project's tracker is connector-other.";
+  assert.deepEqual(await run([ITEM, "--seen", digest(shown.out)]), { code: 1, out });
+  assert.deepEqual(await run([ITEM]), { code: 1, out });
+  assert.equal(opened.length, 0);
+  assert.equal(fake.mutations, 0);
+});
+
 test("a second call finds the saved report and its journal in the same place", async (t) => {
   const { at, fake, run, digest } = await home(t);
   const file = join(at.home, "plans", `${ITEM}.json`);
