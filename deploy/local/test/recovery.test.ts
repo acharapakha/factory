@@ -729,10 +729,11 @@ const holdPath = (home: string) => join(home, "project-requests", "hold.json");
 
 async function newHold(home: string, previous?: string) {
   const file = holdPath(home);
-  for (let attempt = 0; attempt < 20; attempt++) {
+  const deadline = performance.now() + 4_000;
+  while (performance.now() < deadline) {
     const since = readAdditionHold(file)?.since;
     if (since && since !== previous) return since;
-    await nextTurn();
+    await Bun.sleep(1);
   }
   expect.unreachable("Maintenance did not publish its hold.");
 }

@@ -11,6 +11,8 @@ import { existsSync as fileExists, readFileSync as readFile, statSync } from "no
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+const stackParts = ["nats", "upgrade"];
+
 type Entry = Readonly<Record<string, string>>;
 /** Selected suites and their matrix entries. Images and container runtime share a workflow job. */
 export type Jobs = Record<string, Entry[]>;
@@ -300,8 +302,11 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
         files: all.reach(rootsOf(imageSteps.filter(runtimeStep).join("\n"), all)),
       },
     );
-    for (const name of STAND_INS)
-      found.push({ job: name, entry: {}, files: all.reach(rootsOf(job(ci, name), all), true) });
+    for (const name of STAND_INS) {
+      const files = all.reach(rootsOf(job(ci, name), all), true);
+      const entries = name === "local-stack" ? stackParts.map((part) => ({ part })) : [{}];
+      for (const entry of entries) found.push({ job: name, entry, files });
+    }
     read = { jobs: found, used: all.used(), proofs };
     return read;
   }

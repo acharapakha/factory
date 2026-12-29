@@ -171,7 +171,7 @@ async function statusOf(ticket: Ticket, stateDir: string, state: "running" | "ca
   }
 }
 
-test("open tickets stay through restarts and updates, and a changed program ends its ticket instead of starting", async () =>
+test("open tickets stay through restarts and updates", async () =>
   withStartLock(async () => {
     const factory = recoveryHome(undefined, standInFor);
     const claude = install();
@@ -262,6 +262,20 @@ test("open tickets stay through restarts and updates, and a changed program ends
       expect(last.text).not.toMatch(/Open tickets keep/);
       if (!setup) expect.unreachable();
       expect(await setupOutput(setup.args, setup.env)).not.toMatch(/Open tickets keep/);
+      expectNoPasswords(factory, first.text + last.text);
+    } finally {
+      await lab.close();
+      claude.dispose();
+    }
+  }));
+
+test("a changed program ends its ticket instead of starting", async () =>
+  withStartLock(async () => {
+    const factory = recoveryHome(undefined, standInFor);
+    const claude = install();
+    const lab = await Lab.open();
+    try {
+      claude.update("2.1.357");
       const pinned = await claude.runtime.start(claude.spec);
       const refused = Promise.withResolvers<Error>();
       const turn = standIn("session.runTurn.v1", (world) => async (request) => {
@@ -315,48 +329,57 @@ test("open tickets stay through restarts and updates, and a changed program ends
         expect(await statusOf(ticket, factory.at.home, ended.item.tag)).toMatchObject({ status: "failed" });
         expect(claude.launches()).toHaveLength(1);
       });
-
-      const source = repositoryPath(factory.at.data, PROJECT, "main");
-      const copied = "a".repeat(40);
-      const url = "https://github.com/octo/repo1.git";
-      standInFor({
-        "mirror-git": ({ args }) => {
-          if (args.includes("clone")) {
-            expect(args.at(-2)).toBe(url);
-            expect(args).toContain("main");
-            return {};
-          }
-          expect(args).toContain(`--git-dir=${source}`);
-          if (args.includes("config")) return { stdout: `remote.origin.url\n${url}\0` };
-          if (args.includes("rev-parse")) return { stdout: copied };
-          if (args.includes("fetch") || args.includes("update-ref")) return {};
-          return expect.unreachable(args.join(" "));
-        },
-      });
-      const git = gitRunner(1_000, async ({ args, env }) => {
-        const stdout = await ask("mirror-git", args, env, true);
-        return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
-      });
-      try {
-        expect(
-          await mirrorRepository(
-            async () => ({ ok: true, value: { token: { reveal: () => "synthetic-gh-token" } } }),
-            git,
-            "github.com",
-            { repo: { owner: "octo", name: "repo1" }, branch: "main", path: source },
-          ),
-        ).toEqual({ ok: true, value: { revision: copied } });
-      } finally {
-        await git.dispose();
-      }
-      const after = await factory.start("up");
-      expect(existsSync(source)).toBe(true);
-      for (const name of readdirSync(join(factory.at.secrets, "postgres"))) {
-        const secret = readFileSync(join(factory.at.secrets, "postgres", name), "utf8").trim();
-        expect(first.text + last.text + after.text).not.toContain(secret);
-      }
     } finally {
       await lab.close();
       claude.dispose();
     }
+  }));
+
+function expectNoPasswords(factory: ReturnType<typeof recoveryHome>, text: string) {
+  for (const name of readdirSync(join(factory.at.secrets, "postgres"))) {
+    const secret = readFileSync(join(factory.at.secrets, "postgres", name), "utf8").trim();
+    expect(text).not.toContain(secret);
+  }
+}
+
+test("a mirrored repository remains after the factory starts", async () =>
+  withStartLock(async () => {
+    const factory = recoveryHome(undefined, standInFor);
+    factory.put("partial", factory.healthy);
+    const source = repositoryPath(factory.at.data, PROJECT, "main");
+    const copied = "a".repeat(40);
+    const url = "https://github.com/octo/repo1.git";
+    standInFor({
+      "mirror-git": ({ args }) => {
+        if (args.includes("clone")) {
+          expect(args.at(-2)).toBe(url);
+          expect(args).toContain("main");
+          return {};
+        }
+        expect(args).toContain(`--git-dir=${source}`);
+        if (args.includes("config")) return { stdout: `remote.origin.url\n${url}\0` };
+        if (args.includes("rev-parse")) return { stdout: copied };
+        if (args.includes("fetch") || args.includes("update-ref")) return {};
+        return expect.unreachable(args.join(" "));
+      },
+    });
+    const git = gitRunner(1_000, async ({ args, env }) => {
+      const stdout = await ask("mirror-git", args, env, true);
+      return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
+    });
+    try {
+      expect(
+        await mirrorRepository(
+          async () => ({ ok: true, value: { token: { reveal: () => "synthetic-gh-token" } } }),
+          git,
+          "github.com",
+          { repo: { owner: "octo", name: "repo1" }, branch: "main", path: source },
+        ),
+      ).toEqual({ ok: true, value: { revision: copied } });
+    } finally {
+      await git.dispose();
+    }
+    const after = await factory.start("up");
+    expect(existsSync(source)).toBe(true);
+    expectNoPasswords(factory, after.text);
   }));

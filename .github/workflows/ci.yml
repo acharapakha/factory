@@ -267,11 +267,16 @@ jobs:
           advanced-security: false
 
   test:
+    name: test (${{ matrix.part }})
     permissions:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tooling, features, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -287,11 +292,13 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-          scanner: "true"
-      - name: Install oasdiff for contracts
+          scanner: ${{ matrix.part == 'rest' }}
+      - if: matrix.part == 'rest'
+        name: Install oasdiff for contracts
         id: oasdiff
         uses: $/.github/actions/oasdiff
-      - name: Check generated contracts and compatibility
+      - if: matrix.part == 'rest'
+        name: Check generated contracts and compatibility
         shell: bash
         working-directory: packages/contracts
         env:
@@ -303,16 +310,25 @@ jobs:
           run_parallel pnpm run check
           run_parallel pnpm run compat --base "$BASE"
           wait_parallel
-      - env:
+      - shell: bash
+        env:
+          PART: ${{ matrix.part }}
           OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
           TURBO_SCM_BASE: HEAD^1
           TURBO_SCM_HEAD: HEAD
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            pnpm run test:changed
-          else
-            pnpm run test
-          fi
+          scope=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then scope+=(--affected); fi
+          case "$PART" in
+            tooling) filters=(--filter=@acharapakha/factory-tooling) ;;
+            features) filters=(--filter=@acharapakha/factory-features --filter=@acharapakha/factory-connectors) ;;
+            rest) filters=('--filter=!@acharapakha/factory-tooling' '--filter=!@acharapakha/factory-features' '--filter=!@acharapakha/factory-connectors') ;;
+            *) exit 1 ;;
+          esac
+          status=0
+          pnpm exec turbo run test --concurrency=1 --continue=always "${scope[@]}" "${filters[@]}" || status=$?
+          if [ "$PART" = tooling ]; then pnpm run test:scripts; fi
+          exit "$status"
 
   isolation:
     permissions:
@@ -357,6 +373,7 @@ jobs:
           PART: ${{ matrix.part }}
 
   local-stack:
+    name: local-stack (${{ matrix.part }})
     permissions:
       contents: read
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
@@ -364,6 +381,10 @@ jobs:
     if: fromJSON(needs.prepare.outputs.jobs)['local-stack'][0]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.jobs)['local-stack'] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -391,17 +412,18 @@ jobs:
           group: temporal
       # Also pull any new services before they have a cache group.
       - run: docker compose -f deploy/local/compose.yaml pull --quiet --policy missing
-      - shell: bash
+      - if: matrix.part == 'nats'
+        shell: bash
         run: |
           source .github/parallel.sh
           run_parallel docker compose -f deploy/local/compose.yaml config -q
           run_parallel shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-          # Together the two suites need more Docker networks than a runner has.
           status=0
           deploy/local/test/nats.test.sh --stack || status=$?
-          deploy/local/test/upgrade.test.sh || status=$?
           wait_parallel || status=$?
           exit "$status"
+      - if: matrix.part == 'upgrade'
+        run: deploy/local/test/upgrade.test.sh
 
   trace-storage:
     permissions:

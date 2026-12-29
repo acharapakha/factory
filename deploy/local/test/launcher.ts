@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { setImmediate } from "node:timers/promises";
+
 import { httpHandler } from "../../../apps/api/src/bindings/http.ts";
 import { instanceProjects } from "../../../apps/api/src/bindings/instance-projects.ts";
 import { operator } from "../../../apps/api/src/bindings/logins.ts";
@@ -27,12 +27,11 @@ import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/i
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { createClient } from "../../../packages/contracts/src/sdk.ts";
 import { changeProjectFile, machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
-import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.ts";
 import { storageChecks } from "../recovery.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
 
-import { additionsStarting, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
+import { additionsStarting, fixturePacks, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
 
 export interface Readiness {
   readonly served: string[];
@@ -64,8 +63,9 @@ export async function advance(ms: number) {
 }
 
 export async function until(done: () => boolean, what: () => string) {
-  for (let tries = 0; !done(); tries++) {
-    if (tries > 3000) expect.unreachable(`Waited too long.\n${what()}`);
+  const deadline = performance.now() + 4_000;
+  while (!done()) {
+    if (performance.now() >= deadline) expect.unreachable(`Waited too long.\n${what()}`);
     await advance(20);
   }
 }
@@ -95,7 +95,7 @@ class Handle extends EventEmitter {
 }
 
 export async function factory() {
-  jest.useFakeTimers();
+  jest.useFakeTimers({ doNotFake: ["performance"] });
   const first = 8080;
   const baseUrl = "http://127.0.0.1:8080";
   const home = recoveryHome();
@@ -174,7 +174,9 @@ export async function factory() {
     );
     rmSync(readyFile, { force: true });
   }
+  const flagReleased = new EventEmitter();
   onTestFinished(async () => {
+    for (const name of flagReleased.eventNames()) flagReleased.emit(name);
     for (const controller of stop) controller.abort();
     for (const handle of handles) handle.finish(1);
     await advance(1000);
@@ -188,7 +190,16 @@ export async function factory() {
     return true;
   }
   async function waitForFlag(name: string, signal?: AbortSignal) {
-    while (has(name) && !signal?.aborted) await setImmediate();
+    if (!has(name) || signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const release = () => {
+        signal?.removeEventListener("abort", release);
+        flagReleased.off(name, release);
+        resolve();
+      };
+      flagReleased.on(name, release);
+      signal?.addEventListener("abort", release, { once: true });
+    });
   }
   const projectsOnDisk = () =>
     existsSync(join(at.home, "projects")) &&
@@ -308,7 +319,7 @@ export async function factory() {
         if (change.linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
         else {
           const earlier = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
-          const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+          const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await fixturePacks());
           const edited = changeProjectFile(
             earlier,
             { ...(change.effort && { effort: change.effort }) },
@@ -491,6 +502,7 @@ export async function factory() {
       supervisor,
       output: { log: write, error: write },
       repository: root,
+      packs: fixturePacks,
       boardContractFile: path("client-release.json"),
       nodeVersion: "26",
       image: () => async () => ({ ok: true, stdout: IMAGE, output: "" }),
@@ -673,7 +685,10 @@ export async function factory() {
   }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
   const stored = () => rows().map(({ projectId }) => projectId);
-  const remove = (name: string) => rmSync(join(root, name));
+  const remove = (name: string) => {
+    rmSync(join(root, name));
+    flagReleased.emit(name);
+  };
   return {
     ...home,
     claims,

@@ -987,8 +987,8 @@ type Found =
   | { readonly missing: string[]; readonly projects: LocalProject[] };
 
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
-export async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+export async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft, packs = loadPacks) {
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await packs());
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
@@ -1003,13 +1003,19 @@ export async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draf
 }
 
 /** Use setup's parser for the whole set. Keep the more detailed diagnostics of the original project check. */
-async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[], check = checkProject) {
+async function configured(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  missing: string[],
+  check = checkProject,
+  packs = loadPacks,
+) {
   const projects: LocalProject[] = [];
   const notices: string[] = [];
   const legacy = projectFile(at);
   if (!existsSync(at.home)) return { projects, notices };
   try {
-    const files = await readLocal(at, env);
+    const files = await readLocal(at, env, undefined, packs);
     notices.push(...files.notices);
     projects.push(...files.projects);
   } catch (error) {
@@ -1107,6 +1113,7 @@ export interface StartSystem {
   inspect?: Parameters<typeof outsideWork>[3];
   run?: typeof ask;
   repository?: string;
+  packs?: typeof loadPacks;
   nodeVersion?: string;
   image?: typeof imageProgram;
   checkProject?: typeof checkProject;
@@ -1139,7 +1146,7 @@ async function lookAtMachine(
   const checkout = await readBuild(env, repository, run);
   const missing: string[] = [];
   const diagnostics: string[] = [];
-  const { projects, notices } = await configured(at, env, diagnostics, system.checkProject);
+  const { projects, notices } = await configured(at, env, diagnostics, system.checkProject, system.packs);
   const needsFile = !projects.length && !diagnostics.length && !existsSync(join(at.home, "installation.json"));
   if (needsFile && !existsSync(projectFile(at))) missing.push(noProject);
   if (existsSync(accountFile(at))) missing.push(...listed(fileProblem(accountFile(at))));
@@ -1623,7 +1630,7 @@ export async function up(
         jobs,
         added,
         programs,
-        read: async (draft) => (await readLocal(at, env, draft)).projects,
+        read: async (draft) => (await readLocal(at, env, draft, system.packs)).projects,
         record: (all, selected) => bind(all).save(selected),
         unchanged,
         rehearse,

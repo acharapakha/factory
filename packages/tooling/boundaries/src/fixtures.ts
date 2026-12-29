@@ -18,7 +18,7 @@ import { Worker } from "node:worker_threads";
 import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencyResolver, dependencySource, RULES, type Rule } from "./checks.ts";
 import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
-import { type CheckOutcome, type Commands, type GateRun, runGate } from "./gate.ts";
+import { type Commands, type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
 import { request } from "./worker.ts";
@@ -70,9 +70,26 @@ function readFixture(dir: string, name: string): Fixture {
   return { name, check, rule: isRule(rule) ? rule : undefined, remove };
 }
 
+/** Read the common fixture inputs once per run. Each fixture still writes its own files. */
+function snapshotTree(source: string): (destination: string) => void {
+  const entries = readdirSync(source, { withFileTypes: true }).map((entry) => {
+    const path = join(source, entry.name);
+    if (entry.isDirectory()) return { name: entry.name, copy: snapshotTree(path) };
+    const mode = lstatSync(path).mode;
+    if (!entry.isFile()) return { name: entry.name, copy: (target: string) => cpSync(path, target) };
+    const contents = readFileSync(path);
+    return { name: entry.name, copy: (target: string) => writeFileSync(target, contents, { mode }) };
+  });
+  return (destination) => {
+    mkdirSync(destination, { recursive: true });
+    for (const { name, copy } of entries) copy(join(destination, name));
+  };
+}
+
 /** The clean tree with the fixture's removals and its `tree/` overlay applied, in a temporary folder. */
-function materialize(dir: string, fixture: Fixture, root: string): void {
-  cpSync(join(dir, "clean"), root, { recursive: true });
+function materialize(dir: string, fixture: Fixture, root: string, copyClean?: (root: string) => void): void {
+  if (copyClean) copyClean(root);
+  else cpSync(join(dir, "clean"), root, { recursive: true });
   for (const path of fixture.remove) {
     const target = resolve(root, path);
     if (!target.startsWith(`${root}${sep}`))
@@ -211,6 +228,7 @@ export async function runFixture(
   modes: readonly FixtureMode[],
   commands: Commands = {},
   temp = tmpdir(),
+  copyClean?: (root: string) => void,
 ): Promise<FixtureResult[]> {
   const wantIsolated = modes.includes("isolated");
   const wantCombined = modes.includes("combined");
@@ -219,7 +237,7 @@ export async function runFixture(
 
   const root = mkdtempSync(join(temp, `boundaries-${fixture.name}-`));
   try {
-    materialize(dir, fixture, root);
+    materialize(dir, fixture, root, copyClean);
     if (fixture.rule === undefined) {
       const outcome = (await runGate(root, [fixture.check], commands)).outcomes[0];
       const got =
@@ -228,11 +246,15 @@ export async function runFixture(
       return [{ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` }];
     }
     const out: FixtureResult[] = [];
-    // Only the two proofs on this immutable copy can share a bundle result.
-    let bundle: CheckOutcome | undefined;
+    const combined = CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
+    // Checks read the same immutable tree. Run the fixture's check first so its
+    // isolated verdict is independent, then reuse it in the combined verdict.
+    const checks = wantIsolated
+      ? [fixture.check, ...(wantCombined ? combined.filter((check) => check !== fixture.check) : [])]
+      : combined;
+    const run = await runGate(root, checks, commands);
     if (wantIsolated) {
-      const outcome = (await runGate(root, [fixture.check], commands)).outcomes[0];
-      if (fixture.check === "C7") bundle = outcome;
+      const outcome = run.outcomes[0];
       const ok =
         outcome?.kind === "failed" &&
         outcome.findings.every((f) => f.rule === fixture.rule) &&
@@ -242,11 +264,12 @@ export async function runFixture(
       out.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
     }
     if (wantCombined) {
-      const checks = bundle || CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
-      const run = await runGate(root, checks, commands);
-      const outcomes = bundle ? [...run.outcomes, bundle] : run.outcomes;
-      const findings = outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
-      const state = bundle && bundle.kind !== "passed" ? "failed" : run.state;
+      const byCheck = new Map(run.outcomes.map((outcome) => [outcome.check, outcome]));
+      const findings = combined.flatMap((check) => {
+        const outcome = byCheck.get(check);
+        return outcome?.kind === "failed" ? outcome.findings : [];
+      });
+      const state = run.state;
       const ok = state === "failed" && findings.some((f) => f.rule === fixture.rule);
       out.push({
         name: fixture.name,
@@ -385,7 +408,9 @@ export async function runFixtures(
       .map((name) => readFixture(dir, name));
 
     if (commands) {
-      for (const fixture of fixtures) results.push(...(await runFixture(dir, fixture, modes, commands, temp)));
+      const copyClean = snapshotTree(join(dir, "clean"));
+      for (const fixture of fixtures)
+        results.push(...(await runFixture(dir, fixture, modes, commands, temp, copyClean)));
     } else results.push(...(await runFixturesParallel(dir, fixtures, modes)));
 
     const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));

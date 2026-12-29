@@ -7,7 +7,7 @@ export const baseUrl = "http://127.0.0.1:8080";
 
 // Keep requests in memory, including duplicate header lines that fetch would combine.
 export function service(...args: Parameters<typeof httpHandler>) {
-  jest.useFakeTimers();
+  jest.useFakeTimers({ doNotFake: ["performance"] });
   onTestFinished(() => {
     jest.useRealTimers();
   });

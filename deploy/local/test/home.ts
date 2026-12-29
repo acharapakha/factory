@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import type { standInFor as registerPrograms, Program as StandIn } from "@acharapakha/factory-testkit-processes";
 import type { ProjectAdditions } from "../../../apps/api/src/bindings/project-requests.ts";
 import { migrate } from "../../../apps/migrate/src/bindings/migration.ts";
+import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
 import { readBuild } from "../build.ts";
 import { checkCommand } from "../check.ts";
@@ -72,8 +73,13 @@ function stackConfig(): string {
   });
 }
 
+let shippedPacks: ReturnType<typeof loadPacks> | undefined;
+export const fixturePacks: typeof loadPacks = () => (shippedPacks ??= loadPacks());
+
+const defaultConfig = stackConfig();
+
 /** The checkout and private files used by local recovery scenarios. */
-export function recoveryHome(config = stackConfig(), standInFor?: typeof registerPrograms) {
+export function recoveryHome(config = defaultConfig, standInFor?: typeof registerPrograms) {
   const user = home();
   const at = places(join(user, ".factory"));
   const root = join(user, "checkout");
@@ -608,6 +614,7 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
     };
     const system: StartSystem = {
       repository: root,
+      packs: fixturePacks,
       nodeVersion: "26",
       run: ask,
       docker,

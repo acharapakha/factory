@@ -100,3 +100,14 @@ test("only the small main job is scheduled and can dispatch CI", () => {
   expect(schedule).toMatch(/node scripts\/schedule-full-run.ts/);
   expect(schedule).not.toMatch(/install|secrets\.|workflow_dispatch|pull_request/);
 });
+
+test("the merge queue gates both stack suites and every unit test part", () => {
+  const tests = job("test");
+  const stack = job("local-stack");
+  const gate = job("ci-ok");
+  expect(tests).toMatch(/name: test \(.*matrix\.part.*\)/);
+  expect(stack).toMatch(/name: local-stack \(.*matrix\.part.*\)/);
+  expect(stack).toMatch(/if: matrix\.part == 'nats'\s+shell: bash\s+run: \|[\s\S]*nats\.test\.sh --stack/);
+  expect(stack).toMatch(/if: matrix\.part == 'upgrade'\s+run: deploy\/local\/test\/upgrade\.test\.sh/);
+  expect(gate).toMatch(/needs: \[[^\]]*\btest\b[^\]]*\blocal-stack\b/);
+});

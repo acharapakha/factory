@@ -91,9 +91,13 @@ const rootScripts: { scripts: Record<string, string> } = JSON.parse(readFileSync
 
 // Why: Turbo owns the package dependency graph and includes dependants of what a PR touches.
 test("pull requests test affected packages and other events test all packages", () => {
-  expect(unitJob).toMatch(
-    /if \[ "\$GITHUB_EVENT_NAME" = pull_request \]; then\s+pnpm run test:changed\s+else\s+pnpm run test\s+fi/,
+  expect(unitJob).toContain("part: [tooling, features, rest]");
+  expect(unitJob).toContain('if [ "$GITHUB_EVENT_NAME" = pull_request ]; then scope+=(--affected); fi');
+  expect(unitJob).toContain(
+    `turbo run test --concurrency=1 --continue=always "\${scope[@]}" "\${filters[@]}" || status=$?`,
   );
+  expect(unitJob).toContain('if [ "$PART" = tooling ]; then pnpm run test:scripts; fi');
+  expect(unitJob).toContain('exit "$status"');
   expect(unitJob).toContain("TURBO_SCM_BASE: HEAD^1");
   expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
   expect(unitJob).toContain("fetch-depth: 2");
@@ -112,7 +116,9 @@ test("the test job installs oasdiff and runs the contract checks with the event 
   expect(unitJob).toContain("working-directory: packages/contracts");
   expect(unitJob).toContain("github.event.merge_group.base_sha || 'HEAD^1'");
   expect(unitJob).toMatch(/run_parallel pnpm run check\s+run_parallel pnpm run compat --base "\$BASE"\s+wait_parallel/);
-  expect(unitJob).not.toMatch(/shard|matrix:/);
+  expect(unitJob).not.toMatch(/shard/);
+  expect(unitJob.match(/if: matrix.part == 'rest'/g)).toHaveLength(2);
+  expect(unitJob).toContain(`scanner: \${{ matrix.part == 'rest' }}`);
 });
 
 // Why: packages with only a test script already ran in the shared test job.
@@ -192,7 +198,7 @@ test("text for people and the tests of one package run none of the long jobs", (
 test("the long jobs follow their subjects and proof files", () => {
   const reached = {
     "packages/features/session/src/activities/index.ts": ["isolation features", "isolation races"],
-    "apps/migrate/src/main.ts": ["local-stack", "isolation setup", "isolation projects"],
+    "apps/migrate/src/main.ts": ["local-stack nats", "local-stack upgrade", "isolation setup", "isolation projects"],
     "apps/proxy/src/main.ts": ["images"],
     "packages/connectors/container-docker/src/index.ts": ["images", "container-runtime"],
     "apps/api/tests/fixtures/items-service.ts": ["isolation items", "isolation approvals"],
@@ -206,7 +212,7 @@ test("the long jobs follow their subjects and proof files", () => {
     "apps/runner/src/bindings/runner.ts": ["images"],
     "packages/ports/src/conformance/credential-encodings.ts": ["isolation storage"],
     "packages/connectors/stepup-local/src/index.ts": ["isolation storage"],
-    "deploy/local/test/nats.test.sh": ["local-stack"],
+    "deploy/local/test/nats.test.sh": ["local-stack nats", "local-stack upgrade"],
     // The proofs on a real database share it.
     "packages/testkit/src/postgres.ts": ["isolation approvals", "isolation items", "isolation features"],
   };
@@ -260,7 +266,7 @@ test("what can change every job runs every job", () => {
     "isolation projects_other",
     "isolation projects_reads",
   ]);
-  expect(new Set(everything).size).toBe(17);
+  expect(new Set(everything).size).toBe(18);
   for (const path of [
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml",

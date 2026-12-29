@@ -195,8 +195,11 @@ async function lookupRefusals(home: Home) {
       message,
     );
   }
-  return token;
 }
+
+test("project lookup explains a missing repository or Linear team without writing a draft", async () => {
+  await lookupRefusals(await factory());
+});
 
 async function duplicate(home: Home, launch: Launch, repository: string, linearTeam: string) {
   const attempt = await home.leave({ name: "other", repository, linearTeam });
@@ -345,11 +348,12 @@ test("a chat adds a project to the running factory, and tickets of both projects
   const running = programs();
   expect(before).toHaveLength(2);
   const first = await work(PROJECT, 1);
-  const ownerToken = await lookupRefusals(home);
   const logins = deviceLogins(home.at.logins, fileSecretStore);
+  const ownerToken = (await logins.create("project-test"))();
   const chatToken = (await logins.create("project-chat", undefined, undefined, true))();
   const secondId = await addThroughTool(home, launch, ownerToken, chatToken);
   const second = await work(secondId, 1);
+  const items = [first, second];
   expect(readFileSync(firstFile, "utf8")).toBe(original);
   expect(home.files()).toStrictEqual(["docs.yaml"]);
   expect(statSync(docsFile(home)).mode & 0o777).toBe(0o600);
@@ -378,7 +382,6 @@ test("a chat adds a project to the running factory, and tickets of both projects
   expect(hidden.message).toMatch(/^The repository octo\/repo3 already belongs to another project\.$/);
   expect(JSON.stringify(hidden)).not.toContain("private-plans");
 
-  const items = [first, second];
   const codes = ["287082", "359152"];
   const codeStore = memoryStepUpStore();
   await approvalAccess(home, ownerToken, chatToken, items);
