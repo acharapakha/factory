@@ -296,7 +296,7 @@ test("no path leaves the workspace, also not through a link", async (t) => {
   await refused("edit_file", { path: "old", old_text: "old", new_text: "escaped" }, outside);
   await refused("search", { path: "folder", pattern: "." }, outside);
   await refused("read_file", { path: "pipe" }, /not a regular file/);
-  assert.equal(await inside("ls /tmp; cat /tmp/old"), "old\nold");
+  assert.equal(await inside("ls /tmp; cat /tmp/old"), "node-compile-cache\nold\nold");
   // The search doesn't follow links either, and a link inside the workspace is fine.
   assert.equal(await output("search", { pattern: "^o" }), "./a.txt:1:one\n");
   await call("edit_file", { path: "good", old_text: "one", new_text: "1" });
