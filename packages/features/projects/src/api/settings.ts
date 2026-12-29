@@ -207,12 +207,25 @@ async function checkFile(read: FileReader, projectId: string, digest: string) {
     throw new QuestionRefusal("The project file differs from the last setup.");
   if (project.settings[deny]?.includes(QUESTION_DENY))
     throw new QuestionRefusal(`${name} forbids questions on line ${project.questionLine}.`);
+  return project.settings[deny];
 }
 
 async function checkOwner(instance: ProjectContext, owner: ClientPrincipal, copy: OwnerLayer) {
   const live = await readSettingsLayer(instance, { layer: "user", subjectId: owner.actor.actorId });
   if (live?.values[deny]?.includes(QUESTION_DENY)) throw new ProvisionError("user_denied");
   if (!isDeepStrictEqual(live, copy)) throw new ProvisionError("user_changed");
+}
+
+/** What the project's own list denies although its release has it. A denial of a skill in the file or the owner's settings stays. */
+async function removable(
+  ctx: ProjectContext,
+  denied: readonly string[] = [],
+  ...kept: (readonly string[] | undefined)[]
+) {
+  const skills = (await readRuntimeRelease(ctx))?.manifest.skills.map(({ family }) => `skill:${family}`);
+  return denied.filter(
+    (entry) => entry === QUESTION_DENY || (skills?.includes(entry) && !kept.some((list) => list?.includes(entry))),
+  );
 }
 
 /** Read-only eligibility for the settings screen. No challenge or receipt is issued. */
@@ -225,15 +238,16 @@ export async function questionOffer(
 ) {
   const { instance, project } = await ownerScopes(repositories, owner, projectId);
   const setup = await readProjectSetup(project);
-  if (!setup?.snapshot || !setup.ownerLayer || !setup.snapshot.values[deny].includes(QUESTION_DENY)) return;
+  if (!setup?.snapshot || !setup.ownerLayer) return;
   const current = await readInputs(project, instance, setup.snapshot, setup.ownerLayer, defaults, "allow_questions");
-  const prior = current?.project.values[deny];
-  if (!current || !prior?.includes(QUESTION_DENY) || !(await isProjectActive(project))) return;
+  if (!current || !(await isProjectActive(project))) return;
   const release = await readRuntimeRelease(project);
   if (!release || release.revoked || !release.manifest.tools.some((tool) => tool.family === QUESTION_TOOL)) return;
-  await checkFile(read, projectId, setup.digest);
+  const file = await checkFile(read, projectId, setup.digest);
   await checkOwner(instance, owner, setup.ownerLayer);
-  if (resolveQuestionChange(setup.snapshot, current.layers, defaults.pack).ok) return current.project.revision;
+  const removals = await removable(project, current.project.values[deny], file, setup.ownerLayer.values[deny]);
+  if (removals.length && resolveQuestionChange(setup.snapshot, current.layers, defaults.pack, removals).ok)
+    return { revision: current.project.revision, removals };
 }
 
 type Directory = Pick<ReturnType<typeof openDirectory>, "inventory" | "commitChange">;
@@ -242,7 +256,10 @@ type Input = { projectId: string; commandId: CommandId };
 type Current = Parameters<CheckProjectChange>[0];
 type Proof = Extract<StepUpState, { tag: "verified" }>;
 
-function settingsChange({ principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">) {
+function settingsChange(
+  { principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">,
+  removals: readonly string[],
+) {
   if (request.operationName === "archive") throw new StorageRefusal("invalid_input");
   const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
   return {
@@ -251,7 +268,7 @@ function settingsChange({ principal, projectId, projectVersion, request, stored,
     projectVersion,
     commandId: request.commandId,
     ...(request.operationName === "allow_questions"
-      ? { operation: request.operationName, prior: layer.values[deny] ?? [] }
+      ? { operation: request.operationName, prior: layer.values[deny] ?? [], removals }
       : {
           operation: request.operationName,
           path: request.payload.path,
@@ -347,22 +364,24 @@ async function writeSetting(
   const { layers, machine, project: layer } = current;
   const resolved = questions ? stored.snapshot : resolveSetup(stored.snapshot, current.defaults, layers);
   if (!resolved) throw new StorageRefusal("stale_revision");
-  const guard = questions ? { instance, checkFile: () => checkFile(input.read, projectId, stored.digest) } : undefined;
-  if (questions && guard) {
+  const guard = questions
+    ? { instance, checkFile: async () => void (await checkFile(input.read, projectId, stored.digest)) }
+    : undefined;
+  let removals: string[] = [];
+  if (questions) {
     if (layer.revision !== input.expectedRevision) throw new StorageRefusal("stale_revision");
-    await guard.checkFile();
+    const file = await checkFile(input.read, projectId, stored.digest);
     await checkOwner(instance, owner, stored.ownerLayer);
-    if (!layer.values[deny]?.includes(QUESTION_DENY))
-      throw new QuestionRefusal("The project's own list does not forbid questions.");
+    removals = await removable(project, layer.values[deny], file, stored.ownerLayer.values[deny]);
+    if (removals.length === 0)
+      throw new QuestionRefusal("The project's own list forbids neither questions nor a skill that it could have.");
+    if (removals.some((entry) => entry !== QUESTION_DENY) && (await hasOpenItems(project)))
+      throw new ProvisionError("ticket_open");
   }
-  const change = settingsChange({
-    principal: owner,
-    projectId: project.projectId,
-    projectVersion: row.version,
-    request,
-    stored,
-    layer,
-  });
+  const change = settingsChange(
+    { principal: owner, projectId: project.projectId, projectVersion: row.version, request, stored, layer },
+    removals,
+  );
   const subject = projectChangeSubject(change);
   if (!subject || subject.operation === "archive") throw new StorageRefusal("invalid_input");
 
@@ -373,10 +392,10 @@ async function writeSetting(
   if (!patch.ok || !validateSettingsPatchForProject(patch.value)) throw new StorageRefusal("invalid_input");
   const next = { revision: layer.revision + 1, values: patch.value };
   const proposed = questions
-    ? resolveQuestionChange(stored.snapshot, layers, defaults.pack)
+    ? resolveQuestionChange(stored.snapshot, layers, defaults.pack, removals)
     : resolve({ ...current.defaults, layers: { ...layers, project: next } });
   if (!proposed.ok) {
-    if (proposed.error === "pack_denied") throw new QuestionRefusal("The released pack forbids questions.");
+    if (proposed.error === "pack_denied") throw new QuestionRefusal("The released pack forbids this.");
     if (proposed.error === "user_denied") throw new ProvisionError("user_denied");
     throw new StorageRefusal("invalid_input");
   }
@@ -390,14 +409,15 @@ async function writeSetting(
       actorKind: "owner",
       valid:
         subject.operation === "allow_questions"
-          ? isDeepStrictEqual(proposed.value.values, {
-              ...resolved.values,
-              [deny]: resolved.values[deny].filter((entry) => entry !== QUESTION_DENY),
-              "session.tools": proposed.value.values["session.tools"],
-            }) &&
-            isDeepStrictEqual(
-              proposed.value.values["session.tools"].filter((tool) => tool !== QUESTION_TOOL),
-              resolved.values["session.tools"],
+          ? isDeepStrictEqual(
+              {
+                ...proposed.value.values,
+                "session.skills": proposed.value.values["session.skills"].filter(
+                  (s) => !removals.includes(`skill:${s}`),
+                ),
+                "session.tools": proposed.value.values["session.tools"].filter((t) => !removals.includes(`tool:${t}`)),
+              },
+              { ...resolved.values, [deny]: resolved.values[deny].filter((entry) => !removals.includes(entry)) },
             )
           : isProtectedPathAddition(subject.path, changes),
       floorValid: proposed.ok,
@@ -407,7 +427,7 @@ async function writeSetting(
   if (!point || !draft.ok || draft.value.state.tag !== "awaiting_step_up") throw new StorageRefusal("invalid_input");
   const proof = await prove(change);
   const check: CheckProjectChange = (locked) => {
-    const checked = checkedProjectChange(settingsChange(locked), proof, locked.now);
+    const checked = checkedProjectChange(settingsChange(locked, removals), proof, locked.now);
     if (
       !checked ||
       checked.subject.operation !== subject.operation ||
@@ -435,9 +455,9 @@ async function writeSetting(
     );
     const verified = settingsRevisionTransition(draft.value.state, {
       type: "step_up_result",
-      // This command must hit exactly the ordinary write refusal for this one entry.
+      // This command must hit exactly the ordinary write refusal for these entries.
       stepUpVerified: questions
-        ? isDeepStrictEqual(violations, [{ rule: "deny_entry_dropped", key: deny, entries: [QUESTION_DENY] }])
+        ? isDeepStrictEqual(violations, [{ rule: "deny_entry_dropped", key: deny, entries: removals }])
         : violations.length === 0,
       grantVerified: false,
     });

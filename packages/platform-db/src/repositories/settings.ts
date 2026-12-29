@@ -127,9 +127,12 @@ export async function recordSettingsLayerWithin(
   for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
     const held = previous?.values[key] ?? [];
     if (operation === "allow_questions" && key === "policy.hard_deny" && layer === "project" && subjectId === project) {
+      const next = values[key] ?? [];
+      const removed = held.filter((entry) => !next.includes(entry));
       if (
-        !held.includes(C.QUESTION_DENY) ||
-        !isDeepStrictEqual(values, { ...previous?.values, [key]: held.filter((entry) => entry !== C.QUESTION_DENY) })
+        removed.length === 0 ||
+        !removed.every((entry) => entry === C.QUESTION_DENY || entry.startsWith("skill:")) ||
+        !isDeepStrictEqual(values, { ...previous?.values, [key]: held.filter((entry) => next.includes(entry)) })
       )
         invalid("Invalid question change");
     } else {

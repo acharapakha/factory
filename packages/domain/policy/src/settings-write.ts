@@ -295,7 +295,12 @@ export type ProjectChange = {
   readonly layerRevisionRefs: readonly Ref[];
 } & (
   | { readonly operation: "archive" }
-  | { readonly operation: "allow_questions"; readonly prior: readonly string[] }
+  | {
+      readonly operation: "allow_questions";
+      readonly prior: readonly string[];
+      /** The denials to take back: the one of questions, those of skills, or both. */
+      readonly removals: readonly string[];
+    }
   | {
       readonly operation: "add_protected_path";
       readonly path: string;
@@ -356,10 +361,12 @@ export function projectChangeSubject(input: ProjectChange) {
   } as const;
   if (input.operation === "archive") return { ...subject, operation: "archive", lifecycle: "archived" } as const;
   if (input.operation === "allow_questions") {
-    const { prior } = input;
-    if (!strings(prior) || !prior.includes(QUESTION_DENY)) return undefined;
-    const patch = { "policy.hard_deny": prior.filter((entry) => entry !== QUESTION_DENY) };
-    return { ...subject, operation: input.operation, patch, reason: "owner_allowed_questions" } as const;
+    const { prior, removals } = input;
+    const removable = (entry: string) => entry === QUESTION_DENY || entry.startsWith("skill:");
+    if (!strings(prior) || !strings(removals) || removals.length === 0) return undefined;
+    if (!removals.every((entry) => removable(entry) && prior.includes(entry))) return undefined;
+    const patch = { "policy.hard_deny": prior.filter((entry) => !removals.includes(entry)) };
+    return { ...subject, operation: input.operation, removals, patch, reason: "owner_allowed_questions" } as const;
   }
   if (input.operation !== "add_protected_path") return undefined;
   const { path, prior, effective } = input;

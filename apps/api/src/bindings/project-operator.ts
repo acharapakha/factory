@@ -180,17 +180,18 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
     throw new SetupProblem("Could not read the project's settings. Check the database and try again.");
   });
   if (defaults && env.FACTORY_PROJECT_FILE) {
-    const revision = await questionOffer(db, owner, projectId, defaults, projectFileReader(env)).catch(() => undefined);
-    if (revision) {
-      const command = `node deploy/local/factory.ts project settings allow-questions ${projectId} ${revision}`;
+    const offer = await questionOffer(db, owner, projectId, defaults, projectFileReader(env)).catch(() => undefined);
+    if (offer) {
+      const command = `node deploy/local/factory.ts project settings allow-questions ${projectId} ${offer.revision}`;
+      const denied = `This project denies what new tickets could have: ${offer.removals.join(", ")}`;
       const enrolled = await loadStepUpCredentials(env.FACTORY_SECRETS_ROOT).then(
         () => true,
         (error: unknown) => (error instanceof StepUpSetupError && error.code === "not_enrolled" ? false : undefined),
       );
       if (enrolled !== undefined) {
         const questions = enrolled
-          ? `Agents can't ask questions here. To allow it, run ${command}`
-          : `Agents can't ask questions here and no authenticator is set up, so run stepup enroll before ${command}`;
+          ? `${denied}. To allow it, run ${command}`
+          : `${denied}. No authenticator is set up, so run stepup enroll before ${command}`;
         return JSON.stringify({ ...result, questions }, null, 2);
       }
     }

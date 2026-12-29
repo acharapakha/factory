@@ -202,9 +202,12 @@ export function applyChange(
     if (request.operationName === "allow_questions") {
       if (request.payload.expectedRevision !== layer.revision) stale();
       const prior = values["policy.hard_deny"];
-      if (!prior?.includes(QUESTION_DENY)) stale();
-      const next = prior.filter((entry) => entry !== QUESTION_DENY);
-      if (!isDeepStrictEqual(patch, { "policy.hard_deny": next })) invalid("Invalid question change");
+      if (!prior || !("policy.hard_deny" in patch)) stale();
+      const next = patch["policy.hard_deny"];
+      const removed = prior.filter((entry) => !next.includes(entry));
+      // The release of an open ticket may not have these skills, so its next start would fail.
+      if (removed.some((entry) => entry.startsWith("skill:")) && (await tx.query(hasOpenItem))[0])
+        throw new ProvisionError("ticket_open");
       values["policy.hard_deny"] = next;
       await tx.query(holdQuestions, projectId, layer.revision);
     } else {
