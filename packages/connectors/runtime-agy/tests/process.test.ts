@@ -325,7 +325,7 @@ describe("a success that is none", () => {
   });
 });
 
-// Why: a tool of the host may have run, so neither this turn nor the check can be trusted any more.
+// Why: a tool of the host may have run, so nothing of this turn can be trusted.
 describe("the program did something it must not", () => {
   const failed = { error: { type: "TOOL_ERROR", message: "file does not exist" } };
   for (const [name, lines] of [
@@ -350,6 +350,7 @@ describe("the program did something it must not", () => {
   for (const [what, lines] of [
     ["another tool", ran],
     ["a call that nobody refused", ran.slice(0, 1)],
+    ["an answer without its call", ran.slice(1)],
     ["another agent", [step(1, "agent_response", "DONE", { subagent_info: { name: "x" } })]],
   ] as const) {
     test(`${what} after another problem is what the turn ends with`, async () => {

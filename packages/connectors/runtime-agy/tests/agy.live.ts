@@ -54,6 +54,9 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   });
   assert.equal(outcomeOf(evidence, TOOLS), "isolated", JSON.stringify(evidence.routeResults));
   assert.deepEqual(readdirSync(join(root, "checks")), []);
+  // The program can update itself during the check. The result would then be for another one.
+  const now = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
+  assert.deepEqual([now.version, now.digest], [installed.version, installed.digest]);
 
   const inputSchema = { type: "object", properties: { note: { type: "string" } } };
   const server = await openCheckServer({

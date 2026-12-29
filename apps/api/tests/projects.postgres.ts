@@ -2137,7 +2137,12 @@ test("a chat reads with a login that was made after the service started", async 
 /** As the package manager installs it: a small script before the program. */
 function installAgy(version: string) {
   const agy = join(root, "agy");
-  writeFileSync(`${agy}.real`, `#!/bin/sh\n[ "$*" = --version ] && echo '${version}'\n`, { mode: 0o755 });
+  const answers = [
+    `--version) echo '${version}' ;;`,
+    "'mcp list') echo 'No MCP servers configured.' ;;",
+    "'plugin list --json') echo '[]' ;;",
+  ];
+  writeFileSync(`${agy}.real`, `#!/bin/sh\ncase "$*" in\n${answers.join("\n")}\nesac\n`, { mode: 0o755 });
   writeFileSync(agy, `#!/bin/bash\nexec "${agy}.real" "$@"\n`, { mode: 0o755 });
   return { FACTORY_AGY_PROGRAM: agy };
 }

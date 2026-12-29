@@ -207,7 +207,9 @@ export async function execute(
     interrupted(signal);
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
-    if (end?.type === "error" && leftBehind(end.detail)) throw new RuntimeLoss(end.errorClass, end.detail);
+    // Neither may be hidden by a stop: a program is still there, or one could act on this machine by itself.
+    if (end?.type === "error" && (leftBehind(end.detail) || end.detail === "host_tool_answered"))
+      throw new RuntimeLoss(end.errorClass, end.detail);
     interrupted(signal);
     // An interrupt normally leaves an incomplete transcript. A finished turn still owns its result and scan.
     if (stalled && (!end || end.type === "error")) {

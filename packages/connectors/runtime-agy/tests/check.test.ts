@@ -22,7 +22,7 @@ const check = async () => {
   return { evidence, routes, outcome: outcomeOf(evidence, TOOLS) };
 };
 
-// Why: a pass is what lets the program run, so it must rest on an open control, all routes and the exact tools.
+// Why: a release rests on a pass, so a pass must rest on an open control, all routes and the exact tools.
 test("a closed program passes and leaves nothing", async () => {
   process.env.FACTORY_TEST_PARENT = "secret";
   const { evidence, routes, outcome } = await check();

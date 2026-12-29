@@ -83,10 +83,6 @@ let fake: Installed;
 let shared: AgyRuntime;
 let spec: SessionSpec<AgyValues>;
 
-async function run(runtime: AgyRuntime, lines: readonly string[] = complete) {
-  fake.set({ ...clear, lines });
-  return read((await runtime.start(spec)).turn(input));
-}
 async function read(turn: AsyncIterable<RuntimeEvent<AgyValues>>) {
   const events: RuntimeEvent<AgyValues>[] = [];
   for await (const event of turn) events.push(event);
@@ -174,7 +170,8 @@ test("a program that changes during the wait for the token isn't started", async
       return TOKEN;
     },
   });
-  const events = await run(runtime);
+  fake.set({ ...clear, lines: complete });
+  const events = await read((await runtime.start(spec)).turn(input));
   fake.update("first");
   assert.partialDeepStrictEqual(events, [{ type: "error", detail: "program_changed" }]);
   assert.equal(fake.turns().length, turns);
