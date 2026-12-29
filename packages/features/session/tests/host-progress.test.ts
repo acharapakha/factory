@@ -4,12 +4,22 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openTurn } from "@acharapakha/factory-platform/host-program";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { callTool, email, execution, fixtureHost, hash, lookup, raw, text, turn } from "./host-fixture.ts";
+import {
+  callTool,
+  email,
+  execution,
+  fixtureHost,
+  hash,
+  launchDigest,
+  lookup,
+  raw,
+  text,
+  turn,
+} from "./host-fixture.ts";
 
 const run = "Run run-1 (generation 1)";
 const silent = `${run} may be stuck. No activity for 10 minutes.`;
@@ -489,7 +499,7 @@ for (const mode of [
       git(source, "commit", "--allow-empty", "-qm", "next");
       f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
     }
-    Object.assign(f.receipt, lookup.fence, { launchContentDigest: digest({ ...f.launch }) });
+    Object.assign(f.receipt, lookup.fence, { launchContentDigest: launchDigest(f.launch) });
     if (mode === "container lost") {
       const result = await host.calls["session.provision.v1"](f.receipt);
       assert.ok(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed");
@@ -518,6 +528,45 @@ for (const mode of [
       assert.match(objective, /no activity.*earlier changes could not be kept/);
       assert.doesNotMatch(objective, /uncommitted/);
     } else assert.equal(objective, text.objective);
+  });
+
+// Why: the work of the try before was finished and only clashed with the target branch. Begun anew, it would be paid twice.
+for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
+  test(`a new try begins with the finished change of the one before (${mode})`, { timeout: 10000 }, async (t) => {
+    const f = watching(t);
+    const { git, source, baseRevision } = repository(f, mode);
+    const path = (name: string) => join(f.workspace, name);
+    writeFileSync(join(source, "file"), "mine\n");
+    writeFileSync(join(source, "new"), "new file\n");
+    git(source, "add", ".");
+    const change = `${git(source, "diff", "--cached", "--binary", "--full-index", "--no-renames")}\n`;
+    git(source, "reset", "-q", "--hard");
+    if (mode !== "no clash") writeFileSync(join(source, "file"), "theirs\n");
+    git(source, "commit", "--allow-empty", "-qam", "target");
+    const target = git(source, "rev-parse", "HEAD");
+    const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+    f.launch.workspace = { repository: "repo", baseRevision: target, earlier: { diffDigest: hash(change), labels } };
+    const index = `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`;
+    const stored = mode === "unusable" ? change.replaceAll(/^index .*$/gm, index) : change;
+    f.options.reproduction = {
+      read: async (digest) => (digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined),
+      open: () => assert.fail("nothing is reproduced"),
+    };
+    const host = await f.open();
+    await host.ready();
+    const used = mode === "clash" || mode === "no clash";
+    assert.equal(git(f.workspace, "rev-parse", "HEAD"), target);
+    assert.notEqual(target, baseRevision);
+    assert.equal(existsSync(path("new")), used);
+    const file = readFileSync(path("file"), "utf8");
+    if (mode === "clash") assert.match(file, /<<<<<<<.*theirs.*mine.*>>>>>>>/s);
+    else assert.equal(file, used ? "mine\n" : "theirs\n");
+    if (!used) assert.equal(git(f.workspace, "status", "--porcelain"), "");
+    if (mode === "clash") assert.match(git(f.workspace, "status", "--porcelain"), /^UU file$/m);
+    await host.run(execution);
+    const objective = f.inputs[0]?.objective.text ?? "";
+    if (!used) assert.equal(objective, text.objective);
+    else assert.match(objective, /tried before.*uncommitted changes/);
   });
 
 for (const reason of ["stopped", "deadline"] as const)

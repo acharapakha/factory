@@ -527,6 +527,9 @@ export async function intakeOf(tx: Tx, itemId: string) {
   return intake;
 }
 
+/** How the try directly before this item's ended, with its ticket. */
+export const tryBefore = async (tx: Tx, itemId: string) => (await tx.query(sql.tryBefore, itemId))[0] ?? null;
+
 export async function readIntake(ctx: ProjectContext, intakeId: string): Promise<sql.Intake | undefined> {
   if (!validateId(intakeId)) throw new Error("Invalid intake");
   return repository(ctx).run(async (tx) => (await tx.query(sql.byIntake, intakeId))[0]);

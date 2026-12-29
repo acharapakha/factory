@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { launchOf } from "../statements/assemblies.ts";
+import { earlierChange, launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
@@ -444,7 +444,8 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     const byVisit = new Map(passes.map((pass) => [pass.traversalId, pass]));
     for (const { traversalId, checkpoint } of await tx.query(checkpoints, itemId))
       byVisit.get(traversalId)?.checkpoints.push(checkpoint);
-    return { projectId: ctx.projectId, itemId, passes };
+    const [given] = await tx.query(earlierChange, itemId);
+    return { projectId: ctx.projectId, itemId, ...(given && { earlierChange: given }), passes };
   });
 }
 
