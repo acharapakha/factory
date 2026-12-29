@@ -54,7 +54,7 @@ export interface Connector {
 
 const LONGEST_MS = 120_000;
 
-export const providerEntry = (provider: ProviderConnector): Connector => ({
+export const providerEntry = (provider: ProviderConnector<unknown>): Connector => ({
   id: `runtime-${provider.id}`,
   name: provider.title,
   purpose: "does the work of a ticket",

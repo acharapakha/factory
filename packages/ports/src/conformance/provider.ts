@@ -4,7 +4,7 @@ import { type ProviderConnector, RuntimeFault } from "../worker-runtime/index.ts
 
 /** A provider under test, with a stand-in for its program. */
 export interface ConformanceProvider {
-  readonly connector: ProviderConnector;
+  readonly connector: ProviderConnector<unknown>;
   /** An environment in which `find` sees the program. */
   readonly env: Readonly<Record<string, string>>;
   /** From now on the program is signed out. Until then it says how much of its plan is left. */

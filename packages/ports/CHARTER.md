@@ -83,6 +83,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
   - `working` carries only its type. It tells the silence watch that the model is working, even while the connector holds its words. Provider retries and unknown lines never count.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
+- `ProviderConnector.open` constructs a host runtime from the program, profile, tool names and profile bindings.
+  Its `runToken` first waits for the binding and gives back a function that checks and releases the token.
+  `pins` identifies the installed program and settings, and `sessionRef` binds a native session to the project, assignment, prompt and the program identity it started with.
 - `ProviderConnector.prices` optionally supplies published model rates, their source and the date they were checked.
 - `ProviderConnector.ask` optionally asks a fast model once and returns its answer or nothing on failure.
   The question runs without tools, a run token or a stored session, and its text travels outside process arguments.

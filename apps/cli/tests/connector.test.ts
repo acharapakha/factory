@@ -73,7 +73,7 @@ describe("connector", () => {
 
     const runtime = await whole("connector_guide", { kind: "worker-runtime" });
     expect(runtime.text).toMatch(/name: build-connector[\s\S]*export interface WorkerRuntime/);
-    expect(runtime.text).not.toMatch(/ConformanceRuntime/);
+    expect(runtime.text).toContain(readFileSync(join(EXAMPLE, "../../src/conformance/worker-runtime.ts"), "utf8"));
     expect(runtime.text).toContain("export function providerConformance");
     expect(runtime.text).toContain("export interface ConformanceProvider");
   });

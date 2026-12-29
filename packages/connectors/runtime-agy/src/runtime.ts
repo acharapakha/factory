@@ -3,7 +3,6 @@ import type { AgyHost } from "./host.ts";
 
 import type {
   AssignmentId,
-  Digest,
   Fence,
   Id,
   Labels,
@@ -23,12 +22,16 @@ import {
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
 import {
+  type HostCapabilities,
+  type HostRuntime,
+  type Pins,
   type ProviderConnector,
+  type ProviderProgramOptions,
+  type Resume,
+  type RunToken,
   RuntimeFault,
   type RuntimeValues,
-  type SessionProfile,
   type SessionSpec,
-  type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { agyPriceList } from "./prices.ts";
@@ -42,15 +45,7 @@ const faults = faultsOf(RuntimeFault);
 
 const QUOTA_TIMEOUT_MS = 20_000;
 
-interface AgySessionRef {
-  readonly nativeSessionId: string;
-  readonly project: ProjectId;
-  readonly assignment: AssignmentId;
-  readonly promptDigest: Digest;
-  readonly cliVersion: string;
-  readonly cliDigest: Digest;
-  readonly configDigest: Digest;
-}
+type AgySessionRef = Resume<ProjectId, AssignmentId>;
 
 export interface AgyValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -61,36 +56,22 @@ export interface AgyValues extends RuntimeValues {
   readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
-  readonly capabilities: { readonly runsOn: "host"; readonly resume: true };
+  readonly capabilities: HostCapabilities<true>;
   readonly sessionRef: AgySessionRef;
   readonly probeInput: SessionProbeRequest;
   readonly probeResult: SessionProbeResult;
 }
 
-export interface AgyRuntimeOptions {
-  /** Absolute path of the installed program or of the link to it. */
-  readonly program: string;
-  /** The one model and effort this runtime starts. */
-  readonly profile: SessionProfile;
-  /** Every tool of the two servers: `mcp__factory__…` and `mcp__sandbox__…`. */
-  readonly tools: readonly string[];
-  /**
-   * The token of the run this fence names. It is asked for at the start of a turn and goes only into the private
-   * folder of that turn. The signal says that the turn no longer needs it.
-   * A host that needs a local check returns a function that checks and releases the token.
-   */
-  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
+export interface AgyRuntimeOptions extends Omit<ProviderProgramOptions<Fence>, "runToken"> {
+  readonly runToken: RunToken<Fence, string | (() => Promise<string>)>;
   /** Longest one short question to the program may take. Default: 20 seconds. */
   readonly askTimeoutMs?: number;
 }
 
 /** The installed program and start settings. */
-export type AgyPins = Pick<
-  SessionProbeRequest,
-  "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
->;
+export type AgyPins = Pins;
 
-export interface AgyRuntime extends WorkerRuntime<AgyValues> {
+export interface AgyRuntime extends HostRuntime<AgyValues> {
   /** The reference to a conversation opened by this runtime. */
   sessionRef(nativeSessionId: string): AgySessionRef;
   /** Reads the installed program afresh. */

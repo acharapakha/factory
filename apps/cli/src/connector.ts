@@ -27,7 +27,7 @@ function guide(kind: string): Outcome {
     `src/${kind}/index.ts`,
     ...(kind === "work-source"
       ? ["connector.yaml", "index.ts", "conformance.ts"].map((name) => `guide/work-source/${name}`)
-      : ["src/worker-runtime/conformance.ts", "src/conformance/provider.ts"]),
+      : ["src/worker-runtime/conformance.ts", "src/conformance/worker-runtime.ts", "src/conformance/provider.ts"]),
   ];
   if (!files.every((file) => fs.existsSync(path.join(ports, file))))
     return refused("guide_unavailable", `The guide's files are missing in ${ports}.`);

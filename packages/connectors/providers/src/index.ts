@@ -50,7 +50,7 @@ export async function findModels({
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
-  readonly providers?: readonly ProviderConnector[];
+  readonly providers?: readonly ProviderConnector<unknown>[];
 }): Promise<readonly FoundProvider[]> {
   const found = await Promise.all(
     providers.map(async (provider) => {

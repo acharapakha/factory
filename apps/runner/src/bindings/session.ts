@@ -22,10 +22,11 @@ import {
   readAccountEmails,
   removeEndedMirrors,
   type SessionHostOptions,
+  type Values,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
-import type { ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
+import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -161,9 +162,7 @@ function startObserver() {
   return new Worker(new URL("./observer.ts", import.meta.url));
 }
 
-export type OwnRuntime = (
-  options: Parameters<SessionHostOptions["createRuntime"]>[0] & { program: string },
-) => ReturnType<SessionHostOptions["createRuntime"]>;
+export type OwnRuntime = ProviderOpen<Values>;
 
 interface SessionDependencies {
   scanner?: typeof openScanner;

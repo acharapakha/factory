@@ -216,6 +216,75 @@ export interface WorkerRuntime<V extends RuntimeValues> {
   pollQuota?(account: V["account"]): Promise<V["quota"] | null>;
 }
 
+/** The installed program and its start settings, read afresh by pins(). */
+export interface Pins {
+  provider: ProviderId;
+  adapterVersion: string;
+  cliVersion: string;
+  cliDigest: `sha256:${string}`;
+  configDigest: `sha256:${string}`;
+  expectedTools: string[];
+}
+
+/** What must match the turn that opened a native session. */
+export interface Resume<Project = string, Assignment = string> {
+  readonly nativeSessionId: string;
+  readonly project: Project;
+  readonly assignment: Assignment;
+  readonly promptDigest: `sha256:${string}`;
+  readonly cliVersion: Pins["cliVersion"];
+  readonly cliDigest: Pins["cliDigest"];
+  readonly configDigest: Pins["configDigest"];
+}
+
+export interface HostCapabilities<CanResume extends boolean = boolean> {
+  readonly runsOn: "host";
+  readonly resume: CanResume;
+}
+
+export interface HostRuntimeValues extends RuntimeValues {
+  readonly project: string;
+  readonly assignment: string;
+  readonly fence: { readonly runId: string; readonly attemptId: string; readonly generation: number };
+  readonly account: string;
+  readonly capabilities: HostCapabilities;
+  readonly sessionRef: Resume;
+}
+
+export interface HostRuntime<V extends HostRuntimeValues = HostRuntimeValues> extends WorkerRuntime<V> {
+  pins(signal?: AbortSignal): Promise<Pins>;
+  /** Required when capabilities().resume is true. */
+  sessionRef?(id: string): V["sessionRef"];
+}
+
+/** The runner waits for the binding, then the returned function checks and releases the token. */
+export type RunToken<Fence, Token = () => Promise<string>> = (fence: Fence, signal: AbortSignal) => Promise<Token>;
+
+/** The program settings passed both during project setup and by the runner. */
+export interface ProviderProgramOptions<Fence = HostRuntimeValues["fence"]> {
+  /** Absolute path of the installed program or of the link to it. */
+  readonly program: string;
+  readonly profile: SessionProfile;
+  /** Configured tool names, with their mcp__factory__ or mcp__sandbox__ prefix. */
+  readonly tools: readonly string[];
+  /** Call only at turn launch, with the session's fence and the turn's cancellation signal. */
+  readonly runToken: RunToken<Fence>;
+}
+
+/** Additional bindings present when the runner opens a profile. */
+export interface ProviderOpenOptions<Fence = HostRuntimeValues["fence"]> extends ProviderProgramOptions<Fence> {
+  readonly provider: ProviderId;
+  readonly providerAccountRef: string;
+  /** Private directory for program checks. */
+  readonly checkFolder: string;
+  /** Withdraws the profile's program check when the program answers a disallowed host tool. */
+  onHostTool(): void;
+}
+
+export type ProviderOpen<V extends HostRuntimeValues = HostRuntimeValues> = (
+  options: ProviderOpenOptions<V["fence"]>,
+) => HostRuntime<V>;
+
 /** One model that the user's installed program offers, at the effort the factory runs it with. */
 export interface PoolModel {
   readonly model: string;
@@ -246,7 +315,7 @@ type TokenRates = readonly [
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
  * provider's {@link WorkerRuntime}.
  */
-export interface ProviderConnector<Open = unknown> {
+export interface ProviderConnector<Open = ProviderOpen> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
@@ -285,7 +354,7 @@ export interface ProviderConnector<Open = unknown> {
 }
 
 /** Checks the required fields of a provider's named export. */
-export function isProviderConnector(value: unknown): value is ProviderConnector {
+export function isProviderConnector(value: unknown): value is ProviderConnector<unknown> {
   if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return false;
   const fields = Object.getOwnPropertyDescriptors(value);
   return (
