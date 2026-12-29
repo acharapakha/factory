@@ -8,6 +8,7 @@ import {
   type LaunchContent,
   QUESTION_DENY,
   type RoleDefinition,
+  type RoundHistory,
   type SessionAssembly,
   type SettingsSnapshotRequest,
   type SettingsSnapshotResult,
@@ -133,6 +134,24 @@ function refusal(found: readonly (AssemblyError | { rejected: "own_text_unusable
   };
   if (!validateAssemblyRefusal(value)) refuse("Invalid assembly refusal");
   return value;
+}
+
+export function rulesWithRoundHistory(content: Pick<LaunchContent, "writer" | "rules">, history?: RoundHistory) {
+  if (!content.writer || !history || history.count <= 0 || history.count % 3 !== 0) return content.rules;
+  const ends = history.ends.map(
+    ({ reason, headRevision }) => `- ${reason} (${headRevision?.slice(0, 7) ?? "no commit"})`,
+  );
+  return [
+    `This ticket has gone round ${history.count} times.`,
+    ...ends,
+    "Before editing, find out why it keeps going round and write that down in your answer. Do not repeat what failed.",
+    "Then choose exactly one of these options.",
+    "- Try another approach.",
+    "- Do only the first small part that can go in by itself and name what is left.",
+    "- Ask the user one question through the question tool if only they can decide.",
+    "",
+    content.rules,
+  ].join("\n");
 }
 
 function rulesFor(
@@ -649,6 +668,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (note) content.rules += `\n${note}`;
     }
   }
+  content.rules = rulesWithRoundHistory(content, stage.roundHistory);
   const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,

@@ -11,6 +11,7 @@ import type {
   OwnerCommand,
   PipelineApprovalResolved,
   ReleaseRevoked,
+  RoundHistory,
   SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -34,12 +35,13 @@ import {
   noteAnswer,
   planProblem,
   sameCommand,
+  ships,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { roundsEnabled } from "./round-patch.ts";
+import { roundsEnabled, roundThinkingEnabled } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
 import { resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
@@ -372,6 +374,11 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
+  const history =
+    state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
+      ? endedRound(state.roundHistory, reason, stored.headRevision)
+      : undefined;
+  if (history) state.roundHistory = history;
   state.enteringRound = true;
   state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
   state.stage = null;
@@ -393,16 +400,34 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
   if (!waited || stored.headRevision !== state.round?.headRevision)
-    await waitForRound(run, reason, stored.headRevision);
+    await waitForRound(run, reason, stored.headRevision, history?.count);
+  else if (history && history.count >= 3) await pauseBeforeRound(run, 0, history.count);
   else await run.settle(allHandlersFinished);
   return true;
 }
 
-async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string) {
+async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string, count = 0) {
   const { state } = run;
   state.round = nextRound(state.round, reason, headRevision);
+  await pauseBeforeRound(run, state.round.delayMs, count);
+}
+
+function endedRound(history: RoundHistory | undefined, reason: EndReason, headRevision?: string): RoundHistory {
+  return {
+    count: (history?.count ?? 0) + 1,
+    ends: [...(history?.ends ?? []).slice(-9), { reason, ...(headRevision && { headRevision }) }],
+  };
+}
+
+async function pauseBeforeRound(run: ItemRun, delayMs: number, count: number) {
+  const { state } = run;
   const finishing = isOver(state.item);
-  await run.settle(() => !finishing && isOver(state.item), state.round.delayMs);
+  const pauses = run.pauses;
+  const minimum = count < 3 ? 0 : 60_000 * Math.min(60, 2 ** (count - 3));
+  await run.settle(
+    () => (!finishing && isOver(state.item)) || (minimum > 0 && (state.item.tag === "paused" || run.pauses !== pauses)),
+    Math.max(delayMs, minimum),
+  );
   await run.settle(allHandlersFinished);
 }
 
@@ -447,7 +472,19 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
     await run.item(completed, undefined, next.evidence, next.note);
     return false;
   }
-  if (next.to === "stage") state.nextStageId = next.stageId;
+  if (next.to === "stage") {
+    const from = state.stage?.traversal.stageId;
+    const plan = from && state.stagePlans[from];
+    if (next.returnReason && (from === "review" || (plan && ships(plan))) && roundThinkingEnabled()) {
+      const { headRevision } = await run.during(
+        run.call.readRound({ projectId: state.projectId, itemId: state.itemId }),
+      );
+      const history = endedRound(state.roundHistory, next.returnReason, headRevision);
+      if (history.count >= 3) await pauseBeforeRound(run, 0, history.count);
+      state.roundHistory = history;
+    }
+    state.nextStageId = next.stageId;
+  }
   return true;
 }
 

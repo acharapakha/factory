@@ -55,28 +55,42 @@ describe("ticket rounds", () => {
 
   it("a failing repository check on a test absent from the ticket starts another round before publication", async () => {
     const { entry, stagePlans } = shippedType("ticket-first");
-    const headRevision = "a".repeat(40);
-    const runs = [{ phase: "completed", headRevision }] as const;
+    const heads = ["a", "b", "c", "d"].map((letter) => letter.repeat(40));
     let assessments = 0;
+    const times: number[] = [];
     let summary: ChangeSummary["checks"] = [
       { command: "pnpm run check:changed", end: { variant: "exited", exitCode: 1 }, output: "FAIL imported.test.ts" },
     ];
     const read = {
       changeSummary: async (_itemId: string, revision: string) => {
-        expect(revision).toBe(headRevision);
+        expect(revision).toBe(heads[Math.min(assessments, heads.length) - 1] ?? expect.unreachable());
         return { checks: summary } as ChangeSummary;
       },
     };
+    let denied = false;
+    const fakes = healthy(() => denied);
+    const readRound = fakes["pipeline.readRound.v1"];
+    if (!readRound) expect.unreachable();
     await lab.item(
       { stagePlans, workDefinition: entry.definition },
       {
+        ...fakes,
+        "pipeline.readRound.v1": async (request) => ({
+          ...(await readRound(request)),
+          headRevision: heads[Math.min(assessments, heads.length) - 1] ?? expect.unreachable(),
+        }),
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
-          if (scope.stageId === "implement" && ++assessments === 1) {
-            const red = await assessChangeCheck(read, scope.itemId, requestId, runs);
-            if (!red) expect.unreachable();
-            return red;
-          }
           if (scope.stageId === "implement") {
+            times.push(await lab.env.currentTimeMs());
+            assessments++;
+            const headRevision = heads[Math.min(assessments, heads.length) - 1];
+            if (!headRevision) expect.unreachable();
+            const runs = [{ phase: "completed", headRevision }] as const;
+            if (assessments <= heads.length) {
+              const red = await assessChangeCheck(read, scope.itemId, requestId, runs);
+              if (!red) expect.unreachable();
+              return red;
+            }
             summary = [{ command: "pnpm run check:changed", end: { variant: "not_finished", reason: "time_limit" } }];
             expect(await assessChangeCheck(read, scope.itemId, requestId, runs)).toBeUndefined();
           }
@@ -84,16 +98,27 @@ describe("ticket rounds", () => {
         },
       },
       async (item) => {
+        await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
+        await item.sleep("1 minute");
+        await item.until("round-five pause", (state) => state.roundHistory?.count === 4);
+        await item.sleep("2 minutes");
         await item.until("approval", approvalPending);
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const entries = records.filter((record) => record.enteredStage);
         expect(entries.map((r) => [r.itemId, r.enteredStage?.stageId, r.reasonRef])).toEqual([
           [item.itemId, "implement", undefined],
-          [item.itemId, "implement", "change_checks_failed"],
+          ...heads.map(() => [item.itemId, "implement", "change_checks_failed"]),
           [item.itemId, "ship", undefined],
         ]);
+        expect(times.slice(1).map((time, index) => time - (times[index] ?? NaN))).toEqual([0, 0, 60_000, 120_000]);
+        expect(entries[3]?.enteredStage?.roundHistory).toEqual({
+          count: 3,
+          ends: heads.slice(0, 3).map((headRevision) => ({ reason: "change_checks_failed", headRevision })),
+        });
+        expect(entries[4]?.enteredStage?.roundHistory).toBeUndefined();
         expect(item.inputs("gate.planPublication.v1")).toHaveLength(1);
         expect(item.inputs("effect.dispatch.v1")).toHaveLength(0);
+        denied = true;
         await item.resolveApproval("denied");
         expect((await item.result()).item.tag).toBe("cancelled");
       },
@@ -160,10 +185,12 @@ describe("ticket rounds", () => {
       };
       const { entry, stagePlans } = shippedType("ticket-with-review");
       await lab.item({ stagePlans, workDefinition: entry.definition }, calls, async (item) => {
+        expect((await item.until("approval", approvalPending)).roundHistory).toBeUndefined();
         await approve(item, "appr-1");
         const end = await item.result();
         expect(end.item.tag).toBe("closed");
         expect(end.edgeCounters.review_passed).toBe(1);
+        expect((await item.state()).roundHistory).toBeUndefined();
         expect(item.inputs("approval.request.v1")).toHaveLength(1);
         expect(host.sent).toStrictEqual(["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`));
       });
@@ -474,6 +501,93 @@ describe("ticket rounds", () => {
     }
     expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
     expect(nextRound(round, "workflow_failed", "one").delayMs).toBe(3_600_000);
+  });
+
+  function changingHeads(returns: number, times: number[] = []): Fakes {
+    const fakes = healthy();
+    const read = fakes["pipeline.readRound.v1"];
+    const assess = fakes["pipeline.assessStage.v1"];
+    if (!read || !assess) expect.unreachable();
+    let pass = 0;
+    return {
+      ...fakes,
+      "pipeline.assessStage.v1": async (input) => {
+        times.push(await lab.env.currentTimeMs());
+        return ++pass <= returns
+          ? { variant: "finding", kind: "rejected", reasonRef: "change_checks_failed", findingId: input.requestId }
+          : assess(input);
+      },
+      "pipeline.readRound.v1": async (input) => ({ ...(await read(input)), headRevision: `head-${pass}` }),
+    };
+  }
+
+  it("grows the wait between different commits and caps it at one hour", async () => {
+    const times: number[] = [];
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(12, times), async (item) => {
+      expect((await item.result()).item.tag).toBe("closed");
+      expect(times.slice(1).map((time, index) => (time - (times[index] ?? NaN)) / 60_000)).toEqual([
+        0, 0, 1, 2, 4, 8, 16, 32, 60, 60, 60, 60,
+      ]);
+      const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+      const history = records.flatMap((record) => record.enteredStage?.roundHistory ?? []).at(-1);
+      expect(history?.count).toBe(12);
+      expect(history?.ends.map(({ headRevision }) => headRevision)).toEqual(
+        Array.from({ length: 10 }, (_, index) => `head-${index + 3}`),
+      );
+    });
+  });
+
+  it("cancels during the fourth-round pause on a new commit", async () => {
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
+      await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
+      await item.command({ variant: "cancel" });
+      expect((await item.result()).item.tag).toBe("cancelled");
+      expect(item.inputs("pipeline.assessStage.v1")).toHaveLength(3);
+    });
+  });
+
+  it("replays old round histories with three returns and no cross-commit timer", async () => {
+    const legacy = await Lab.legacy("pre-round-thinking.ts");
+    try {
+      await legacy.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.some((record) => record.enteredStage?.roundHistory)).toBe(false);
+      });
+    } finally {
+      await legacy.env.teardown();
+    }
+  });
+
+  it("counts a routed review return before an approval", async () => {
+    const { entry, stagePlans } = shippedType("ticket-with-review");
+    const workDefinition = {
+      ...entry.definition,
+      edges: entry.definition.edges.map((edge) =>
+        edge.edgeId === "review_unfinished"
+          ? { ...edge, to: { variant: "stage" as const, stageId: "implement" } }
+          : edge,
+      ),
+    };
+    let returned = false;
+    await lab.item(
+      { stagePlans, workDefinition },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (scope.stageId === "review" && !returned) {
+            returned = true;
+            return { variant: "finding", kind: "local_fix", findingId: requestId };
+          }
+          return { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+        },
+      },
+      async (item) => {
+        const { roundHistory } = await item.until("approval after review return", approvalPending);
+        expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
+        await item.resolveApproval("denied");
+        expect((await item.result()).item.tag).toBe("cancelled");
+      },
+    );
   });
 
   it("cancel interrupts the repeat wait", async () => {

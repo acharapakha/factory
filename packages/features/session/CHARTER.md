@@ -320,6 +320,7 @@ The read-only researcher can also return a triage finding or a single test for t
   With `workspace.start` the clone begins at the commit of an earlier turn, taken from that turn's mirror, and the agent is told so.
   The change still counts from the base commit, and a turn that adds nothing to that start made none.
   The first stage of a new round receives its reason at the beginning of its rules.
+  On every third return to work, `rulesWithRoundHistory` from `./activities` asks the writer to diagnose the latest round ends and pick one next step before editing.
   With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
   A diff that is gone or can't be laid down leaves the clean clone and omits the objection.
   The run takes over `earlier.labels` when its assembly is stored.

@@ -73,6 +73,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 ## Interface
 
 The draft round read carries the stored position, decision and latest finished head.
+A draft stage entry can carry the recent round ends and their total.
 A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
 The draft launch can name a previous mirror for comparison without changing the review answer.
 

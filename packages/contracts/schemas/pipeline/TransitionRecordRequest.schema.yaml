@@ -39,6 +39,7 @@ properties:
     properties:
       stageId: { $ref: "urn:factory:common:Id:1" }
       traversalId: { $ref: "urn:factory:common:Id:1" }
+      roundHistory: { $ref: "urn:factory:pipeline:RoundHistory:1" }
       turnKind:
         description: Queue this turn as the previous traversal releases its turn.
         type: string

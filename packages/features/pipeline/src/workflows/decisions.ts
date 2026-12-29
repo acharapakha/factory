@@ -586,7 +586,12 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 // Routing
 
 export type NextStage =
-  | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
+  | {
+      readonly to: "stage";
+      readonly stageId: string;
+      readonly counters: EdgeCounters;
+      readonly returnReason?: EndReason;
+    }
   | {
       readonly to: "delivered";
       readonly evidence: StageEvidence;
@@ -620,7 +625,12 @@ export function nextStage(
   const { edge, counters: counted } = routed.value;
   switch (edge.to.variant) {
     case "stage":
-      return { to: "stage", stageId: edge.to.stageId, counters: counted };
+      return {
+        to: "stage",
+        stageId: edge.to.stageId,
+        counters: counted,
+        ...(edge.to.stageId === "implement" && { returnReason: reason }),
+      };
     case "terminate": {
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
