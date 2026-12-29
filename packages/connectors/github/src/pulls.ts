@@ -137,7 +137,11 @@ async function change(
     )
       return precondition(PR_CHANGED);
     marker = result.value.marker;
-    if (pr.headSha !== expectedHeadSha) return unreadable();
+    if (pr.headSha !== expectedHeadSha) {
+      const live = await lookupBranchRef(s, head);
+      if (live.state === "present" && live.sha !== expectedHeadSha) return precondition(HEAD_SHA_MOVED);
+      return unreadable();
+    }
   }
   const { title, body } = normalizePrText(req);
   const payload = { title, body: body + marker };

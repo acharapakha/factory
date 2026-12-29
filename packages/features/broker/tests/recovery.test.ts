@@ -452,6 +452,35 @@ for (const when of ["before the check", "during the push"]) {
   });
 }
 
+test("an existing pull request refuses the first open but can be a late result on retry", async () => {
+  for (const retry of [false, true]) {
+    const f = fixture();
+    if (retry) {
+      const { show } = await dies(f, "pr");
+      f.time.value += 5 * MINUTE;
+      assert.partialDeepStrictEqual(await f.probe("pr", "reconciling"), { variant: "absent", authoritative: true });
+      show();
+    } else {
+      await f.ready();
+      await f.send("push");
+    }
+    f.host.openPr = async (input) => {
+      f.remote.bodyDigest = input.expectedRepresentationDigest;
+      return { ok: false, error: { kind: "conflict", resource: "pr", reason: "pr_already_exists" } };
+    };
+    const answer = await f.dispatch(f.request("pr"));
+    if (retry) {
+      assert.equal(answer.receiptState, "uncertain");
+      assert.partialDeepStrictEqual(await f.probe("pr", "reconciling"), { variant: "present_matching" });
+    } else {
+      assert.partialDeepStrictEqual(answer, {
+        receiptState: "denied",
+        recoveryRef: "operation_refused:pr_already_exists",
+      });
+    }
+  }
+});
+
 /** What the host shows after the merge: the target branch is at the merge commit, and the pull request is closed. */
 function mergeLands(f: Fixture) {
   const { liveFacts } = f.host;

@@ -142,6 +142,20 @@ test("a second pass updates the numbered PR under its previous digest", async ()
   assert.equal(f.store.op.verifiedPrNumber, 7);
 });
 
+test("a moved branch ends the update with the host's reason", async () => {
+  const f = fixture(true);
+  await f.ready();
+  await f.send("push");
+  f.host.updatePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: "head_sha_moved", expected: head, actual: old, notSent: true },
+  });
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "denied",
+    recoveryRef: "operation_refused:head_sha_moved",
+  });
+});
+
 // A change since the failed check must not become the text a new approval lets the worker overwrite.
 test("every observation of the returned pull request must still match when proposing its update", async () => {
   for (const action of ["git_push", "update_pr", "merge"]) {
@@ -1084,8 +1098,8 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   await f.send("push");
 });
 // Only the checks of the approved head justify waiting.
-test("wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
-  for (const field of ["checksHead", "branch", "body"] as const) {
+test("wrong-head CI refuses merge and a changed PR or missing ancestry voids approval", async () => {
+  for (const field of ["checksHead", "branch", "body", "ancestry"] as const) {
     const f = fixture();
     await f.ready();
     await f.send("push");
@@ -1093,8 +1107,9 @@ test("wrong-head CI refuses merge and a moved branch or edited PR voids approval
     if (field === "checksHead") f.remote.checksHead = old;
     if (field === "branch") f.remote.prHead = old;
     if (field === "body") f.remote.bodyDigest = digest("edit");
+    if (field === "ancestry") f.host.mirrorIncludes = async () => false;
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", field);
-    assert.equal(f.store.grant?.state.tag, field === "branch" || field === "body" ? "voided" : "approved");
+    assert.equal(f.store.grant?.state.tag, field === "checksHead" ? "approved" : "voided");
     assert.equal(f.sends.length, 2);
   }
 });
@@ -1324,6 +1339,9 @@ async function atQueue(alone = false, repairsTarget?: true) {
     ...f,
     ask,
     calls,
+    notQueued() {
+      current = { ...facts, status: "not_queued" };
+    },
     remove(reason: string, tested?: string) {
       current = removed(reason, tested);
     },
@@ -1482,6 +1500,45 @@ test("an earlier failure in the queue isn't the next change's when its place the
     f.remove("merge_conflict");
     assert.equal((await f.ask()).recoveryRef, "base_moved");
   }
+});
+
+test("a lost enqueue answer cannot leave a change queued without approval", async () => {
+  for (const cause of ["withdrawn", "held", "edited"]) {
+    const f = await atQueue();
+    f.remove("failed_checks", merged);
+    const { enqueuePr } = f.host;
+    f.host.enqueuePr = async (input) => {
+      await enqueuePr(input);
+      throw new Error("lost");
+    };
+    assert.equal((await f.ask()).recoveryRef, "host_unreadable");
+    const grant = f.store.grant;
+    assert.ok(grant);
+    if (cause === "withdrawn") grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
+    if (cause === "held") Object.assign(f.store.access, { approverEligible: false });
+    if (cause === "edited") f.remote.bodyDigest = digest("edit");
+    const answer = await f.ask();
+    if (cause === "held") assert.equal(answer.recoveryRef, "approval_held");
+    else assert.equal(answer.receiptState, "denied");
+    assert.deepEqual(f.calls, ["main", head, "entry"], cause);
+  }
+});
+
+test("an enqueue that never reached the host retries only after fresh checks pass", async () => {
+  const f = await atQueue();
+  f.notQueued();
+  const { enqueuePr } = f.host;
+  f.host.enqueuePr = async () => {
+    f.host.enqueuePr = enqueuePr;
+    throw new Error("lost");
+  };
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  f.remote.ci = "pending";
+  assert.equal((await f.ask()).receiptState, "proposed");
+  assert.deepEqual(f.calls, ["main"]);
+  f.remote.ci = "green";
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  assert.deepEqual(f.calls, ["main", head]);
 });
 
 test("a change that the queue removed for a failure that nobody finds is refused", async () => {

@@ -675,7 +675,7 @@ test("connector types agree with the generated contracts and canonical digest", 
   assert.equal(expectedRepresentationDigest, digest(text));
 });
 
-test("an update waits when only the pull request still names the previous commit", async () => {
+test("an update waits for a stale pull request but refuses a moved branch", async () => {
   const h = seeded();
   const previous = h.pull(1);
   h.overrides.set("GET /pulls/1", () => json(previous));
@@ -687,8 +687,14 @@ test("an update waits when only the pull request still names the previous commit
     expectedRepresentationDigest,
     expectedPreviousRepresentationDigest: expectedRepresentationDigest,
   };
-  assert.partialDeepStrictEqual(await h.host.updatePr(update), { error: { reason: "host_unreadable", notSent: true } });
-  assert.ok(!h.calls.includes("PATCH /pulls/1"));
+  for (const [sha, reason] of [
+    [secondSha, "host_unreadable"],
+    [thirdSha, "head_sha_moved"],
+  ] as const) {
+    h.refs.set("topic", sha);
+    assert.partialDeepStrictEqual(await h.host.updatePr(update), { ok: false, error: { reason, notSent: true } });
+    assert.ok(!h.calls.includes("PATCH /pulls/1"));
+  }
 });
 
 // The owner can turn the pull request into a draft after the broker's last read.

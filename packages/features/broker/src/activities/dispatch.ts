@@ -10,6 +10,7 @@ import {
   CI_FAILED,
   type CodeHostError,
   type CodeHostResult,
+  HEAD_SHA_MOVED,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   host_unreadable,
@@ -88,7 +89,7 @@ function prepare(
         if (checks.value.overall === "pending") return CI_PENDING;
         return checks.value.overall === "failed" ? { tested: checks.value } : "removed";
       }
-      if (!enabled || op.queued) return "removed";
+      if (!enabled || (op.queued && queue.status !== "not_queued")) return "removed";
       // An unclear reply can hide a successful enqueue. The next dispatch looks before trying again.
       const put = await deps.host.enqueuePr({ ...input, pullRequestId }).catch(() => null);
       if (put && (put.ok || REJECTIONS.has(put.error.kind))) return put.ok ? IN_MERGE_QUEUE : put;
@@ -248,8 +249,12 @@ async function reserve(
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
     // A queued or previously lost merge may already be done, even if a rerun is red.
     const recovering = op.queued || state.attempts > 0;
+    const readQueue = () => deps.host.readQueue({ repo, prNumber }).catch(() => null);
+    const queued = op.queued ? await readQueue() : null;
+    // A lost enqueue may never have reached the host. A retry needs fresh checks.
+    const needsChecks = !op.queued || (queued?.ok && queued.value.current.status === "not_queued");
     let poll: Attempt["waiting"];
-    if (!op.queued) {
+    if (needsChecks) {
       const read = await deps.host.getChecks(repo, headRevision, requiredChecks, baseBranch).catch(() => null);
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
@@ -263,13 +268,13 @@ async function reserve(
       }
     }
     if (!waiting || recovering) {
-      const read = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
+      const read = op.queued ? queued : await readQueue();
       if (read?.ok) {
         observed = read.value;
         const { pr, baseTip, enabled, current } = observed;
         // Preserve the route of an outstanding write for its proof.
         if (!recovering || op.viaQueue === undefined) op.viaQueue = enabled;
-        if (op.queued) {
+        if (!needsChecks) {
           // No new write is permitted. Retain the head evidence for a failed queue group.
           const checked = op.attempts.findLast((a) => a.request.stepId === stepId && a.check?.result === "allowed")
             ?.snapshot?.live;
@@ -419,6 +424,7 @@ function refusalReason(error: CodeHostError) {
   if (error.kind === "conflict" && error.reason === "pr_already_exists") return error.reason;
   if (error.kind === "precondition_failed") {
     switch (error.reason) {
+      case HEAD_SHA_MOVED:
       case HOST_REFUSED_MERGE:
       case PR_CHANGED:
       case "remote_rejected":
@@ -494,7 +500,14 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       reserved,
       queue:
         op.viaQueue &&
-        (op.queued || op.observations.some((o) => o.stepId === stepId)) &&
+        (op.queued ||
+          op.observations.some((o) => o.stepId === stepId) ||
+          op.attempts.some(
+            (a) =>
+              a.request.stepId === stepId &&
+              a.check?.result === "allowed" &&
+              a.request.dispatchAttemptId !== request.dispatchAttemptId,
+          )) &&
         own &&
         step(op, stepId).action === "merge"
           ? op
