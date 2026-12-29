@@ -278,7 +278,7 @@ test("a run's token opens only its own workspace, and the container holds no sec
   for (const path of [homedir(), one.folders.home, source]) assert.ok(!told.includes(path), path);
   assert.equal(
     await one.inside("env | cut -d= -f1 | sort | tr '\\n' ' '"),
-    "HOME HOSTNAME LANG NODE_VERSION PATH PWD SHLVL _",
+    "HOME HOSTNAME LANG NODE_COMPILE_CACHE NODE_VERSION PATH PWD SHLVL _",
   );
   assert.equal(await one.inside("ls -A /home/sandbox"), "");
 });
@@ -296,7 +296,7 @@ test("no path leaves the workspace, also not through a link", async (t) => {
   await refused("edit_file", { path: "old", old_text: "old", new_text: "escaped" }, outside);
   await refused("search", { path: "folder", pattern: "." }, outside);
   await refused("read_file", { path: "pipe" }, /not a regular file/);
-  assert.equal(await inside("ls /tmp; cat /tmp/old"), "old\nold");
+  assert.equal(await inside("ls /tmp; cat /tmp/old"), "node-compile-cache\nold\nold");
   // The search doesn't follow links either, and a link inside the workspace is fine.
   assert.equal(await output("search", { pattern: "^o" }), "./a.txt:1:one\n");
   await call("edit_file", { path: "good", old_text: "one", new_text: "1" });

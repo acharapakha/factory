@@ -34,6 +34,9 @@ async function whole(name: string, input: Record<string, unknown>) {
 function connector(id: string) {
   const folder = join(own, id);
   cpSync(EXAMPLE, folder, { recursive: true });
+  const file = join(folder, "index.ts");
+  writeFileSync(file, readFileSync(file, "utf8").replace('id: "connector-example"', `id: ${JSON.stringify(id)}`));
+  writeFileSync(join(folder, "connector.yaml"), `id: ${id}\nkind: work-source\n`);
   return folder;
 }
 
@@ -69,6 +72,7 @@ test("a failed check gives the failed cases with their messages", async () => {
 
 test("every page of a long report comes from one run, and endless output is cut", async () => {
   const file = join(connector("connector-noisy"), "index.ts");
+  const original = readFileSync(file, "utf8");
   // The pauses let the pipe drain, or the end of the process drops most of it.
   const noise = `for (let i = 0; i < 40; i += 1) {
   console.log("noise ".repeat(10_000));
@@ -76,13 +80,13 @@ test("every page of a long report comes from one run, and endless output is cut"
 }
 throw new Error("broken at the end");
 `;
-  writeFileSync(file, `${readFileSync(file, "utf8")}\n${noise}`);
+  writeFileSync(file, `${original}\n${noise}`);
   const first = await agent.call("connector_check", { id: "connector-noisy" });
   assert.equal(first.json.code, "check_failed");
   assert.ok(first.json.length <= 1_000_000, String(first.json.length));
 
   // The connector is mended between two pages: the report stays the one that was begun.
-  cpSync(join(EXAMPLE, "index.ts"), file);
+  writeFileSync(file, original);
   const next = { id: "connector-noisy", from: first.json.next };
   const rest = await whole("connector_check", next);
   assert.equal(rest.json.length, first.json.length);

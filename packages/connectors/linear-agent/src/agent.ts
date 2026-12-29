@@ -1,17 +1,40 @@
 // One narrow task per process: the agent makes one named Linear call with fixed arguments. A hook checks the call
 // before it runs and lets it through once, so nothing the agent reads can lead it to another call.
 
-import { existsSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { within } from "@acharapakha/factory-platform/host-program";
+import { installed, within } from "@acharapakha/factory-platform/host-program";
 import { Fault, malformed } from "./fault.ts";
 import { digest, LOADER } from "./gate.ts";
 import { type AgentProcess, agentEnv } from "./process.ts";
 import { answerOf, checkSurroundings, parseEvents, rejectedUntil, unavailable } from "./stream.ts";
+
+/** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
+export function linearPlugin(home: string): string | undefined {
+  const plugins = join(home, ".claude/plugins");
+  const found = ["synced/*/*/.mcp.json", "cache/*/*/*/.mcp.json"].flatMap((glob) => globSync(glob, { cwd: plugins }));
+  return found
+    .map((file) => join(plugins, file))
+    .filter((file) => readFileSync(file, "utf8").includes('"https://mcp.linear.app/mcp"'))
+    .map((file) => dirname(file))
+    .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
+}
+
+export function linearAgentRequirements(env: NodeJS.ProcessEnv) {
+  const executable = installed(env, "claude");
+  const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir());
+  if (executable && plugin) return { env: { FACTORY_CLAUDE_PROGRAM: executable, FACTORY_LINEAR_PLUGIN: plugin } };
+  return {
+    missing: [
+      ...(!executable ? ["The Claude program is not installed. Install Claude Code, run claude and enter /login"] : []),
+      ...(!plugin ? ["No Claude plugin brings Linear. Install one with Linear's server in Claude Code."] : []),
+    ],
+  };
+}
 
 export type ReadTool = "RetrieveEntities" | "ListIssues" | "ListTeamMembers" | "ListTeams" | "GetCurrentUser";
 export type WriteTool = "CreateIssue" | "UpdateIssue" | "PostComment";

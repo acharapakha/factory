@@ -42,7 +42,13 @@ export interface StatusSync {
   ): Promise<WorkSourceResult<IssueStatus | undefined>>;
 }
 
-export { type AgentQuota, type AgentSettings, linearAgentCalls } from "./agent.ts";
+export {
+  type AgentQuota,
+  type AgentSettings,
+  linearAgentCalls,
+  linearAgentRequirements,
+  linearPlugin,
+} from "./agent.ts";
 export {
   type CreatedTicket,
   type CreateTicketsInput,

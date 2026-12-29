@@ -1,7 +1,8 @@
 import { type CheckResult, classifyCheckFailure } from "./check-failure.ts";
 
 export function classifyMainFailure(merged: readonly CheckResult[], before: readonly CheckResult[]) {
-  switch (classifyCheckFailure(merged, before)) {
+  // Without the job on the commit before, nobody can tell whether the merge broke it.
+  switch (before.length > 0 && classifyCheckFailure(merged, before)) {
     case "repeated_failure":
       return "caused_here";
     case "ci_base_failed":

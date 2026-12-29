@@ -16,6 +16,13 @@ export const effects = `select ${operation},state,coalesce(tags,'{}') as tags fr
 export const shipments = `select ${operation} from public.operations o where (${unfinished} and state<>'planned')
   or exists(select from public.steps s where (s.project_id,s.operation_id)=(o.project_id,o.operation_id) and (${pending}))`;
 
+/**
+ * Shipments whose merge the broker has sent to the host's queue. They never merge past it, and it tests each on top of
+ * those before it. So no order among them is needed here, also when an answer was lost or the change was taken out.
+ */
+export const queuedMerges = `select ${operation} from public.operations o
+  where ${unfinished} and body->>'queued'='true'`;
+
 // A recorded outcome does not free the ticket, build or slot until both kinds of work are gone.
 export const retained = (turns = true) => `
   ${turns ? "select item_id from public.stage_turns where active union all" : ""}

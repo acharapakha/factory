@@ -34,6 +34,6 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts'"
+    "test": "node --test --test-timeout=300000 --test-force-exit 'tests/**/*.test.ts'"
   }
 }

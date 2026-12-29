@@ -180,6 +180,15 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   const pull = snapshot?.live?.pr_state;
   const visibility = snapshot?.live?.repo_visibility;
   const until = redUntil(body, fact);
+  // The queue's result is final. It belongs to the commit that the queue made of the approved one.
+  const tested = attempt.refusal?.tested;
+  const failed = tested
+    ? body.queued && tested.overall === "failed" && tested.headSha !== source.headRevision
+    : snapshot?.facts.checks?.status === "red" &&
+      fact?.status === "known" &&
+      fact.checks?.overall === "failed" &&
+      until !== undefined &&
+      Date.parse(snapshot.facts.observedAt) >= until;
   const { repo, branch, headRevision, baseBranch, baseRevision } = source;
   const representationDigest =
     proposal.steps.length === 1 ? source.expectedPreviousRepresentationDigest : body.steps[1]?.rendered?.digest;
@@ -189,13 +198,10 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     snapshot.facts.stepId !== merge.stepId ||
     snapshot.facts.observedAt !== check.destination.checkedAt ||
     snapshot.facts.checks?.evidenceRef !== check.destination.factsRevision ||
-    snapshot.facts.checks?.status !== "red" ||
+    !failed ||
     fact?.status !== "known" ||
-    fact.checks?.overall !== "failed" ||
-    fact.checks.headSha !== headRevision ||
-    until === undefined ||
-    Date.parse(snapshot.facts.observedAt) < until ||
-    snapshot.facts.checks.evidenceRef !== fingerprint([proposal.operationKey, merge.stepId, snapshot.live]) ||
+    fact.checks?.headSha !== headRevision ||
+    snapshot.facts.checks?.evidenceRef !== fingerprint([proposal.operationKey, merge.stepId, snapshot.live]) ||
     pull?.status !== "known" ||
     pull.pr?.prNumber !== prNumber ||
     pull.pr.state !== "open" ||
@@ -204,7 +210,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     pull.pr.headRef !== branch ||
     pull.pr.headSha !== headRevision ||
     pull.pr.baseRef !== baseBranch ||
-    pull.pr.baseSha !== baseRevision ||
+    (!body.viaQueue && pull.pr.baseSha !== baseRevision) ||
     !validateDigest(representationDigest) ||
     pull.pr.representationDigest !== representationDigest
   )
@@ -217,7 +223,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     baseRevision,
     prNumber,
     representationDigest,
-    checks: fact.checks,
+    checks: tested ?? fact.checks,
     observedAt: snapshot.facts.observedAt,
     publicVisibility: visibility?.status === "known" && visibility.visibility === "public",
   };

@@ -30,6 +30,8 @@ export interface TrackerEntry {
   readonly title: string;
   /** Prepares the readers of one project. What they share, such as a queue of calls, belongs in here. */
   connect(quota?: AgentQuota): OpenTracker;
+  /** Checks local prerequisites and supplies settings for setup and the API. */
+  requirements?(env: NodeJS.ProcessEnv): { missing: readonly string[] } | { env: Readonly<Record<string, string>> };
   /** Why this can't be the ID of a connection, in one sentence. */
   refuseId?(connectorInstanceId: string): string | undefined;
   /** What the owner can do if `health` gives this reason, or without a reason if there is no reader. */

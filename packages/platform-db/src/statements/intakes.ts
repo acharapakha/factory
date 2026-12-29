@@ -162,6 +162,17 @@ export const latestTry = declare<[string, string], LatestTry>(
   `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   decodeTry,
 );
+/** How many tries a ticket has had. A cancelled one says nothing about the ticket, so it doesn't count. */
+export const countedTries = declare<[string, string], number>(
+  "callback",
+  `select count(*)::int as tries from public.intakes i
+   left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2 and p.status is distinct from 'cancelled'`,
+  ({ tries }) => {
+    if (typeof tries !== "number") throw new Error("Invalid stored intake");
+    return tries;
+  },
+);
 /**
  * What rules out another try whatever end was recorded: a merge that may have reached the host (its answer or a later look
  * can contradict a probe that found nothing), a cancelled run or a declined direction, and a turn refused for its cost.
@@ -301,11 +312,13 @@ export const triesOfItems = declare<[readonly string[]], LatestTry>(
   decodeTry,
 );
 
-/** The try of the same ticket directly before this item's. */
+/** The last earlier try of this item's ticket that had an item and wasn't cancelled. */
 export const tryBefore = declare<[string], LatestTry>(
   "callback",
-  `${latest} (i.connector_id,i.source_object_id,i.try_number)=(
-   select connector_id,source_object_id,try_number-1 from public.intakes where item_id=$1 and try_number is not null)`,
+  `${latest} p.status<>'cancelled' and exists(select from public.intakes mine
+   where mine.item_id=$1 and mine.try_number>i.try_number
+     and (mine.connector_id,mine.source_object_id)=(i.connector_id,i.source_object_id))
+   order by i.try_number desc limit 1`,
   decodeTry,
 );
 

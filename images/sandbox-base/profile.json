@@ -46,6 +46,7 @@
     "image": {
       "HOME": "/home/sandbox",
       "LANG": "C.UTF-8",
+      "NODE_COMPILE_CACHE": "/tmp/node-compile-cache",
       "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
       "NODE_VERSION": "*"
     },

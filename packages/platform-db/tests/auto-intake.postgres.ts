@@ -100,10 +100,10 @@ async function setup(t: TestContext) {
     deadlines: ({ limit }: QuotaAccount) => ({ limit: limit?.retryAt ? Date.parse(limit.retryAt) : 0, outage: 0 }),
   });
   const auto = (...args: Parameters<typeof automatic>) => submitIntake(context, automatic(...args));
-  const manual = (id = "one") =>
+  const manual = (id = "one", commandId = `start-${id}`) =>
     submitIntake(
       owner.context,
-      { ...command("SubmitIntake"), commandId: `start-${id}`, target: id, payload: { ticketRef: id } },
+      { ...command("SubmitIntake"), commandId, target: id, payload: { ticketRef: id } },
       source(id),
       build(id),
       () => ({ code: "invalid_request", recovery: { variant: "none" } }),
@@ -296,8 +296,8 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
   const third = await again();
   assert.equal(third.variant, "applied");
   assert.equal(third.resultingRef.id, "item-one-3");
-  // Only the try directly before counts, not the clash of the first one.
-  assert.partialDeepStrictEqual(await before("item-one-3"), { itemId: "item-one-2", status: null });
+  // The second one never had an item.
+  assert.partialDeepStrictEqual(await before("item-one-3"), { itemId: "item-one-1", status: "failed" });
   await ends(3, "scan_failed");
   assert.deepEqual(await again(), {
     ...refused("earlier_try"),
@@ -318,6 +318,54 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
   );
   const declined = await auto("two");
   assert.equal(declined.variant === "refused" && declined.reason, "earlier_try");
+});
+
+// Why: each update of the factory cancels the open tickets, which must cost them neither a try nor their finished change.
+test("a cancelled try takes neither an automatic try nor the finished change from its ticket", async (t) => {
+  const { enable, auto, manual, asOwner, context, projectId } = await setup(t);
+  await enable();
+  const start = async (id: string, n: number) => {
+    const { resultingRef } = await manual(id, `start-${id}-${n}`);
+    assert.equal(resultingRef?.id, `item-${id}-${n}`);
+    return resultingRef.provenanceRef;
+  };
+  const ends = (item: string, status: string, reason: string) =>
+    asOwner(
+      `insert into public.items_projection values
+       ($1,$2,$3,$4,0,'{"variant":"stable"}',null,'[]',4,'end',$5)`,
+      [projectId, item, workType, status, reason],
+    );
+  const next = async (id: string) => {
+    const answer = await auto(id);
+    return answer.variant === "applied" ? answer.resultingRef.id : answer.reason;
+  };
+  const before = (item: string) => readTogether(context, (read) => read.tryBefore(item));
+
+  for (const n of [1, 2]) {
+    await start("two", n);
+    await ends(`item-two-${n}`, "cancelled", "cancelled");
+  }
+  await start("two", 3);
+  assert.equal(await before("item-two-3"), null);
+  await ends("item-two-3", "failed", "base_clash:package.json");
+  assert.equal(await next("two"), "item-two-4");
+  await ends("item-two-4", "failed", "scan_failed");
+
+  await start("one", 1);
+  await ends("item-one-1", "failed", "base_clash:package.json");
+  await start("one", 2);
+  await ends("item-one-2", "cancelled", "cancelled");
+  assert.equal(await next("one"), "earlier_try", "only a person goes on after a cancelled try");
+  const notFetched = await start("one", 3);
+  const clash = { itemId: "item-one-1", status: "failed", endReason: "base_clash:package.json" };
+  assert.partialDeepStrictEqual(await before("item-one-3"), clash);
+  await recordAdmission(context, notFetched, { variant: "dismissed", reason: "source_update_failed" });
+  assert.equal(await next("one"), "item-one-4");
+  assert.partialDeepStrictEqual(await before("item-one-4"), clash);
+  await ends("item-one-4", "failed", "scan_failed");
+  assert.equal(await next("one"), "earlier_try", "three tries that weren't cancelled");
+  await start("one", 5);
+  assert.partialDeepStrictEqual(await before("item-one-5"), { itemId: "item-one-4", endReason: "scan_failed" });
 });
 
 for (const first of ["owner", "automatic"]) {

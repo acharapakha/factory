@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { open } from "../guide/work-source/conformance.ts";
 
-const folder = mkdtempSync(join(tmpdir(), "guide-"));
-after(() => rmSync(folder, { recursive: true, force: true }));
+const temporary = mkdtempSync(join(tmpdir(), "guide-"));
+const folder = join(temporary, "connector-example");
+after(() => rmSync(temporary, { recursive: true, force: true }));
 
 test("the example work-source connector passes the check", () => {
   cpSync(join(import.meta.dirname, "../guide/work-source"), folder, { recursive: true });

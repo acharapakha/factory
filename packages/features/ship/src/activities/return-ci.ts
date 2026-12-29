@@ -88,7 +88,7 @@ export async function returnCi(ci: CiReturns, request: AutomaticReturnRequest): 
   if (
     !match ||
     !observed(log.failed, log.head[0]) ||
-    !observed(log.passed, log.base[0]) ||
+    (log.passed ? !observed(log.passed, log.base[0]) : log.base.length > 0) ||
     match.name !== log.head[0]?.name
   )
     return ci.decline(request, "ci_evidence_changed");

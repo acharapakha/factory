@@ -211,7 +211,7 @@ test("a repeated new failure wins in either order, even after an unreadable hist
     const result = await f.readMain();
     assert.equal(result.kind, "available");
     assert.equal(result.failed.checkRunId, 100 + index);
-    assert.equal(result.passed.checkRunId, 110 + index);
+    assert.equal(result.passed?.checkRunId, 110 + index);
     assert.deepEqual(
       f.reports.map(([head]) => head.map((j) => j.checkRunId)),
       [[100 + index, 120 + index]],
@@ -238,7 +238,7 @@ test("a previous failure cannot hide a new failure on the target branch in eithe
     const result = await f.readMain();
     assert.equal(result.kind, "available");
     assert.equal(result.failed.checkRunId, 100 + index);
-    assert.equal(result.passed.checkRunId, 110 + index);
+    assert.equal(result.passed?.checkRunId, 110 + index);
     assert.deepEqual(
       f.reports.map(([head]) => head[0]?.checkRunId),
       [100 + index],
@@ -292,7 +292,7 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
     suiteId: 21,
     appId: 7,
   });
-  assert.equal(result.passed.jobId, 42);
+  assert.equal(result.passed?.jobId, 42);
   assert.equal(result.stepNumber, 4);
   assert.deepEqual(JSON.parse(result.extract), {
     job: name,
@@ -363,7 +363,7 @@ test("binds carried-over jobs to the attempts that ran them", async () => {
   f.json(f.base.path, { total_count: 1, jobs: [{ ...f.base.job, name: "other" }] });
   const result = await f.read();
   assert.equal(result.kind, "available");
-  assert.deepEqual([result.failed.attempt, result.passed.attempt], [1, 1]);
+  assert.deepEqual([result.failed.attempt, result.passed?.attempt], [1, 1]);
 
   f.json(f.head.path, { total_count: 1, jobs: [{ ...f.head.job, run_attempt: 1 }] });
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
@@ -697,6 +697,60 @@ test("a run that a newer one replaced doesn't hide the failure of the newer one"
     workflow_runs: [base.base.run, { ...older, conclusion: "cancelled" }],
   });
   assert.equal((await base.read()).kind, "available");
+});
+
+// Why: a merge queue leaves two runs on every commit of the target branch, and the later one skips most jobs.
+test("the merge queue's run of the base commit is compared, not the one after the push", async () => {
+  const f = fixture();
+  const { run } = f.base;
+  const push = { ...run, id: 9, url: `${root}/actions/runs/9`, check_suite_id: 19, event: "push", head_branch: "main" };
+  const listed = (...rows: object[]) =>
+    f.json(`${root}/actions/runs?head_sha=${baseSha}&per_page=100`, { total_count: rows.length, workflow_runs: rows });
+  listed(push, { ...run, event: "merge_group" });
+  const result = await f.read();
+  assert.equal(result.kind, "available");
+  assert.equal(result.passed?.runId, run.id);
+  assert.partialDeepStrictEqual(await f.read(undefined, undefined, { preferNewFailure: true }), {
+    reason: "base_unknown",
+  });
+  listed(push, { ...run, event: "workflow_dispatch" });
+  assert.partialDeepStrictEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+});
+
+// Why: a change often fails in a package that the last commit of the target branch had no reason to test.
+test("a job that never ran on the base commit or was skipped there still shows its failure", async () => {
+  const none = (f: ReturnType<typeof fixture>) => f.json(f.base.path, { total_count: 0, jobs: [] });
+  for (const change of [
+    (f: ReturnType<typeof fixture>) => {
+      none(f);
+      f.json(f.base.path.replace("/2/", "/1/"), { total_count: 0, jobs: [] });
+    },
+    (f: ReturnType<typeof fixture>) => {
+      Object.assign(f.base.job, { conclusion: "skipped" });
+      Object.assign(f.base.check, { conclusion: "skipped" });
+      f.json(f.base.check.url, f.base.check);
+      f.json(f.base.path, { total_count: 1, jobs: [f.base.job] });
+    },
+  ]) {
+    const f = fixture();
+    f.head.run.run_attempt = 1;
+    f.head.job.run_attempt = 1;
+    f.summary.run_attempt = 1;
+    f.json(f.head.path.replace("/2/", "/1/"), { total_count: 2, jobs: [f.summary, f.head.job] });
+    change(f);
+    const seen: Parameters<ObserveAttempts>[] = [];
+    const result = await f.read(undefined, (...attempts) => seen.push(attempts));
+    assert.equal(result.kind, "available");
+    assert.equal(result.passed, undefined);
+    assert.deepEqual(seen[0]?.[1], []);
+    // A failure on the target branch itself still needs the comparison.
+    assert.partialDeepStrictEqual(await f.read(undefined, undefined, { preferNewFailure: true }), {
+      reason: "base_unknown",
+    });
+  }
+  const unread = fixture();
+  none(unread);
+  assert.partialDeepStrictEqual(await unread.read(), { reason: "base_unknown" }, "an attempt that can't be read");
 });
 
 test("retains a failed suite with no check runs and refuses a partial diagnosis", async () => {

@@ -172,7 +172,11 @@ const takesProjects = (tool: Tool) =>
 const isReady = (tool: Tool, { said }: Machine) =>
   until("the second project", 400_000, async () => {
     const { json } = await tool.call("projects");
-    const row = json.projects?.find((project: { name: string }) => project.name === docs.name);
+    // A refused request for the same name stays in the list, and before the new one while that is being set up.
+    const row = json.projects?.find(
+      (project: { name: string; linearTeam?: string }) =>
+        project.name === docs.name && project.linearTeam === "Documents",
+    );
     assert.ok(!["refused", "down"].includes(row?.state), `${JSON.stringify(row)}\n${last(said)}`);
     return row?.state === "ready" ? String(row.projectId) : undefined;
   });
