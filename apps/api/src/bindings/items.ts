@@ -23,6 +23,7 @@ import { settingsBinding } from "./settings.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
+import { suggestionBindings } from "./suggestions.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
@@ -134,6 +135,7 @@ export async function openItems(
       env,
     ),
     ...resultBindings(db, files, servingBuild),
+    ...suggestionBindings(db, files, servingBuild),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),

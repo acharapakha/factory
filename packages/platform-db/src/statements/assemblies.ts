@@ -400,6 +400,33 @@ export const earlierLabels = declare<[item: string, head: string], C.Labels>(
   },
 );
 
+export const recentRetros = declare<[string | null], C.ItemId>(
+  "callback",
+  `select item_id from public.items_projection
+   where work_type='retro' and route->-1->>'stageId'='investigate'
+     and ($1::text is null or item_id=$1)
+     and public.fact_recorded_at(fact_ref) >= now() - interval '90 days'
+   order by public.fact_recorded_at(fact_ref) desc, item_id desc`,
+  ({ item_id: itemId }) => {
+    if (!C.validateItemId(itemId)) throw new Error("Invalid retro item");
+    return itemId;
+  },
+);
+export const suggestionAnswers = declare<[string], C.AnswerSuggestion>(
+  "callback",
+  "select number,result_digest,choice from public.suggestion_answers where item_id=$1",
+  ({ number, result_digest: resultDigest, choice }) => {
+    const saved = { number, resultDigest, choice };
+    if (!C.validateAnswerSuggestion(saved)) throw new Error("Invalid suggestion answer");
+    return saved;
+  },
+);
+export const saveSuggestionAnswer = declare<[string, string, number, string, string, string], true>(
+  "callback",
+  "insert into public.suggestion_answers values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning true",
+  () => true,
+);
+
 export const direction = declare<[string], C.SubmitDirection & { commandKey: string }>(
   "callback",
   "select traversal_id,result_digest,choice,command_key from public.research_directions where item_id=$1",

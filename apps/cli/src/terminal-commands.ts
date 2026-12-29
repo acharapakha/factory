@@ -16,6 +16,7 @@ import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
+import { suggestionsVerb } from "./suggestions.ts";
 import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
 import { itemOfTicket } from "./ticket-item.ts";
 import type { Timing } from "./timing-text.ts";
@@ -646,6 +647,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),
+    suggestionsVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
     sendBackVerb(commands),

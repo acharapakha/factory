@@ -84,6 +84,7 @@ tables:
   edge_counter_projection: { owner: pipeline, scope: tenant }
   untrusted_reproductions: { owner: pipeline, scope: tenant }
   research_directions: { owner: pipeline, scope: tenant }
+  suggestion_answers: { owner: pipeline, scope: tenant }
   stage_outputs: { owner: pipeline, scope: tenant }
   delegation_plans: { owner: messaging, scope: tenant }
   delegation_steps: { owner: pipeline, scope: tenant }

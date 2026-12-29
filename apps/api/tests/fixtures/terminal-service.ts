@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ClientPrincipal } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateAnswerSuggestion } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
@@ -156,12 +156,16 @@ export function terminalFixture(scenario: string) {
     pending.withdrawal = { eligible: true, startedSteps: [] };
     pending.actions = [{ ...action, operationId: "WithdrawApproval", stepUpRequired: false }];
   }
+  const suggestionAnswers = new Map<number, string>();
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
     (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>, proof?: unknown) => unknown,
   ];
-  function write(operationName: string, decide: (proof: unknown) => string | undefined = () => undefined): Binding {
+  function write(
+    operationName: string,
+    decide: (proof: unknown, payload: object) => string | undefined = () => undefined,
+  ): Binding {
     return [
       operationName,
       (_principal, input, _params, stepUp) => {
@@ -184,7 +188,7 @@ export function terminalFixture(scenario: string) {
         const code =
           staleStart || (operationName === "CancelWork" && scenario === "agent-at-work" && expectedRevision !== "3")
             ? "stale_revision"
-            : decide(stepUp);
+            : decide(stepUp, payload);
         const reason = staleStart
           ? "ticket_changed"
           : {
@@ -666,6 +670,41 @@ export function terminalFixture(scenario: string) {
     ],
     write("SubmitIntake"),
     ["GetResult", () => undefined],
+    ...(scenario === "suggestions" || scenario === "no-suggestions"
+      ? ([
+          [
+            "ListSuggestions",
+            () => ({
+              projectId: "proj-1",
+              suggestions:
+                scenario === "no-suggestions"
+                  ? []
+                  : [1, 2].map((number) => ({
+                      id: `item-1.${number}`,
+                      resultDigest: digest("retro"),
+                      labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
+                      state: suggestionAnswers.get(number) ?? "open",
+                      suggestion: {
+                        title: "Shorten checks",
+                        happened: ["TICKET-1"],
+                        cost: "Two runs",
+                        change: "Reuse checks",
+                        expect: "One run",
+                        number: "checks",
+                        kind: "factory",
+                        own: { kind: "skill", name: "checks", text: "First line\nLast line" },
+                      },
+                    })),
+            }),
+          ],
+          write("AnswerSuggestion", (_proof, payload) => {
+            if (!validateAnswerSuggestion(payload) || payload.resultDigest !== digest("retro"))
+              return "invalid_request";
+            if (suggestionAnswers.has(payload.number)) return "stale_revision";
+            suggestionAnswers.set(payload.number, payload.choice === "accept" ? "accepted" : "declined");
+          }),
+        ] satisfies Binding[])
+      : []),
     write("SubmitDirection"),
     [
       "GetTicket",

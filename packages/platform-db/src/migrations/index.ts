@@ -37,6 +37,7 @@ import { ship } from "./ship.ts";
 import { stageTurns } from "./stage-turns.ts";
 import { stepReports } from "./step-reports.ts";
 import { stepUp } from "./step-up.ts";
+import { suggestions } from "./suggestions.ts";
 import { talk } from "./talk.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
 import { turnMeter } from "./turn-meter.ts";
@@ -89,5 +90,6 @@ export const migrations: readonly Expansion[] = [
   question,
   allowQuestions,
   sharedPlaces,
+  suggestions,
   earlierChangeResult,
 ];

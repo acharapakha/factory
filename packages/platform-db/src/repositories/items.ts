@@ -5,8 +5,10 @@ import {
   type Labels,
   type TransitionRecordRequest,
   type UntrustedReproduction,
+  validateAnswerSuggestion,
   validateCohort,
   validateId,
+  validateItemId,
   validateItemLink,
   validateSubmitDirection,
   validateTransitionRecordReceipt,
@@ -17,7 +19,13 @@ import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-cont
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { openOfItem } from "../statements/approvals.ts";
-import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
+import {
+  direction,
+  recentRetros,
+  researchResult,
+  saveDirection,
+  saveSuggestionAnswer,
+} from "../statements/assemblies.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved, lockStarts } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
@@ -692,6 +700,38 @@ export function submitDirection(ctx: ProjectContext, request: CommandRequest, ch
         schemaId: "urn:factory:work:WorkStatus:1",
         labels: brief.labels,
         provenanceRef: brief.artifactId,
+      },
+    };
+  });
+}
+
+/** Bind the verified suggestion count to the report under the transition lock. */
+export function answerSuggestion(ctx: ProjectContext, request: CommandRequest, suggestions: number) {
+  const { projectId } = ctx;
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Owner login required");
+  const { target: itemId, payload } = structuredClone(request);
+  if (!validateItemId(itemId) || !validateAnswerSuggestion(payload)) invalid("Expected a numbered suggestion");
+  const { number, resultDigest, choice } = payload;
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await labelCursor(tx);
+    const [retro] = await tx.query(recentRetros, itemId);
+    const [report] = retro ? await tx.query(researchResult, itemId, null) : [];
+    if (!report || report.resultDigest !== resultDigest)
+      return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+    if (number > suggestions)
+      return { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } };
+    if (!(await tx.query(saveSuggestionAnswer, projectId, itemId, number, resultDigest, choice, key)).length)
+      return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+    return {
+      variant: "applied",
+      resultingRef: {
+        projectId,
+        kind: "item",
+        id: itemId,
+        schemaId: "urn:factory:work:WorkStatus:1",
+        labels: report.labels,
+        provenanceRef: report.artifactId,
       },
     };
   });
