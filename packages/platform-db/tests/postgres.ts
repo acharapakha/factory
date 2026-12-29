@@ -7336,6 +7336,27 @@ test("a repair takes its delivery turn beside the holder once it is approved", a
   assert.equal(holder.variant === "held" && holder.itemId, "b");
 });
 
+// Why: a change can wait in the host's merge queue for half an hour. The queue orders the merges, so the next needn't wait.
+test("a delivery waits for the holder only until the host has queued the holder's merge", async (t) => {
+  const { a, b, ctx, owner } = await deliveryPair(t, "queued-turn");
+  await (await b.ask("holder"))();
+  assert.equal(await b.claim("holder"), "granted");
+  await (await a.ask("next"))();
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"b"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  assert.equal(await a.claim("next"), "waiting");
+  // The host took the change out again: the mark stays in the record, and the holder still has its claim.
+  await owner.query(`update public.operations set state='refused',body='{"queued":true}'`);
+  assert.equal(await a.claim("next"), "waiting");
+  await owner.query("update public.operations set state='needs_owner'");
+  assert.equal(await a.claim("next"), "granted");
+  assert.equal(await b.claim("holder"), "granted");
+});
+
 // Nobody polls while the replacement is pending. The holder itself must clear the old claim.
 test("a delivery can take its next approved turn without another claimant", async (t) => {
   const { a, withdraw } = await deliveryPair(t, "next-turn");
