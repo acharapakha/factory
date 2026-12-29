@@ -566,8 +566,8 @@ for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
     if (!used) assert.equal(git(f.workspace, "status", "--porcelain"), "");
     if (mode === "clash") assert.match(git(f.workspace, "status", "--porcelain"), /^UU file$/m);
     assert.equal(f.errors.includes("The earlier change was applied"), used);
-    const refused = f.errors.some((line) => /^The earlier change was not applied: "error: .*"$/.test(line));
-    assert.equal(refused, mode === "unusable");
+    const refused = f.errors.filter((line) => line.startsWith("The earlier change was not applied"));
+    assert.deepEqual(refused, mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : []);
     await host.run(execution);
     const objective = f.inputs[0]?.objective.text ?? "";
     if (!used) assert.equal(objective, text.objective);

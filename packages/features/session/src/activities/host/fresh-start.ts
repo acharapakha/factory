@@ -40,11 +40,18 @@ const merge = `git update-index -q --refresh
 git apply --3way --whitespace=nowarn - && exit
 [ -n "$(git diff --name-only --diff-filter=U)" ]`;
 
-/** Git's first complaint, on one line of the log. */
+// Git's own line can name a private file, so only these words of it reach the log.
+const refusals = [
+  "does not match index",
+  "does not exist in index",
+  "already exists in",
+  "patch does not apply",
+  "corrupt patch",
+] as const;
 function reasonOf(end: CommandEnd | undefined) {
   if (end?.kind !== "exited") return end?.kind ?? "the command did not run";
-  const line = /^(?:error|fatal): .*$/m.exec(Buffer.from(end.output.head).toString())?.[0];
-  return JSON.stringify((line ?? `exit code ${end.exitCode}`).slice(0, 200));
+  const said = Buffer.from(end.output.head).toString();
+  return refusals.find((words) => said.includes(words)) ?? "another reason";
 }
 
 interface Earlier {
