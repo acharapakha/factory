@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -28,7 +29,10 @@ function reason(error: unknown): string {
   return cause instanceof Error && "code" in cause ? String(cause.code) : name;
 }
 
-/** Reads `url`. A lost connection or an error of the server is tried again, four times in all and until `end`. */
+/**
+ * Reads `url`. A lost connection, an error of the server or a refusal is tried again, four times in all and until `end`.
+ * GitHub refuses for a moment when it gets many requests.
+ */
 async function download(url: string, headers: Record<string, string>, pause: number, end: AbortSignal) {
   for (let attempt = 1; ; attempt++) {
     let problem: string;
@@ -37,7 +41,7 @@ async function download(url: string, headers: Record<string, string>, pause: num
       const response = await fetch(url, { headers, signal: AbortSignal.any([end, AbortSignal.timeout(30_000)]) });
       if (response.ok) return Buffer.from(await response.arrayBuffer());
       problem = `HTTP ${response.status}`;
-      final = response.status < 500;
+      final = response.status < 500 && response.status !== 403 && response.status !== 429;
     } catch (error) {
       problem = reason(error);
     }
@@ -47,17 +51,20 @@ async function download(url: string, headers: Record<string, string>, pause: num
   }
 }
 
-/** The package released last, unpacked into the empty `folder`. Undefined before the first release. */
-export async function lastReleased(folder: string, pause = 3000, limit = 120_000): Promise<string | undefined> {
-  // For all requests together. The job in CI has five minutes.
-  const end = AbortSignal.timeout(limit);
-  const get = (url: string, headers: Record<string, string> = {}) => download(url, headers, pause, end);
+interface Release {
+  readonly tag_name: string;
+  readonly draft: boolean;
+  readonly assets: readonly { readonly name: string; readonly digest: string | null }[];
+}
+
+/** The version released last, and its release. Undefined before the first one. */
+export async function newestRelease(pause = 3000, end = AbortSignal.timeout(60_000)) {
   const token = process.env.GH_TOKEN;
   const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
-  const releases: { tag_name: string; draft: boolean }[] = [];
+  const releases: Release[] = [];
   for (let page = 1; releases.length === (page - 1) * 100; page++) {
-    const list = await get(`https://api.github.com/repos/${REPOSITORY}/releases?per_page=100&page=${page}`, headers);
-    releases.push(...(JSON.parse(list.toString()) as typeof releases));
+    const url = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=100&page=${page}`;
+    releases.push(...(JSON.parse((await download(url, headers, pause, end)).toString()) as Release[]));
   }
   const version = releases
     .filter(({ tag_name, draft }) => !draft && tag_name.startsWith("client-v"))
@@ -65,9 +72,30 @@ export async function lastReleased(folder: string, pause = 3000, limit = 120_000
     .filter((name) => VERSION.test(name))
     .sort(compareVersions)
     .at(-1);
-  if (version === undefined) return undefined;
-  const name = `factory-client-${version}.tgz`;
-  const file = await get(`https://github.com/${REPOSITORY}/releases/download/client-v${version}/${name}`);
+  const release = releases.find(({ tag_name, draft }) => !draft && tag_name === `client-v${version}`);
+  return version && release ? { version, release } : undefined;
+}
+
+/**
+ * The package released last, unpacked into the empty `folder`. Undefined before the first release. CI names a file in
+ * CLIENT_ARCHIVE that it keeps for the next runs. Kept or downloaded, it has to match the checksum of the release.
+ */
+export async function lastReleased(folder: string, pause = 3000, limit = 120_000): Promise<string | undefined> {
+  // For all requests together. The job in CI has five minutes.
+  const end = AbortSignal.timeout(limit);
+  const newest = await newestRelease(pause, end);
+  if (!newest) return undefined;
+  const name = `factory-client-${newest.version}.tgz`;
+  const digest = newest.release.assets.find((asset) => asset.name === name)?.digest;
+  const { CLIENT_ARCHIVE: kept } = process.env;
+  const fits = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}` === digest;
+  let file = kept && existsSync(kept) ? readFileSync(kept) : undefined;
+  if (!file || !fits(file)) {
+    const url = `https://github.com/${REPOSITORY}/releases/download/client-v${newest.version}/${name}`;
+    file = await download(url, {}, pause, end);
+    if (!fits(file)) throw new Error(`The checksum of ${name} is not the one of its release.`);
+    if (kept) writeFileSync(kept, file);
+  }
   writeFileSync(join(folder, name), file);
   execFileSync("tar", ["-xzf", join(folder, name), "-C", folder]);
   return join(folder, "package");
