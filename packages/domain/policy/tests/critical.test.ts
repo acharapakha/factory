@@ -324,7 +324,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
     ["apps/worker/src/bindings/shipping.ts", 15],
-    ["apps/worker/src/bindings/activities.ts", 3],
+    ["apps/worker/src/bindings/activities.ts", 4],
     ["apps/worker/src/bindings/service.ts", 3],
     ["apps/worker/src/bindings/worker.ts", 5],
     ["deploy/local/factory.ts", 12],

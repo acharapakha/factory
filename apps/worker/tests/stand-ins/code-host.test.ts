@@ -6,6 +6,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostResult, RenderedBody } from "@acharapakha/factory-ports/code-host";
 import { type DiskCodeHost, diskCodeHost, seedRepository } from "./code-host.ts";
 
@@ -172,4 +173,38 @@ test("a merge onto a moved base and a push over another commit are refused", asy
   const second = { repo, branch, headSha: other, expectedOldSha: null, mirrorPath };
   assert.equal((await open().pushBranch(second)).ok, false);
   assert.equal(git(join(folder, "repository.git"), "rev-parse", "main"), base);
+});
+
+// Why: a corrected change goes to the same pull request, so its words must change there and only from the known ones.
+test("a pushed correction updates its open pull request from the words that were there", async () => {
+  value(await push(open()));
+  value(await openPr(open()));
+  const old = head;
+  git(mirrorPath, "commit", "--quiet", "--allow-empty", "--message", "Greet better");
+  head = git(mirrorPath, "rev-parse", "HEAD");
+  value(await open().pushBranch({ repo, branch, headSha: head, expectedOldSha: old, mirrorPath }));
+  const title = "Greet the reader better";
+  const digestNow = digest({ head: branch, base: "main", title, body: texts.body });
+  const update = (expectedPreviousRepresentationDigest: typeof digestNow) =>
+    open().updatePr({
+      repo,
+      prNumber: 1,
+      expectedHeadSha: head,
+      ...texts,
+      title,
+      expectedPreviousRepresentationDigest,
+      expectedRepresentationDigest: digestNow,
+    });
+  assert.equal((await update(digestNow)).ok, false);
+  assert.equal(value(await update(expectedRepresentationDigest)).representationDigest, digestNow);
+  const probe = await open().probePr({
+    repo,
+    prNumber: 1,
+    head: branch,
+    base: "main",
+    expectedHeadSha: head,
+    expectedRepresentationDigest: digestNow,
+  });
+  assert.equal(probe.ok && probe.result.variant, "present_matching");
+  assert.equal(open().writes().at(-1), "update example/demo#1");
 });

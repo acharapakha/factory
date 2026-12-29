@@ -64,6 +64,7 @@ describe("the ship stage", () => {
         .map(({ name }) => name)
         .filter((name) => /^(effect|gate|approval\.request)\./.test(name));
       assert.deepEqual(effects, [
+        "gate.planPublication.v1",
         "gate.planShip.v1",
         "effect.propose.v1",
         "gate.assess.v1",

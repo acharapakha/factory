@@ -18,7 +18,7 @@ function given({
   stage = true,
   evidence = stage,
   attempts = [writer, reviewer],
-  otherRunId,
+  other,
   rules = [],
   marked = true,
   ownerInput = [],
@@ -49,7 +49,7 @@ function given({
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
-  otherRunId?: string;
+  other?: { runId: string; answer: object };
   questions?: string[];
 } = {}) {
   const review = answer && { answer, headRevision: head, diffDigest: diff };
@@ -59,7 +59,7 @@ function given({
       route: [...(stage ? [{ stageId: "review", traversalId: "visit" }] : []), { stageId: "ship" }],
     }),
     review: async (_: string, evenRevoked = false) =>
-      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review, otherRunId },
+      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review, other },
     changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
     itemAttemptUsage: async () => attempts,
     shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
@@ -76,7 +76,12 @@ function given({
         { variant: "diff", digest: diffDigest, ref: { kind: "diff" } },
         { ref: { kind: "critical_mark" }, digest: digest(mark) },
         ...(evidence
-          ? [{ ref: { kind: "agent_review", id: reviewer.runId, provenanceRef: "visit" }, digest: digest(review) }]
+          ? [
+              {
+                ref: { kind: "agent_review", id: reviewer.runId, provenanceRef: "visit" },
+                digest: digest(JSON.parse(JSON.stringify(other ? [review, other] : review))),
+              },
+            ]
           : []),
       ],
     },
@@ -122,14 +127,14 @@ test("the reviewer has one known provider distinct from every writer's", async (
 
 // Two reviewers of a big change may come from the same provider, but neither from a writer's.
 test("each of two reviewers is independent of the writer", async () => {
-  const otherRunId = "other";
-  const other = { ...reviewer, runId: otherRunId };
-  assert.ok(await judge({ otherRunId, attempts: [writer, reviewer, other] }));
+  const other = { runId: "other", answer: { answer: "approve" } };
+  const second = { ...reviewer, runId: other.runId };
+  assert.ok(await judge({ other, attempts: [writer, reviewer, second] }));
   for (const attempts of [
     [writer, reviewer],
-    [writer, reviewer, { ...other, provider: writer.provider }],
+    [writer, reviewer, { ...second, provider: writer.provider }],
   ])
-    assert.equal(await judge({ otherRunId, attempts }), null, JSON.stringify(attempts));
+    assert.equal(await judge({ other, attempts }), null, JSON.stringify(attempts));
 });
 
 // The mark can be older than a return, question or remark.

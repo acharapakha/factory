@@ -76,6 +76,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "addition-effects.ts",
     "changes.ts",
     "client.ts",
+    "connectors.ts",
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
@@ -85,6 +86,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "packages/features",
     "packages/contracts",
     "packages/domain",
+    "packages/ports",
     "packages/platform/temporal/src/routes.ts",
     "packages/platform/packs",
     "packages/platform/scan/src/pin.ts",

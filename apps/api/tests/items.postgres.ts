@@ -1506,12 +1506,31 @@ test("the reviews of a big change count together", async (t) => {
   await counts(undefined);
   await says(design);
   const both = await counts("approve");
-  assert.deepEqual([both?.runId, both?.otherRunId], [correctness.runId, design.runId]);
+  assert.deepEqual([both?.runId, both?.other?.runId], [correctness.runId, design.runId]);
   assert.deepEqual(both?.answer?.lookedAt, [correctness.runId, design.runId]);
   await says(design, "It leaks.");
   assert.equal((await counts("ask_owner", "It leaks."))?.runId, design.runId);
   await says(correctness, "It is wrong.");
   await counts("ask_owner", "It is wrong.", "It leaks.");
+  // Neither a limit nor a reviewer that never began a turn may hide what the other one found.
+  await says(correctness, ...Array.from({ length: 50 }, () => "It is wrong."));
+  await says(design, "It leaks.");
+  await asOwner(
+    `update public.turns set checkpoint=jsonb_set(checkpoint,'{review,reasons,0,code}','"private_text"')
+     where project_id=$1 and run_id=$2`,
+    [projectId, design.runId],
+  );
+  const codes = async () => new Set((await review())?.answer?.reasons.map(({ code }) => code));
+  assert.deepEqual(await codes(), new Set(["unsure", "private_text"]));
+  await asOwner(
+    `insert into public.turn_meter
+      (project_id,run_id,generation,attempt_id,logical_turn_seq,snapshot_id,decided_at,decision,not_launched)
+     select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,
+       (select snapshot_id from public.settings_snapshots where project_id=$1 limit 1),now(),'allow',true
+     from public.turns t where t.project_id=$1 and t.run_id=$2`,
+    [projectId, correctness.runId],
+  );
+  assert.ok((await codes()).has("private_text"));
 });
 
 // A reviewer may finish just before revocation. A failed replacement in the same pass must hide its vote.

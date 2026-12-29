@@ -11,12 +11,18 @@ gemini-4-carbon-medium\tCarbon (Medium)
 gemini-4-hydrogen-low\tHydrogen (Low)
 claude-carbon-medium\tAnother maker's model
 `;
+const buckets = ["weekly", "5h"].map((window) => ({ window, remaining_fraction: 0.5 }));
+const USAGE = {
+  status: "SUCCESS",
+  command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets }] } },
+};
 
 function installed(t: TestContext) {
   const fake = install();
   t.after(() => fake.dispose());
-  fake.set({ models: LIST });
-  return { connector: agyProvider, env: { PATH: fake.root }, signOut: () => fake.set({ models: undefined }) };
+  fake.set({ models: LIST, usage: USAGE });
+  const signOut = () => fake.set({ models: undefined, usage: undefined });
+  return { connector: agyProvider, env: { PATH: fake.root }, signOut };
 }
 
 providerConformance("agy", installed);
@@ -41,5 +47,6 @@ test("a program that is too old is never asked with the user's login", async (t)
   t.after(() => fake.dispose());
   fake.set({ models: LIST, version: "1.6.0" });
   await assert.rejects(agyProvider.models(fake.launcher, t.signal), { reason: "program_too_old" });
+  await assert.rejects(agyProvider.quota(fake.launcher, t.signal), { reason: "program_too_old" });
   assert.ok(fake.launches().every(({ env }) => env.HOME !== fake.home));
 });

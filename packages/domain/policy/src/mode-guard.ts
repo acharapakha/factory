@@ -10,6 +10,7 @@ export const MODE_GUARD_REASON =
 
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
+  "packages/domain/work/src/change-size.ts",
   "packages/contracts/src/policy/paths.ts",
   "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
   "packages/features/human-desk/src/approval-record.ts",
@@ -202,7 +203,7 @@ const WATCHED = new Map([
       "reviewApproval",
     ],
   ],
-  ["apps/worker/src/bindings/activities.ts", ["approvalDeps", "reviewApproval", "privateText"]],
+  ["apps/worker/src/bindings/activities.ts", ["approvalDeps", "bigReview", "reviewApproval", "privateText"]],
   ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough", "reviewApproval"]],
   [
     "apps/worker/src/bindings/worker.ts",

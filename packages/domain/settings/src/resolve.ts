@@ -3,7 +3,6 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import {
   type BindingError,
   type HostProviderMap,
-  PROVIDERS,
   type ProviderId,
   type RoleBindingMap,
   validateBindingChains,
@@ -521,8 +520,8 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
     codex: values["machine.providers.codex"],
     agy: values["machine.providers.agy"],
   } as HostProviderMap;
-  for (const provider of PROVIDERS)
-    if (!okProvider(hostProviders[provider], host.promotedProviders?.[provider]))
+  for (const [provider, chosen] of Object.entries(hostProviders))
+    if (!okProvider(chosen, host.promotedProviders?.[provider]))
       errors.push({ code: "invalid_host_provider", provider });
   if (errors.length > 0) return err(errors);
 

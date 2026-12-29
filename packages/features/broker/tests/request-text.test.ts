@@ -4,7 +4,7 @@ import { pullRequestText } from "@acharapakha/factory-features/broker/activities
 
 const said = (...messages: string[]) =>
   pullRequestText(messages.map((message, index) => ({ id: `${index}`, message })));
-const MADE = "This change was made by the factory and approved there.";
+const MADE = "This change was made by the factory.";
 const summary = (words: string) => `## Summary\n\n> ${words}\n\n${MADE}`;
 
 // A correction describes the final change, even if an earlier commit said the opposite.

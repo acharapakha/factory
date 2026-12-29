@@ -117,9 +117,9 @@ async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly
   const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
   if (review !== "approve" || !reviewRunId) return null;
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
-  const otherRunId = (await read.review(stored.waiter.itemId, given))?.otherRunId;
+  const other = (await read.review(stored.waiter.itemId, given))?.other;
   const providers = new Set<string>();
-  for (const id of otherRunId ? [reviewRunId, otherRunId] : [reviewRunId]) {
+  for (const id of other ? [reviewRunId, other.runId] : [reviewRunId]) {
     const reviewers = attempts.filter(({ runId }) => runId === id);
     const provider = reviewers[0]?.provider;
     if (!provider || reviewers.some((attempt) => !attempt.review || attempt.provider !== provider)) return null;

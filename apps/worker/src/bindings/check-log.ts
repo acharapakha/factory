@@ -1,9 +1,4 @@
-import {
-  type CheckLogs,
-  type GitHubCliOptions,
-  githubCodeHost,
-  type ObserveAttempts,
-} from "@acharapakha/factory-connectors/github";
+import type { CheckLogs, githubCodeHost, ObserveAttempts } from "@acharapakha/factory-connectors/github";
 import { type AcceptedRevision, type Labels, validateId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
@@ -13,16 +8,7 @@ import type { Scanner } from "@acharapakha/factory-platform/scan";
 type GitHub = ReturnType<typeof githubCodeHost>;
 export type CheckLogHost = Partial<Pick<GitHub, "readCheckEvidence" | "firstParent" | "includesCommit">>;
 
-export function workerGitHub(
-  options: Pick<GitHubCliOptions, "gh" | "transport">,
-  scanner: Scanner,
-  accountFile: string,
-) {
-  if (options.gh.hostname !== "github.com") return githubCodeHost(options);
-  return githubCodeHost({ ...options, checkLogs: checkLogs(scanner, accountFile) });
-}
-
-function checkLogs(scanner: Scanner, accountFile: string): CheckLogs {
+export function checkLogs(scanner: Scanner, accountFile: string): CheckLogs {
   return {
     async protectedValues() {
       return (await readAccountEmails(accountFile)).map((email) => ({ email }));

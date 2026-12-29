@@ -68,6 +68,14 @@ for (const missing of ["claude", "codex", "agy"])
     assert.ok(output.includes(`${missing} --version`), output);
   });
 
+test("the runner still connects when no connector knows one profile's provider", (t) => {
+  const { env } = machine(t);
+  const second = { provider: "other", model: "test", effort: "low", modelClass: "review" };
+  const output = start({ ...env, FACTORY_PROFILES: JSON.stringify({ ...MAIN, second }) });
+  assert.match(output, /Runner stopped: .*(connect|transport)/i);
+  assert.ok(output.includes("Profile second (other) is unavailable"), output);
+});
+
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
 test("a runner that failed ends, though something is still open", () => {
   const open = 'data:text/javascript,import{createServer}from"node:net";createServer().listen(0,"127.0.0.1")';
@@ -228,7 +236,7 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     "[]",
     '{"second":null}',
     "{}",
-    JSON.stringify({ second: { ...profile, provider: "other" } }),
+    JSON.stringify({ second: { ...profile, provider: "Not an ID" } }),
     JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
   ]) {

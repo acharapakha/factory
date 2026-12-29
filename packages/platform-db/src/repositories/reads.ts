@@ -40,28 +40,28 @@ import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
-/** The reviews of one stage as one. An objection comes first, then a missing answer. Only two approvals approve. */
-function oneReview(found: readonly ReviewRow[]): StoredReview | null {
-  const answered = found.filter(({ phase, answer }) => phase === "completed" && answer);
-  const reviews = [
-    ...answered.filter(({ answer }) => answer?.answer === "ask_owner"),
-    ...found.filter((review) => !answered.includes(review)),
-    ...answered.filter(({ answer }) => answer?.answer === "approve"),
-  ];
-  const [first, other] = reviews;
-  if (!first) return null;
-  const { revoked: _, focus, ...review } = first;
-  if (!focus) return review;
-  const said = first.answer;
-  if (!other) return said?.answer === "ask_owner" ? review : { ...review, answer: null };
-  const both = answered.length === 2 ? other.answer : null;
+/**
+ * Both reviews of a big change as one. An objection counts even without the other answer. A missing answer comes next.
+ * Only two approvals of the same commit approve, and `whole` says that both reviewers are there.
+ */
+function bothReviews(found: readonly [ReviewRow, ...ReviewRow[]], whole: boolean): StoredReview {
+  const said = (review: ReviewRow) => (review.phase === "completed" ? review.answer : null);
+  const objection = found.find((review) => said(review)?.answer === "ask_owner");
+  const first = objection ?? found.find((review) => !said(review)) ?? found[0];
+  const { revoked: _, launched: __, focus: ___, ...review } = first;
+  const other = found.find((one) => one !== first);
+  const answer = objection || whole ? said(first) : null;
+  const answers = found.flatMap((one) => said(one) ?? []);
+  const reasons = answers.flatMap((one) => one.reasons);
+  // The published list has a limit, and what the gate decides by is the codes. So the first of each code comes first.
+  const firsts = reasons.filter(({ code }, at) => reasons.findIndex((one) => one.code === code) === at);
   return {
     ...review,
-    otherRunId: other.runId,
-    answer: said && {
-      ...said,
-      reasons: [...said.reasons, ...(both?.reasons ?? [])].slice(0, 50),
-      lookedAt: [...said.lookedAt, ...(both?.lookedAt ?? [])].slice(0, 100),
+    ...(other && { other: { runId: other.runId, answer: said(other) } }),
+    answer: answer && {
+      ...answer,
+      reasons: [...new Set([...firsts, ...reasons])].slice(0, 50),
+      lookedAt: answers.flatMap((one) => one.lookedAt).slice(0, 100),
     },
   };
 }
@@ -188,16 +188,20 @@ export function reads(tx: Tx, projectId: string) {
      * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false) {
-      const [last, ...earlier] = await tx.query(lastReviews, known(itemId));
-      if (!last) return null;
-      const found = [last, ...earlier.filter((review) => review?.traversalId === last.traversalId)]
-        .filter((review) => review !== null)
+      const rows = await tx.query(lastReviews, known(itemId));
+      const [first, ...others] = rows
+        .filter(({ traversalId }) => traversalId === rows[0]?.traversalId)
         .toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
+      if (!first) return null;
+      const found = [first, ...others] as const;
       if (found.some(({ revoked }) => revoked) && !evenRevoked) return null;
       // A replacement may have selected its runtime but never reached assembly.
-      const [latest] = await tx.query(selectedRun, itemId, last.traversalId);
-      if (!found.some(({ runId }) => runId === latest)) return null;
-      return oneReview(found);
+      const [latest] = await tx.query(selectedRun, itemId, first.traversalId);
+      const there = found.some(({ runId }) => runId === latest) && found.every(({ launched }) => launched);
+      if (first.focus)
+        return bothReviews(found, there && others.length === 1 && others[0]?.headRevision === first.headRevision);
+      const { revoked: _, launched: __, focus: ___, ...review } = first;
+      return there ? review : null;
     },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,

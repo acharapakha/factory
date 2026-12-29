@@ -228,6 +228,11 @@ export interface PoolModel {
   readonly beyondPlan: boolean;
 }
 
+/** How much of the login's plan is left. `unavailable`: the program gave no answer, for example because nobody is signed in. */
+export type PlanReading =
+  | { readonly variant: "unavailable" }
+  | { readonly variant: "observed"; readonly windows: readonly { readonly limitReached: boolean }[] };
+
 /**
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
  * provider's {@link WorkerRuntime}.
@@ -236,9 +241,14 @@ export interface ProviderConnector<Open = unknown> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
+  /** What its user does to install the program and to sign in, each as one sentence. */
+  readonly install: string;
+  readonly signIn: string;
   /** Where the installed program is, or undefined. It starts nothing. */
   find(env: Readonly<Record<string, string | undefined>>): string | undefined;
   /** The models of the login, without a model turn. A {@link RuntimeFault} says why there is no answer. */
   models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
+  /** What is left of the login's plan, without a model turn. */
+  quota(program: string, signal: AbortSignal): Promise<PlanReading>;
   readonly open: Open;
 }

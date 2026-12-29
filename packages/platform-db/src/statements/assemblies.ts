@@ -147,12 +147,17 @@ export interface StoredReview {
   readonly answer: C.ReviewAnswer | null;
   /** Only a recorded refusal can explain why a review stopped. */
   readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
-  /** The run of the other reviewer of a big change. The answer then speaks for both. */
-  readonly otherRunId?: C.RunId;
+  /** The other reviewer of a big change, with its own answer. The one above then speaks for both. */
+  readonly other?: { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null };
 }
-export type ReviewRow = StoredReview & { readonly revoked: boolean; readonly focus: string | null };
+export type ReviewRow = StoredReview & {
+  readonly revoked: boolean;
+  /** Whether a turn of it began, or a refusal explains why none did. */
+  readonly launched: boolean;
+  readonly focus: string | null;
+};
 /** The last review of the item by each assignment, the one that began last first. */
-export const lastReviews = declare<[string], ReviewRow | null>(
+export const lastReviews = declare<[string], ReviewRow>(
   "callback",
   `select * from (select distinct on (r.assignment_id) public.run_began_at(r.run_id) as began,
  v.launch_content->'review'->>'focus' as focus,r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
@@ -182,10 +187,10 @@ export const lastReviews = declare<[string], ReviewRow | null>(
     decision,
     answer,
     revoked,
-    launched,
+    launched: began,
   }) => {
     // Closing a run bumps its generation but keeps the last attempt ID. Only a new attempt clears a refusal.
-    if (!launched && decision !== "spend_limit" && decision !== "spend_unknown") return null;
+    const launched = began === true || decision === "spend_limit" || decision === "spend_unknown";
     if (
       typeof revoked !== "boolean" ||
       (focus !== null && typeof focus !== "string") ||
@@ -207,6 +212,7 @@ export const lastReviews = declare<[string], ReviewRow | null>(
       phase,
       headRevision,
       revoked,
+      launched,
       focus,
       answer: valid ? answer : null,
       ...((decision === "spend_limit" || decision === "spend_unknown") && { refusal: { decision, diffDigest } }),

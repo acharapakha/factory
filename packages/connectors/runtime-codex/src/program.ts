@@ -130,32 +130,6 @@ export function reviewerProgram(launcher: string, timeoutMs: number, signal: Abo
   return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted)(signal);
 }
 
-export function reviewModel(text: string, recorded?: string) {
-  const list: unknown = JSON.parse(text);
-  if (!isFields(list) || !Array.isArray(list.models))
-    throw new HostProblem("adapter_incompatible", "model_list_unknown");
-  let best: { model: string; priority: number } | undefined;
-  for (const entry of list.models) {
-    if (!isFields(entry) || entry.visibility !== "list") continue;
-    const { slug, priority } = entry;
-    if (
-      typeof slug !== "string" ||
-      !/^[a-z][a-z0-9.-]{0,63}$/.test(slug) ||
-      typeof priority !== "number" ||
-      (recorded !== undefined && slug !== recorded) ||
-      (best && priority >= best.priority)
-    )
-      continue;
-    try {
-      closeCatalogue(text, slug, "medium");
-      best = { model: slug, priority };
-    } catch {
-      // A model that cannot run closed does not rule out the others.
-    }
-  }
-  return best?.model;
-}
-
 /** The family's first model in the program's own order that it shows and that can run closed. */
 export function newestOf(text: string, family: string, effort: string) {
   const list: unknown = JSON.parse(text);

@@ -181,6 +181,7 @@ test("up refuses a changed release by name", (t) => {
     "packages/contracts",
     "packages/domain",
     "packages/features",
+    "packages/ports",
     "packages/platform/temporal",
     "packages/platform/packs",
     "packages/platform/scan/src",

@@ -329,6 +329,8 @@ async function reserve(
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
     if (failed) op.approvalId = key.approvalId;
+    // The item joins and goes on, and nothing else would close a merge alone that was tried before.
+    if (moved && op.steps.length === 1) return rejectWrite(op, attempt, reason, BASE_MOVED);
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
