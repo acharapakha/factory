@@ -1,5 +1,6 @@
 // Generated from http/operations.yaml. Do not edit.
 import type {
+  AddOwnInput,
   AnswerAsk,
   AnswerSuggestion,
   AskDesk,
@@ -44,6 +45,7 @@ import type {
   SubmitIntake,
   SubmitSteer,
   TicketQueueInput,
+  UndoOwnInput,
   UpdateMachineSettings,
   UpdateProjectSettings,
   UpdateUserSettings,
@@ -61,7 +63,14 @@ import {
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt, validateMachineCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId } from "../generated/validators/common.js";
-import { validateComposeConfiguration, validateEnrollmentPrepare } from "../generated/validators/configuration.js";
+import {
+  validateAddOwnInput,
+  validateComposeConfiguration,
+  validateEnrollmentPrepare,
+  validateOwnChange,
+  validateOwnList,
+  validateUndoOwnInput,
+} from "../generated/validators/configuration.js";
 import { validateWorkContext } from "../generated/validators/evidence.js";
 import {
   validateAnswerAsk,
@@ -1932,6 +1941,47 @@ export function createClient(options: ClientOptions) {
       return request("/v1/instance/projects", "GET", 200, validateInstanceProjects, call, undefined, undefined, {
         schemaId: "urn:factory:projects:InstanceProjects:1",
       });
+    },
+    async listOwn(call?: CallOptions) {
+      return request("/v1/instance/own", "GET", 200, validateOwnList, call, undefined, undefined, {
+        schemaId: "urn:factory:configuration:OwnList:1",
+      });
+    },
+    async addOwn(body: AddOwnInput, call?: CallOptions) {
+      if (
+        !validateAddOwnInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:configuration:AddOwnInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/own",
+        "POST",
+        202,
+        validateOwnChange,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:configuration:OwnChange:1" },
+      );
+    },
+    async undoOwn(body: UndoOwnInput, call?: CallOptions) {
+      if (
+        !validateUndoOwnInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:configuration:UndoOwnInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/own/undo",
+        "POST",
+        202,
+        validateOwnChange,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:configuration:OwnChange:1" },
+      );
     },
     async issueInstanceSettingsChallenge(
       body: MachineCommand<IssueInstanceSettingsChallenge, "urn:factory:settings:IssueInstanceSettingsChallenge:1">,

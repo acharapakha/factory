@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:AddOwnInput:1
+title: AddOwnInput
+$comment: "lifecycle: draft."
+description: >-
+  Put an entry into the owner's own layer, with the text of its files. It replaces an earlier entry of the same kind and
+  name. The own layer itself checks the kind, the name, the paths and the sizes, and says in one sentence what is wrong.
+type: object
+additionalProperties: false
+required: [requestId, kind, name, files, why]
+properties:
+  requestId: { type: string, format: uuid, description: The answer repeats it. }
+  kind: { type: string, description: "instruction, skill, work-type, tool or connector." }
+  name: { type: string, maxLength: 128 }
+  files:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [path, content]
+      properties:
+        path: { type: string, maxLength: 1024, description: The path inside the entry. }
+        content: { type: string }
+        executable: { type: boolean }
+  why: { type: string, maxLength: 2000 }

@@ -97,6 +97,7 @@ const schema34 = {
   pattern: "^[A-Z][A-Za-z0-9]{0,63}$",
   "x-factory-open": true,
   "x-extensible-enum": [
+    "AddOwn",
     "CreateProject",
     "GetCapabilities",
     "GetInstanceEffectiveSettings",
@@ -105,7 +106,9 @@ const schema34 = {
     "GetVersions",
     "IssueInstanceSettingsChallenge",
     "ListInstanceProjects",
+    "ListOwn",
     "RequestProject",
+    "UndoOwn",
     "UpdateMachineSettings",
     "UpdateUserSettings",
     "VerifyInstanceSettingsChallenge",

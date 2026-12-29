@@ -38,6 +38,8 @@ const requests = {
   ControlProjectLifecycle: [{ variant: "suspend" }, "1"],
   ChangeProject: [{ effort: "high" }, "1"],
   RequestProject: [{ requestId: "00000000-0000-4000-8000-000000000002", repository: "octo/docs", linearTeam: "Docs" }],
+  AddOwn: [{ requestId: commandId, kind: "skill", name: "one", files: [{ path: "SKILL.md", content: "x" }], why: "x" }],
+  UndoOwn: [{ requestId: commandId, commit: "abcd" }],
 } satisfies Partial<Record<(typeof operations)[number]["operationId"], [object, string?]>>;
 
 type ProblemResponse = { description: string; content: Record<string, unknown> };

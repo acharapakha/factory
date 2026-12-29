@@ -2,6 +2,7 @@
 
 ## 1.2.0
 
+- Owners can use the drafts `listOwn()`, `addOwn(body)` and `undoOwn(body)` for the instructions, skills, kinds of work, tools and connectors that they keep for the whole factory. An answer with the variant `refused` gives the reason as a sentence to show unchanged.
 - The `provider` of a model profile in the settings is any valid ID now. It was one of `claude`, `codex` and `agy`. Show a name that you don’t know as it is.
 - The draft `getWorkPath(id)` can say `earlierChange: true`: this try was started with the finished change of the one before, after a clash with the target branch or an objection to the joined commit. It says nothing about whether the change could be applied.
 - A program with approval enabled can pass `checked` on `submitApprovalDecision` to name every distinct check rule on the current digest. The card identifies decisions reserved for the owner. The shared words treat “Nothing here needs you” as ordinary text. Omitting the list still requires a clear mark for programs.
