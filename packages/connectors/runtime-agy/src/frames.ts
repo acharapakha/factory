@@ -34,7 +34,7 @@ export type Frame =
   | { readonly kind: "retry" }
   /** The program shortened a long conversation. */
   | { readonly kind: "shortened" }
-  | { readonly kind: "completed"; readonly usage: Usage }
+  | { readonly kind: "completed"; readonly usage: Usage; readonly response: string }
   | ({ readonly kind: "failed"; readonly usage: Usage } & Reason);
 
 export interface Reason {
@@ -146,7 +146,7 @@ function result(result: Fields): Frame {
   const usage = counts(result.usage);
   const plain = error === undefined && reason === undefined && denied === undefined;
   if (status === "SUCCESS" && plain && typeof response === "string" && response.trim() !== "")
-    return { kind: "completed", usage };
+    return { kind: "completed", usage, response };
   const said = typeof error === "string" ? error : "";
   const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
   return { kind: "failed", usage, ...(cause === "quota" ? usedUp(said) : { cause }) };
