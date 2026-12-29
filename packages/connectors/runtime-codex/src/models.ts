@@ -14,11 +14,17 @@ import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapak
 import { newestOf, quotaHome, reviewerProgram } from "./program.ts";
 import { ask } from "./quota.ts";
 
-const FAMILIES: Readonly<Record<string, Pick<PoolModel, "tier" | "effort" | "strengths">>> = {
+const FAMILIES = {
   astra: { tier: "deep", effort: "high", strengths: ["research"] },
   sol: { tier: "strong", effort: "medium", strengths: ["coding", "review"] },
   luna: { tier: "fast", effort: "low", strengths: [] },
-};
+} satisfies Readonly<Record<string, Pick<PoolModel, "tier" | "effort" | "strengths">>>;
+export function fastModel(list: string) {
+  const { effort } = FAMILIES.luna;
+  const found = newestOf(list, "luna", effort);
+  return found && { model: found.model, effort };
+}
+
 /** The local server alone took up to 18 seconds to start on a busy machine. */
 const TIMEOUT_MS = 60_000;
 

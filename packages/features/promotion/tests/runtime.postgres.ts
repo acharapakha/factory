@@ -30,8 +30,10 @@ test("an item and its stages keep one release until it is revoked", async (t) =>
   assert.ok(validateWorkTypePackEntry(entry));
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
   let snapshots = 0;
+  let big = false;
   const call = promotionActivities({
     context,
+    bigReview: async () => big,
     workTypes: [{ packId: "ticket", entry }],
     snapshot(identity, request) {
       snapshots++;
@@ -75,6 +77,8 @@ test("an item and its stages keep one release until it is revoked", async (t) =>
   assert.ok(selected.variant === "resolved");
   assert.equal(selected.runtimeManifestRef, "runtime-first");
   assert.deepEqual(await runtime(session(1)), selected);
+  big = true;
+  assert.deepEqual(await runtime(session(1)), { ...selected, bigChange: true });
   assert.equal(snapshots, 1);
 
   const revocation = { releaseId: "first", reason: "unsafe", revokedAt: now };

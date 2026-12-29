@@ -24,7 +24,9 @@ import {
   type CodeHostResult,
   GIT_OBJECT_ID,
   type GitObjectId,
+  HEAD_SHA_MOVED,
   type MergeReceipt,
+  PR_NOT_OPEN,
   type ProposerLabels,
   SHA256_DIGEST,
   type WebhookVerifyInput,
@@ -1158,6 +1160,62 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.equal(stillSingleByOp.variant, "present_matching");
       if (stillSingleByOp.variant === "present_matching") {
         assert.equal(stillSingleByOp.evidence.prNumber, secondOpened.prNumber);
+      }
+    });
+
+    test("closePr checks the head and state before closing and adding one comment", async () => {
+      const { host, repo, mirrorPath, nextSha, secondSha, mutateRemotePr } = await fresh();
+      const base = repo.defaultBranch ?? "main";
+      for (const merged of [false, true]) {
+        const head = merged ? "feat/already-merged" : "feat/close";
+        okValue(await host.pushBranch({ repo, mirrorPath, branch: head, headSha: nextSha, expectedOldSha: null }));
+        const rendered = okValue(
+          host.render({
+            destination: sampleDestination(repo, "open_pr"),
+            proposerLabels: { untrusted: false, sensitive: false },
+            payload: { kind: "pr", head, base, title: "Test closure", body: "" },
+          }),
+        );
+        const { prNumber } = okValue(
+          await host.openPr({
+            repo,
+            operationId: merged ? "op-already-merged" : "op-close",
+            head,
+            base,
+            expectedHeadSha: nextSha,
+            title: rendered.title,
+            body: rendered.body,
+            expectedRepresentationDigest: rendered.digest,
+          }),
+        );
+        const comment = "This attempt has ended.";
+        const request = { repo, prNumber, expectedHeadSha: nextSha, comment };
+        const before = okValue(await host.listPrComments(repo, prNumber));
+        if (merged) {
+          await mutateRemotePr(prNumber, { merged: true });
+        } else {
+          okValue(
+            await host.pushBranch({ repo, mirrorPath, branch: head, headSha: secondSha, expectedOldSha: nextSha }),
+          );
+          const moved = errValue(await host.closePr(request));
+          assert.ok(moved.kind === "precondition_failed" && moved.reason === HEAD_SHA_MOVED);
+          assert.equal(okValue(await host.getPr(repo, prNumber)).state, "open");
+          assert.deepEqual(okValue(await host.listPrComments(repo, prNumber)), before);
+
+          request.expectedHeadSha = secondSha;
+          okValue(await host.closePr(request));
+          assert.equal(okValue(await host.getPr(repo, prNumber)).state, "closed");
+          assert.equal(
+            probeObservation(await host.probeRef({ repo, branch: head, expectedSha: secondSha })).variant,
+            "present_matching",
+          );
+        }
+        const closed = errValue(await host.closePr(request));
+        assert.ok(closed.kind === "precondition_failed" && closed.reason === PR_NOT_OPEN);
+        assert.equal(okValue(await host.getPr(repo, prNumber)).merged, merged);
+        const comments = okValue(await host.listPrComments(repo, prNumber));
+        assert.equal(comments.length, before.length + (merged ? 0 : 1));
+        assert.equal(comments.filter(({ body }) => body === comment).length, merged ? 0 : 1);
       }
     });
 

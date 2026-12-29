@@ -26,6 +26,11 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `start` refuses another profile or a tool that isn't in the list. The program is looked at again directly before it starts, and another one than at the beginning is refused with `program_changed`.
 - `pollQuota(account)` asks the installed program.
 - `resume` is refused: every turn is a new conversation.
+- `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
+  The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
+  It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.
+  The private directory is removed when the question ends.
+  A refused, failed or timed-out question gives nothing.
 
 It is made of these parts, which the entry point also gives to the tests:
 
@@ -56,7 +61,10 @@ The program runs the hooks and tool servers of its user in every session. Even t
 
 No answer, or one in an unknown form, is refused as `user_programs_unknown`. A change by another process of the same user, between this look and the start, is not seen.
 
-The program finds its login only through the user's home, so a session can't get a home of its own. Its records of a conversation and its copies of tool descriptions stay in `.gemini/antigravity-cli` of that home. The run token was in none of them. The check shows that such a copy doesn't reach a later session.
+The program finds its Keychain login through the user's home, so sessions use that home.
+Regular turns keep conversation records and copies of tool descriptions in `.gemini/antigravity-cli` of that home.
+The run token was in none of them.
+The check shows that such a copy doesn't reach a later session.
 
 ## Several programs with one login
 

@@ -436,7 +436,9 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "review finding");
         // Only now, under the project label lock, can we include everything the reviewer received.
-        const combined = await joinedLabels(tx, runId, labels, joinLabels);
+        const first = await joinedLabels(tx, runId, labels, joinLabels);
+        const other = (await read.review(itemId))?.other;
+        const combined = other ? await joinedLabels(tx, other.runId, first, joinLabels) : first;
         if (await withheldFromWriter(tx, itemId, combined)) return { result: "not_needed" };
         const raised = combined.sensitive
           ? joinLabels(combined, { ...labels, sensitive: true, sSources: [provenanceId] })

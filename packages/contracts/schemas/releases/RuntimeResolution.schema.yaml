@@ -22,6 +22,10 @@ oneOf:
       helpers:
         description: The writer of this project may ask for helpers. Absent means no.
         const: true
+      bigChange:
+        description: >-
+          The change that this review stage looks at is big, so two reviewers look at it at once. Absent means one.
+        const: true
   - type: object
     additionalProperties: false
     required: [variant, reason, evidenceRef]

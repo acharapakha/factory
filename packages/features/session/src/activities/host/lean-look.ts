@@ -1,3 +1,4 @@
+import { changeSize } from "@acharapakha/factory-domain/work";
 import type { SessionHostOptions } from "./bindings.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
@@ -18,15 +19,12 @@ const RULES = [
   `Answer with one JSON object and nothing else: {"extra":false}, or {"extra":true,"leaveOut":[{"file":"src/a.ts","line":12,"what":"What to leave out, in one sentence."}]} with at most ${MAX_POINTS} entries, the largest first.`,
 ].join("\n");
 
-/** Added source lines without tests and generated files, and the folders they are in, down to the second level. */
 function sizeOf(numstat: string) {
   const files = numstat
     .split("\0")
     .filter(Boolean)
     .map((line) => line.split("\t"));
-  const added = files.reduce((sum, [lines]) => sum + (Number(lines) || 0), 0);
-  const parts = new Set(files.map(([, , path = ""]) => path.split("/").slice(0, -1).slice(0, 2).join("/") || "."));
-  return { added, parts: [...parts] };
+  return changeSize(files.map(([lines, , ...path]) => ({ path: path.join("\t"), additions: Number(lines) || 0 })));
 }
 
 /** The points of a "yes". Undefined for a "no", and an error for anything that is neither. */

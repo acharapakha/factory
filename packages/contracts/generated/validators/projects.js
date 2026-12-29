@@ -3373,6 +3373,7 @@ const schema69 = {
     "GetWorkProgress",
     "GetWorkReason",
     "GetWorkReview",
+    "GetWorkRuns",
     "GetWorkStatus",
     "GetWriterConversation",
     "GetWriterTalk",

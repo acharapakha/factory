@@ -6,7 +6,9 @@ import {
   type CodeHostProbeOutcome,
   type CodeHostRepo,
   type CodeHostResult,
+  HEAD_SHA_MOVED,
   type OpenPrRequest,
+  PR_NOT_OPEN,
   type PrReceipt,
   type UpdatePrRequest,
 } from "@acharapakha/factory-ports/code-host";
@@ -191,6 +193,7 @@ export function pullOperations(
   | "manifest"
   | "openPr"
   | "updatePr"
+  | "closePr"
   | "mergePr"
   | "probePr"
   | "probeMerge"
@@ -224,6 +227,47 @@ export function pullOperations(
       )
         return invalid("updatePr");
       return guard(req) ?? write(req.repo, "update_pr", (s, send) => change(s, send, req));
+    },
+    async closePr(input) {
+      const repo = { ...input?.repo };
+      const { prNumber, expectedHeadSha, comment } = { ...input };
+      if (
+        !validTarget(repo) ||
+        !isPositiveInt(prNumber) ||
+        !sha(expectedHeadSha) ||
+        typeof comment !== "string" ||
+        !comment.trim() ||
+        !comment.isWellFormed() ||
+        /[\r\n\u2028\u2029]/.test(comment)
+      )
+        return invalid("closePr");
+      return write(repo, "close_pr", async (s, send) => {
+        const result = await readPr(s, repo, prNumber);
+        if (!result.ok) return unreadable();
+        const { pr } = result.value;
+        if (pr.state !== "open" || pr.merged) return precondition(PR_NOT_OPEN);
+        const live = await lookupBranchRef(s, pr.headRef);
+        if (live.state !== "present") return unreadable();
+        if (live.sha !== expectedHeadSha) return precondition(HEAD_SHA_MOVED);
+        if (pr.headSha !== live.sha) return unreadable();
+
+        const closed = await send("PATCH", `/${prNumber}`, { state: "closed" });
+        if (!closed.ok) return closed;
+        const confirmed = decodePr(s, repo, prNumber, closed.value.body);
+        if (
+          closed.value.status !== 200 ||
+          !confirmed.ok ||
+          confirmed.value.pr.state !== "closed" ||
+          confirmed.value.pr.merged ||
+          confirmed.value.pr.headRef !== pr.headRef ||
+          confirmed.value.pr.headSha !== expectedHeadSha
+        )
+          return ambiguous("close_pr");
+
+        // A failed comment must not cause the close or the comment to be sent again.
+        await send("POST", `/issues/${prNumber}/comments`, { body: comment });
+        return ok(undefined);
+      });
     },
     async mergePr(input) {
       const req = { ...input, repo: { ...input?.repo } };

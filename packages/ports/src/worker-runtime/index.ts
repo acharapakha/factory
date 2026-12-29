@@ -254,5 +254,12 @@ export interface ProviderConnector<Open = unknown> {
   models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
   /** What is left of the login's plan, without a model turn. */
   quota(program: string, signal: AbortSignal): Promise<PlanReading>;
+  /** One short model turn with no tools, run token or saved session. Undefined means it failed. */
+  ask?(
+    program: string,
+    question: { readonly rules: string; readonly text: string },
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
   readonly open: Open;
 }

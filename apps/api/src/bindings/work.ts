@@ -333,6 +333,18 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
       },
     ],
     ["GetWorkStatus", read(statusOf)],
+    [
+      "GetWorkRuns",
+      async (caller, _input, { projectId, id }) => {
+        const context = await open(db, caller, projectId);
+        if (!context || !validateItemId(id)) return undefined;
+        return readTogether(context, async (reads) =>
+          (await reads.work(id))
+            ? { projectId: context.projectId, itemId: id, runs: await reads.workRuns(id) }
+            : undefined,
+        );
+      },
+    ],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
     [

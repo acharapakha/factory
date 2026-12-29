@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-2",
+    "runs": [
+      { "runId": "run-worker", "program": "starling", "model": "starling-v2", "part": "worked" },
+      { "runId": "run-reviewer", "program": "heron", "model": "unknown", "part": "reviewed" }
+    ]
+  }
+}

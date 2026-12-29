@@ -36,12 +36,13 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { type Program, programReader } from "./program.ts";
+import { askClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
 export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
-export { askClaude } from "./question.ts";
+export { askClaude };
 
 const faults = faultsOf(RuntimeFault);
 
@@ -228,6 +229,7 @@ export const claudeProvider: ProviderConnector<typeof claudeRuntime> = {
   signIn: "Run claude and enter /login.",
   find: (env) => findProgram("claude", env),
   models: readModels,
+  ask: askClaude,
   quota: (path, signal) => faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal)),
   open: claudeRuntime,
 };

@@ -30,7 +30,7 @@ import {
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
 import { sameTicket } from "@acharapakha/factory-features/intake/api";
-import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
+import { isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
   type JoinedChange,
@@ -555,21 +555,26 @@ export function shipping({
         review.headRevision !== change.headRevision
       )
         return undefined;
-      const reviewLabels = await read.reviewLabels(review.runId);
-      if (
-        !reviewLabels ||
-        !validateLabels(reviewLabels) ||
-        checkRules(reviewLabels).length > 0 ||
-        reviewLabels.sensitive
-      )
-        return undefined;
+      let known = labels;
+      // The objection of a big change holds the words of both reviewers.
+      for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
+        const reviewLabels = await read.reviewLabels(runId);
+        if (
+          !reviewLabels ||
+          !validateLabels(reviewLabels) ||
+          checkRules(reviewLabels).length > 0 ||
+          reviewLabels.sensitive
+        )
+          return undefined;
+        known = joinLabels(known, reviewLabels);
+      }
       const objection = reviewFinding(review.answer, change.summary);
       if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
         return undefined;
       const provenanceId = digest(["review", before.itemId, review.traversalId, review.runId]);
       return {
         diffDigest,
-        labels: joinLabels(joinLabels(labels, reviewLabels), {
+        labels: joinLabels(known, {
           untrusted: true,
           sensitive: false,
           uSources: [provenanceId],
@@ -659,6 +664,7 @@ export function shipping({
       if (!writers) return undefined;
       return {
         writers,
+        ...(isBigChange(summary.files) && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };
