@@ -12,7 +12,8 @@ external:
     verdict: direct
     reason: Strict YAML parsing with source locations
 api:
-  imports: [contracts, kernel, domain-policy, domain-settings, platform-db, ports/step-up]
+  imports:
+    [contracts, kernel, domain-policy, domain-settings, domain-work, platform-db, ports/step-up, ports/worker-runtime]
 ---
 
 # Projects
@@ -31,9 +32,11 @@ Both parsers validate the optional `allowedHosts` list against the runner's host
 
 The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allowedTeamIds`. Omitting it or supplying an empty list disables status changes. Otherwise the launcher gets those teams together with the project's work-source connector ID. This permission stays out of stored setup.
 
-`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies except for a denial of agent questions absent from the source file. The draft reports that omission. When the file exactly matches the generated Codex reviewer, the draft omits that profile and both roles. The next full start can add a reviewer for the new project. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project copies the effective `approvalCode` and `reviewApproval` values. It has no allowed hosts and passthrough is off.
+`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies except for a denial of agent questions absent from the source file. The draft reports that omission. When the file exactly matches the generated Codex reviewer, the draft omits that profile and both roles. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project copies the effective `approvalCode` and `reviewApproval` values. It has no allowed hosts and passthrough is off.
 
 `changeProjectFile(text, change, taken, defaults)` edits the teams, model, effort and work type in a file and keeps its comments. If no value is new, the text stays as it is. If a profile name is `taken` by another project, a new model or effort gets profiles named `p-<first eight characters of the project ID>` and `…-review`, and the roles are bound to them. If that name is taken too, a number follows it. A removed team also leaves `trackerStatusTeamIds`. `custom_profiles` refuses all but new teams where the roles use several models or another provider than the project. A model or effort change keeps the automatic Codex reviewer and binds `lead` to a Claude profile of this project’s own if another project shares the primary name. Choosing `ticket_without_validation` removes the automatic reviewer and keeps any separate Claude profile and its role. `reviewFile` doesn't take such a profile alone for the owner's choice of roles, so a reviewer can be added to it. The result is parsed again, and everything else must be equal.
+
+`modelProfiles` turns the models found on a machine into profiles: one of each provider that has a fitting one for writing, review and research, never one beyond the plan. `withModels` puts them into every role of a parsed project. Setup then stores those profiles and roles, while its digest still covers only what the file says. `choosesModels` tells whether the owner chose extra profiles or roles in the file, which the launcher leaves alone.
 
 The optional `profiles` map gives additional profiles by ID, of any provider. Pass the shipped roles and work types in the pack defaults to check model classes and bindings. Each explicit role chain lists one or more distinct profiles. Each ticket draws the order of their providers. For explicit choices the validator can use a generated copy of the primary settings with class `review` and ID `<profileId>-review`, using a digest for long IDs. The result includes the primary profile's owner layer revision (`profileRevision`).
 
@@ -46,7 +49,7 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - The release pins each readable profile. Identical configurations share one adapter component. Pool IDs stay fixed across edits to the model or effort. A profile name keeps its provider. Profiles of the same provider share one account reference.
 - Setup gives each profile pool the same number of agent places. The launcher can supply `input.places`. Otherwise setup keeps the size of the `main` pool or uses two for a new project. Open tickets keep the installed pools unchanged.
 - After setup, `readProjectSetup` gives the profile ID in `setup.profileId`, and its model and effort in `snapshot.values["user.model_profiles.{id}"]` under that ID.
-- `checkWorkType(name, workTypes)` refuses a work type that no pack has, and names those that can run. One that requires outputs from a validator is refused, too, because nothing records them yet. A review that only says what it found can run.
+- `checkWorkType(name, workTypes)` accepts a work type that `kindOfWork` of `domain-work` calls a change, whatever its name. It refuses one that no pack has, `research`, which only a ticket can choose, and one that can't run, with the reason. Each refusal names those that a project can have.
 - `helpers: true` in the file switches helpers on, without a proof: the owner chose that their own line is enough. Each start reads it, and it isn't a setting, so a chat, a service or the API can't set it. A draft for another project leaves it out. `servedTools` adds `delegate` for such a project, so its release differs.
 - Every skill, and every tool outside `SERVED_TOOLS`, that the packs or the settings name goes on the project's hard-deny list.
 - An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it. A tool that is served later stays denied to projects set up before. Only the owner can remove `tool:pipeline_ask` with `allowQuestions`. The file, the current user layer and the pack can each forbid this.

@@ -163,7 +163,7 @@ test("a project file is checked by itself, before anything starts", (t) => {
     [
       "workType: ticket_without_validation",
       "workType: secret_incident",
-      /needs a validator.*: ticket_without_validation, ticket_with_review\./,
+      /can.t run: it requires outputs.*: ticket_without_validation, ticket_with_review\./,
     ],
   ] as const) {
     const { status, stderr } = check(text.replaceAll(from, to));

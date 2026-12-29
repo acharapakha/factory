@@ -44,6 +44,7 @@ import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api"
 import {
   allowQuestions,
   machineDefaults,
+  modelProfiles,
   parseProjectFileWithLaunch,
   QuestionRefusal,
   questionOffer,
@@ -865,7 +866,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
   write(undefined, "secret_incident");
-  assert.match(await refused(), /needs a validator/);
+  assert.match(await refused(), /it requires outputs, which are not recorded yet/);
   assert.equal(await lifecycle(projectId), undefined);
 
   write();
@@ -2203,6 +2204,46 @@ test("a project with Codex as its main provider needs no Claude profile", async 
     await run({ env: { ...installCodex("1.0.0", ["test"]), ...(beside && installAgy("1.6.1")) } });
     const provider = await setting(projectId, "explain", "machine.providers.codex");
     assert.equal(provider.contributors[0].value.adapter, "codex");
+  }
+});
+
+// A new model on the machine must not look like a change of the file, and the file's own profile takes no work then.
+test("the models of this machine take every role, whatever the project file says about models", async () => {
+  const { projectId, run } = project("machine-models");
+  const digest = async () => {
+    const { db, scope } = await open("worker", projectId);
+    assert.ok(scope.ok);
+    const setup = await readProjectSetup(scope.value);
+    await db.close();
+    return setup?.digest;
+  };
+  await run();
+  const before = await digest();
+  for (const model of ["first", "second"]) {
+    const found = modelProfiles([
+      {
+        id: "codex",
+        models: [
+          {
+            model,
+            effort: "high",
+            tier: "strong",
+            strengths: ["coding", "review"],
+            description: "",
+            beyondPlan: false,
+          },
+        ],
+      },
+    ]);
+    await run({ env: { ...installCodex("1.0.0", [model]), FACTORY_MODELS: JSON.stringify(found) } });
+    const [coding, review, research] = Object.keys(found);
+    const roles = await setting(projectId, "explain", "project.bindings.{role}");
+    assert.deepEqual(roles.contributors[0].value, {
+      lead: { chain: [coding] },
+      validator: { chain: [review] },
+      researcher: { chain: [research] },
+    });
+    assert.equal(await digest(), before);
   }
 });
 
