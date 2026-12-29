@@ -440,9 +440,13 @@ async function readDiskDigest(root: string, kind: OwnKind, name: string, strict:
   return files && filesDigest(files);
 }
 
-export async function readConnectorDigest(root: string, name: string): Promise<string | undefined> {
+export async function readOwnDigest(
+  root: string,
+  kind: "connector" | "tool",
+  name: string,
+): Promise<string | undefined> {
   if (!NAME.test(name)) return undefined;
-  return readDiskDigest(root, "connector", name, false).catch((error: NodeJS.ErrnoException) => {
+  return readDiskDigest(root, kind, name, false).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
@@ -602,8 +606,9 @@ export async function listOwn(root: string): Promise<ListedOwn[]> {
 export async function withOwnListing<T>(
   root: string,
   fn: (entries: ListedOwn[]) => Promise<T>,
+  waitForLock = false,
 ): Promise<T | undefined> {
-  return withOwnLock(root, async () => {
+  const list = async () => {
     const entries: ListedOwn[] = [];
     for (const kind of OWN_KINDS) {
       const { folder, extension } = PLACES[kind];
@@ -636,7 +641,8 @@ export async function withOwnListing<T>(
       }
     }
     return fn(entries);
-  });
+  };
+  return withOwnLock(root, list, waitForLock);
 }
 
 /**

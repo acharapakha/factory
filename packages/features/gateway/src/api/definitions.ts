@@ -180,6 +180,16 @@ export const definitions = [
     },
   },
   {
+    name: "own_tool",
+    description: "Run an approved own tool with the name and input schema listed in this run's rules.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "input"],
+      properties: { name: { type: "string", pattern: "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" }, input: { type: "object" } },
+    },
+  },
+  {
     name: "pipeline_read",
     description: "Read a page of deliveries in this run's mailbox.",
     inputSchema: { type: "object", additionalProperties: false, properties: page },

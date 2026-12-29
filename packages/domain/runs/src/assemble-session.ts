@@ -276,6 +276,7 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     (!resumeFrom || resumeFrom.resolvedComponents.some((ref) => ref.kind === "tool" && ref.family === name));
   const writer = role.roleId === "lead" && role.writeAccess === "task_branch" && input.delegation?.role !== "helper";
   if (!writer || !carries("pipeline_ask")) withhold("pipeline_ask");
+  if (role.roleId !== "lead" || role.writeAccess !== "task_branch" || !carries("own_tool")) withhold("own_tool");
   const researcher = role.roleId === "researcher" && roleMode === "code";
   if ((writer || researcher) && entries.has("checkpoint") && carries("checkpoint")) toolLists.push(["checkpoint"]);
   else withhold("checkpoint");
