@@ -341,8 +341,9 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
   });
 }
 
+const isProvider = (p: unknown) => typeof p === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(p);
 const okRun = (r: unknown): r is LiveRoleRun =>
-  isPlainObject(r) && nonEmpty(r.runId) && nonEmpty(r.itemId) && nonEmpty(r.provider);
+  isPlainObject(r) && nonEmpty(r.runId) && nonEmpty(r.itemId) && isProvider(r.provider);
 const okUse = (u: unknown): u is RoleUse =>
   isPlainObject(u) && nonEmpty(u.role) && (u.runs === undefined || (Array.isArray(u.runs) && u.runs.every(okRun)));
 

@@ -68,11 +68,13 @@ export const isBaseline = new Ajv2020({ strict: true }).compile<BaselineDoc>(
 /**
  * The one change of a published schema that is made on purpose. A model profile named its provider from a closed list,
  * so each new provider would have needed a new major version. No published client reads the list, so it became any
- * valid ID. The base takes the change before the comparison. Everything else, in the same schemas too, is compared
- * as strictly as before.
+ * valid ID. The base takes the change in these three schemas before the comparison. Everything else, also inside them,
+ * is compared as strictly as before.
  */
 const CLOSED_PROVIDER = { type: "string", enum: ["claude", "codex", "agy"] };
 const OPEN_PROVIDER = { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" };
+/** Every published schema that spells the list out. The others refer to one of these. */
+const PROFILE_SCHEMAS = ["EffectiveSettings", "SettingsPatch", "SettingsValues"];
 const PROFILE_FIELDS = ["effort", "model", "modelClass", "provider"];
 
 /** The value with the provider of each model profile opened, and nothing else changed. */
@@ -95,14 +97,18 @@ export function withOpenProvider(base: Snapshot): Snapshot {
   const documents = new Map<string, OpenApiDocument>();
   const files: Record<string, string> = {};
   for (const [path, document] of base.documents) {
-    const opened = openProvider(document);
-    if (!isObject(opened) || !isDocument(opened)) throw new Error(`invalid document ${path}`);
+    const schemas = Object.entries(document.components.schemas).map(([name, schema]) => [
+      name,
+      PROFILE_SCHEMAS.some((id) => name === `${id}_v1`) ? openProvider(schema) : schema,
+    ]);
+    const opened = { ...document, components: { ...document.components, schemas: Object.fromEntries(schemas) } };
     documents.set(path, opened);
     files[path] = digest(opened);
   }
   const families = structuredClone(base.doc.families) as Record<string, FamilyBaseline>;
   for (const family of Object.values(families))
     for (const [id, entry] of Object.entries(family.schemas)) {
+      if (!PROFILE_SCHEMAS.some((name) => id === `urn:factory:settings:${name}:1`)) continue;
       const schema = openProvider(entry.schema);
       if (!isObject(schema)) throw new Error(`invalid schema ${id}`);
       family.schemas[id] = { ...entry, digest: digest(schema), schema };

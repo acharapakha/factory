@@ -428,32 +428,41 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
 // Why: one published list was opened on purpose. The exception must not excuse any other change, even beside it.
 test("only the provider of a model profile may turn from a list into an ID", () => {
   withMiniRepo(({ dir, stub }) => {
-    const item = join(dir, "schemas", "demo", "Item.schema.yaml");
     const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+    const edit = (from: string, to: string) =>
+      writeFileSync(activity, readFileSync(activity, "utf8").replace(from, to));
     const list = "{ type: string, enum: [claude, codex, agy] }";
     const id = '{ type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }';
-    const original = readFileSync(item, "utf8");
-    const write = (provider: string, model: string, beside: string) =>
+    const schema = (family: string, name: string, provider: string, model: string) => {
+      mkdirSync(join(dir, "schemas", family), { recursive: true });
       writeFileSync(
-        item,
-        `${original}  provider: ${beside}
-  profile:
-    type: object
-    additionalProperties: false
-    required: [provider]
-    properties:
-      provider: ${provider}
-      model: ${model}
-      effort: { type: string }
-      modelClass: { type: string }
+        join(dir, "schemas", family, `${name}.schema.yaml`),
+        `$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:${family}:${name}:1
+title: ${name}
+description: A model profile.
+type: object
+additionalProperties: false
+required: [provider]
+properties:
+  provider: ${provider}
+  model: ${model}
+  effort: { type: string }
+  modelClass: { type: string }
 `,
       );
+    };
+    const write = (provider: string, model: string, elsewhere: string) => {
+      schema("settings", "SettingsPatch", provider, model);
+      schema("demo", "Profile", elsewhere, "{ type: string }");
+    };
     const rules = () => {
       const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
       return [...new Set(findings.map(({ rule }) => rule))];
     };
     const publish = () => assert.equal(run(["baseline", "--root", dir]).code, 0);
     write(list, list, list);
+    edit("output: urn:factory:demo:Status:1", "output: urn:factory:settings:SettingsPatch:1");
     rmSync(join(dir, "published"), { recursive: true });
     publish();
     commitAll(dir, "publish a profile");
@@ -461,7 +470,7 @@ test("only the provider of a model profile may turn from a list into an ID", () 
     write(id, list, list);
     publish();
     assert.deepEqual(rules(), ["version-bump-required"]);
-    writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+    edit("version: 1.0.0", "version: 1.1.0");
     assert.deepEqual(rules(), []);
     commitAll(dir, "open the provider");
     assert.deepEqual(rules(), []);
