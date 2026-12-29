@@ -183,7 +183,7 @@ test("in front of a queue only risky files start the long jobs early", () => {
       writeFileSync(join(folder, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
     tool("git", `[ "$1" = diff ] && printf 'packages/features/usage/src/a.ts\\0' || exec ${git} "$@"`);
-    const event = (branch: string, queue: string, target = "main") => {
+    const event = (queue: string, target = "main") => {
       tool("gh", queue);
       const output = join(folder, "output");
       writeFileSync(output, "");
@@ -193,7 +193,6 @@ test("in front of a queue only risky files start the long jobs early", () => {
           ...process.env,
           PATH: `${folder}:${process.env.PATH}`,
           EVENT: "pull_request",
-          BRANCH: branch,
           TARGET: target,
           BASE: "HEAD^1",
           GITHUB_REPOSITORY: "a/b",
@@ -204,11 +203,10 @@ test("in front of a queue only risky files start the long jobs early", () => {
       assert.equal(status, 0, stderr);
       return /^event=(.*)$/m.exec(readFileSync(output, "utf8"))?.[1];
     };
-    assert.equal(event("topic", "echo true"), "draft");
-    assert.equal(event("topic", "echo true", "other"), "pull_request");
-    assert.equal(event("topic", "echo false"), "pull_request");
-    assert.equal(event("topic", "exit 1"), "pull_request");
-    assert.equal(event("factory/item-1", "echo true"), "pull_request");
+    assert.equal(event("echo true"), "draft");
+    assert.equal(event("echo true", "other"), "pull_request");
+    assert.equal(event("echo false"), "pull_request");
+    assert.equal(event("exit 1"), "pull_request");
   } finally {
     rmSync(folder, { recursive: true });
   }
