@@ -191,7 +191,10 @@ test("runs only the nearest tests of a change that reaches too many", (t) => {
   write("packages/one/src/x.ts", "export const x = 3;");
   write("packages/one/tests/changed.test.ts", 'import { x } from "../src/y.ts"; x;');
   const lines = list("--base", "HEAD");
-  assert.equal(lines[0], "The change reaches 31 local test files. CI runs the 29 that are left out here.");
+  assert.equal(
+    lines[0],
+    "The change reaches 31 local test files. 29 are left out: CI runs those of the changed packages now, the others in its next full run.",
+  );
   assert.deepEqual(
     lines.slice(1).map((line) => line.split(" -> ").at(-1)),
     ["packages/one/tests/changed.test.ts", "packages/one/tests/direct.test.ts"],

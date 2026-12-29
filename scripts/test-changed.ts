@@ -47,7 +47,7 @@ const live = (file: string) =>
   /^(deploy\/local|images)\/test\/.*\.test\.\w+$/.test(file) ||
   /\/tests\/(ship-storage\/)?(postgres|nats)\.ts$/.test(file);
 
-/** More test files than this take too long beside other agents. Then only the nearest ones run here. */
+/** More test files than this take too long beside other agents. Then only those next to the change run here. */
 const LIMIT = 30;
 
 /** Static imports and exports carry names. A loader call can use the whole module. */
@@ -220,7 +220,7 @@ function choose(changed: string[], all: boolean) {
     const reached = here.length;
     here = here.filter((test) => near.has(test));
     console.log(
-      `The change reaches ${reached} local test files. CI runs the ${reached - here.length} that are left out here.`,
+      `The change reaches ${reached} local test files. ${reached - here.length} are left out: CI runs those of the changed packages now, the others in its next full run.`,
     );
   }
   return here.map((file) => ({ file, reason: reasons.get(file) }));
