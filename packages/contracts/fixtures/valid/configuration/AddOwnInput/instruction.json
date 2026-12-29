@@ -1,0 +1,14 @@
+{
+  "value": {
+    "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+    "kind": "instruction",
+    "name": "lead",
+    "files": [
+      {
+        "path": "lead.md",
+        "content": "Write short sentences.\n"
+      }
+    ],
+    "why": "Shorter texts"
+  }
+}

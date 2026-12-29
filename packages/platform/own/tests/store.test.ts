@@ -116,6 +116,50 @@ test("addOwn, listOwn and undoOwn track versions, skip unchanged writes, and ref
   assert.equal(existsSync(join(root, "skills", "check-diff")), false);
 });
 
+function history(root: string, ...args: string[]) {
+  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+}
+
+// Why: undo must never give back a connector approval that the owner withdrew.
+test("undoOwn refuses a change to accepted.yaml alone and leaves history clean", async (t) => {
+  const root = scratch(t);
+  const file = join(root, "accepted.yaml");
+  writeFileSync(file, `tracker: sha256:${sha("tracker")}\n`);
+  await listOwn(root);
+  rmSync(file);
+  await listOwn(root);
+  const head = history(root, "rev-parse", "HEAD");
+  await assert.rejects(undoOwn(root, head), oneSentence);
+  assert.equal(existsSync(file), false);
+  assert.equal(history(root, "rev-parse", "HEAD"), head);
+  assert.equal(history(root, "status", "--porcelain"), "");
+});
+
+for (const removed of [false, true]) {
+  test(`undoOwn reverts a mixed commit and leaves accepted.yaml ${removed ? "absent" : "unchanged"}`, async (t) => {
+    const root = scratch(t);
+    const file = join(root, "accepted.yaml");
+    const instruction = join(root, "instructions", "all.md");
+    const approvals = `tracker: sha256:${sha("tracker")}\n`;
+    mkdirSync(join(root, "instructions"));
+    writeFileSync(instruction, "Before\n");
+    if (removed) writeFileSync(file, approvals);
+    await listOwn(root);
+    writeFileSync(instruction, "After\n");
+    if (removed) rmSync(file);
+    else writeFileSync(file, approvals);
+    const [entry] = await listOwn(root);
+    assert.ok(entry);
+
+    const undo = await undoOwn(root, entry.commit);
+    assert.equal(readFileSync(instruction, "utf8"), "Before\n");
+    if (removed) assert.equal(existsSync(file), false);
+    else assert.equal(readFileSync(file, "utf8"), approvals);
+    assert.equal(history(root, "log", "-1", "--format=%H %P"), `${undo} ${entry.commit}`);
+    assert.equal(history(root, "status", "--porcelain"), "");
+  });
+}
+
 // Why: edits made directly in the folder—including pre-Git folders, ignored files, and nested clones—must never be silently lost.
 test("changes made by hand are committed before listing or new entries and can be restored", async (t) => {
   const dir = scratch(t);

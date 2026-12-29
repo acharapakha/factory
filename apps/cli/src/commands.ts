@@ -345,6 +345,16 @@ export function createCommands(
   }
 
   return {
+    /** A call about the owner's own layer. */
+    async own(run: (client: Client, call: CallOptions) => Promise<Outcome>): Promise<Outcome> {
+      try {
+        const { client } = await context();
+        await instance(client);
+        return await run(client(), request);
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
     /** Asks for other settings, and looks for a while what comes of it. Its receipt says only that it was taken in. */
     async changeProject(name: string, selected: string | undefined, payload: ProjectChange): Promise<Outcome> {
       try {
