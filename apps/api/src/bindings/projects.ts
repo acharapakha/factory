@@ -10,11 +10,13 @@ import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
+  choosesModels,
   githubRepository,
   machineDefaults,
   type Packs,
   ProgramFailure,
   parseProjectFileWithLaunch,
+  parseWorkerProfiles,
   type ReleaseChange,
   repositoryPath,
   type SetupHost,
@@ -23,6 +25,7 @@ import {
   servedTools,
   setUpProject,
   usedProviders,
+  withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
@@ -220,7 +223,13 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
-  const { project, launch } = parsed.value;
+  const { launch } = parsed.value;
+  const found = env?.FACTORY_MODELS;
+  const models = found === undefined ? undefined : parseWorkerProfiles(found);
+  if (found !== undefined && !models)
+    throw new SetupProblem("FACTORY_MODELS must hold the model profiles of this machine.");
+  const project =
+    models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);
