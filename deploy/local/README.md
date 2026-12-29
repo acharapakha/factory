@@ -423,7 +423,9 @@ pnpm factory:board install
 pnpm factory:board install 1.0.0
 ```
 
-The installer checks the download against the SHA-256 published by GitHub for `acharapakha/factory-web`. It keeps each release under `~/.factory/clients/web/<version>` and switches the `current` link only after all checks pass. Installing the same version again repairs a damaged board. The new board starts the next time you start the factory. Sign-ins stay in `~/.factory/board`.
+The installer checks the download against the SHA-256 published by GitHub for `acharapakha/factory-web`. It keeps each release under `~/.factory/clients/web/<version>` and switches the `current` link only after all checks pass. Installing the same version again repairs a damaged board. If the factory runs, the command then ends the running board, and the factory starts the installed one within seconds. Otherwise the board starts with the next start of the factory. With `FACTORY_BOARD_APP` set, nothing is ended. Sign-ins stay in `~/.factory/board`.
+
+If a new board does not start, it stays off and the factory goes on. Install the earlier version to bring it back. The factory starts an ended board only three times in one run, and each install while it runs uses one of them. Once the board stays off, also stop the factory and start it again.
 
 To get the newest release as part of a start, add the option. It also works together with `--after-update`.
 
