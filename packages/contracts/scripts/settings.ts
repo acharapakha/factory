@@ -78,6 +78,7 @@ interface KeyEntry {
   readonly apply: Apply;
   readonly widenable?: true;
   readonly pending?: true;
+  readonly visibility?: "secret" | "private";
 }
 type Param = { readonly members: readonly string[] } | { readonly pattern: string };
 interface Catalogue {
@@ -1037,6 +1038,7 @@ function emit(
       `  ${lit(k.name)}: { merge: ${lit(k.entry.merge)}, maxLayer: ${lit(k.entry.max_layer)}, ` +
       (k.entry.min_layer === undefined ? "" : `minLayer: ${lit(k.entry.min_layer)}, `) +
       (k.entry.default_source === undefined ? "" : `defaultSource: ${lit(k.entry.default_source)}, `) +
+      (k.entry.visibility === undefined ? "" : `visibility: ${lit(k.entry.visibility)}, `) +
       `widenGate: ${lit(k.entry.widen_gate)}, machineSettable: ${k.entry.machine_settable}, apply: ${apply} },\n`
     );
   };
@@ -1075,6 +1077,7 @@ function emit(
     "  readonly defaultSource?: SettingsDefaultSource;\n" +
     `  readonly widenGate: ${GATES.map(lit).join(" | ")};\n` +
     "  readonly machineSettable: boolean;\n" +
+    '  readonly visibility?: "secret" | "private";\n' +
     "  /** Ordered keys apply a tightening and a loosening at their own points; only policy.hard_deny can loosen among union_deny keys. */\n" +
     "  readonly apply:\n" +
     "    | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }\n" +

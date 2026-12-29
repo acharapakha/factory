@@ -2575,6 +2575,24 @@
       "major": 1,
       "digest": "sha256:a626640f400317d86b667b056a8b8e3e231bfb1ac84e2cb71192e28f349ff7d9"
     },
+    "urn:factory:settings:ProjectEffectiveSettings:1": {
+      "family": "settings",
+      "name": "ProjectEffectiveSettings",
+      "major": 1,
+      "digest": "sha256:3d464df2fe8067f866749ce5a06a67c4ec51afc27ef8c814272310a70b0ad89d"
+    },
+    "urn:factory:settings:ProjectSettingOrigin:1": {
+      "family": "settings",
+      "name": "ProjectSettingOrigin",
+      "major": 1,
+      "digest": "sha256:c00aa656cf9fcb95662479e84a8daf02cad05244b04dbed8d1fbd9ccc893b440"
+    },
+    "urn:factory:settings:ProjectSettingsQuery:1": {
+      "family": "settings",
+      "name": "ProjectSettingsQuery",
+      "major": 1,
+      "digest": "sha256:adeeef90980787990e68ac80bd926c2591af6ad740e190e71e7a926e7a8fc31f"
+    },
     "urn:factory:settings:SettingsApplyPoint:1": {
       "family": "settings",
       "name": "SettingsApplyPoint",
@@ -7134,10 +7152,9 @@
     },
     {
       "operationId": "GetEffectiveSettings",
-      "draft": true,
       "method": "GET",
       "path": "/v1/projects/{projectId}/settings/effective",
-      "actors": ["settings_reader"],
+      "actors": ["human_owner"],
       "scope": "project",
       "idempotency": "R",
       "problems": [
@@ -7150,10 +7167,10 @@
         "login_unavailable"
       ],
       "status": 200,
-      "inputSchemaId": "urn:factory:settings:SettingsExplainRequest:1",
-      "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
-      "inputDigest": "sha256:c0b0edf1abb371c31e89ebeb98c5277086f7b6c0b4c521d7213ed2859618b28c",
-      "outputDigest": "sha256:7cea5ac52c92c1647391a446d453d097d6f42855109f9487070b4ca8fafea2f6"
+      "inputSchemaId": "urn:factory:settings:ProjectSettingsQuery:1",
+      "outputSchemaId": "urn:factory:settings:ProjectEffectiveSettings:1",
+      "inputDigest": "sha256:adeeef90980787990e68ac80bd926c2591af6ad740e190e71e7a926e7a8fc31f",
+      "outputDigest": "sha256:3d464df2fe8067f866749ce5a06a67c4ec51afc27ef8c814272310a70b0ad89d"
     },
     {
       "operationId": "GetEntryEvidence",

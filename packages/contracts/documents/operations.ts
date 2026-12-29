@@ -354,14 +354,8 @@ export const operations = [
     status: 200,
     input: {
       kind: "fields",
-      schemaId: "urn:factory:settings:SettingsExplainRequest:1",
-      fields: [
-        { name: "itemId", in: "query", integer: false },
-        { name: "runId", in: "query", integer: false },
-        { name: "machineId", in: "query", integer: false },
-        { name: "key", in: "query", integer: false },
-        { name: "member", in: "query", integer: false },
-      ],
+      schemaId: "urn:factory:settings:ProjectSettingsQuery:1",
+      fields: [{ name: "key", in: "query", integer: false }],
     },
   },
   {

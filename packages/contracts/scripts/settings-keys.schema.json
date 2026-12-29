@@ -120,6 +120,7 @@
           ]
         },
         "widenable": { "const": true },
+        "visibility": { "enum": ["secret", "private"] },
         "pending": { "const": true }
       }
     },
