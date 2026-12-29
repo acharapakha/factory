@@ -69,7 +69,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "incident.ts",
     "images.ts",
     "launch.ts",
-    "auto-review.ts",
+    "models.ts",
     "capacity.ts",
     "projects.ts",
     "additions.ts",

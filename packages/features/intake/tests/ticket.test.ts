@@ -216,6 +216,25 @@ test("a missing role or unknown profile refuses the start", async () => {
   }
 });
 
+// A project's own profile does the research only as long as nothing else was chosen for it.
+test("research goes to the models chosen for it", async () => {
+  const ticket = await read();
+  assert.ok(ticket.ok);
+  const stageBindings = entry.stageBindings.map((b) => ({ ...b, primaryRole: "researcher" as const }));
+  const profile = { provider: "codex", model: "test", effort: "high", modelClass: "research" } as const;
+  const profiles = { a: profile, b: { ...profile, provider: "claude" as const } };
+  const task = (chain: string[]) => {
+    const choices = { bindings: { lead: { chain: ["a"] }, researcher: { chain } }, profiles };
+    const start = buildWorkItemStart({ ...project, choices }, { ...entry, stageBindings }, ticket.value);
+    assert.ok(start.ok, JSON.stringify(start));
+    const { taskId: _, ...rest } = start.value.stagePlans.implement?.tasks[0] ?? {};
+    return rest;
+  };
+  assert.deepEqual(task(["a", "b"]), { role: "researcher", roleMode: "code" });
+  assert.deepEqual(task(["a"]), { provider: "codex", profileId: "a", roleMode: "code" });
+  assert.deepEqual(task([]), { provider: "claude", profileId: "default", roleMode: "code" });
+});
+
 // A retry after a text change still starts the same workflow without waiting for type confirmation.
 test("build a stable start", async () => {
   const ticket = await read();

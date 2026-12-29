@@ -212,6 +212,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_ACCOUNT_FILE`                    | Known addresses, a `provider: address` line each. May be missing. Setup refuses a match in files or history.       |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed Claude program. Setup asks for its version only.                                                     |
+| `FACTORY_MODELS`                          | Optional JSON map of model profiles found on this machine. Setup gives them every role instead of the file's.      |
 | `FACTORY_CODEX_PROGRAM`                   | Absolute path required for a Codex profile. Setup asks for the version and bundled model list.                     |
 | `FACTORY_AGY_PROGRAM`                     | Absolute path required for an `agy` profile. Setup asks for the version only.                                      |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
