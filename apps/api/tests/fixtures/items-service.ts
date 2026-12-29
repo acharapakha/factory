@@ -1,7 +1,13 @@
 // What the item operations get from outside: logins, the project's setup and a tracker.
 import assert from "node:assert/strict";
 import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-contracts";
-import type { buildWorkItemStart, readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
+import {
+  type buildWorkItemStart,
+  type readQueue,
+  type readTicket,
+  whyOwnWorkTypeCannotRun,
+} from "@acharapakha/factory-features/intake/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { chatOf, principal } from "./client-sessions.ts";
@@ -45,8 +51,11 @@ export function clientAuth(projectId: string) {
 }
 
 /** The tracker answers twice for each ticket, so a third read fails its test. `EX-3` is closed, and `EX-4` times out at first. */
-export async function itemSource(projectId: string, workType = "ticket_without_validation") {
-  const { workTypes, shippedPacks } = await loadPacks();
+export async function itemSource(projectId: string, workType = "ticket_without_validation", ownRoot?: string) {
+  const packs = await loadPacks();
+  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun);
+  const ownWorkTypes = new Set(entries.map(({ definition }) => definition.typeId));
+  const workTypes = [...packs.workTypes, ...entries];
   assert.ok(validateProjectId(projectId));
   const asked = new Map<string, number>();
   const project: Parameters<typeof buildWorkItemStart>[0] = {
@@ -133,5 +142,5 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
       };
     },
   };
-  return { workTypes, shippedPacks, project, reader, asked };
+  return { workTypes, shippedPacks: packs.shippedPacks, ownWorkTypes, refusedWorkTypes, project, reader, asked };
 }

@@ -2,7 +2,9 @@
 kind: platform
 name: own
 purpose: Store, list, undo and read the user's own entries, with a Git history, and know which connectors the user accepted.
-imports: []
+imports: [contracts]
+external:
+  - { name: yaml, verdict: direct, reason: Parse own work type files }
 ---
 
 # platform-own (platform)
@@ -11,9 +13,10 @@ One place to read and change what the user of this factory keeps in the own fold
 
 ## Boundary
 
-- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, and which connectors the user accepted.
-- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types, tools and connectors are loaded by their units.
-- **May import:** nothing besides Node's built-in modules. It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
+- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, validating work type files, recording, listing and undoing changes in `root`'s Git repository, and which connectors the user accepted.
+- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how work types run or how skills, tools and connectors are loaded by their units.
+- **May import:** Node's built-in modules, contracts and YAML.
+  It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
 ## Interface
 
@@ -35,6 +38,9 @@ One place to read and change what the user of this factory keeps in the own fold
   It waits briefly for the own repository lock, then reads the stored approvals, checks the live digest and replaces `accepted.yaml` atomically under that lock.
   It makes no commit; the next call that lists or changes entries commits the file as `Changed by hand`.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
+- `loadOwnWorkTypes(root, packs, checkRunnable, report?)` reads named YAML files in `work-types` and checks each against the shipped roles, tools and work types.
+  The app supplies the check of whether the runtime can carry the entry.
+  It returns the usable entries and the refusal sentences keyed by name, and reports those sentences at startup.
 
 ## State
 

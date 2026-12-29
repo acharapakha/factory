@@ -468,3 +468,25 @@ test("owner ticket reads accept startable states without checking blockers", asy
     assert.ok(answer.ok, JSON.stringify(answer));
   }
 });
+
+test("start a ticket with an own work type and explain a refused one", async () => {
+  const own = structuredClone(entry);
+  own.definition.typeId = "documentation";
+  own.defaultBudget.maxDurationMs = 120_000;
+  const refused = 'Own work type "broken" can\'t be used because the definition has an invalid stage graph.';
+  const reasons = new Map([["broken", refused]]);
+  const types = [entry, own];
+  assert.deepEqual(chooseWorkType(project.workType, types, "broken", reasons), { ok: false, error: refused });
+
+  const chosen = chooseWorkType(project.workType, types, "documentation", reasons);
+  assert(chosen.ok);
+  const scope = { ...project, workType: "documentation" };
+  const ticket = await read({}, scope);
+  assert(ticket.ok);
+  const start = buildWorkItemStart(scope, chosen.value, ticket.value, 1, true);
+  assert(start.ok);
+  assert.deepEqual(start.value.workTypeEntry, own);
+  assert.deepEqual(start.value.workDefinition, own.definition);
+  assert.equal(start.value.stagePlans.implement?.timeLimitMs, 120_000);
+  assert.equal(start.value.stagePlans.review, undefined);
+});

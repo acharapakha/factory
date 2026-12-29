@@ -23,6 +23,10 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
     mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
     writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
   }
+  if (mode.startsWith("broken-")) {
+    mkdirSync(join(folder, "work-types"));
+    writeFileSync(join(folder, "work-types/docs.yaml"), "definition: {}\n");
+  }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
   const child = spawn(
@@ -32,6 +36,7 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
       cwd: new URL("../", import.meta.url),
       env: {
         MODE: mode,
+        ...(mode.startsWith("broken-") && { FACTORY_OWN_ROOT: folder }),
         FACTORY_LINEAR_PLUGIN: folder,
         FACTORY_BOOT_ID: boot,
         FACTORY_READINESS_FILE: readiness,
@@ -286,4 +291,21 @@ test("a refused retro is offered once and leaves the next ticket its turn", asyn
     ["submit EX-1", "submit retro-2026-01-05", "submit EX-2"],
   );
   assert.deepEqual(lines, [started("EX-1"), refused(first, "quota_limited"), started("EX-2")]);
+});
+
+test("automatic start reports the validation sentence for a broken own work type", async (t) => {
+  const { events, lines } = await run(t, "broken-work-type");
+  assert.deepEqual(events, ["minute", ...end]);
+  assert.deepEqual(lines, [
+    `No automatic start for ${first}. Own work type "docs" can't be used because the file does not match the work type format.`,
+  ]);
+});
+
+test("a broken own label refuses its ticket and leaves the next ticket its turn", async (t) => {
+  const { events, lines } = await run(t, "broken-label");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
+  assert.deepEqual(lines, [
+    'Ticket EX-1 cannot start automatically. Own work type "docs" can\'t be used because the file does not match the work type format.',
+    started("EX-2"),
+  ]);
 });

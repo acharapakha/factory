@@ -29,7 +29,6 @@ import {
 import { delegationStage, isSecondReviewer, kindOfWork } from "@acharapakha/factory-domain/work";
 import {
   type ProjectContext,
-  readItem,
   readItemIntake,
   readRuntimeRelease,
   readStageRuntime,
@@ -312,10 +311,14 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const { manifest } = release;
   requirePinnedPacks(packs.digests, manifest.components);
 
-  const item = await stored(readItem(context, itemId));
+  const { item, workType } = await stored(
+    readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      return { item, workType: item && (await read.itemWorkType(itemId, item.workType, packs.workTypes)).entry };
+    }),
+  );
   const stage = item?.route.at(-1);
   if (stage?.traversalId !== traversalId) refuse("The item isn't in this stage");
-  const workType = packs.workTypes.find(({ definition }) => definition.typeId === item?.workType);
   const stageBinding = workType?.stageBindings.find(({ stageId }) => stageId === stage.stageId);
   const role = packs.roles.find(({ roleId }) => roleId === stageBinding?.primaryRole);
   if (!workType || !stageBinding || !role) refuse("The loaded packs don't hold this item's work type, stage and role");

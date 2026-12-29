@@ -54,7 +54,7 @@ export interface PipelineOptions {
   /** Whether the writers of this project may ask for helpers. */
   readonly helpers?: boolean;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
-  readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
+  readonly writes?: (workType: string | null | undefined, stageId: string, entry?: WorkTypePackEntry) => boolean;
 }
 
 /** The stage's agents ended without a stored change to go on with. */
@@ -140,16 +140,16 @@ export function pipelineActivities({
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
-    const { work, change } = await readTogether(context, async (read) => {
+    const { work, change, type } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
         return fail("stale_revision", "the item is not in this traversal");
-      const type = workTypes?.find(({ definition }) => definition.typeId === work.item?.workType);
+      const { entry: type } = await read.itemWorkType(itemId, work.item?.workType, workTypes);
       const change =
         stageId === "implement" && acceptedRevisionRef === undefined
           ? await stageChange(read, itemId, traversalId, work.runs, type)
           : undefined;
-      return { work, change };
+      return { work, change, type };
     });
     const evidence = {
       projectId,
@@ -271,7 +271,7 @@ export function pipelineActivities({
     if (change) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
-    const changes = writes(work.item?.workType, stageId);
+    const changes = writes(work.item?.workType, stageId, type);
     return last.length > 0 && last.every((run) => run.phase === "completed" && (!changes || run.headRevision !== null))
       ? { variant: "passed", evidence }
       : { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: NO_CHANGE_SUMMARY };

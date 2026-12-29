@@ -4,6 +4,7 @@ import test from "node:test";
 
 interface Facts {
   itemId?: string;
+  own?: boolean;
   /** Who wrote the change that comes back for a correction. */
   wrote?: string;
   /** The providers whose quota is used up for an hour. */
@@ -25,10 +26,12 @@ function choose(...cases: Facts[]): string[] {
     import { parse } from "yaml";
     import * as db from "@acharapakha/factory-platform-db";
     import { aFence, aRelease } from "@acharapakha/factory-testkit";
-    let itemId, wrote, empty, left, role, among, off;
+    let itemId, wrote, empty, left, role, among, off, own;
     const pack = (file) => parse(readFileSync(new URL("../../packs/" + file + ".yaml", "file://" + process.cwd() + "/"), "utf8"));
     const packs = { roles: ["lead", "validator"].map((id) => pack("pack-core/roles/" + id)),
       workTypes: [pack("pack-ticket/work-types/ticket-with-review"), pack("pack-ticket/work-types/research")] };
+    const pinned = structuredClone(packs.workTypes[0]);
+    pinned.definition.typeId = "documentation";
     const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, id + "-review"]);
     const providerOf = (id) => id.split("-")[0];
     const { manifest } = aRelease({ profiles: ids });
@@ -41,8 +44,9 @@ function choose(...cases: Facts[]): string[] {
     const fence = aFence();
     const at = (seconds) => new Date(Date.now() + 1000 * seconds).toISOString();
     const reads = {
-      item: () => ({ status: "running", workType: "ticket_with_review", manifestId: "item-manifest",
+      item: () => ({ status: "running", workType: own ? pinned.definition.typeId : "ticket_with_review", manifestId: "item-manifest",
         route: [{ stageId: stageOf(), traversalId: "traversal" }] }),
+      itemWorkType: (_, name, shipped) => ({ entry: own ? pinned : shipped.find((w) => w.definition.typeId === name), own }),
       settingsSnapshotByRef: () => ({ machineId: "mac", values: {
         "user.model_profiles.{id}": profiles,
         "project.bindings.{role}": { lead: { chain: among },
@@ -71,7 +75,7 @@ function choose(...cases: Facts[]): string[] {
         configDigest: adapter.digest })) };
     const answers = [];
     for (const facts of ${JSON.stringify(cases)}) {
-      ({ itemId = "a", wrote, empty = [], left = {}, role = "lead", among = ["claude", "codex", "agy"], off } = facts);
+      ({ itemId = "a", wrote, empty = [], left = {}, role = "lead", among = ["claude", "codex", "agy"], off, own } = facts);
       const answer = await calls["scheduling.chooseProfile.v1"]({ projectId: "project", itemId, traversalId: "traversal",
         assignmentId: "assignment", fence, runtimeManifestRef: "runtime", selectionRevision: 0, role, workerStatus });
       const minutes = answer.retryAt && Math.round((Date.parse(answer.retryAt) - Date.now()) / 60_000);
@@ -125,6 +129,10 @@ test("the second provider of the draw reviews", () => {
     reviewers(second),
     first.map((id) => `${id}-review`),
   );
+});
+
+test("a stage can pick its profile after the own work type file is removed", () => {
+  assert.deepEqual(choose({ own: true, among: ["agy"] }), ["agy"]);
 });
 
 // Why: once both have written a change, nobody is left who may review it.

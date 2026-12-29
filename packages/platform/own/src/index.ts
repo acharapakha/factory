@@ -34,3 +34,5 @@ export async function readOwnText(root: string, { roleId, stageId }: { roleId: s
   }
   return texts.join("\n\n") || undefined;
 }
+
+export { loadOwnWorkTypes } from "./work-types.ts";

@@ -28,6 +28,7 @@ const SETUP = `
     intake: async (id) => ({ repository: "repo", baseRevision: base, workType: "work", record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "EX-1", objective: { text: text("2"), labels } }, ...(id === "second" && now) }),
     item: async () => ({ workType: "work", route: [{ stageId: "work", traversalId: "w" }, { stageId: "review", traversalId: "r2" }, { stageId: "ship", traversalId: "s2" }] }),
+    itemWorkType: (_, name, shipped) => ({ entry: shipped.find(({ definition }) => definition.typeId === name) }),
     traversalRuns: async (_, pass) => pass === "w" ? [{ runId: "run", assignmentId: "writer", phase: "completed", provider: "claude", headRevision: head }] : [],
     stageFinal: async () => null, delegation: async () => null, runResult: async () => "journal",
     shipRecords: async () => extra.joins ?? [],

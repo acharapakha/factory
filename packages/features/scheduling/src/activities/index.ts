@@ -72,11 +72,15 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!release) refuse("Unknown runtime release");
   if (release.revoked) refuse("The runtime release is revoked", "runtime_revoked");
   const { manifest } = release;
-  const { item, snapshot } = await stored(
-    readTogether(context, async (read) => ({
-      item: await read.item(itemId),
-      snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
-    })),
+  const { item, snapshot, work } = await stored(
+    readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      return {
+        item,
+        work: item && (await read.itemWorkType(itemId, item.workType, packs.workTypes)).entry,
+        snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
+      };
+    }),
   );
   const stage = item?.route.at(-1);
   if (
@@ -91,7 +95,6 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const pinned = manifest.components.filter((c) => c.kind === "work_type_pack");
   if (pinned.length !== Object.keys(packs.digests).length || pinned.some((p) => packs.digests[p.family] !== p.digest))
     refuse("The loaded packs differ from the stage release");
-  const work = packs.workTypes.find((w) => w.definition.typeId === item.workType);
   const binding = work?.stageBindings.find((b) => b.stageId === stage.stageId);
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");

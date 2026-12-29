@@ -17,6 +17,7 @@ const SETUP = `
   const { workType, base, stages, joined } = JSON.parse(readFileSync(0, "utf8"));
   const { workTypes, roles } = await loadPacks();
   const read = {
+    itemWorkType: (_, name, shipped) => ({ entry: shipped.find((w) => w.definition.typeId === name) }),
     item: async () => ({ workType, route: stages.map(({ stageId }, i) => ({ stageId, traversalId: "t" + i })) }),
     intake: async () => ({
       repository: "repo",
@@ -49,7 +50,7 @@ const SETUP = `
     },
     workTypes,
     service: { instanceId: "local", actorId: "control", kind: "service" },
-    writes: writesIn(workTypes, roles),
+    writes: writesIn(roles),
     criticalPaths: [],
     passthrough: false,
   });
@@ -419,6 +420,7 @@ const RETURNED_WRITER = `
   let start = pushed;
   let head = revised;
   const read = {
+    itemWorkType: (_, name, shipped) => ({ entry: shipped.find((w) => w.definition.typeId === name) }),
     item: async () => ({ route: [writer, scope] }),
     intake: async () => ({
       repository: "repo", baseRevision: base, record: { sourceObject: { sourceObjectId: "id" } },

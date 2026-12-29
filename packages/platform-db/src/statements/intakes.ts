@@ -279,12 +279,12 @@ export const repairWaits = declare<[string, readonly string[]], { itemId: string
   },
 );
 
-export const originalStart = declare<[string, string], Record<string, unknown>>(
+export const originalStart = declare<[string, string, boolean], Record<string, unknown>>(
   "callback",
   `select o.preconditions->'start' as input from public.outbox o
- join public.items_projection p on p.item_id=o.target_ref and p.project_id=o.project_id
+ left join public.items_projection p on p.item_id=o.target_ref and p.project_id=o.project_id
  where o.kind=1 and o.dedupe_key=$1 and o.target_ref=$2 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
- and p.status in ('running','paused')`,
+ and (not $3 or p.status in ('running','paused'))`,
   ({ input }) => {
     if (!input || typeof input !== "object") throw new Error("Invalid original start");
     return { ...input };

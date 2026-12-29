@@ -8,6 +8,7 @@ import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectConfiguration, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   checkWorkType,
   choosesModels,
@@ -27,6 +28,7 @@ import {
   withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { listSkills } from "@acharapakha/factory-platform/skills";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
@@ -218,18 +220,24 @@ function readProject(
   hosts: readonly CodeHostEntry[],
   trackers: readonly TrackerEntry[],
   env?: Env,
+  refused?: ReadonlyMap<string, string>,
 ) {
   const parsed = parseProjectFileWithLaunch(text, {
     ...defaults,
     pack: { ...defaults.pack, roles, workTypes },
   });
   if (!parsed.ok) {
-    if ("workType" in parsed.error && typeof parsed.error.workType === "string")
+    if ("workType" in parsed.error && typeof parsed.error.workType === "string") {
+      const reason = refused?.get(parsed.error.workType);
+      if (reason) throw new SetupProblem(reason);
       checkWorkType(parsed.error.workType, workTypes);
+    }
     const { code, line } = parsed.error;
     const message = "message" in parsed.error ? parsed.error.message : (fileProblems[code] ?? code);
     throw new SetupProblem(`Project file, line ${line}: ${message}`);
   }
+  const refusal = refused?.get(parsed.value.project.workType);
+  if (refusal) throw new SetupProblem(refusal);
   const { launch } = parsed.value;
   const found = env?.FACTORY_MODELS;
   const models = found === undefined ? undefined : parseWorkerProfiles(found);
@@ -303,7 +311,15 @@ async function setUp(
   const workflowBuild = setting(env, "FACTORY_WORKFLOW_BUILD");
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
-  const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
+  const shipped = await loadPacks();
+  const { catalogue, presets, shippedPacks, common, roles } = shipped;
+  const { entries, refused } = await loadOwnWorkTypes(
+    env.FACTORY_OWN_ROOT,
+    shipped,
+    whyOwnWorkTypeCannotRun,
+    console.error,
+  );
+  const packs = { common, roles, workTypes: [...shipped.workTypes, ...entries] };
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
   const { project, helpers, tracker, pins } = readProject(
@@ -313,6 +329,7 @@ async function setUp(
     hosts,
     trackers,
     env,
+    refused,
   );
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
   const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
@@ -574,7 +591,15 @@ export async function projectCommand(
       `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
-    const { common, presets, roles, workTypes } = await loadPacks();
+    const shipped = await loadPacks();
+    const { common, presets, roles } = shipped;
+    const { entries, refused } = await loadOwnWorkTypes(
+      env.FACTORY_OWN_ROOT,
+      shipped,
+      whyOwnWorkTypeCannotRun,
+      console.error,
+    );
+    const workTypes = [...shipped.workTypes, ...entries];
     // The machine's own values don't decide whether the file is well formed.
     const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
     const { project } = readProject(
@@ -583,6 +608,8 @@ export async function projectCommand(
       { common, roles, workTypes },
       outside?.codeHosts ?? codeHosts,
       outside?.trackers ?? trackers(env),
+      undefined,
+      refused,
     );
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";

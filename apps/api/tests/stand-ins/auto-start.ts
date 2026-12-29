@@ -82,6 +82,7 @@ tickets = tickets.map((ticket) => ({
   ...ticket,
   title: titleOf(ticket.key),
   ...(labeled && ticket.key !== "EX-3" && { labels: [ticket.key === "EX-1" ? "research" : "retro"] }),
+  ...(mode === "broken-label" && ticket.key === "EX-1" && { labels: ["docs"] }),
   ...(refusedLabel && ticket.key === "EX-1" && { labels: ["retro"] }),
 }));
 
@@ -204,7 +205,8 @@ mock.module("@acharapakha/factory-platform-db", {
         setup: {
           provider: machine ? "any" : "claude",
           profileId: machine ? "main" : "profile",
-          workType: queueLabels ? "ticket_with_review" : "ticket_without_validation",
+          workType:
+            mode === "broken-work-type" ? "docs" : queueLabels ? "ticket_with_review" : "ticket_without_validation",
           allowedTeamIds: [teamId],
           configuration: { connectors: [{ port: "work-source", connector, connectorInstanceId }] },
         },

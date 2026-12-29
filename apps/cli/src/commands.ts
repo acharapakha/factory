@@ -607,6 +607,11 @@ export function createCommands(
             ? receiptOutcome(receipt, intent)
             : await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
+          if (operation === "SubmitIntake" && error instanceof ApiError && error.problem.code === "invalid_request") {
+            const { title } = error.problem;
+            if (title.startsWith('Own work type "'))
+              return { status: "refused", code: error.problem.code, commandId, sentence: title };
+          }
           const failure = knownFailure(error, commandId);
           if (failure) return failure;
           if (recorded) return unknownOutcome(intent);

@@ -109,7 +109,7 @@ export async function advanceDelegation(
       writer,
       request,
       journalId: await read.runResult(runId),
-      workType: workTypes.find((w) => w.definition.typeId === work.item?.workType),
+      workType: (await read.itemWorkType(itemId, work.item?.workType, workTypes)).entry,
     };
   });
   if (!request) {

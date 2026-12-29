@@ -4,12 +4,14 @@ import { dirname, resolve } from "node:path";
 import { findGitHubRepository } from "@acharapakha/factory-connectors/github";
 import { findLinearTeam } from "@acharapakha/factory-connectors/linear-agent";
 import { formats } from "@acharapakha/factory-contracts";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   connections,
   draftProjectFile,
   machineDefaults,
   parseProjectFileWithLaunch,
 } from "@acharapakha/factory-features/projects/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { isOwner, isProjectActive, readProjectSetup } from "@acharapakha/factory-platform-db";
 import { databaseLogin, openDatabase } from "./database.ts";
@@ -88,7 +90,12 @@ export async function findProject(
     return "Project lookup complete.";
   };
   const invalid = { ok: false, code: "project_files_invalid" } as const;
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const packs = await loadPacks();
+  const { entries } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun, console.error);
+  const defaults = machineDefaults(
+    { image: "none", dataRoot: "/" },
+    { ...packs, workTypes: [...packs.workTypes, ...entries] },
+  );
   const text = await readFile(first).catch(() => undefined);
   if (!text) return answer(invalid);
   const parsed = parseProjectFileWithLaunch(text, defaults);

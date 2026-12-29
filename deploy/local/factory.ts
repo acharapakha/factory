@@ -30,6 +30,7 @@ import { deviceLogins } from "../../packages/connectors/client-auth-file/src/ind
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
+import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -42,6 +43,7 @@ import {
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
+import { loadOwnWorkTypes } from "../../packages/platform/own/src/index.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
@@ -313,6 +315,7 @@ function programs(
       // An owner without Antigravity never hears of it, even with a variable left over.
       ...(needs(project, "agy") && paths("agy", true)),
       ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
+      FACTORY_OWN_ROOT: join(at.home, "own"),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       ...machine.apiEnv,
       FACTORY_LOGIN_ROOT: logins,
@@ -934,11 +937,14 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
-function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string[]> {
+function checkProject(at: Places, { file }: Project, env: NodeJS.ProcessEnv): Promise<string[]> {
   const args = [join(REPOSITORY, "apps/api/src/main.ts"), "project", "check", file];
   return new Promise((done) => {
-    execFile(process.execPath, args, { env: pick(env, PLAIN), timeout: 30_000 }, (error, _, said) =>
-      done(error ? [`${file} can't be used. ${said.trim() || "It could not be checked."}`] : []),
+    execFile(
+      process.execPath,
+      args,
+      { env: { ...pick(env, PLAIN), FACTORY_OWN_ROOT: join(at.home, "own") }, timeout: 30_000 },
+      (error, _, said) => done(error ? [`${file} can't be used. ${said.trim() || "It could not be checked."}`] : []),
     );
   });
 }
@@ -967,9 +973,15 @@ type Found =
     }
   | { readonly missing: string[]; readonly projects: LocalProject[] };
 
+export async function localProjectDefaults(at: Places) {
+  const packs = await loadPacks();
+  const { entries } = await loadOwnWorkTypes(join(at.home, "own"), packs, whyOwnWorkTypeCannotRun);
+  return machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] });
+}
+
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
 async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const defaults = await localProjectDefaults(at);
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
@@ -1007,7 +1019,7 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
       if (Array.isArray(old)) missing.push(...old);
       else {
         if (old.approvalCode && !existsSync(approvalCodeFile(at))) missing.push(codeAdvice(at, old));
-        missing.push(...(await checkProject(old, env)));
+        missing.push(...(await checkProject(at, old, env)));
       }
     }
     if (!missing.length) missing.push(message);
@@ -1022,7 +1034,7 @@ export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
   }
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const defaults = await localProjectDefaults(at);
   return readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS).projects.map(
     ({ project: { projectId }, approvalCode }) => ({ projectId, approvalCode }),
   );
@@ -1067,7 +1079,7 @@ async function lookAtMachine(
     if (Array.isArray(original)) diagnostics.push(...original);
   }
   missing.push(...diagnostics);
-  for (const project of projects) missing.push(...(await checkProject(project, env)));
+  for (const project of projects) missing.push(...(await checkProject(at, project, env)));
 
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];

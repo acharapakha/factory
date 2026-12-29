@@ -37,6 +37,7 @@ const ITEM = `
   const publications = [];
   let clock = 0;
   const read = {
+    itemWorkType: () => ({ entry: type }),
     publications: async () => publications,
     approval: async id => history.find(({ approvalId }) => approvalId === id),
     item: async () => ({ status: "running", workType: "work", route: [{ stageId: "work", traversalId: writerVisit }, { stageId: "ship", traversalId: pass }] }),

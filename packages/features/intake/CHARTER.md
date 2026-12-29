@@ -29,7 +29,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `readTicket(reader, scope, identifier, workType?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues. The preview carries the raw text under the same untrusted labels as the quoted objective. Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them. It is independent of tracker revisions and planning fields.
 - `readQueue(reader)` orders the open tickets through `domain-work` by priority (none last), age and key. It keeps source IDs separate from the display list. `withQueueWork` matches current work by source ID where available and by key otherwise, including dependencies the tracker reported closed.
-- `chooseLabeledWorkType(labels, projectKind, workTypes)` checks the label choice and whether the chosen kind can run.
+- `chooseLabeledWorkType(labels, projectKind, workTypes, refused?)` checks the label choice and whether the chosen kind can run.
+  A label for a refused own work type carries its startup diagnostic.
   The automatic selector and queue use the same check.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
   The tickets in `first` lead those of their priority.

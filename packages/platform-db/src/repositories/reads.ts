@@ -4,6 +4,8 @@ import {
   validateId,
   validateItemId,
   validateSettingsSnapshotResult,
+  validateWorkTypePackEntry,
+  type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { sortSet } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
@@ -29,7 +31,7 @@ import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
-import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
+import { acceptedOnRoute, originalStart, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
@@ -129,6 +131,28 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
+    /** The entry captured at intake, or the shipped definition for a start without a snapshot. */
+    async itemWorkType(
+      itemId: string,
+      workType: string | null | undefined,
+      shipped: readonly WorkTypePackEntry[] = [],
+    ) {
+      const intake = await intakeOf(tx, known(itemId));
+      if (intake) {
+        const [start] = await tx.query(originalStart, intake.record.intakeId, itemId, false);
+        const entry = start?.workTypeEntry;
+        if (entry !== undefined) {
+          if (
+            !validateWorkTypePackEntry(entry) ||
+            entry.definition.typeId !== intake.workType ||
+            (workType && entry.definition.typeId !== workType)
+          )
+            invalid("The item's stored work type is invalid.");
+          return { entry, own: true };
+        }
+      }
+      return { entry: shipped.find(({ definition }) => definition.typeId === workType), own: false };
+    },
     tryBefore: (itemId: string) => tryBefore(tx, known(itemId)),
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,

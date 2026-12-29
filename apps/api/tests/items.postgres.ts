@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -24,6 +24,8 @@ import {
 import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
@@ -104,7 +106,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }), async () => principal("owner-" + PROJECT).actor);
     const { served, ready } = projectReadiness(process.env);
     const db = servedProjects(database, served);
-    const source = await itemSource(PROJECT, WORK_TYPE);
+    const source = await itemSource(PROJECT, WORK_TYPE, process.env.FACTORY_OWN_ROOT);
     let resultFault;
     process.on("message", (request) => {
       if (request !== "tracker-reads") resultFault = request;
@@ -2490,6 +2492,92 @@ test("a member reads items and can't start, stop, resume or cancel one", async (
       }),
   ])
     await assert.rejects(command, problem("access_denied"));
+});
+
+test("an own work type keeps the role, tools and merge policy it started with", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "factory-own-type-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, "work-types");
+  await mkdir(folder);
+  const file = join(folder, "docs.yaml");
+  const source = (name: string) =>
+    readFile(new URL(`../../../packages/packs/pack-ticket/work-types/${name}.yaml`, import.meta.url), "utf8");
+  await writeFile(
+    file,
+    (await source("ticket-with-review"))
+      .replace("typeId: ticket_with_review", "typeId: docs")
+      .replace("softTokenBudget: 500000", "softTokenBudget: 42000"),
+  );
+  await writeFile(join(folder, "broken.yaml"), "definition: {}\n");
+  const packs = await loadPacks();
+  const load = () => loadOwnWorkTypes(root, packs, whyOwnWorkTypeCannotRun);
+  const [original] = (await load()).entries;
+  assert.ok(original);
+  assert.equal(original.stageBindings.find(({ stageId }) => stageId === "review")?.primaryRole, "validator");
+
+  const { start, context, projectId, actor, owner } = await setup(t, { env: { FACTORY_OWN_ROOT: root } });
+  await assert.rejects(
+    start("broken-type", "EX-1", "owner", "broken"),
+    (error) =>
+      error instanceof ApiError &&
+      error.problem.title ===
+        `Own work type "broken" can't be used because the file does not match the work type format.`,
+  );
+  const itemId = (await start("own-type", "EX-6", "owner", "docs")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  const causation = { variant: "root", correlationId: "corr" } as const;
+  await recordItemTransition(
+    context,
+    {
+      projectId,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      causation,
+      fromState: "received",
+      toState: "running",
+    },
+    {},
+    {
+      eventId: "own-type-started",
+      contexts: [{ kind: "item", id: itemId }],
+      labels: clean,
+      servingBuild: "test",
+      causation,
+      provenance: {
+        provenanceId: "own-type-started",
+        sourceKind: "test",
+        producer: actor,
+        parentRefs: [],
+        observedAt: now,
+        labels: clean,
+      },
+    },
+  );
+
+  await writeFile(
+    file,
+    (await source("ticket-first"))
+      .replace("typeId: ticket_without_validation", "typeId: docs")
+      .replace("mergePolicy: human_only", "mergePolicy: ship_gate")
+      .replace("workTypeTools: []", "workTypeTools: [usage_get]"),
+  );
+  const edited = (await load()).entries;
+  assert.equal(edited[0]?.mergePolicy, "ship_gate");
+  assert.deepEqual(edited[0]?.workTypeTools, ["usage_get"]);
+  assert.equal(
+    edited[0]?.stageBindings.find(({ stageId }) => stageId === "review"),
+    undefined,
+  );
+  const resolved = (shipped: typeof packs.workTypes) =>
+    readTogether(context, (read) => read.itemWorkType(itemId, "docs", shipped));
+  assert.deepEqual(await resolved([...packs.workTypes, ...edited]), { own: true, entry: original });
+
+  await rm(file);
+  assert.deepEqual((await load()).entries, []);
+  assert.deepEqual(await resolved(packs.workTypes), { own: true, entry: original });
+  const spend = await owner.getProjectSpend();
+  assert.deepEqual(spend.tickets[0]?.starts[0]?.limit, { unit: "tokens", amount: "42000", hard: false });
 });
 
 // Why: a start may pick another released work type, as long as it never weakens the project's review or changes an open item's type.

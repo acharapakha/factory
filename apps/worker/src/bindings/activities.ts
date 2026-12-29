@@ -168,7 +168,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
-  const writes = writesIn(workTypes, roles);
+  const writes = writesIn(roles);
   const loaded = {
     common,
     roles,

@@ -1,3 +1,5 @@
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
 import type { WorkSource, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
@@ -148,7 +150,15 @@ function allReaders(current: ActiveReaders | undefined): TicketReader[] {
 /** Finds what a start needs to know of its project in what the setup stored. */
 export async function projectSource(trackers: readonly TrackerEntry[], db: Repositories, env: NodeJS.ProcessEnv) {
   const principal = gateway(env);
-  const { workTypes, shippedPacks } = await loadPacks();
+  const packs = await loadPacks();
+  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
+    env.FACTORY_OWN_ROOT,
+    packs,
+    whyOwnWorkTypeCannotRun,
+    console.error,
+  );
+  const workTypes = [...packs.workTypes, ...entries];
+  const ownWorkTypes = new Set(entries.map(({ definition }) => definition.typeId));
   const readers = new Map<string, { entry: TrackerEntry; open: OpenTracker; current?: ActiveReaders }>();
   let stopping = false;
   const source = async (context: ProjectContext): Promise<ProjectSourceItem | undefined> => {
@@ -205,7 +215,9 @@ export async function projectSource(trackers: readonly TrackerEntry[], db: Repos
         return teamPublisher(opened, teamId);
       },
       workTypes,
-      shippedPacks,
+      refusedWorkTypes,
+      ownWorkTypes,
+      shippedPacks: packs.shippedPacks,
       setupDigest: digest,
       project: {
         projectId: context.projectId,

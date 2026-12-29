@@ -106,6 +106,7 @@ type Source = (context: ProjectContext) => Promise<
       readonly reader: Tracker["reader"];
       readonly project: { readonly connectorInstanceId: string; readonly workType?: string };
       readonly workTypes?: readonly WorkTypePackEntry[];
+      readonly refusedWorkTypes?: ReadonlyMap<string, string>;
     }
   | undefined
 >;
@@ -130,12 +131,15 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
-        const { workTypes, project } = setup ?? {};
-        const projectKind = project?.workType && workTypes ? chooseWorkType(project.workType, workTypes) : undefined;
+        const { workTypes, project, refusedWorkTypes } = setup ?? {};
+        const projectKind =
+          project?.workType && workTypes
+            ? chooseWorkType(project.workType, workTypes, undefined, refusedWorkTypes)
+            : undefined;
         const labelRefusal: Tracker["labelRefusal"] =
           projectKind?.ok && workTypes
             ? (labels) => {
-                const selected = chooseLabeledWorkType(labels, projectKind.value, workTypes);
+                const selected = chooseLabeledWorkType(labels, projectKind.value, workTypes, refusedWorkTypes);
                 return selected.ok ? "-" : selected.error === "conflicting_work_types" ? "c" : "d";
               }
             : undefined;

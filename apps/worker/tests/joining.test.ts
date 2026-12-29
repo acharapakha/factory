@@ -103,6 +103,7 @@ const RETURNED = `
   const run = { runId: "run", phase: "completed", headRevision: "own" };
   const pass = (traversalId, stageId) => ({ traversalId, stageId });
   const read = {
+    itemWorkType: () => ({}),
     item: async () => ({ status: "running", route: [pass("work", "implement"), pass("again", "ship")] }),
     intake: async () => ({
       repository: "repo", baseRevision: "old", record: { sourceObject: { sourceObjectId: "id" } },
@@ -164,7 +165,7 @@ const AUTOMATIC = `
   const stageBindings = roles.map(({ roleId }) => ({ stageId: roleId, primaryRole: roleId }));
   const repo = { owner: "org", name: "repo" };
   const resolver = shipping({
-    projectId: "project", dataRoot: "/none", workTypes: [], writes: writesIn([{ definition: { typeId: "work" }, stageBindings }], roles),
+    projectId: "project", dataRoot: "/none", writes: writesIn(roles),
     repository: { repoId: "repo", baseRef: "main", place: { repo } },
   });
   const route = roles.map(({ roleId }) => ({ itemId: "item", stageId: roleId, assignmentId: roleId, traversalId: roleId }));
@@ -173,6 +174,7 @@ const AUTOMATIC = `
   const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
   const own = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
   const read = (change = own, pushed = change) => ({
+    itemWorkType: () => ({ entry: { definition: { initialStage: "writer" }, stageBindings } }),
     item: async () => ({ workType: "work", route }),
     intake: async () => ({
       repository: "repo", baseRevision: change.baseRevision, record: { sourceObject: { sourceObjectId: "id" } },
