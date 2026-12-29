@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { ownCommand } from "../own.ts";
 
@@ -21,14 +30,22 @@ function home(t: TestContext) {
 
 /** Runs the command at a terminal where the user types `typed`, and returns all that the terminal got. */
 async function typing(at: string, typed: string, args = ["secret", "tracker", "api-key"]) {
-  const input = Object.assign(new PassThrough(), { isTTY: true });
-  const output = Object.assign(new PassThrough(), { isTTY: true });
+  let echo = true;
+  const setRawMode = (raw: boolean) => {
+    echo = !raw;
+  };
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode });
   let shown = "";
-  output.on("data", (chunk) => {
-    // The user types once the question is there.
-    if (!shown) setImmediate(() => input.write(typed));
+  const write = (chunk: Buffer, _encoding: string, done: () => void) => {
+    // The user types once the question is there. A terminal that still has its echo shows it.
+    if (!shown) {
+      if (echo) shown += typed;
+      setImmediate(() => input.write(typed));
+    }
     shown += chunk;
-  });
+    done();
+  };
+  const output = Object.assign(new Writable({ write }), { isTTY: true });
   try {
     // Awaited first: `shown +=` would read `shown` before the terminal got the rest.
     const said = await ownCommand(args, at, input, output);
@@ -70,8 +87,9 @@ test("an empty value and Ctrl-C store nothing", async (t) => {
 
 test("an unknown connector, another name and another call are refused before the value is asked", async (t) => {
   const { at, secrets } = home(t);
-  for (const connector of ["other", "..", "."])
-    assert.match(await typing(at, VALUE, ["secret", connector, "api-key"]), /^There is no own connector /);
+  symlinkSync(join(at, "own/connectors/tracker"), join(at, "own/connectors/linked"));
+  for (const connector of ["other", "..", ".", "linked"])
+    assert.match(await typing(at, `${VALUE}\r`, ["secret", connector, "api-key"]), /^There is no own connector /);
   for (const name of ["API_KEY", "a/b", "..", "-key", ""])
     assert.match(await typing(at, VALUE, ["secret", "tracker", name]), /^A secret's name has /);
   const argument = await typing(at, VALUE, ["secret", "tracker", "api-key", VALUE]);

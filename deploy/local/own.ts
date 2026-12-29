@@ -1,6 +1,6 @@
 // `factory.ts own secret <connector> <name>` stores a login for one of the user's own connectors.
 
-import { statSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -14,7 +14,6 @@ type Terminal<T> = T & { readonly isTTY?: boolean };
 
 /** Asks for one line and shows none of it. Undefined if the user stops instead. */
 async function askHidden(question: string, input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
-  output.write(question);
   const silent = new Writable({ write: (_chunk, _encoding, done) => done() });
   const lines = createInterface({ input, output: silent, terminal: true, historySize: 0 });
   try {
@@ -22,6 +21,8 @@ async function askHidden(question: string, input: NodeJS.ReadableStream, output:
       lines.once("line", resolve);
       lines.once("SIGINT", () => resolve(undefined));
       lines.once("close", () => resolve(undefined));
+      // Only now: from here on the terminal shows nothing of what is typed or pasted.
+      output.write(question);
     });
   } finally {
     lines.close();
@@ -44,7 +45,7 @@ export async function ownCommand(
   if (
     connector.includes("/") ||
     !SECRET_NAME.test(connector) ||
-    !statSync(folder, { throwIfNoEntry: false })?.isDirectory()
+    !lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()
   )
     throw new Error(`There is no own connector of this name in ${join(home, "own/connectors")}.`);
   if (!NAME.test(name))
