@@ -83,6 +83,7 @@ export function github(folder: string) {
         title,
         body,
         isDraft: false,
+        mergeable: answer("merge-tree", "--write-tree", base, head) ? "MERGEABLE" : "CONFLICTING",
         state: "OPEN",
         headRefName: head,
         headRefOid: tip(head),
@@ -214,5 +215,5 @@ export function github(folder: string) {
     git(other, "commit", "--quiet", "--message", "Another change");
     git(other, "push", "--quiet", "origin", "main");
   }
-  return { host, requests, gets, checks, writes, pulls, tip, commitToBase };
+  return { host, requests, gets, checks, writes, pulls, tip, commitToBase, remote };
 }

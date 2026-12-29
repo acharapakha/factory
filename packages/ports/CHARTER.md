@@ -135,6 +135,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./code-host` exposes the separate read-only `CheckEvidenceReader`. Given the refused checks and the head and base commits, `readCheckEvidence` returns `CheckEvidence`. It gives either an unavailable reason or the failed `CheckExecution`, the passing one if the job ran on the base, step number and scanned, untrusted JSON extract. Keep the extract out of workflow results and diagnostics.
 - `./code-host` exposes `MergeQueue`.
   `readQueue` returns the pull request, current target tip, queue availability and status together.
+  The pull request carries `conflict` only when the host confirms a merge conflict on an open request.
   An incomplete observation is an error.
   `enqueuePr` uses that pull request ID and the approved head, and `dequeuePr` removes an entry.
   Only the merge probe proves delivery.

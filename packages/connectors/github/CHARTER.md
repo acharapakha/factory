@@ -63,6 +63,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   A missing check or one from the wrong app leaves the result pending with the check's name.
   Unreadable rules on a protected branch prevent the write and leave verification unavailable.
 - `readQueue` reads the pull request, including its text, head, base, current target tip, queue availability and entry, in one query.
+  It reports a conflict only when GitHub returns `CONFLICTING` on an open pull request.
   The broker checks this observation against the approval and uses `mirrorIncludes` for ancestry of the two pinned commits before a direct merge.
   An incomplete answer fails the read.
   `queue_merge_unconfirmed` means the queue reports a merge that the pull request does not yet show.
