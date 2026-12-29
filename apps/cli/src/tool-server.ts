@@ -213,7 +213,11 @@ export function toolServer(): McpServer {
     ownersLogin = false,
   ) {
     const project = id("Needed only when there are several projects.");
-    const schema = { type: "object", properties: { ...properties, project }, required: [...required] } as const;
+    const schema = {
+      type: "object",
+      properties: ownersLogin ? properties : { ...properties, project },
+      required: [...required],
+    } as const;
     server.registerTool(
       `factory_${name}`,
       {
@@ -402,7 +406,7 @@ export function toolServer(): McpServer {
   tool(
     "own_undo",
     `Take back one change of the user's own layer, only when the user wants it. ${ownLogin}`,
-    { commit: { type: "string", pattern: "^[0-9a-f]{4,64}$", description: "The commit from factory_own_list." } },
+    { commit: { type: "string", pattern: "^[0-9a-fA-F]{4,64}$", description: "The commit from factory_own_list." } },
     ["commit"],
     (input) => ({ words: ["own", "undo", word(input.commit)] }),
     true,

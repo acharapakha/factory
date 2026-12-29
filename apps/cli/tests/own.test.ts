@@ -108,7 +108,7 @@ test("the owner lists, adds from a file and undoes at the terminal and through M
   assert.match(lines[1] ?? "", /^connector {2}my-tracker {2}waiting {2}/);
 
   assert.equal((await terminal("undo", made.json.commit)).code, 0);
-  assert.equal((await tool("own_undo", { commit: entries[0].commit })).json.changed, true);
+  assert.equal((await tool("own_undo", { commit: entries[0].commit.toUpperCase() })).json.changed, true);
   assert.equal((await terminal("list")).out, EMPTY);
 });
 

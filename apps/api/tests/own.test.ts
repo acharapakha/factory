@@ -123,10 +123,11 @@ test("a connector is on only while its files are the ones that the owner accepte
 });
 
 // Why: the folder's history keeps a key for good, and every agent would read it.
-test("a key in the content is refused before anything is written", async (t) => {
+test("a key in the content or the reason is refused before anything is written", async (t) => {
   const { root, add } = await service(t);
   await assert.rejects(add("owner", 'first line\nkey = "synthetic-key"\n'), problem("quarantined"));
   await assert.rejects(add("owner", "It is protected-value."), problem("quarantined"));
   await assert.rejects(add("owner", "Say hello.", { why: "Uses protected-value" }), problem("quarantined"));
+  await assert.rejects(add("owner", "Say hello.", { why: 'key = "synthetic-key"' }), problem("quarantined"));
   assert.ok(!existsSync(root));
 });

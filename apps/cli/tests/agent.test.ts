@@ -86,6 +86,9 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
     ],
   );
   assert.match(client.getInstructions() ?? "", /login create <device> --chats/);
+  for (const { name, inputSchema } of tools) {
+    if (name.startsWith("factory_own_")) assert.equal(Object.hasOwn(inputSchema.properties ?? {}, "project"), false);
+  }
   assert.match(tools.find(({ name }) => name === "factory_start")?.description ?? "", /chat login/);
 
   const capabilities = ["/v1/capabilities", "/v1/projects/proj-1/capabilities"];
