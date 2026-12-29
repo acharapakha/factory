@@ -29,6 +29,9 @@ export interface TicketsFolderOptions {
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const NUMBER = /^[1-9]\d{0,8}$/;
 const MAX_BYTES = 65_536;
+/** What one answer about the queue can hold. */
+const MAX_TICKETS = 500;
+const MAX_BLOCKERS = 100;
 const HEAD = /^---[ \t]*\r?\n([\s\S]*?)(?<=\n)---[ \t]*(?:\r?\n|$)/;
 const CATEGORIES = { backlog: "backlog", ready: "unstarted", done: "completed" } as const;
 /** In the order of the port's numbers, from 1. */
@@ -89,6 +92,7 @@ function readHead(file: string, head: string) {
   const blockers = [blocked_by].flat();
   if (!blockers.every((number) => Number.isSafeInteger(number) && NUMBER.test(String(number))))
     throw broken(file, "its blocked_by is not a list of ticket numbers");
+  if (blockers.length > MAX_BLOCKERS) throw broken(file, `its blocked_by names more than ${MAX_BLOCKERS} tickets`);
   return {
     state: state as keyof typeof CATEGORIES,
     priority: PRIORITIES.indexOf(priority) + 1,
@@ -275,23 +279,27 @@ export function ticketsFolderWorkSource({
           };
         };
         const all = [...tickets.values()];
+        const ready = all.filter(({ state }) => state === "ready");
+        const backlog = { count: all.filter(({ state }) => state === "backlog").length, complete };
+        if (ready.length > MAX_TICKETS) {
+          complete = false;
+          report(`The tickets folder has more than ${MAX_TICKETS} ready tickets. Give some the state backlog or done.`);
+        }
         return {
-          tickets: all
-            .filter(({ state }) => state === "ready")
-            .map(({ number, title, priority, revision, createdAtMs, blockers }) => ({
-              key: keyOf(number),
-              sourceId: keyOf(number),
-              sourceRevision: revision,
-              title,
-              // The port wants a web address and a file has none. `.invalid` never leads anywhere.
-              url: `https://folder.invalid/${name}/${number}.md`,
-              category: "unstarted" as const,
-              priority,
-              createdAtMs,
-              dependsOn: blockers.map(dependency),
-            })),
+          tickets: ready.slice(0, MAX_TICKETS).map(({ number, title, priority, revision, createdAtMs, blockers }) => ({
+            key: keyOf(number),
+            sourceId: keyOf(number),
+            sourceRevision: revision,
+            title,
+            // The port wants a web address and a file has none. `.invalid` never leads anywhere.
+            url: `https://folder.invalid/${name}/${number}.md`,
+            category: "unstarted" as const,
+            priority,
+            createdAtMs,
+            dependsOn: blockers.map(dependency),
+          })),
           complete,
-          backlog: { count: all.filter(({ state }) => state === "backlog").length, complete },
+          backlog,
         };
       }),
 

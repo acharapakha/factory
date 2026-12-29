@@ -19,6 +19,10 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
   mkdirSync(join(folder, ".claude-plugin"));
   writeFileSync(join(folder, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(folder, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+  if (mode === "folder") {
+    mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
+    writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
+  }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
   const child = spawn(
@@ -85,6 +89,16 @@ test("one look starts the most urgent ready ticket that is not at work, and only
     ...end,
   ]);
   assert.deepEqual(lines, [started("EX-1")]);
+});
+
+// Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.
+test("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async (t) => {
+  const { events, lines } = await run(t, "folder", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit NOTES-12", "submit NOTES-12"],
+  );
+  assert.deepEqual(lines, [started("NOTES-12"), triedBefore(first, "NOTES-12")]);
 });
 
 // Why: the first ticket would show it too late, and Linear must never be opened for another name.

@@ -90,6 +90,14 @@ test("only what is certain counts as ready or as signed out, and no error's own 
   assert.doesNotMatch(text, /private|not signed in/);
 });
 
+test("the folder of Markdown files is ready and says what the project file needs", async () => {
+  const folder = CONNECTORS.filter(({ id }) => id === "tickets-folder");
+  assert.match(
+    await connectorCommand(["list"], {}, folder),
+    /holds the tickets: ready\. .*connector-tickets-folder.*folder:NOTES.*allowedTeamIds: \[NOTES\]/,
+  );
+});
+
 // Why: a new connector that nobody lists can't be found by a person or an agent.
 test("every connector's folder is in the catalogue or named as internal", () => {
   const folders = readdirSync(join(import.meta.dirname, "../../../packages/connectors"), { withFileTypes: true })
