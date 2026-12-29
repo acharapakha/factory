@@ -190,24 +190,6 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const reviewer =
       previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
-    const summary = await read.changeSummary(itemId, source.headRevision);
-    if (reviewer) {
-      const { run, traversalId } = reviewer;
-      if (
-        run?.traversalId !== traversalId ||
-        run.phase !== "completed" ||
-        !run.answer ||
-        run.answer.headRevision !== run.headRevision
-      )
-        return null;
-      // A joined head has to return to review. An objection to its parent cannot authorize this head.
-      if (
-        run.headRevision === source.headRevision
-          ? run.answer.diffDigest !== summary?.diffDigest
-          : run.answer.answer !== "approve" || run.refusal
-      )
-        return null;
-    }
     const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed, reviewer);
     const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
@@ -226,7 +208,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       source,
       reviewer,
       ownerInput: await read.ownerInput(itemId),
-      summary,
+      summary: await read.changeSummary(itemId, source.headRevision),
     };
   }
   /** The item is at work on the stage that the request names. */
