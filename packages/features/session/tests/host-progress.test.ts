@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -390,6 +390,8 @@ function repository(f: Watching, mode: string) {
   const prepare = f.options.workspace.prepare;
   f.options.workspace.prepare = async (request) => {
     git(source, "clone", "-q", "--no-local", source, f.workspace);
+    // The container sees other file times and owners than the host that wrote the index.
+    utimesSync(join(f.workspace, "file"), 0, 0);
     return prepare(request);
   };
   const exec = f.options.containers.exec;
@@ -563,6 +565,9 @@ for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
     else assert.equal(file, used ? "mine\n" : "theirs\n");
     if (!used) assert.equal(git(f.workspace, "status", "--porcelain"), "");
     if (mode === "clash") assert.match(git(f.workspace, "status", "--porcelain"), /^UU file$/m);
+    assert.equal(f.errors.includes("The earlier change was applied"), used);
+    const refused = f.errors.some((line) => /^The earlier change was not applied: "error: .*"$/.test(line));
+    assert.equal(refused, mode === "unusable");
     await host.run(execution);
     const objective = f.inputs[0]?.objective.text ?? "";
     if (!used) assert.equal(objective, text.objective);
