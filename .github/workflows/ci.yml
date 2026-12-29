@@ -395,10 +395,12 @@ jobs:
           source .github/parallel.sh
           run_parallel docker compose -f deploy/local/compose.yaml config -q
           run_parallel shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-          # Each suite uses a different Compose project and Docker-assigned host ports.
-          run_parallel deploy/local/test/nats.test.sh --stack
-          run_parallel deploy/local/test/upgrade.test.sh
-          wait_parallel
+          # Together the two suites need more Docker networks than a runner has.
+          status=0
+          deploy/local/test/nats.test.sh --stack || status=$?
+          deploy/local/test/upgrade.test.sh || status=$?
+          wait_parallel || status=$?
+          exit "$status"
 
   trace-storage:
     permissions:

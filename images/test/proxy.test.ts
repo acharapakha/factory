@@ -176,6 +176,23 @@ afterAll(() => {
   if (containers.length > 0) docker("rm", "--force", "--volumes", ...containers);
   const networks = ids("network", "ls", "--filter", label);
   if (networks.length > 0) docker("network", "rm", ...networks);
+  // On Linux, only root can clean up the private directories created by the sandbox user.
+  docker(
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--user",
+    "0",
+    "--volume",
+    `${base}:/clean`,
+    nodeImage,
+    "find",
+    "/clean",
+    "-mindepth",
+    "1",
+    "-delete",
+  );
   rmSync(base, { recursive: true, force: true });
 });
 
