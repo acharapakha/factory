@@ -112,6 +112,31 @@ function rejectClose(driver: "Client" | "Pool") {
   `;
 }
 
+const repositoryFound = {
+  ok: true,
+  hostname: "github.com",
+  account: "author",
+  repo: { owner: "octo", name: "docs" },
+  baseBranch: "trunk",
+  settings: {
+    connector: "connector-github",
+    connectorInstanceId: "github:gh:github.com:author",
+    externalRepoId: "octo:docs",
+    baseRef: "trunk",
+  },
+};
+
+const teamFound = {
+  ok: true,
+  organization: { id: "org", slug: "example" },
+  team: { id: "new-team", key: "DOC", name: "Docs" },
+  settings: {
+    connector: "connector-linear",
+    connectorInstanceId: "linear:agent:org:example",
+    allowedTeamIds: ["new-team"],
+  },
+};
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
   import { execFileSync } from "node:child_process";
@@ -139,7 +164,7 @@ const command = `
   const outside = {
     async repository(repository) {
       if (repository !== "octo/docs") return broken();
-      return {ok:true, hostname:"github.com", account:"author", repo:{owner:"octo", name:"docs"}, baseBranch:"trunk"};
+      return ${JSON.stringify(repositoryFound)};
     },
     async team(query) {
       if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
@@ -151,7 +176,7 @@ const command = `
         return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
       }
       if (query !== "Docs") return broken();
-      return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
+      return ${JSON.stringify(teamFound)};
     },
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
@@ -2216,6 +2241,17 @@ test("a project with Codex as its main provider needs no Claude profile", async 
   }
 });
 
+/** What a start hands to the setup when one provider offers one strong model. */
+const pool = (id: string, model: string) =>
+  modelProfiles([
+    {
+      id,
+      models: [
+        { model, effort: "high", tier: "strong", strengths: ["coding", "review"], description: "", beyondPlan: false },
+      ],
+    },
+  ]);
+
 // A new model on the machine must not look like a change of the file, and the file's own profile takes no work then.
 test("the models of this machine take every role, whatever the project file says about models", async () => {
   const { projectId, run } = project("machine-models");
@@ -2229,21 +2265,7 @@ test("the models of this machine take every role, whatever the project file says
   await run();
   const before = await digest();
   for (const model of ["first", "second"]) {
-    const found = modelProfiles([
-      {
-        id: "codex",
-        models: [
-          {
-            model,
-            effort: "high",
-            tier: "strong",
-            strengths: ["coding", "review"],
-            description: "",
-            beyondPlan: false,
-          },
-        ],
-      },
-    ]);
+    const found = pool("codex", model);
     await run({ env: { ...installCodex("1.0.0", [model]), FACTORY_MODELS: JSON.stringify(found) } });
     const [coding, review, research] = Object.keys(found);
     const roles = await setting(projectId, "explain", "project.bindings.{role}");
@@ -2257,6 +2279,30 @@ test("the models of this machine take every role, whatever the project file says
       researcher: { chain: [research] },
     });
     assert.equal(await digest(), before);
+  }
+});
+
+// Why: the project's stored identity must not follow what is installed, or the next start would find another project.
+test("a project file without a model is set up again with another provider, and needs one that offers a model", async () => {
+  const { projectId, file, run, refused } = project("no-model-lines");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^(provider|profileId|model|effort): .*\n/gm, ""));
+  assert.match(await refused(), /No installed and signed-in program offers a model/);
+  let first: string | undefined;
+  for (const [provider, model, installed] of [
+    ["codex", "test", installCodex("1.0.0", ["test"])],
+    ["agy", "gemini-test", installAgy("1.6.1")],
+  ] as const) {
+    const found = pool(provider, model);
+    await run({ env: { ...installed, FACTORY_MODELS: JSON.stringify(found) } });
+    const { db, scope } = await open("worker", projectId);
+    assert.ok(scope.ok);
+    const setup = await readProjectSetup(scope.value);
+    await db.close();
+    assert.ok(setup?.snapshot);
+    first ??= setup.digest;
+    assert.equal(setup.digest, first);
+    const [coding] = Object.keys(found);
+    assert.deepEqual(setup.snapshot.values["project.bindings.{role}"].lead, { chain: [coding] });
   }
 });
 
@@ -3436,7 +3482,7 @@ test("the source of an unserved deny survives an interrupted setup and an unchan
 
 // Why: the list of denials only grew, so a project set up before the factory shipped a skill would never get it.
 test("the next setup takes back its own denial of a skill that now ships, and no other one", async (t) => {
-  const { projectId, run, write } = project("skills");
+  const { projectId, file: path, run, write } = project("skills");
   const file = `policy.hard_deny: ["skill:tdd"]
   policy.protected_paths: ["skill:least-change"]
   session.skills: [extra_skill]`;
@@ -3469,6 +3515,28 @@ test("the next setup takes back its own denial of a skill that now ships, and no
   // Only denials can be taken back: a protected path with the same text stays.
   assert.deepEqual(after.values["policy.protected_paths"], before.values["policy.protected_paths"]);
   assert.ok(after.values["policy.protected_paths"].includes("skill:least-change"));
+
+  // Only the owner's code can lift the one that stayed. A skill that doesn't ship isn't offered.
+  const { env: credentials, code } = confirmation();
+  const env = { ...credentials, FACTORY_PROJECT_FILE: path };
+  const offer = (await setting(projectId, "explain", hardDeny, env)).questions;
+  assert.match(offer, /: skill:tdd\. To allow it, run .* 2$/);
+  const allow = () => start(["settings", "allow-questions", projectId, "2"], { env, terminal: true });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','busy','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  assert.match((await allow().ended).output, /ticket is still open/);
+  await within(projectId, "update public.items_projection set status='closed'");
+  await resetCodes(projectId);
+  const pending = allow();
+  pending.child.stdin.end(`${code()}\n`);
+  const answer = await pending.ended;
+  assert.ok(answer.ok, answer.output);
+  assert.match(answer.output, /for new tickets: skill:tdd\./);
+  assert.deepEqual((await read()).denied, ["extra_skill"]);
+  await run();
+  assert.deepEqual((await read()).denied, ["extra_skill"]);
 });
 
 test("questions survive a deferred update until a setup that no longer serves them", async (t) => {
@@ -3593,7 +3661,8 @@ test("only the owner's confirmed removal releases questions, once, for later tic
     ...defaults,
     pack: { common: { ...common, commonTools: [...common.commonTools, "new_tool"] }, presets },
   };
-  assert.equal(await questionOffer(db, login.value, projectId, changed, read), 1);
+  const offered = await questionOffer(db, login.value, projectId, changed, read);
+  assert.deepEqual(offered, { revision: 1, removals: [questionDeny] });
   assert.equal(await questionOffer(db, login.value, projectId, defaults, read), undefined);
   const commandId = "pack";
   assert.ok(validateCommandId(commandId));

@@ -60,7 +60,9 @@ export async function runChange(
     if (error instanceof SetupProblem) throw error;
     if (error instanceof ProvisionError) {
       if (error.code === "ticket_open")
-        throw new SetupProblem("A ticket is still open. Wait until it ends before adding a protected path.");
+        throw new SetupProblem(
+          `A ticket is still open. Wait until it ends before ${input.operation === "allow_questions" ? "allowing a skill" : "adding a protected path"}.`,
+        );
       throw error;
     }
     if (error instanceof QuestionRefusal) throw new SetupProblem(error.sentence);

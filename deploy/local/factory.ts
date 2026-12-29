@@ -30,7 +30,7 @@ import { fileSecretStore } from "../../packages/connectors/secrets-file/src/inde
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
-import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
+import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import {
   criticalPathsOf,
@@ -643,9 +643,7 @@ export function readProject(at: Places): Project | string[] {
     !mapping(input) ||
     typeof input.projectId !== "string" ||
     !input.projectId ||
-    !input.profileId ||
-    !input.model ||
-    !input.effort
+    (!namesNoModel(input) && (!input.profileId || !input.model || !input.effort))
   )
     return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
   const parsed = readProfiles(input);

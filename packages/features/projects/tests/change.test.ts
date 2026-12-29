@@ -223,7 +223,7 @@ test("a new project inherits review without inheriting the automatic reviewer", 
   assert.ok(draft);
   assert.equal(read(draft.text).project.workType, "ticket_with_review");
   assert.deepEqual(choices(draft.text), []);
-  assert.equal(read(draft.text).project.model.model, "another");
+  assert.equal(read(draft.text).project.model?.model, "another");
 });
 
 test("the primary model and effort can change independently of the generated reviewer", () => {

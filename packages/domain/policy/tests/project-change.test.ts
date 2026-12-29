@@ -203,8 +203,12 @@ test("only a live TOTP for the configuration subject counts, even with the right
 
 test("even with proof an ordinary write cannot remove the question deny", () => {
   const prior = { "policy.hard_deny": ["tool:pipeline_ask", "other"] };
-  const input = { ...change, operation: "allow_questions", prior: prior["policy.hard_deny"] } as const;
+  const given = { ...change, operation: "allow_questions", prior: prior["policy.hard_deny"] } as const;
+  const input = { ...given, removals: ["tool:pipeline_ask"] };
   assert.equal(projectChangeSubject({ ...input, prior: ["other"] }), undefined);
+  // The command is for questions and skills. It never lifts another protection.
+  for (const removals of [[], ["other"], ["tool:pipeline_ask", "other"], ["skill:absent"]])
+    assert.equal(projectChangeSubject({ ...given, removals }), undefined);
   const subject = projectChangeSubject(input);
   assert.ok(subject?.operation === "allow_questions");
   const stepUp = verified("totp");

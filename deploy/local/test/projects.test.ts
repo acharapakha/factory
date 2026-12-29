@@ -29,6 +29,7 @@ const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, pre
 const example = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
 const file = (n: number) =>
   example
+    .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", `11111111-aaaa-4111-8111-11111111111${n}`)
     .replace(/<a model[^>]*>/, "claude-test")
     .replaceAll(/<account[^>]*>/g, "octo")
@@ -406,6 +407,12 @@ test("find answers what a chat asked for and leaves a readable refusal", async (
         account: "author",
         repo: { owner: "octo", name: "docs" },
         baseBranch: "main",
+        settings: {
+          connector: "connector-github",
+          connectorInstanceId: "github:gh:github.com:author",
+          externalRepoId: "octo:docs",
+          baseRef: "main",
+        },
       }),
       team: async () => ({ ok: false, code: "team_not_found", matches }),
     });

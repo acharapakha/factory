@@ -36,9 +36,10 @@ function loggedIn(t: TestContext) {
   return { root, env, login, token: login("create", "laptop") };
 }
 
-/** The shipped example, filled in. */
+/** The shipped example, filled in, with its lines for a model of the owner's choice. */
 const example = () =>
   readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
+    .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", crypto.randomUUID())
     .replace("<organization ID>:<organization name>", "0b1c:example")
     .replace("<owner>:<repository>", "octo:widget")

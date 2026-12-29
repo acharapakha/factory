@@ -6,8 +6,25 @@ import { mapping } from "./project-yaml.ts";
 export const profilesKey = "user.model_profiles.{id}";
 export type WorkerProfiles = SettingsValues[typeof profilesKey];
 
+/** Whether a project file leaves its models to the machine. Its setup and places then need names that no installation changes. */
+export const namesNoModel = ({ provider, profileId, model, effort, profiles, settings }: Record<string, unknown>) =>
+  [provider, profileId, model, effort, profiles].every((value) => value === undefined) &&
+  !(mapping(settings) && Object.hasOwn(settings, "project.bindings.{role}"));
+
 /** Setup and the local start must agree on every profile, including the default reviewer of an old project. */
 export function readProfiles(input: Record<string, unknown>, review = input.workType === "ticket_with_review") {
+  if (namesNoModel(input)) {
+    const profiles: WorkerProfiles = {};
+    return ok({
+      provider: "any",
+      profileId: "main",
+      primary: undefined,
+      profiles,
+      review,
+      reviewId: "main-review",
+      extraIds: [],
+    });
+  }
   const { provider = "claude", profileId, model, effort } = input;
   const fail = (code: string, ...path: string[]) => err({ code, path });
   if (!validateId(profileId) || !validateSettingsPatchForUser({ [profilesKey]: { [profileId]: null } }))
@@ -31,5 +48,13 @@ export function readProfiles(input: Record<string, unknown>, review = input.work
     profiles[id] = profile;
   }
   if (review) profiles[reviewId] = { ...primary, modelClass: "review" };
-  return ok({ profileId, primary, profiles, review, reviewId, extraIds: Object.keys(extra) });
+  return ok({
+    provider: primary.provider,
+    profileId,
+    primary,
+    profiles,
+    review,
+    reviewId,
+    extraIds: Object.keys(extra),
+  });
 }

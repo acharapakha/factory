@@ -138,18 +138,25 @@ test("an approval answer or a five-minute wait cannot confirm the preview", asyn
 
 test("allowing questions binds the exact removal to its setup, login, command and revision", async () => {
   const { host, preview } = terminal();
-  const allow = { ...change, operation: "allow_questions", prior: ["first", "tool:pipeline_ask", "last"] } as const;
+  const prior = ["first", "skill:tdd", "tool:pipeline_ask"];
+  const allow = {
+    ...change,
+    operation: "allow_questions",
+    prior,
+    removals: ["skill:tdd", "tool:pipeline_ask"],
+  } as const;
   const result = await confirmProjectChange(allow, host);
   assert.ok(result.ok);
-  assert.match(preview(), /Open tickets.*without.*\nProject revision 3 → 4/);
+  assert.match(preview(), /: skill:tdd, tool:pipeline_ask\. .*Open tickets.*without.*\nProject revision 3 → 4/);
   const proof = result.value;
   const checked = (input: ProjectChange) => checkedProjectChange(input, proof, proof.verifiedAt)?.subject;
   const subject = checked(allow);
   assert.ok(subject?.operation === "allow_questions");
-  assert.deepEqual(subject.patch, { "policy.hard_deny": ["first", "last"] });
+  assert.deepEqual(subject.patch, { "policy.hard_deny": ["first"] });
   for (const other of [
     change,
-    { ...allow, prior: ["tool:pipeline_ask"] },
+    { ...allow, prior: ["skill:tdd", "tool:pipeline_ask"] },
+    { ...allow, removals: ["tool:pipeline_ask"] },
     { ...allow, commandId: "other" },
     { ...allow, setupDigest: digest("other") },
     { ...allow, principal: { ...principal, sessionId: "other" } },

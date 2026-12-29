@@ -30,7 +30,7 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-`provider`, `model` and `effort` name what the agents run with: `claude`, `codex` or `agy`. If you use Codex, there or in a profile of your own, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
+The file names no model: see "Which models do the work". If you use Codex, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none.
 
@@ -40,9 +40,9 @@ You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval
 
 At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives its best fitting model for writing, for reviews and for research. A provider without a model of its own for one of these is only used for it when no other provider has one. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
 
-The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. The lines `provider`, `model` and `effort` of the project file count only until a program has answered once.
+The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. A project without a model from any start can't be set up then: sign in to one of the programs and start again. An older project file may still have the lines `provider`, `profileId`, `model` and `effort`. Leave them there: they are part of what was set up, and count only until a program has answered once.
 
-To choose for yourself, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
+To choose for yourself, write all four lines `provider`, `profileId`, `model` and `effort`, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
 
 ### More than one project
 
@@ -345,9 +345,9 @@ While the factory is being started, updated or backed up, `settings add` refuses
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
 
-## Let agents ask you questions
+## Let agents ask you questions and use new skills
 
-A project that was set up before agents could ask needs this once. Use the owner's terminal login with the database running. Open tickets don't matter: they go on without questions, and new ones may ask.
+A project that was set up before agents could ask, or before the factory brought a skill along, needs this once. Use the owner's terminal login with the database running. The command names what it takes back. For questions open tickets don't matter: they go on without them, and new ones may ask. For a skill no ticket may be open. A skill that the project file denies stays denied.
 
 ```sh
 node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"
