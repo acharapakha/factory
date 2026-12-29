@@ -5,7 +5,7 @@ import type { SessionHostOptions } from "./bindings.ts";
 import type { Prepared } from "./prepare.ts";
 import { requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
-import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const limitMs = 30_000;
 const maxBytes = EXACT_LIMITS.maxInputBytes;
@@ -34,9 +34,25 @@ while read -r -d '' oldmode mode old oid status; do
   fi
 done`;
 
-// Files with conflict markers count as laid down. The agent has to join them.
-const merge = `git apply --3way --whitespace=nowarn - && exit
+// The host wrote the index, and in the container each file has another owner and time. Without a refresh Git takes every
+// file for a changed one and refuses. Files with conflict markers count as laid down. The agent has to join them.
+const merge = `git update-index -q --refresh
+git apply --3way --whitespace=nowarn - && exit
 [ -n "$(git diff --name-only --diff-filter=U)" ]`;
+
+// Git's own line can name a private file, so only these words of it reach the log.
+const refusals = [
+  "does not match index",
+  "does not exist in index",
+  "already exists in",
+  "patch does not apply",
+  "corrupt patch",
+] as const;
+function reasonOf(end: CommandEnd | undefined) {
+  if (end?.kind !== "exited") return end?.kind ?? "the command did not run";
+  const said = Buffer.from(end.output.head).toString();
+  return refusals.find((words) => said.includes(words)) ?? "another reason";
+}
 
 interface Earlier {
   projectId: string;
@@ -126,13 +142,17 @@ export function freshStarts(host: SessionHostOptions) {
     const run = (argv: string[], stdin?: Uint8Array) =>
       runner
         .run(
-          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 0, tail: 0 } },
+          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: stdin ? 4096 : 0, tail: 0 } },
           AbortSignal.timeout(limitMs),
         )
         .catch(() => undefined);
     const result = await run(argv, patch);
-    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
+    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) {
+      report("The earlier change was applied");
+      return true;
+    }
     report("progress_apply_failed");
+    report(`The earlier change was not applied: ${reasonOf(result)}`);
     // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
     const reset = await run([
       "sh",
