@@ -62,6 +62,8 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
       totalSlots,
       updatedAt: now,
     });
+  // The projects of all tests share one host. A finished test must not keep its places.
+  t.after(() => asOwner("update public.capacity_reservations set released_at=now() where released_at is null"));
   await pool("main");
   const release = aRelease({ profiles });
   for (const profile of release.manifest.profiles) profile.provider = providerOf(profile.profileId);
@@ -385,6 +387,30 @@ test("four places cover all profiles, including a run waiting between turns", as
   const { projectId, runId, requestId, fence } = next;
   await release({ projectId, runId, requestId, fence, reason: "ended" });
   assert.equal((await admit(fifth)).variant, "granted");
+});
+
+// Why: a fixed share left places empty while another project had tickets waiting.
+test("projects share the places of the host, and one with nothing at work still gets its first", async (t) => {
+  const start = async () => {
+    const { call, attempt, pool, limit } = await setup(t, ["main"]);
+    await limit(9);
+    await pool("main", 3);
+    const request = async (id: string) => ({ ...(await attempt(id)), requestId: id, profileId: "main" });
+    return { request, admit: call["scheduling.admit.v1"], release: call["scheduling.release.v1"] };
+  };
+  const [busy, late] = [await start(), await start()];
+  const ending = [await busy.request("one"), await busy.request("two")];
+  for (const run of [...ending, await busy.request("three")]) assert.equal((await busy.admit(run)).variant, "granted");
+  // One more than the host has places for, so that the second project isn't shut out.
+  assert.equal((await late.admit(await late.request("four"))).variant, "granted");
+  const fifth = await late.request("five");
+  assert.deepEqual(await late.admit(fifth), { variant: "unavailable", reason: "no_slot", heldBy: ["four"] });
+  for (const { projectId, runId, fence, requestId } of ending)
+    await busy.release({ projectId, runId, fence, requestId, reason: "ended" });
+  // One place is free, and both projects ask for it at the same moment.
+  const sixth = await busy.request("six");
+  const answers = await Promise.all([busy.admit(sixth), late.admit(fifth)]);
+  assert.deepEqual(answers.map((answer) => answer.variant).sort(), ["granted", "unavailable"]);
 });
 
 test("two agents can share a profile and keep their places between turns", async (t) => {

@@ -32,6 +32,7 @@ import { runOrder } from "./run-order.ts";
 import { runOutline } from "./run-outline.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
+import { sharedPlaces } from "./shared-places.ts";
 import { ship } from "./ship.ts";
 import { stageTurns } from "./stage-turns.ts";
 import { stepReports } from "./step-reports.ts";
@@ -87,4 +88,5 @@ export const migrations: readonly Expansion[] = [
   deliveryWaits,
   question,
   allowQuestions,
+  sharedPlaces,
 ];

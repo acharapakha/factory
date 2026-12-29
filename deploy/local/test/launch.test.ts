@@ -23,14 +23,14 @@ const config = JSON.stringify({
   },
 });
 
-test("setup divides the machine and runners use installed places on start and resume", async (t) => {
+test("every project may use all places, and runners use the installed ones on start and resume", async (t) => {
   const { start, projectFile, put, putJson, snapshot, read } = recoveryHome(t, config);
   projectFile(2);
   const installed = (first: number, second: number) => ({
     state: "complete",
     projects: [...snapshot({ places: first }).projects, ...snapshot({ projectId: id(2), places: second }).projects],
   });
-  putJson("installed", installed(3, 2));
+  putJson("installed", installed(3, 6));
   put(
     "apps/runner/src/main.ts",
     `
@@ -41,20 +41,13 @@ test("setup divides the machine and runners use installed places on start and re
     setInterval(() => {}, 1000);`,
   );
   const { text } = await start("up");
-  assert.match(text, /Room for 6 agents, limited by memory .*factory 4, repo2 2/);
+  assert.match(text, /Room for 6 agents, limited by memory/);
   assert.match(text, /factory keeps 3 agents until a start without open tickets/);
   const counts = (name: string) => [PROJECT, id(2)].map((project) => read(`${name}-${project}`));
-  assert.deepEqual(counts("places"), ["4", "2"]);
-  assert.deepEqual(counts("runner"), ["3", "2"]);
+  assert.deepEqual(counts("places"), ["6", "6"]);
+  assert.deepEqual(counts("runner"), ["3", "6"]);
   put("mounted", "");
   putJson("inventory", installed(4, 3));
   assert.doesNotMatch((await start("resume")).calls, /project setup/);
   assert.deepEqual(counts("runner"), ["4", "3"]);
-
-  // The second project has open tickets, so the first gets only what is left.
-  const [first, second] = installed(2, 3).projects;
-  putJson("inventory", { state: "complete", projects: [first, { ...second, openWork: true }] });
-  putJson("installed", installed(3, 3));
-  assert.match((await start("up")).text, /Room for 6 agents, .*factory 3, repo2 3/);
-  assert.equal(read(`places-${PROJECT}`), "3");
 });

@@ -186,6 +186,10 @@ export async function admitCapacitySlot(
       if (!room && (occupied.length >= installed || !(await tx.query(sql.continuesItem, runId))[0]))
         return wait(occupied);
 
+      // All projects share the places of the host. One with nothing at work gets its first even when they are full.
+      if (occupied.length && occupied.length + ((await tx.query(sql.agentsOfOthers, pool.hostId))[0] ?? 0) >= installed)
+        return wait(occupied);
+
       // Before assembly the workflow's helper assignment is already known. A second place must be spare,
       // even when a continuation could otherwise start alongside a resident after the limit was lowered.
       if (occupied.length && /^helper-.+-[0-9]+$/.test(request.assignmentId)) {

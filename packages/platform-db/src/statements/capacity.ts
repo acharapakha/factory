@@ -185,6 +185,13 @@ export const residents = declare<[], RunId>(
   },
 );
 
+/** The slots that other projects hold on this host. Until the transaction ends, no other project is granted one. */
+export const agentsOfOthers = declare<[string], number>(
+  "callback",
+  "select public.agents_of_others($1) as agents",
+  ({ agents }) => counter(agents),
+);
+
 /** Whether an earlier run of the same item had a session. Before its first one, only the resolution names a run's item. */
 export const continuesItem = declare<[string], boolean>(
   "callback",
