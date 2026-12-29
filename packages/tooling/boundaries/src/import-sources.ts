@@ -112,9 +112,9 @@ function propertyName(node: Identifier): boolean {
 const isGenerated = (unit: Unit, file: string): boolean => file.startsWith(`${unit.dir}/generated/`);
 
 /** Why a node loads a module untraceably, or undefined. */
-function untraceable(node: Node, generated: boolean): string | undefined {
+function untraceable(node: Node, generated: boolean, ownConnectorLoader: boolean): string | undefined {
   if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
-    return isLiteral(node.arguments[0]) ? undefined : "imports a computed specifier";
+    return ownConnectorLoader || isLiteral(node.arguments[0]) ? undefined : "imports a computed specifier";
   }
   if (isPropertyAccessExpression(node) && isMetaProperty(node.expression) && node.name.text === "resolve")
     return "uses import.meta.resolve";
@@ -456,7 +456,7 @@ export function checkSources(context: SourceContext): Finding[] {
         if (!loads) continue;
         const seen = new Set<string>();
         walk(source, (node) => {
-          const why = untraceable(node, isGenerated(unit, file));
+          const why = untraceable(node, isGenerated(unit, file), file === "packages/platform/own/src/connectors.ts");
           if (why === undefined || seen.has(why)) return;
           seen.add(why);
           add(

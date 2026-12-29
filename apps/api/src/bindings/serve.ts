@@ -6,7 +6,7 @@ import { startMcp } from "./mcp.ts";
 import { projectReadiness } from "./readiness.ts";
 import { startRunnerAnswers } from "./runner.ts";
 import { approvalNeedsCode, criticalPathsNow, programsMayApprove } from "./switches.ts";
-import { type TrackerEntry, trackers } from "./trackers.ts";
+import { loadTrackers, type TrackerEntry } from "./trackers.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {
@@ -14,7 +14,7 @@ export interface Outside {
 }
 
 /** Runs the service until a shutdown signal. */
-export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { trackers: trackers(env) }) {
+export async function serve(env: NodeJS.ProcessEnv, outside?: Outside) {
   const host = env.FACTORY_API_HOST ?? "127.0.0.1";
   const port = env.FACTORY_API_PORT ?? "8080";
   if (!host.trim()) throw new StartError("FACTORY_API_HOST must name a host");
@@ -24,7 +24,13 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const passthrough = programsMayApprove(env, approvalCode);
   const criticalPaths = criticalPathsNow(env);
   const readiness = projectReadiness(env, passthrough);
-  const items = await openItems(env, outside.trackers, { approvalCode, passthrough, criticalPaths }, readiness);
+  const trackers = outside
+    ? outside.trackers
+    : await loadTrackers(env).then((list) => {
+        for (const problem of list.problems?.values() ?? []) process.stderr.write(`${problem}\n`);
+        return list;
+      });
+  const items = await openItems(env, trackers, { approvalCode, passthrough, criticalPaths }, readiness);
   const server = await startHttp(
     {
       host,

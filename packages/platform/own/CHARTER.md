@@ -12,7 +12,7 @@ One place to read and change what the user of this factory keeps in the own fold
 ## Boundary
 
 - **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, and which connectors the user accepted.
-- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types, tools and connectors are loaded by their units.
+- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types and tools are loaded or how applications use a connector.
 - **May import:** nothing besides Node's built-in modules. It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
 ## Interface
@@ -35,6 +35,11 @@ One place to read and change what the user of this factory keeps in the own fold
   It waits briefly for the own repository lock, then reads the stored approvals, checks the live digest and replaces `accepted.yaml` atomically under that lock.
   It makes no commit; the next call that lists or changes entries commits the file as `Changed by hand`.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
+
+- `loadOwnConnectors(root, kind, builtInIds, parse)` imports the named `connector` export from `index.ts` of each accepted connector of the requested kind after checking a private copy against its accepted digest.
+  It keeps the copy available for relative imports until process exit.
+  The caller checks the export's shape with `parse` and supplies the reserved built-in IDs.
+  The loader returns usable entries and one sentence per waiting or refused connector, without repeating errors from imported code.
 
 ## State
 

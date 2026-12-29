@@ -1,9 +1,12 @@
+import { isAbsolute } from "node:path";
 import type { AgentQuota, StatusSync } from "@acharapakha/factory-connectors/linear-agent";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
+import { loadOwnConnectors } from "@acharapakha/factory-platform/own";
 import { readProjectSetup } from "@acharapakha/factory-platform-db";
-import type { QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
+import type { QueueReader, WorkSource, WorkSourceConnector } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
-import { gateway } from "./database.ts";
+import { gateway, StartError } from "./database.ts";
 import { folderTracker } from "./folder-tracker.ts";
 import type { IntakeSource } from "./intake.ts";
 import { linearTracker } from "./linear-tracker.ts";
@@ -41,8 +44,62 @@ export interface TrackerEntry {
 /** A tracker is one more line here. */
 export const trackers = (env: NodeJS.ProcessEnv): readonly TrackerEntry[] => [linearTracker(env), folderTracker(env)];
 
+type TrackerList = readonly TrackerEntry[] & { readonly problems?: ReadonlyMap<string, string> };
+
+function readConnector(value: unknown): WorkSourceConnector | undefined {
+  if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype) return;
+  const fields = Object.getOwnPropertyDescriptors(value);
+  const id: unknown = fields.id?.value;
+  const title: unknown = fields.title?.value;
+  const open: unknown = fields.open?.value;
+  if (typeof id === "string" && typeof title === "string" && typeof open === "function")
+    return { id, title, open: open.bind(value) };
+}
+
+const SECRET_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
+
+export async function loadTrackers(env: NodeJS.ProcessEnv): Promise<TrackerList> {
+  const builtIn = trackers(env);
+  const root = env.FACTORY_OWN_ROOT;
+  if (root === undefined) return builtIn;
+  if (!isAbsolute(root)) throw new StartError("FACTORY_OWN_ROOT must be an absolute folder.");
+  const secretRoot = env.FACTORY_OWN_SECRETS_ROOT;
+  if (secretRoot !== undefined && !isAbsolute(secretRoot))
+    throw new StartError("FACTORY_OWN_SECRETS_ROOT must be an absolute folder.");
+  const store = secretRoot === undefined ? undefined : fileSecretStore({ root: secretRoot });
+  const { entries, problems } = await loadOwnConnectors(
+    root,
+    "work-source",
+    new Set(builtIn.map(({ id }) => id)),
+    readConnector,
+  );
+  const own = entries.map(
+    ({ id, title, open }): TrackerEntry => ({
+      id,
+      title,
+      advice: () => `Own connector ${id} gave no usable answer.`,
+      connect:
+        () =>
+        ({ connectorInstanceId, allowedTeamIds }) =>
+          open({
+            connectorInstanceId,
+            allowedTeamIds,
+            async secret(name) {
+              if (typeof name !== "string" || !SECRET_NAME.test(name))
+                throw new Error(`Own connector ${id} asked for an invalid secret name.`);
+              const result = await store?.get(`${id}/${name}`);
+              if (result?.ok) return result.value.revealText();
+              throw new Error(`To supply the unreadable login, run factory.ts own secret ${id} ${name}.`);
+            },
+          }),
+    }),
+  );
+  return Object.assign([...builtIn, ...own], { problems });
+}
+
 export const trackerNamed = (list: readonly TrackerEntry[], name: string) => list.find(({ id }) => id === name);
-export const noTracker = (name: string) => `The factory has no ticket tracker with the name ${name}.`;
+export const noTracker = (name: string, list: TrackerList) =>
+  list.problems?.get(name) ?? `The factory has no ticket tracker with the name ${name}.`;
 
 /**
  * At the start, before anybody asks for tickets: names each project whose tracker is missing. A tracker that is set up
@@ -67,6 +124,6 @@ export async function checkTrackers(
     if (name === undefined) continue;
     const entry = trackerNamed(list, name);
     if (entry) entry.connect();
-    else process.stderr.write(`No tickets for ${projectId}. ${noTracker(name)}\n`);
+    else process.stderr.write(`No tickets for ${projectId}. ${noTracker(name, list)}\n`);
   }
 }
