@@ -5,7 +5,6 @@ import { type ChangeSummary, type StepScopeFacts, validateDigest } from "@achara
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
-import { jobLines } from "./jobs.ts";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { agentReview, hitLines, type Mark, markOf, ownerLine, shownMark, storedMark } from "./mark.ts";
 import { checkLines } from "./named-checks.ts";
@@ -18,7 +17,7 @@ interface Unshown {
   readonly text: string;
 }
 
-/** The limit of the text field on the wire. Commit messages and job lists can be shortened. A change that is still longer is refused. */
+/** The limit of the text field on the wire. Commit messages can be shortened. A change that is still longer is refused. */
 const MAX_TEXT = 65_536;
 /** Longest commit message on a card. The next one counts when the card is too long with the one before. */
 const MESSAGE_LIMITS = [10_000, 1_000, 100];
@@ -58,7 +57,6 @@ interface Operation {
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
   readonly privatePaths: readonly { readonly place: string; readonly name?: string }[] | undefined;
-  readonly steps: readonly unknown[];
 }
 
 /** Every entry read, or null when one of them can't be. */
@@ -235,7 +233,6 @@ function operationOf({ body: record, proposal, steps: facts, bindingDigest }: Ef
     commits,
     ticketNamed: ticketNamed.filter(verified),
     privatePaths: privatePaths?.filter(verified),
-    steps,
   };
 }
 
@@ -315,7 +312,7 @@ function describe(
   ]);
   const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
-  const before = [
+  return [
     ...(decision === null ? [] : [decision]),
     ...(afterRed ? ["CHANGED AFTER A RED CHECK", ...hitLines(mark, quoted)] : []),
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
@@ -348,9 +345,7 @@ function describe(
     ...commits,
     `Files changed: ${files.length}`,
     ...files,
-    "Jobs each step can start directly and workflows that may start after them:",
-  ].join("\n");
-  const after = [
+    "People outside the project may see this change. Repository workflows and integrations may run.",
     "Do these steps, each at most once:",
     ...(kind === "merge"
       ? [
@@ -396,8 +391,6 @@ function describe(
     ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
     review,
   ].join("\n");
-  const room = MAX_TEXT - lengthOf(before) - lengthOf(after) - 1;
-  return [before, ...jobLines(op.steps, quoted, room), after].join("\n");
 }
 
 /** All facts of one card come from the same commit. */

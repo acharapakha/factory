@@ -209,7 +209,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 Other messages before anything starts:
 
 - **`GitHub requires no check …`** or **`GitHub doesn't require a branch to be up to date …`** The factory starts anyway and looks at the checks and the branch before each merge. GitHub alone can still refuse a merge if something changes after that look. In the settings of the repository, add a rule for the target branch that requires its checks and an up-to-date branch.
-- **`The target branch requires a merge queue …`** The factory starts anyway, but it can't use a queue yet, so GitHub will refuse its merges.
+- **`The target branch requires a merge queue …`** The factory uses the queue for approved changes.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
 - **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.
@@ -339,6 +339,20 @@ Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Sa
 In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery, and refuses a login that opens no project, so you set up the very first project yourself. The chat can read and start tickets, ask for another project and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
 
 Run `node apps/cli/src/main.ts guide` from the repository root for the workflow.
+
+## Keep something of your own
+
+Your own instructions, skills, kinds of work, tools and connectors count for the whole factory. Use your own login:
+
+```sh
+node apps/cli/src/main.ts own add instruction ~/lead.md --why "Shorter texts"
+node apps/cli/src/main.ts own list
+node apps/cli/src/main.ts own undo <commit>
+```
+
+A connector is `waiting` in the list until you accept it with `node deploy/local/factory.ts own accept <connector>`, and again after each change of its files. A tool can't be accepted yet.
+
+The chat login can't do this. If an agent should do it for you through MCP, make another login with `login create own-layer` and save it in a file like the chat login. Then set up `apps/cli/src/mcp.ts` a second time with `FACTORY_TOKEN_FILE` naming that file. There, of the tools that ask the factory, only `factory_own_list`, `factory_own_add` and `factory_own_undo` work. The file holds a login with all your rights, so an agent that can read files could also approve with it.
 
 ## Add a protected path
 

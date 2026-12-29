@@ -1,4 +1,4 @@
-// What GitHub answers over HTTP for a private repository of a person, read with a `gh` login. The commits are real ones
+// What GitHub answers over HTTP for a private repository of an organization, read with a `gh` login. The commits are real ones
 // in a bare repository on disk. A commit that was not pushed is not there: that is how the first proposal finds it.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -34,6 +34,8 @@ export function github(folder: string) {
   git(folder, "clone", "--quiet", "--bare", "mirror", remote);
   const pulls: Pull[] = [];
   const writes: string[] = [];
+  const gets: string[] = [];
+  const checks = { running: false };
   const answer = (...args: string[]) => {
     const { status, stdout } = spawnSync("git", args, { cwd: remote, env, encoding: "utf8" });
     return status === 0 ? stdout.trim() : undefined;
@@ -45,7 +47,7 @@ export function github(folder: string) {
   const repository = {
     id: 1,
     full_name: "org/repo",
-    owner: { type: "User", login: "org", id: 22 },
+    owner: { type: "Organization", login: "org", id: 22 },
     default_branch: "main",
     visibility: "private",
     permissions: { pull: true, push: true, admin: false },
@@ -64,6 +66,7 @@ export function github(folder: string) {
 
   async function respond(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "GET") gets.push(url.pathname);
     if (url.pathname === "/user") return json(user);
     if (!request.url.startsWith(root)) return json({}, 404);
     const path = url.pathname.slice("/repos/org/repo".length);
@@ -74,24 +77,17 @@ export function github(folder: string) {
       const ref = `refs/heads/${branch}`;
       return sha ? json({ ref, url: `${root}/git/${ref}`, object: { type: "commit", sha } }) : json({}, 404);
     }
-    const [, kind, sha = ""] = /^\/git\/(commits|trees|blobs)\/([0-9a-f]+)$/.exec(path) ?? [];
-    if (kind !== undefined) {
-      const type = answer("cat-file", "-t", sha);
-      if (type === undefined || `${type}s` !== kind) return json({}, 404);
-      if (kind === "commits") {
-        const [tree, ...parents] = (answer("show", "--no-patch", "--format=%T %P", sha) ?? "").split(" ");
-        return json({ sha, tree: { sha: tree }, parents: parents.filter(Boolean).map((parent) => ({ sha: parent })) });
-      }
-      if (kind === "blobs") {
-        const { status, stdout } = spawnSync("git", ["cat-file", "blob", sha], { cwd: remote, env });
-        if (status !== 0) return json({}, 404);
-        return json({ sha, encoding: "base64", content: stdout.toString("base64"), size: stdout.length });
-      }
-      const tree = (answer("ls-tree", sha) ?? "").split("\n").flatMap((line) => {
-        const [, entryType, id, name] = /^\d+ (\w+) (\w+)\t(.*)$/.exec(line) ?? [];
-        return name ? [{ type: entryType, sha: id, path: name }] : [];
+    const commitPath = /^\/git\/commits\/([0-9a-f]+)$/.exec(path)?.[1];
+    if (commitPath) {
+      const parents = answer("show", "--no-patch", "--format=%P", commitPath);
+      if (parents === undefined) return json({}, 404);
+      return json({
+        sha: commitPath,
+        parents: parents
+          .split(" ")
+          .filter(Boolean)
+          .map((sha) => ({ sha })),
       });
-      return json({ sha, truncated: false, tree });
     }
     const [, from = "", to = ""] = /^\/compare\/(\w+)\.\.\.(\w+)$/.exec(path) ?? [];
     if (from) {
@@ -112,8 +108,8 @@ export function github(folder: string) {
     if (list) {
       if (!isCommit(commit)) return noCommit();
       const result = {
-        status: "completed",
-        conclusion: "success",
+        status: checks.running ? "in_progress" : "completed",
+        conclusion: checks.running ? null : "success",
         head_sha: commit,
         app: { id: 15368, slug: "github-actions" },
       };
@@ -176,5 +172,5 @@ export function github(folder: string) {
     git(other, "commit", "--quiet", "--message", "Another change");
     git(other, "push", "--quiet", "origin", "main");
   }
-  return { host, writes, pulls, tip, commitToBase };
+  return { host, gets, checks, writes, pulls, tip, commitToBase };
 }

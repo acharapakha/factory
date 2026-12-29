@@ -446,19 +446,23 @@ function readStatus(
       ? await client.getDeliveryOrder(call).catch(() => null)
       : null;
     const readExtras = async () => {
-      if (!showCosts) return [];
-      const report = operations.includes("GetProjectSpend")
-        ? await client.getProjectSpend(call).catch(() => null)
-        : null;
-      const path = operations.includes("GetWorkPath") ? await client.getWorkPath(id, call).catch(() => null) : null;
-      return [
-        ...(path?.earlierChange
-          ? ["Earlier try: Its finished change could not be merged. This one goes on with it if that can be applied."]
-          : []),
-        ...(report ? statusCosts(report, id) : ["Cost unavailable."]),
-      ];
+      const report =
+        showCosts && operations.includes("GetProjectSpend")
+          ? await client.getProjectSpend(call).catch(() => null)
+          : null;
+      const path =
+        (showCosts || json) && operations.includes("GetWorkPath")
+          ? await client.getWorkPath(id, call).catch(() => null)
+          : null;
+      const result = path?.earlierChangeResult;
+      let earlier: string | undefined;
+      if (result?.variant === "applied") earlier = "The finished change was applied.";
+      else if (result?.variant === "not_applied")
+        earlier = `The finished change was not applied (${result.reason}). The agent began anew.`;
+      else if (path?.earlierChange)
+        earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
+      return { result, earlier, costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [] };
     };
-    const costs = seen ? [] : await readExtras();
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
@@ -494,10 +498,16 @@ function readStatus(
       readable: operations.includes(READ_CHANGE),
       project: step ? scope.project : project,
     });
-    const answer = (costs: readonly string[]): Outcome => ({
+    const answer = (extras?: Awaited<ReturnType<typeof readExtras>>): Outcome => ({
       status: "ok",
-      data,
-      text: [told, ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []), ...costs, ...givenLines].join("\n"),
+      data: { ...data, ...(extras?.result && { earlierChangeResult: extras.result }) },
+      text: [
+        told,
+        ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []),
+        ...(extras?.earlier ? [`Earlier try: ${extras.earlier}`] : []),
+        ...(extras?.costs ?? []),
+        ...givenLines,
+      ].join("\n"),
     });
     seen?.({
       // Null means that it can't be read, which must never look like "nothing waits".
@@ -509,7 +519,7 @@ function readStatus(
         step === undefined,
       complete: async () => answer(await readExtras()),
     });
-    return answer(costs);
+    return answer(seen ? undefined : await readExtras());
   });
 }
 

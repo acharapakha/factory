@@ -148,12 +148,12 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
         effectClass,
-        reach_floor: effectClass === "merge" ? "project_active" : "project_inert",
+        reach_floor: "outside",
         shipping: effectClass === "merge",
         tier: effectClass === "merge" ? "T3" : "T1",
         caller_controlled: [],
-        live_facts: ["repo_visibility", "audience", "integrations", "triggers_executor"],
-        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
+        live_facts: [],
+        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "outside" },
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
@@ -164,9 +164,6 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       value: {
         checkedAtMs: checks.at,
         repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
-        audience: { status: "known", members: [], teams: [], appInstallations: [] },
-        integrations: { status: "known", webhooks: [], appInstallations: [] },
-        triggers_executor: { status: "known", triggeredJobs: [] },
         ref_state: ref ? { status: "known", state: "present", sha: ref } : { status: "known", state: "absent" },
         base_ref: { status: "known", state: "present", sha: isMerged ? mergeCommitSha : tip.base },
         branch_protection: { status: "unknown", reason: "missing_permission" },
@@ -638,11 +635,7 @@ async function factory(
       },
     },
   };
-  const broker = brokerActivities({
-    ...probes,
-    audience: () => "project",
-    runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
-  });
+  const broker = brokerActivities(probes);
 
   const request = { projectId, itemId, traversalId: "pass", stageId: "ship", requestId: `plan-${itemId}` };
   assert.ok(validateStageRequest(request));
@@ -2483,7 +2476,7 @@ test("a later pass joins the correction and refuses a push from the previous pas
 });
 
 // Why: even if the item ends before another join, nobody should have to free its place by hand. A move stops the push
-// or the merge. The update is stopped only by a missing target or by other workflow files on it.
+// or the merge. A missing target also stops the update.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],

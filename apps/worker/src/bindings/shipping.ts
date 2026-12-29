@@ -744,7 +744,7 @@ export function shipping({
       const branch = branchOf(change.itemId);
       return {
         repo,
-        // The project's own repository. What it may receive is decided by its visibility and its readers.
+        // Keep project membership in the stored source. Even the project's own repository has outside reach.
         destination: "inside",
         branch,
         headRevision,

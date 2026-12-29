@@ -10,7 +10,6 @@ import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   type ChecksSummary,
   CODE_HOST_EFFECT_CLASSES,
-  CODE_HOST_REACH_FACTS,
   type CodeHostEffectClass,
   type CodeHostLiveFacts,
   type CodeHostLiveFactsTarget,
@@ -282,12 +281,12 @@ export function fixture(existing = false, branch = defaultBranch) {
     manifest: () =>
       CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
         effectClass,
-        reach_floor: effectClass === "merge" ? "project_active" : "project_inert",
+        reach_floor: "outside",
         shipping: effectClass === "merge",
         tier: effectClass === "merge" ? "T3" : "T1",
         caller_controlled: [],
-        live_facts: [...CODE_HOST_REACH_FACTS],
-        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
+        live_facts: [],
+        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "outside" },
         absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
@@ -302,9 +301,6 @@ export function fixture(existing = false, branch = defaultBranch) {
         value: {
           checkedAtMs: time.value,
           repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
-          audience: { status: "known", members: [], teams: [], appInstallations: [] },
-          integrations: { status: "known", webhooks: [], appInstallations: [] },
-          triggers_executor: { status: "known", triggeredJobs: [], workflowDigest: digest("workflows") },
           ref_state: remote.ref
             ? { status: "known", state: "present", sha: remote.ref }
             : { status: "known", state: "absent" },
@@ -455,8 +451,6 @@ export function fixture(existing = false, branch = defaultBranch) {
         return value;
       },
     },
-    audience: () => "project",
-    runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
   };
   const api = brokerActivities(deps);
   let count = 0;

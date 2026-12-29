@@ -12,7 +12,6 @@ import { inspect } from "node:util";
 import {
   type CheckEntry,
   CODE_HOST_EFFECT_CLASSES,
-  CODE_HOST_REACH_FACTS,
   type CodeHost,
   type CodeHostDestination,
   type CodeHostEffectClass,
@@ -280,7 +279,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.equal(health.status, "ok");
     });
 
-    // Why: the broker and policy engine rely on the connector manifest for reach floors, shipping flags, reach live facts and a settle time it can keep; any weakened floor or unknown reach-fact name breaks authorization.
+    // Why: no delivery can claim that the repository or its executors are contained.
     test("manifest declares the four effect classes with reach floors, reach facts and settle times", async () => {
       const { host } = await fresh();
       const declarations = host.manifest();
@@ -288,12 +287,10 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
       for (const decl of declarations) {
         if (decl.effectClass === "merge") {
-          assert.equal(decl.reach_floor, "project_active", "merge reach_floor must be project_active");
           assert.equal(decl.shipping, true, "merge must declare shipping: true");
           assert.equal(decl.tier, "T3", "merge tier");
           assert.deepEqual(decl.caller_controlled, []);
         } else {
-          assert.equal(decl.reach_floor, "project_inert", `${decl.effectClass} reach_floor`);
           assert.equal(decl.shipping, false, `${decl.effectClass} shipping`);
           assert.equal(decl.tier, "T1", `${decl.effectClass} tier`);
           if (decl.effectClass === "git_push") assert.deepEqual(decl.caller_controlled, []);
@@ -302,23 +299,17 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         assert.equal(new Set(decl.caller_controlled).size, decl.caller_controlled.length);
         for (const field of decl.caller_controlled) assert.match(field, FIELD_IDENTIFIER);
 
-        assert.deepEqual([...decl.live_facts].sort(), [...CODE_HOST_REACH_FACTS].sort(), `${decl.effectClass} facts`);
+        assert.equal(decl.reach_floor, "outside");
+        assert.deepEqual(decl.live_facts, []);
         assert.equal(decl.triggers_executor.probe, "workflow_triggers_for_ref");
-        assert.ok(
-          decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside",
-        );
+        assert.equal(decl.triggers_executor.on_unknown, "outside");
         assert.equal(decl.probe, EXPECTED_PROBES[decl.effectClass]);
         assert.match(decl.absenceAuthoritativeAfter, /^(never|[1-9][0-9]*(ms|s|m|h|d))$/);
       }
 
       const first = declarations[0];
       assert.ok(first !== undefined);
-      first.live_facts.push("repo_visibility");
-      assert.equal(
-        host.manifest()[0]?.live_facts.length,
-        CODE_HOST_REACH_FACTS.length,
-        "manifest() must not share mutable arrays across calls",
-      );
+      assert.notEqual(host.manifest()[0]?.live_facts, first.live_facts, "manifest() must return fresh arrays");
     });
 
     // Why: each ticket starts from this copy. An old commit given as the current one would send a run off from the wrong code.

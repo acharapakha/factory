@@ -35,62 +35,21 @@ test("a rate limit keeps the invocation reserved until a matching observation", 
   await f.send("merge");
 });
 
-// The pull request trigger may be unknowable until the branch exists.
-test("a narrower reach after push retains approval for the same audience", async () => {
+test("a visibility change leaves the same outside repository and approved text", async () => {
   const f = fixture();
-  f.remote.facts.triggers_executor = { status: "unknown", reason: "unverified_404" };
   await f.ready();
-  assert.equal(f.store.op.steps[1]?.destination.reach, "project_active");
+  const original = f.store.op.bindingDigest;
+  f.remote.facts.repo_visibility = {
+    status: "known",
+    visibility: "public",
+    ownerType: "Organization",
+    defaultBranch: "main",
+  };
+  await f.propose();
+  assert.equal(f.store.op.bindingDigest, original);
   await f.send("push");
-  delete f.remote.facts.triggers_executor;
   await f.send("pr");
-  assert.equal(f.store.op.attempts.at(-1)?.snapshot?.destination.reach, "project_inert");
-});
-
-// A newly possible executor widens exposure even when the recipient list is unchanged.
-test("widening reach voids an approval on dispatch or proposal refresh", async () => {
-  for (const refresh of [false, true]) {
-    const f = fixture();
-    await f.ready();
-    const job = {
-      workflowPath: ".github/workflows/ci.yml",
-      jobId: "ci",
-      event: "push",
-      source: "pushed" as const,
-      runsOn: ["self-hosted"],
-    };
-    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
-    if (refresh) await f.propose();
-    assert.equal((await f.dispatch(f.request())).receiptState, "denied");
-    assert.equal(f.store.grant?.state.tag, "voided");
-    assert.equal(f.sends.length, 0);
-  }
-});
-
-// The owner was shown the jobs. Another one can start although the target branch and the reach are as before, for example
-// from the default branch. A read that failed just now says nothing about the jobs.
-test("an approval that named the jobs falls when another one can start", async () => {
-  const job = (jobId: string) => ({
-    workflowPath: ".github/workflows/ci.yml",
-    jobId,
-    event: "push",
-    source: "base" as const,
-    runsOn: ["linux"],
-  });
-  const known = (...ids: string[]) => ({ status: "known" as const, triggeredJobs: ids.map(job) });
-  for (const [now, state, approval] of [
-    [known("ci", "other"), "denied", "voided"],
-    [{ status: "unknown", reason: "dynamic_runs_on" }, "denied", "voided"],
-    [{ status: "unknown", reason: "timeout" }, "proposed", "approved"],
-    [known(), "observed", "approved"],
-  ] as const) {
-    const f = fixture();
-    f.remote.facts.triggers_executor = known("ci");
-    await f.ready();
-    f.remote.facts.triggers_executor = now;
-    assert.equal((await f.dispatch(f.request())).receiptState, state);
-    assert.equal(f.store.grant?.state.tag, approval);
-  }
+  await f.send("merge");
 });
 
 // The gate reviews steps in the order they can run, even for an unordered proposal.

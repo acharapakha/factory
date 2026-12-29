@@ -417,11 +417,19 @@ test("use the existing owner layer revision when resolving the primary profile",
   assert.equal(project.profileRevision, user.revision);
 });
 
-// Why: a repository may merge through a queue, or leave merging to other people.
-test("take each way to merge from the project file", () => {
-  for (const merge of ["direct", "queue", "external"] as const)
-    assert.equal(parseProject(`${file}\nmerge: ${merge}`).merge, merge);
+test("accept direct, queue and omitted merge settings", () => {
+  for (const merge of ["direct", "queue"] as const) assert.equal(parseProject(`${file}\nmerge: ${merge}`).merge, merge);
   assert(!("merge" in parseProject(file)));
+});
+
+test("refuse an external merge setting", () => {
+  assert.deepEqual(parseProjectFile(`${file}\nmerge: external`, defaults), {
+    ok: false,
+    error: { code: "unsupported_merge", line: 19, message: "`merge: external` isn't supported yet." },
+  });
+});
+
+test("reject invalid merge settings", () => {
   for (const value of ["", '""', "Direct", "auto", "true", "[queue]", "hidden"])
     assert.deepEqual(
       parseProjectFile(`${file}\nmerge: ${value}`, defaults),
@@ -528,8 +536,8 @@ test("count the way to merge in the file digest only when it is there", async ()
   const without = await claimedDigest(file);
   assert.equal(without, "sha256:983c5bd809ab73afd04a2b11338e1a688e1129649d12d157825216632a625ef0");
   const digests: (string | undefined)[] = [without];
-  for (const merge of ["direct", "queue", "external"]) digests.push(await claimedDigest(`${file}\nmerge: ${merge}`));
-  assert.equal(new Set(digests).size, 4);
+  for (const merge of ["direct", "queue"]) digests.push(await claimedDigest(`${file}\nmerge: ${merge}`));
+  assert.equal(new Set(digests).size, 3);
 });
 
 // Why: two projects must never take tickets of one team, and a stored project must keep its key.

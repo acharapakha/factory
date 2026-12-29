@@ -47,10 +47,14 @@ export type { ScheduleDuration } from "./types/common/ScheduleDuration.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { AddOwnInput } from "./types/configuration/AddOwnInput.ts";
 export type { ComposeConfiguration } from "./types/configuration/ComposeConfiguration.ts";
 export type { ConfigurationPreview } from "./types/configuration/ConfigurationPreview.ts";
 export type { EnrollmentPrepare } from "./types/configuration/EnrollmentPrepare.ts";
+export type { OwnChange } from "./types/configuration/OwnChange.ts";
+export type { OwnList } from "./types/configuration/OwnList.ts";
 export type { ProjectConfiguration } from "./types/configuration/ProjectConfiguration.ts";
+export type { UndoOwnInput } from "./types/configuration/UndoOwnInput.ts";
 export type { RecordSummaryRequest } from "./types/context/RecordSummaryRequest.ts";
 export type { RecordSummaryResult } from "./types/context/RecordSummaryResult.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
@@ -376,6 +380,7 @@ export type { BindRunTokenRequest } from "./types/session/BindRunTokenRequest.ts
 export type { CheckInGateSignal } from "./types/session/CheckInGateSignal.ts";
 export type { CommittedTurn } from "./types/session/CommittedTurn.ts";
 export type { CredentialIsolationEvidence } from "./types/session/CredentialIsolationEvidence.ts";
+export type { EarlierChangeResult } from "./types/session/EarlierChangeResult.ts";
 export type { FailureObservations } from "./types/session/FailureObservations.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
@@ -633,10 +638,14 @@ export {
   validateTurnSeq,
 } from "./validators/common.js";
 export {
+  validateAddOwnInput,
   validateComposeConfiguration,
   validateConfigurationPreview,
   validateEnrollmentPrepare,
+  validateOwnChange,
+  validateOwnList,
   validateProjectConfiguration,
+  validateUndoOwnInput,
 } from "./validators/configuration.js";
 export { validateRecordSummaryRequest, validateRecordSummaryResult } from "./validators/context.js";
 export {
@@ -997,6 +1006,7 @@ export {
   validateCheckInGateSignal,
   validateCommittedTurn,
   validateCredentialIsolationEvidence,
+  validateEarlierChangeResult,
   validateFailureObservations,
   validateFenceReason,
   validateJournalRef,

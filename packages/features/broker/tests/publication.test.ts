@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ClosePrRequest } from "@acharapakha/factory-ports/code-host";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
@@ -237,23 +237,18 @@ test("a publication accepts the live pull request base and refuses an unrelated 
   await finishPublication(f);
 });
 
-const noJobs = { status: "known", triggeredJobs: [] } as const;
-const workflows = { ...noJobs, workflowDigest: digest("workflows") };
-
 test("a required queue lets publication push only the approved head after the target advances", async () => {
   for (const change of [
     "advance",
     "foreign",
     "absent",
     "rewrite",
-    "workflow",
     "edited_pr",
     "unreadable",
     "timeout",
     "ancestry_timeout",
   ] as const) {
     const f = publication(change === "edited_pr");
-    f.remote.facts.triggers_executor = workflows;
     f.host.mergeRule = async () => ({
       ok: true,
       value: {
@@ -273,7 +268,6 @@ test("a required queue lets publication push only the approved head after the ta
     moveBase(f);
     if (change === "foreign") f.remote.ref = old;
     if (change === "absent") f.remote.facts.base_ref = { status: "known", state: "absent" };
-    if (change === "workflow") f.remote.facts.triggers_executor = { ...workflows, workflowDigest: digest("changed") };
     if (change === "edited_pr") {
       f.remote.prBase = advanced;
       f.remote.bodyDigest = digest("edited");
@@ -289,67 +283,6 @@ test("a required queue lets publication push only the approved head after the ta
       else assert.equal(result.receiptState, "denied");
       assert.equal(f.sends.length, 0);
     }
-  }
-});
-
-// Why: a fresh reading cannot supply evidence that was missing when the owner approved the stored plan.
-test("a stored approval without a workflow digest still publishes only on the original base", async () => {
-  for (const refresh of [true, false]) {
-    for (const moved of [false, true]) {
-      const f = publication();
-      f.remote.facts.triggers_executor = noJobs;
-      await f.ready();
-      f.remote.facts.triggers_executor = workflows;
-      if (refresh) await f.propose();
-      await f.send("push");
-      if (!moved) {
-        await finishPublication(f);
-        continue;
-      }
-      moveBase(f);
-      assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
-        receiptState: "denied",
-        recoveryRef: "base_moved",
-      });
-      assert.equal(f.store.grant?.state.tag, "voided");
-      assert.equal(f.sends.length, 1);
-    }
-  }
-});
-
-// Why: a temporary failure can clear, but an update on a moved base still needs both readings even with no jobs.
-test("a moved update waits for the workflow digest and refuses missing or changed definitions", async () => {
-  for (const fresh of [noJobs, { ...noJobs, workflowDigest: digest("changed") }]) {
-    const f = publication(true);
-    f.remote.facts.triggers_executor = workflows;
-    await moveAfterPush(f);
-    f.remote.facts.triggers_executor = { status: "unknown", reason: "timeout" };
-    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
-    f.remote.facts.triggers_executor = fresh;
-    assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "base_moved");
-    assert.equal(f.sends.length, 1);
-  }
-});
-
-// Why: a new workflow on the target can add a job without changing the audience or the runner.
-test("a publication after a move can start the approved jobs only", async () => {
-  const job = {
-    source: "base",
-    workflowPath: "build",
-    jobId: "build",
-    event: "pull_request_target",
-    runsOn: ["linux"],
-  } as const;
-  for (const added of [true, false]) {
-    const f = publication();
-    f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job] };
-    await moveAfterPush(f);
-    if (added) {
-      f.remote.facts.triggers_executor = { ...workflows, triggeredJobs: [job, { ...job, jobId: "deploy" }] };
-      assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
-      assert.equal(f.store.grant?.state.tag, "voided");
-      assert.equal(f.sends.length, 1);
-    } else await finishPublication(f);
   }
 });
 
@@ -397,6 +330,86 @@ test("opening or updating a pull request completes publication only after both p
       representationDigest: f.remote.bodyDigest,
     });
   }
+});
+
+// Recreate the old stored tuple independently of the broker's current calculation.
+function oldBinding(op: broker.BrokerOperation) {
+  const triggers_executor = { status: "known", triggeredJobs: [], workflowDigest: digest("workflows") };
+  const steps = op.steps.map(({ action, destination, facts, live }) => {
+    assert.ok(live);
+    const audience = { status: "known", members: [], teams: [], appInstallations: [] };
+    const integrations = { status: "unknown", reason: "missing_permission" };
+    Object.assign(live, { audience, integrations, triggers_executor });
+    destination.reach = "project_active";
+    destination.triggersExecutor = "no";
+    destination.audience = facts.audience = digest([live.repo_visibility as JsonValue, audience, integrations]);
+    return [
+      action,
+      destination.reach,
+      facts.targetRef,
+      facts.audience,
+      facts.finalRepresentationDigest,
+      triggers_executor,
+      action === "update_pr" ? (op.source.expectedPreviousRepresentationDigest ?? null) : null,
+    ];
+  });
+  op.bindingDigest = digest(JSON.parse(JSON.stringify([op.source, steps])));
+}
+
+test("a stored update still proves publication under its original workflow and previous text digests", async () => {
+  const f = publication(true);
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  const { op } = f.store;
+  const proof = broker.readPublication(op);
+  assert.ok(proof);
+  oldBinding(op);
+  assert.deepEqual(broker.readPublication(op), proof);
+  const live = op.steps[1]?.live;
+  assert.ok(live?.pr_state.status === "known");
+  const previous = live.pr_state;
+  Object.assign(live, { pr_state: { ...previous, pr: { ...previous.pr, representationDigest: digest("edited") } } });
+  assert.equal(broker.readPublication(op), null);
+  Object.assign(live, { pr_state: previous, triggers_executor: { status: "unknown", reason: "timeout" } });
+  assert.equal(broker.readPublication(op), null);
+});
+
+test("a waiting merge with an old approval asks again before spending a use", async () => {
+  const f = mergeOnly();
+  await f.propose();
+  oldBinding(f.store.op);
+  const approval = f.store.approve();
+  const request = f.request("merge");
+  const answer = await f.dispatch(request);
+  assert.partialDeepStrictEqual(answer, { receiptState: "denied", recoveryRef: "approval_withdrawn" });
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.deepEqual(f.store.grant?.rows, []);
+  assert.deepEqual(f.sends, []);
+  await f.propose();
+  assert.notEqual(f.store.op.bindingDigest, approval.bindingDigest);
+  f.store.approve();
+  await f.send("merge");
+});
+
+test("a verified push and pull request cannot spend an old combined approval on a merge", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  oldBinding(f.store.op);
+  const { rows } = f.store.grant ?? {};
+  f.store.approve();
+  assert.ok(f.store.grant && rows);
+  f.store.grant.rows = rows;
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("merge")), {
+    receiptState: "denied",
+    recoveryRef: "approval_outdated",
+  });
+  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.deepEqual(f.store.grant.rows, rows);
+  assert.equal(f.sends.length, 2);
 });
 
 test("inconsistent records and complete shipments cannot prove publication", async () => {

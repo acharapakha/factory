@@ -12,6 +12,7 @@ import {
   type ServerUrls,
   sameProgram,
   stoppable,
+  type Usage,
 } from "@acharapakha/factory-platform/host-program";
 import type {
   RuntimeEvent,
@@ -23,7 +24,20 @@ import { type Cause, type Frame, RESOURCE_READERS, readFrames } from "./frames.t
 import { confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, sessionEnvironment } from "./settings.ts";
 
+/** A conversation that the program keeps. */
+export interface Thread {
+  /** Missing until the program has named it. */
+  id?: string;
+  /** What the program last counted for all its turns together. */
+  used: Usage;
+}
+
 export interface SessionPlan {
+  readonly thread: Thread;
+  /** The thread can be continued from here on. */
+  onStarted(id: string): void;
+  /** The thread can't be continued any more. */
+  forget(): void;
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
   readonly runDir: string;
@@ -52,13 +66,19 @@ const FAILURES: Readonly<Record<Cause, Ended>> = {
 function refusedStart(complaint: string): Ended {
   if (complaint.includes("required MCP servers failed to initialize"))
     return failure("transient", "tool_server_unavailable");
+  if (complaint.includes("thread/resume failed")) return failure("transient", "session_unknown");
   if (/Unknown feature flag|unknown configuration field|unexpected argument/.test(complaint))
     return failure("adapter_incompatible", "start_settings_refused");
   return failure("transient", "output_ended_early");
 }
 
+/** The program counts the whole thread. Only what this turn added is its own. */
+const added = (total: Usage, before: Usage): Usage =>
+  Object.fromEntries(Object.entries(total).map(([name, count]) => [name, count - (before[name as keyof Usage] ?? 0)]));
+
 /** The turn's events. Returns how the turn ended by its output alone. */
 async function* readTurn(plan: SessionPlan, reading: Reading, program: Program): AsyncGenerator<Event, Ended> {
+  const { thread } = plan;
   const open = new Map<string, string>();
   const seen = new Set<string>();
   const begin = (id: string, tool: string): Event => {
@@ -74,6 +94,15 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
       if (reading.state === "stopping") continue;
       if (frame.kind === "session") {
         reading.started();
+        if (thread.id !== undefined && thread.id !== frame.id) {
+          plan.forget();
+          throw new OutputProblem("fatal", "session_changed");
+        }
+        // A thread ID from the program can become a positional argument on a later turn.
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(frame.id))
+          throw new OutputProblem("fatal", "session_id_invalid");
+        thread.id = frame.id;
+        plan.onStarted(frame.id);
         yield { type: "session.started", nativeSessionId: frame.id, cliVersion: program.version };
         continue;
       }
@@ -106,20 +135,28 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
           yield { type: "tool.completed", tool: frame.tool, callId: frame.id, status: frame.status };
           break;
         case "completed":
-        case "failed":
+        case "failed": {
           result = frame;
           reading.finished();
-          if (frame.kind === "completed" || Object.values(frame.usage).some(Boolean))
-            yield { type: "usage", ...frame.usage, quality: "exact" };
+          const usage = added(frame.usage, thread.used);
+          thread.used = { ...thread.used, ...frame.usage };
+          if (frame.kind === "completed" || Object.values(usage).some(Boolean))
+            yield { type: "usage", ...usage, quality: "exact" };
           break;
+        }
       }
     }
   }
-  if (result?.kind === "failed") return FAILURES[result.cause];
-  if (result === undefined)
-    return reading.state === "opening"
-      ? refusedStart(await reading.running.complaint())
-      : failure("transient", "output_ended_early");
+  if (result?.kind === "failed") {
+    if (result.cause === "conversation") plan.forget();
+    return FAILURES[result.cause];
+  }
+  if (result === undefined) {
+    if (reading.state !== "opening") return failure("transient", "output_ended_early");
+    const refused = refusedStart(await reading.running.complaint());
+    if (refused.type === "error" && refused.detail === "session_unknown") plan.forget();
+    return refused;
+  }
   // The model may end its turn while its script still waits for a call. Nobody then knows what the call did.
   return open.size > 0 ? failure("transient", "call_left_open") : { type: "turn.completed", stopReason: "end" };
 }
@@ -144,7 +181,7 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
         program,
         command: {
           path: program.path,
-          args: programArguments(profile, folder, urls, tools),
+          args: programArguments(profile, folder, urls, tools, plan.thread.id),
           env: sessionEnvironment(process.env, folder.tmp, token),
           cwd: folder.cwd,
           complaint: true,

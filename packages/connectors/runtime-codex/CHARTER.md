@@ -22,7 +22,12 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 - `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were configured, and is then offered only those.
 - `pins()` reads the installed program and returns the versions, program digest, start settings digest and configured tools. `health()` is ready when that reading succeeds.
-- `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
+- `start(spec)` and `resume(ref, spec)` give a handle for one turn.
+  `sessionRef(nativeSessionId)` gives the reference for a resume.
+  Resume refuses a thread that this runtime didn't see start with `session_unknown`, and another project, assignment, prompt, program file or settings with `session_changed`.
+  A resumed turn has its own folder, token, addresses and tools.
+  If the program answers with another thread, the turn fails with `session_changed`.
+  After a thread mismatch, `conversation_too_long`, or when the program can't open the thread, the next resume is refused with `session_unknown`, so that the host starts a new one.
 - `pollQuota(account)` asks the installed program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
 - `codexProvider.ask` picks the fast model from the installed program's bundled list and runs one ephemeral turn with its closed catalogue, script runner disabled and no tool servers or run token.
   The rules go in a private file and the question goes on standard input.
@@ -57,7 +62,12 @@ During an open turn, reasoning items yield `working` without their content. With
 
 ## Tokens
 
-The tokens of a turn come from its last line. They are the sum of all calls of the model in that turn, the ones that shorten a long conversation included. Cached input is part of the input.
+The tokens of a turn come from its last line.
+They are the sum of all calls of the model in that turn, the ones that shorten a long conversation included.
+Cached input is part of the input.
+On a resumed thread the program counts all its turns together, so the connector takes off what it last read for the thread.
+A turn that ends without reporting usage is counted when the program next reports usage for the thread.
+This was seen with Codex 0.179.0 against a local stand-in for the model.
 
 ## Limits of time
 
@@ -65,7 +75,12 @@ The time before a start, with the wait for the token, is one minute. A stop in t
 
 ## Left out
 
-- A resume: `resume_unsupported`.
+- A resume after this process was restarted: `session_unknown`.
+  The threads that started here are kept in memory.
+- Cleaning up old threads.
+  The program keeps the record of each turn's thread in `sessions` of its own directory, because a resume needs it.
+  The run token is not in it.
+  A short question leaves no record.
 - A missing login and another account kind, such as an API key, are not told apart from a login that is refused: all are `login_refused`. Only reviewer discovery asks the program about its login. A session goes only to the address where the plan is served, so that a key that bills per token is refused and not used up.
 - A fixed answer shape: `output_schema_unsupported`.
 - The reset time in a turn's own limit event. The program tells that only in words without a time zone, so it is null. A separate poll can give the window's reset.

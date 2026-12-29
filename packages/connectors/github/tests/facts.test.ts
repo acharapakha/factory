@@ -1,8 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, test } from "node:test";
 import { digest as contractsDigest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostError, CodeHostLiveFacts, CodeHostResult } from "@acharapakha/factory-ports/code-host";
@@ -11,11 +7,6 @@ import { createFactsHost, json, okValue, type RouteHandler, START } from "./fact
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
 const SHA_TREE = "c".repeat(64);
-const SHA_GH = "d".repeat(64);
-const SHA_WF = "e".repeat(64);
-const SHA_BLOB = "f".repeat(64);
-const emptyTrees = { workflows: null, actions: null };
-const emptyDigest = contractsDigest([emptyTrees, emptyTrees]);
 const CHECK_RUN = {
   id: 1,
   url: "https://api.github.com/repos/acme/widget/check-runs/1",
@@ -24,10 +15,6 @@ const CHECK_RUN = {
   status: "completed",
   conclusion: "success",
 };
-
-function b64(text: string): string {
-  return Buffer.from(text, "utf8").toString("base64");
-}
 
 function errValue<T>(result: CodeHostResult<T>): CodeHostError {
   if (result.ok) assert.fail("expected failure, got success");
@@ -59,29 +46,6 @@ function fullOrgRoutes(
       default_branch: "main",
       owner: { id: 456, login: "acme", type: "Organization" },
     }),
-    "/repos/acme/widget/collaborators?affiliation=all&per_page=100": json([
-      { id: 101, login: "alice", role_name: "maintain" },
-    ]),
-    "/repos/acme/widget/collaborators?affiliation=outside&per_page=100": json([]),
-    "/repos/acme/widget/teams?per_page=100": json([{ id: 7, slug: "core", permission: "push" }]),
-    "/orgs/acme/installations?per_page=100": json({
-      total_count: 1,
-      installations: [
-        {
-          id: 34,
-          app_id: 12,
-          app_slug: "factory-bot",
-          permissions: { contents: "read", pull_requests: "read" },
-        },
-      ],
-    }),
-    "/repos/acme/widget/hooks?per_page=100": json([
-      { id: 55, active: true, events: ["push", "pull_request"], config: { url: "https://hooks.example/repo" } },
-      { id: 56, active: true, events: ["star"], config: { url: "https://hooks.example/ignored" } },
-    ]),
-    "/orgs/acme/hooks?per_page=100": json([
-      { id: 88, active: true, events: ["*"], config: { url: "https://hooks.example/org" } },
-    ]),
     "/repos/acme/widget/git/ref/heads/main": json({
       ref: "refs/heads/main",
       url: "https://api.github.com/repos/acme/widget/git/refs/heads/main",
@@ -91,12 +55,6 @@ function fullOrgRoutes(
       ref: "refs/heads/feat/x",
       url: "https://api.github.com/repos/acme/widget/git/refs/heads/feat/x",
       object: { sha: SHA_B, type: "commit" },
-    }),
-    [`/repos/acme/widget/git/commits/${SHA_A}`]: json({ sha: SHA_A, tree: { sha: SHA_TREE } }),
-    [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({
-      sha: SHA_TREE,
-      truncated: false,
-      tree: [{ path: "README.md", type: "blob", sha: SHA_BLOB }],
     }),
     "/repos/acme/widget/rules/branches/main?per_page=100": json([
       {
@@ -162,37 +120,6 @@ function fullOrgRoutes(
   };
 }
 
-function pushedWorkflow(event: string) {
-  const content = `on: ${event}\njobs:\n  ci:\n    runs-on: ubuntu-latest\n`;
-  return { commitSha: SHA_B, workflowFiles: [{ path: ".github/workflows/ci.yml", content }] };
-}
-
-function workflowRoutes(baseWorkflow: string, root = SHA_TREE, workflows = SHA_WF, blob = SHA_BLOB) {
-  return {
-    [`/repos/acme/widget/git/trees/${root}`]: json({
-      sha: root,
-      truncated: false,
-      tree: [{ path: ".github", type: "tree", sha: SHA_GH }],
-    }),
-    [`/repos/acme/widget/git/trees/${SHA_GH}`]: json({
-      sha: SHA_GH,
-      truncated: false,
-      tree: [{ path: "workflows", type: "tree", sha: workflows }],
-    }),
-    [`/repos/acme/widget/git/trees/${workflows}`]: json({
-      sha: workflows,
-      truncated: false,
-      tree: [{ path: "ci.yml", type: "blob", sha: blob }],
-    }),
-    [`/repos/acme/widget/git/blobs/${blob}`]: json({
-      sha: blob,
-      encoding: "base64",
-      content: b64(baseWorkflow),
-      size: Buffer.byteLength(baseWorkflow),
-    }),
-  };
-}
-
 describe("connector-github liveFacts", () => {
   // Why: liveFacts must reject invalid target coordinates or effect classes before touching the network.
   test("rejects invalid liveFacts target inputs before any network call", async () => {
@@ -219,7 +146,7 @@ describe("connector-github liveFacts", () => {
       baseBranch: "main",
       headSha: SHA_B,
       prNumber: 42,
-      pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+      pushedCommitTree: { commitSha: SHA_B },
     };
 
     const facts: CodeHostLiveFacts = okValue(await host.liveFacts(target));
@@ -232,24 +159,9 @@ describe("connector-github liveFacts", () => {
         defaultBranch: "main",
       });
     }
-    assert.equal(facts.audience.status, "known");
-    if (facts.audience.status === "known") {
-      assert.equal(facts.audience.members[0]?.accountId, "github:user:101");
-      assert.equal(facts.audience.teams[0]?.slug, "core");
-      assert.equal(facts.audience.appInstallations[0]?.appId, "12");
-    }
-    assert.equal(facts.integrations.status, "known");
-    if (facts.integrations.status === "known") {
-      assert.deepEqual(
-        facts.integrations.webhooks.map((w) => [w.id, w.scope]),
-        [
-          ["55", "repo"],
-          ["88", "org"],
-        ],
-      );
-      assert.equal(facts.integrations.appInstallations.length, 1);
-    }
-    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [] });
+    assert.ok(
+      !calls.some((path) => /\/(collaborators|teams|installations|hooks|git\/(commits|trees|blobs))\b/.test(path)),
+    );
     assert.deepEqual(facts.ref_state, { status: "known", state: "present", sha: SHA_B });
     assert.equal(facts.branch_protection.status, "known");
     if (facts.branch_protection.status === "known") {
@@ -278,35 +190,6 @@ describe("connector-github liveFacts", () => {
     assert.equal(calls.length, firstCallCount * 2, "liveFacts must re-fetch fresh state on every call");
   });
 
-  // Why: personal repos cannot enumerate other installed GitHub Apps with a repo-scoped token, so audience and integrations must fail closed to app_installations_unenumerable.
-  test("marks audience and integrations unknown on personal repositories", async () => {
-    const { host, repo } = createFactsHost(
-      fullOrgRoutes({
-        "/repos/acme/widget": json({
-          full_name: "acme/widget",
-          visibility: "private",
-          default_branch: "main",
-          owner: { login: "acme", type: "User" },
-        }),
-      }),
-    );
-
-    const facts = okValue(
-      await host.liveFacts({
-        repo,
-        effectClass: "git_push",
-        branch: "feat/x",
-        baseBranch: "main",
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
-      }),
-    );
-    assert.equal(facts.audience.status, "unknown");
-    if (facts.audience.status === "unknown") assert.equal(facts.audience.reason, "app_installations_unenumerable");
-    assert.equal(facts.integrations.status, "unknown");
-    if (facts.integrations.status === "unknown")
-      assert.equal(facts.integrations.reason, "app_installations_unenumerable");
-  });
-
   // Why: GitHub masks inaccessible private resources as 404, so ref_state 404 may be treated as absent only with affirmative repo + default-branch proof.
   test("requires affirmative repo and default-branch proof before reading a 404 ref as absent", async () => {
     const proven = createFactsHost(
@@ -320,7 +203,7 @@ describe("connector-github liveFacts", () => {
         effectClass: "git_push",
         branch: "feat/new",
         baseBranch: "main",
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.deepEqual(provenFacts.ref_state, { status: "known", state: "absent" });
@@ -337,7 +220,7 @@ describe("connector-github liveFacts", () => {
         effectClass: "git_push",
         branch: "feat/new",
         baseBranch: "main",
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(unverifiedFacts.ref_state.status, "unknown");
@@ -346,350 +229,10 @@ describe("connector-github liveFacts", () => {
     }
   });
 
-  test("a pushed workflow cannot supply pull_request_target for the default branch", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes());
-    const facts = okValue(
-      await host.liveFacts({
-        repo,
-        effectClass: "open_pr",
-        branch: "feat/x",
-        pushedCommitTree: pushedWorkflow("pull_request_target"),
-      }),
-    );
-    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [], workflowDigest: emptyDigest });
-  });
-
-  // Why: a submodule has no local commit URL but must not hide jobs in the same repository.
-  test("liveFacts finds triggered jobs alongside a root submodule", async () => {
-    const tree = [
-      { type: "commit", mode: "160000", path: "vendor", sha: SHA_B, url: null },
-      { type: "tree", path: ".github", sha: SHA_GH },
-    ];
-    const { host, repo } = createFactsHost(
-      fullOrgRoutes({
-        ...workflowRoutes("on: pull_request_target\njobs:\n  guard:\n    runs-on: ubuntu-latest\n"),
-        [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({ sha: SHA_TREE, truncated: false, tree }),
-      }),
-    );
-    const facts = okValue(
-      await host.liveFacts({
-        repo,
-        effectClass: "open_pr",
-        branch: "feat/x",
-        pushedCommitTree: pushedWorkflow("push"),
-      }),
-    );
-    assert.partialDeepStrictEqual(facts.triggers_executor, { status: "known", triggeredJobs: [{ jobId: "guard" }] });
-  });
-
-  const release = {
-    "/repos/acme/widget/git/ref/heads/release": json({
-      ref: "refs/heads/release",
-      url: "https://api.github.com/repos/acme/widget/git/refs/heads/release",
-      object: { sha: SHA_B, type: "commit" },
-    }),
-    [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: SHA_BLOB } }),
-    [`/repos/acme/widget/git/trees/${SHA_BLOB}`]: json({ sha: SHA_BLOB, truncated: false, tree: [] }),
-  };
-  function towardRelease(file?: string, status = 404) {
-    const main = file ? workflowRoutes(file) : { [`/repos/acme/widget/git/commits/${SHA_A}`]: json({}, status) };
-    const { host, repo, calls } = createFactsHost(fullOrgRoutes({ ...release, ...main }));
-    return async (event: string, effectClass: "git_push" | "open_pr" = "git_push", skip = false) => {
-      calls.length = 0;
-      const target = {
-        repo,
-        branch: "feat/x",
-        baseBranch: "release",
-        effectClass,
-        pushedCommitTree: pushedWorkflow(event),
-      };
-      const read = okValue(await host.liveFacts({ ...target, ...(skip && { skipWorkflows: true }) }));
-      return { fact: read.triggers_executor, requests: calls.filter((path) => path.includes("/git/")) };
-    };
-  }
-
-  // Why: a reusable workflow hides the jobs, but both branches still identify the definitions they can run.
-  test("the workflow digest follows default workflows and local actions on the target across commits", async () => {
-    const read = async (commit: string, actions: string, command: string) => {
-      const file = `on: pull_request_target\njobs: { test: { runs-on: linux, steps: [{ run: ${command} }] } }`;
-      const id = (text: string) => contractsDigest(text).slice(7);
-      const blob = id(file);
-      const workflows = id(blob);
-      const github = id(actions);
-      const root = id(commit);
-      const { host, repo } = createFactsHost(
-        fullOrgRoutes({
-          ...workflowRoutes(file, SHA_TREE, workflows, blob),
-          "/repos/acme/widget/git/ref/heads/release": json({
-            ref: "refs/heads/release",
-            url: "https://api.github.com/repos/acme/widget/git/refs/heads/release",
-            object: { sha: commit, type: "commit" },
-          }),
-          [`/repos/acme/widget/git/commits/${commit}`]: json({ sha: commit, tree: { sha: root } }),
-          [`/repos/acme/widget/git/trees/${root}`]: json({
-            sha: root,
-            truncated: false,
-            tree: [{ path: ".github", type: "tree", sha: github }],
-          }),
-          [`/repos/acme/widget/git/trees/${github}`]: json({
-            sha: github,
-            truncated: false,
-            tree: [{ path: "actions", type: "tree", sha: actions }],
-          }),
-        }),
-      );
-      const content = "on: pull_request\njobs: { test: { uses: ./.github/workflows/test.yml } }";
-      const { triggers_executor: jobs } = okValue(
-        await host.liveFacts({
-          repo,
-          branch: "feat/x",
-          baseBranch: "release",
-          effectClass: "open_pr",
-          pushedCommitTree: { commitSha: SHA_B, workflowFiles: [{ path: ".github/workflows/ci.yml", content }] },
-        }),
-      );
-      assert.partialDeepStrictEqual(jobs, { status: "unknown", reason: "reusable_workflow_unresolved" });
-      assert.ok(jobs.workflowDigest);
-      return jobs.workflowDigest;
-    };
-    const before = await read(SHA_B, SHA_WF, "build");
-    const moved = "1".repeat(64);
-    assert.equal(await read(moved, SHA_WF, "build"), before);
-    assert.notEqual(await read(moved, SHA_WF, "publish"), before);
-    assert.notEqual(await read(moved, SHA_BLOB, "build"), before);
-  });
-
-  // Why: an update starts no direct jobs, but after a move the broker still needs both branches.
-  test("an update reads only the default branch trees needed for the workflow digest", async () => {
-    const { host, repo, calls } = createFactsHost(fullOrgRoutes({ ...release, ...workflowRoutes("on: push") }));
-    const target = {
-      repo,
-      branch: "feat/x",
-      baseBranch: "release",
-      effectClass: "update_pr",
-      prNumber: 42,
-      pushedCommitTree: pushedWorkflow("push"),
-    } as const;
-    const jobs = okValue(await host.liveFacts(target)).triggers_executor;
-    assert.ok(jobs.workflowDigest);
-    assert.ok(!calls.some((path) => path.endsWith(SHA_WF) || path.includes("/git/blobs/")));
-    const busy = createFactsHost(
-      fullOrgRoutes({ ...release, [`/repos/acme/widget/git/commits/${SHA_A}`]: json({}, 503) }),
-    );
-    assert.deepEqual(okValue(await busy.host.liveFacts(target)).triggers_executor, {
-      status: "unknown",
-      reason: "upstream_error",
-    });
-  });
-
-  // Why: the PR base filters the direct run, while the default branch supplies both files and listeners.
-  test("pull_request_target reads default workflows and filters on the PR base", async () => {
-    const file = [
-      "name: Guard",
-      "on:",
-      "  pull_request_target: { branches: [release] }",
-      "  workflow_run: { workflows: [Guard], branches: [main] }",
-      "jobs: { check: { runs-on: ubuntu-latest } }",
-    ].join("\n");
-    const { fact } = await towardRelease(file)("push", "open_pr");
-    assert.equal(fact.status, "known");
-    assert.deepEqual(
-      fact.triggeredJobs.map((job) => job.event),
-      ["pull_request_target"],
-    );
-    assert.deepEqual(fact.listeners?.files, [{ path: ".github/workflows/ci.yml", name: "Guard" }]);
-  });
-
-  // Why: even a large, unrelated listener must leave the direct jobs intact.
-  test("a run lists every listener by file and name without expanding its jobs", async () => {
-    const read = towardRelease(`name: Deploy
-on: { workflow_run: { workflows: ['Release*'], types: [requested] } }
-jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
-    const { fact } = await read("push");
-    assert.equal(fact.status, "known");
-    assert.deepEqual(
-      fact.triggeredJobs.map((job) => job.jobId),
-      ["ci"],
-    );
-    assert.deepEqual(fact.listeners?.files, [{ path: ".github/workflows/ci.yml", name: "Deploy" }]);
-    // The trigger can start a run even when its paths can't be decided here.
-    const { fact: filtered } = await read("{ push: { paths: ['src/**'] } }");
-    assert.equal(filtered.status, "unknown");
-    assert.deepEqual(filtered.listeners, fact.listeners);
-  });
-
-  // Why: approval of a push still covers its own jobs if the default branch can't be read.
-  test("an unreadable default branch leaves the direct jobs known", async () => {
-    const { fact } = await towardRelease()("push");
-    assert.equal(fact.status, "known");
-    assert.equal(fact.triggeredJobs.length, 1);
-    assert.equal(fact.listeners?.incomplete, true);
-  });
-
-  // Why: a short failure of the host would otherwise look like a changed list and void the approval.
-  test("a default branch that can't be read for a moment leaves the fact unread", async () => {
-    const { fact } = await towardRelease(undefined, 503)("push");
-    assert.deepEqual(fact, { status: "unknown", reason: "upstream_error" });
-  });
-
-  // Why: the host can run a file that this parser refuses, so neither it nor a change of it may go unseen.
-  test("unreadable workflow files count as possible starts and as part of the listeners", async () => {
-    const broken = (runner: string) => `on: workflow_run\non: workflow_run\njobs: { a: { runs-on: ${runner} } }`;
-    const listeners = async (runner: string) => {
-      const { fact } = await towardRelease(broken(runner))("push\non: push");
-      assert.equal(fact.status, "unknown");
-      return fact.listeners;
-    };
-    const before = await listeners("small");
-    assert.equal(before?.incomplete, true);
-    assert.notEqual((await listeners("large"))?.digest, before.digest);
-  });
-
-  // Why: every workflow on the default branch costs another read, even when it can't run.
-  test("a quiet push and a gate observation do not fetch listener files", async () => {
-    const read = towardRelease("on: workflow_run");
-    const { requests } = await read("workflow_dispatch");
-    assert.ok(!requests.some((path) => path.endsWith(SHA_A)), requests.join("\n"));
-    assert.equal((await read("push")).requests.length, requests.length + 5);
-    const gate = await read("push", "git_push", true);
-    assert.ok(!gate.requests.some((path) => path.includes("/git/commits/")));
-  });
-
-  // Why: a replacement and a deletion take effect before the merge's push runs.
-  test("a merge into the default branch lists only proposed listeners", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes(workflowRoutes("name: Old\non: workflow_run")));
-    const tree = pushedWorkflow("push");
-    const read = async () =>
-      okValue(await host.liveFacts({ repo, branch: "feat/x", effectClass: "merge", pushedCommitTree: tree }))
-        .triggers_executor;
-    assert.deepEqual((await read()).listeners?.files, []);
-    tree.workflowFiles[0] = {
-      path: ".github/workflows/ci.yml",
-      content: "name: New\non: [push, workflow_run]\njobs: { test: { runs-on: linux } }",
-    };
-    tree.workflowFiles.push({ path: ".github/workflows/added.yml", content: "name: Added\non: workflow_run" });
-    assert.deepEqual((await read()).listeners?.files, [
-      { path: ".github/workflows/ci.yml", name: "New" },
-      { path: ".github/workflows/added.yml", name: "Added" },
-    ]);
-  });
-
-  // Why: workflow triggers must be evaluated across both pushed commit and base ref, failing closed on dynamic runs-on, reusable workflows, parse errors, or truncated trees.
-  test("analyzes dual-ref workflows and fails closed on dynamic runs-on, reusable workflows, parse errors and truncated trees", async () => {
-    const baseWorkflow = [
-      "name: Base CI",
-      "on:",
-      "  pull_request_target:",
-      "    branches: [main]",
-      "jobs:",
-      "  guard:",
-      "    runs-on: ubuntu-latest",
-      "    steps: []",
-    ].join("\n");
-    const pushedWorkflow = [
-      "name: Push CI",
-      "on: [pull_request]",
-      "jobs:",
-      "  test:",
-      "    runs-on: [self-hosted, linux]",
-      "    steps: []",
-    ].join("\n");
-
-    const baseTreeRoutes = workflowRoutes(baseWorkflow);
-    const dual = createFactsHost(fullOrgRoutes(baseTreeRoutes));
-    const dualFacts = okValue(
-      await dual.host.liveFacts({
-        repo: dual.repo,
-        effectClass: "open_pr",
-        branch: "feat/x",
-        baseBranch: "main",
-        pushedCommitTree: {
-          commitSha: SHA_B,
-          workflowFiles: [{ path: ".github/workflows/test.yml", content: pushedWorkflow }],
-        },
-      }),
-    );
-    assert.equal(dualFacts.triggers_executor.status, "known");
-    if (dualFacts.triggers_executor.status === "known") {
-      assert.deepEqual(
-        dualFacts.triggers_executor.triggeredJobs.map((j) => [j.source, j.jobId, j.event, j.runsOn]),
-        [
-          ["pushed", "test", "pull_request", ["self-hosted", "linux"]],
-          ["base", "guard", "pull_request_target", ["ubuntu-latest"]],
-        ],
-      );
-    }
-
-    const failClosedCases: readonly {
-      readonly name: string;
-      readonly pushedYaml?: string;
-      readonly routes?: Record<string, RouteHandler | Response>;
-      readonly expectedReason: string;
-    }[] = [
-      {
-        name: "dynamic runs-on expression",
-        pushedYaml: `on: push\njobs:\n  build:\n    runs-on: \${{ matrix.os }}\n`,
-        expectedReason: "dynamic_runs_on",
-      },
-      {
-        name: "unresolved reusable workflow",
-        pushedYaml: "on: push\njobs:\n  call:\n    uses: acme/reusable/.github/workflows/ci.yml@main\n",
-        expectedReason: "reusable_workflow_unresolved",
-      },
-      {
-        name: "invalid YAML syntax",
-        pushedYaml: "on: push\njobs:\n  bad: [unterminated",
-        expectedReason: "workflow_parse_error",
-      },
-      {
-        name: "truncated base root tree",
-        pushedYaml: "on: workflow_dispatch\njobs:\n  noop:\n    runs-on: ubuntu-latest\n",
-        routes: { [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({ sha: SHA_TREE, truncated: true, tree: [] }) },
-        expectedReason: "truncated_tree",
-      },
-      {
-        name: "unverified base tree 404",
-        pushedYaml: "on: workflow_dispatch\njobs:\n  noop:\n    runs-on: ubuntu-latest\n",
-        routes: { [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({ message: "Not Found" }, 404) },
-        expectedReason: "base_workflows_unverified",
-      },
-    ];
-
-    for (const c of failClosedCases) {
-      const env = createFactsHost(fullOrgRoutes(c.routes ?? {}));
-      const res = okValue(
-        await env.host.liveFacts({
-          repo: env.repo,
-          effectClass: "git_push",
-          branch: "feat/x",
-          baseBranch: "main",
-          pushedCommitTree: {
-            commitSha: SHA_B,
-            workflowFiles: c.pushedYaml ? [{ path: ".github/workflows/ci.yml", content: c.pushedYaml }] : [],
-          },
-        }),
-      );
-      assert.equal(res.triggers_executor.status, "unknown", c.name);
-      if (res.triggers_executor.status === "unknown") {
-        assert.equal(res.triggers_executor.reason, c.expectedReason, c.name);
-      }
-    }
-  });
-
   // Why: pagination truncation and transport timeouts must fail closed to explicit unknown reasons rather than returning partial lists or green checks.
   test("fails closed on pagination truncation and request timeouts", async () => {
     const truncated = createFactsHost(
       fullOrgRoutes({
-        "/repos/acme/widget/collaborators?affiliation=all&per_page=100": json(
-          [{ id: 101, login: "alice", role_name: "maintain" }],
-          200,
-          {
-            link: '<https://api.github.com/repositories/123/collaborators?affiliation=all&per_page=100&page=2>; rel="next"',
-          },
-        ),
-        "/repos/acme/widget/hooks?per_page=100": json([{ id: 55, active: true, events: ["push"] }], 200, {
-          link: '<https://api.github.com/repositories/123/hooks?per_page=100&page=2>; rel="next"',
-        }),
         [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json(
           { total_count: 2, check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] },
           200,
@@ -709,15 +252,9 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(truncFacts.audience.status, "unknown");
-    if (truncFacts.audience.status === "unknown") assert.equal(truncFacts.audience.reason, "truncated_audience");
-    assert.equal(truncFacts.integrations.status, "unknown");
-    if (truncFacts.integrations.status === "unknown") {
-      assert.equal(truncFacts.integrations.reason, "truncated_integrations");
-    }
     assert.equal(truncFacts.checks_on_head.status, "unknown");
     if (truncFacts.checks_on_head.status === "unknown") {
       assert.equal(truncFacts.checks_on_head.reason, "truncated_checks");
@@ -741,120 +278,13 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(timeoutFacts.pr_state.status, "unknown");
     if (timeoutFacts.pr_state.status === "unknown") assert.equal(timeoutFacts.pr_state.reason, "timeout");
     assert.equal(timeoutFacts.checks_on_head.status, "unknown");
     if (timeoutFacts.checks_on_head.status === "unknown") assert.equal(timeoutFacts.checks_on_head.reason, "timeout");
-  });
-
-  // Why: unsupported workflow filter patterns (like character classes), unresolved YAML aliases, and open-PR push triggers must never silently report no triggers or leak alias text.
-  test("fails closed on undecidable workflow filters and YAML alias errors, and counts pull_request events when pushing to an open PR", async () => {
-    const unsupportedFilters: readonly { readonly name: string; readonly yaml: string; readonly branch: string }[] = [
-      {
-        name: "character class filter release/v[0-9].[0-9]",
-        branch: "release/v1.2",
-        yaml: "on:\n  push:\n    branches:\n      - 'release/v[0-9].[0-9]'\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
-      },
-      {
-        name: "optional character filter",
-        branch: "release",
-        yaml: "on:\n  push:\n    branches: ['releases?']\njobs:\n  ci:\n    runs-on: ubuntu-latest\n",
-      },
-      {
-        name: "plus glob filter",
-        branch: "feat/ab",
-        yaml: "on:\n  push:\n    branches:\n      - 'feat/a+b'\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
-      },
-      {
-        name: "paths filter cannot be decided without changed file list",
-        branch: "feat/x",
-        yaml: "on:\n  push:\n    branches: [feat/*]\n    paths: ['src/**']\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
-      },
-      {
-        name: "unresolved YAML alias must not throw or leak canary text",
-        branch: "feat/x",
-        yaml: "on: *SECRET_ALIAS_CANARY\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
-      },
-    ];
-
-    for (const c of unsupportedFilters) {
-      const env = createFactsHost(
-        fullOrgRoutes({
-          [`/repos/acme/widget/git/ref/heads/${c.branch}`]: json({
-            ref: `refs/heads/${c.branch}`,
-            url: `https://api.github.com/repos/acme/widget/git/refs/heads/${c.branch}`,
-            object: { sha: SHA_B, type: "commit" },
-          }),
-          [`/repos/acme/widget/pulls?state=open&head=${encodeURIComponent(`acme:${c.branch}`)}&per_page=100`]: json([]),
-        }),
-      );
-      const res = okValue(
-        await env.host.liveFacts({
-          repo: env.repo,
-          effectClass: "git_push",
-          branch: c.branch,
-          baseBranch: "main",
-          headSha: SHA_B,
-          pushedCommitTree: {
-            commitSha: SHA_B,
-            workflowFiles: [{ path: ".github/workflows/ci.yml", content: c.yaml }],
-          },
-        }),
-      );
-      assert.equal(res.triggers_executor.status, "unknown", c.name);
-      if (res.triggers_executor.status === "unknown") {
-        assert.equal(res.triggers_executor.reason, "workflow_parse_error", c.name);
-      }
-      assert.equal(JSON.stringify(res).includes("SECRET_ALIAS_CANARY"), false);
-    }
-
-    const prWorkflow = [
-      "name: PR Sync",
-      "on:",
-      "  pull_request:",
-      "    branches: [main]",
-      "jobs:",
-      "  check:",
-      "    runs-on: ubuntu-latest",
-      "    steps: []",
-    ].join("\n");
-
-    const openPrPush = createFactsHost(
-      fullOrgRoutes({
-        [`/repos/acme/widget/pulls?state=open&head=${encodeURIComponent("acme:feat/x")}&per_page=100`]: json([
-          {
-            number: 42,
-            state: "open",
-            head: { ref: "feat/x", sha: SHA_B, repo: { full_name: "acme/widget" } },
-            base: { ref: "main", sha: SHA_A, repo: { full_name: "acme/widget" } },
-          },
-        ]),
-      }),
-    );
-
-    const openPrFacts = okValue(
-      await openPrPush.host.liveFacts({
-        repo: openPrPush.repo,
-        effectClass: "git_push",
-        branch: "feat/x",
-        baseBranch: "main",
-        headSha: SHA_B,
-        pushedCommitTree: {
-          commitSha: SHA_B,
-          workflowFiles: [{ path: ".github/workflows/pr.yml", content: prWorkflow }],
-        },
-      }),
-    );
-    assert.equal(openPrFacts.triggers_executor.status, "known");
-    if (openPrFacts.triggers_executor.status === "known") {
-      assert.deepEqual(
-        openPrFacts.triggers_executor.triggeredJobs.map((j) => [j.source, j.jobId, j.event]),
-        [["pushed", "check", "pull_request"]],
-      );
-    }
   });
 
   // A renewed token must prove both repository and default ref access for itself.
@@ -880,58 +310,6 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
       const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x" }));
       if (denied === "neither") assert.deepEqual(facts.ref_state, { status: "known", state: "absent" });
       else assert.equal(facts.ref_state.status, "unknown");
-    });
-  }
-
-  test("a numeric link without a verified repository ID stops before page two", async () => {
-    const { host, repo, calls } = createFactsHost(
-      fullOrgRoutes({
-        "/repos/acme/widget": json({
-          full_name: "acme/widget",
-          visibility: "private",
-          default_branch: "main",
-          owner: { login: "acme", type: "Organization", id: 456 },
-        }),
-        "/repos/acme/widget/hooks?per_page=100": json([], 200, {
-          link: '<https://api.github.com/repositories/123/hooks?per_page=100&page=2>; rel="next"',
-        }),
-      }),
-    );
-    const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
-    assert.equal(facts.integrations.status, "unknown");
-    assert.ok(!calls.some((call) => call.includes("page=2")));
-  });
-
-  test("organization pagination uses the verified owner ID and requests the named path", async () => {
-    const path = "/orgs/acme/hooks?per_page=100";
-    const page = "https://api.github.com/organizations/456/hooks?per_page=100&page=2";
-    const { host, repo, calls } = createFactsHost(
-      fullOrgRoutes({
-        [path]: json([], 200, { link: `<${page}>; rel="next", <${page}>; rel="last"` }),
-        [`${path}&page=2`]: json([{ id: 88, active: true, events: ["*"] }]),
-      }),
-    );
-    const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
-    assert.equal(facts.integrations.status, "known");
-    assert.ok(calls.includes(`GET ${path}&page=2`));
-  });
-
-  for (const [label, link] of [
-    ["another repository", '<https://api.github.com/repositories/789/hooks?per_page=100&page=2>; rel="next"'],
-    ["missing next", '<?per_page=100&page=2>; rel="last"'],
-    ["skipped page", '<?per_page=100&page=3>; rel="next"'],
-    ["early end", '<?per_page=100&page=2>; rel="next", <?per_page=100&page=3>; rel="last"'],
-    ["changed page size", '<?per_page=10&page=2>; rel="next"'],
-  ] as const) {
-    test(`incomplete hook enumeration is unknown for ${label}`, async () => {
-      const { host, repo } = createFactsHost(
-        fullOrgRoutes({
-          "/repos/acme/widget/hooks?per_page=100": json([], 200, { link }),
-          "/repos/acme/widget/hooks": json([]),
-        }),
-      );
-      const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
-      assert.equal(facts.integrations.status, "unknown");
     });
   }
 
@@ -1160,13 +538,11 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
       const { host, repo } = createFactsHost(
         fullOrgRoutes({
           "/repos/acme/widget/git/ref/heads/main": json({}, status),
-          [`/repos/acme/widget/git/commits/${SHA_B}`]: json({}, status),
         }),
       );
       const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
-      const { headIncludesBase, triggers_executor } = okValue(await host.liveFacts(target));
+      const { headIncludesBase } = okValue(await host.liveFacts(target));
       assert.deepEqual(headIncludesBase, { status: "unknown", reason: reason ?? "ancestry_unverified" });
-      assert.deepEqual(triggers_executor, { status: "unknown", reason: reason ?? "pushed_workflows_unverified" });
     }
   });
 
@@ -1177,38 +553,10 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
     assert.equal(facts.checks_on_head.status, "unknown");
   });
 
-  test("a foreign tree URL cannot establish an empty workflow set", async () => {
-    const { host, repo } = createFactsHost(
-      fullOrgRoutes({
-        [`/repos/acme/widget/git/commits/${SHA_A}`]: json({
-          sha: SHA_A,
-          tree: { sha: SHA_TREE, url: `https://api.github.com/repos/other/widget/git/trees/${SHA_TREE}` },
-        }),
-      }),
-    );
-    const facts = okValue(
-      await host.liveFacts({
-        repo,
-        effectClass: "git_push",
-        branch: "feat/x",
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
-      }),
-    );
-    assert.equal(facts.triggers_executor.status, "unknown");
-  });
-
-  test("rejects foreign repository URLs on hooks, Git objects and commit statuses", async () => {
+  test("rejects foreign repository URLs on commit statuses", async () => {
     const foreign = "https://api.github.com/repos/other/widget";
     const { host, repo } = createFactsHost(
       fullOrgRoutes({
-        "/repos/acme/widget/hooks?per_page=100": json([
-          { id: 1, url: `${foreign}/hooks/1`, active: true, events: ["push"] },
-        ]),
-        [`/repos/acme/widget/git/commits/${SHA_A}`]: json({
-          sha: SHA_A,
-          url: `${foreign}/git/commits/${SHA_A}`,
-          tree: { sha: SHA_TREE },
-        }),
         [`/repos/acme/widget/commits/${SHA_B}/status?per_page=100`]: json({
           sha: SHA_B,
           total_count: 1,
@@ -1223,223 +571,11 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         effectClass: "merge",
         branch: "feat/x",
         headSha: SHA_B,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.deepEqual(
-      [facts.integrations.status, facts.triggers_executor.status, facts.checks_on_head.status],
-      ["unknown", "unknown", "unknown"],
-    );
+    assert.equal(facts.checks_on_head.status, "unknown");
   });
-
-  for (const proposed of [true, false]) {
-    test(`never substitutes the old branch tip for a ${proposed ? "mirror-only" : "missing"} push commit`, async () => {
-      const { host, repo } = createFactsHost(
-        fullOrgRoutes({
-          "/repos/acme/widget/git/ref/heads/feat/x": json({
-            ref: "refs/heads/feat/x",
-            url: "https://api.github.com/repos/acme/widget/git/refs/heads/feat/x",
-            object: { sha: SHA_A, type: "commit" },
-          }),
-        }),
-      );
-      const facts = okValue(
-        await host.liveFacts({
-          repo,
-          effectClass: "git_push",
-          branch: "feat/x",
-          ...(proposed ? { pushedCommitTree: { commitSha: SHA_B, mirrorPath: "/mirror" } } : {}),
-        }),
-      );
-      assert.deepEqual(facts.triggers_executor, { status: "unknown", reason: "pushed_workflows_unverified" });
-    });
-  }
-
-  test("an unverified branch cannot rule out create", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes({ "/repos/acme/widget/git/ref/heads/feat/x": json({}, 403) }));
-    const facts = okValue(
-      await host.liveFacts({
-        repo,
-        effectClass: "git_push",
-        branch: "feat/x",
-        pushedCommitTree: pushedWorkflow("create"),
-      }),
-    );
-    assert.equal(facts.triggers_executor.status, "unknown");
-  });
-
-  test("a first push also fires create", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes());
-    const pushedCommitTree = pushedWorkflow("[push, create]");
-    for (const branch of ["feat/new", "feat/x"]) {
-      const { triggers_executor: triggers } = okValue(
-        await host.liveFacts({ repo, effectClass: "git_push", branch, pushedCommitTree }),
-      );
-      assert.equal(triggers.status, "known");
-      assert.deepEqual(
-        triggers.triggeredJobs.map((job) => job.event),
-        branch === "feat/new" ? ["push", "create"] : ["push"],
-      );
-    }
-  });
-
-  // Why: an answer that leaves a file out would tell the owner that nothing runs. Only a commit without the folder has none.
-  test("the workflow files of an unpushed commit are read whole from the mirror, or the jobs are unknown", async (t) => {
-    for (const format of ["sha1", "sha256"]) {
-      const root = mkdtempSync(join(tmpdir(), "github-workflows-"));
-      t.after(() => rmSync(root, { recursive: true, force: true }));
-      const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-      const git = (...args: string[]) =>
-        execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
-          cwd: root,
-          env,
-          encoding: "utf8",
-        }).trim();
-      const commit = () => {
-        git("add", "--all");
-        git("commit", "-q", "--allow-empty", "-m", "x");
-        return git("rev-parse", "HEAD");
-      };
-      const { host, repo } = createFactsHost(fullOrgRoutes());
-      const read = async (commitSha: string, mirrorPath = root) => {
-        const pushedCommitTree = { commitSha, mirrorPath };
-        const facts = okValue(
-          await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x", pushedCommitTree }),
-        );
-        const jobs = facts.triggers_executor;
-        return jobs.status === "known" ? jobs.triggeredJobs.map((job) => job.workflowPath) : jobs.reason;
-      };
-      const file = (name: string, before = "") =>
-        writeFileSync(
-          join(root, ".github/workflows", name),
-          `${before}on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n`,
-        );
-      git("init", "-q", "--template=", `--object-format=${format}`);
-
-      assert.deepEqual(await read(commit()), []);
-      mkdirSync(join(root, ".github/workflows/nested"), { recursive: true });
-      file("a b.yml", `# ${"\u00e9".repeat(100_000)}\n`);
-      file("c.YAML");
-      file("notes.md");
-      // GitHub doesn't look into folders.
-      file("nested/d.yml");
-      const head = commit();
-      assert.deepEqual(await read(head), [".github/workflows/a b.yml", ".github/workflows/c.YAML"]);
-      // The copy doesn't have the commit, or not yet. That can be over a moment later.
-      assert.equal(await read("1".repeat(head.length)), "upstream_error");
-      assert.equal(await read(head, join(root, "none")), "pushed_workflows_unverified");
-      rmSync(join(root, ".github"), { recursive: true });
-      symlinkSync("elsewhere", join(root, ".github"));
-      assert.equal(await read(commit()), "pushed_workflows_unverified");
-      // A copy that borrows its objects isn't trusted.
-      mkdirSync(join(root, ".git/objects/info"), { recursive: true });
-      writeFileSync(join(root, ".git/objects/info/alternates"), "/elsewhere\n");
-      assert.equal(await read(head), "pushed_workflows_unverified");
-      await host.dispose();
-    }
-  });
-
-  // Why: merging or editing a pull request opens nothing and adds no commit. The owner must not be told of such jobs.
-  test("a merge starts the jobs of a push, not those of a pull request", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes());
-    const pushedCommitTree = pushedWorkflow("[push, pull_request]");
-    for (const [effectClass, events] of [
-      ["open_pr", ["pull_request"]],
-      ["update_pr", []],
-      ["merge", ["push"]],
-    ] as const) {
-      const target = { repo, effectClass, branch: "feat/x", headSha: pushedCommitTree.commitSha, pushedCommitTree };
-      const { triggers_executor: triggers } = okValue(await host.liveFacts(target));
-      assert.equal(triggers.status, "known");
-      assert.deepEqual(
-        triggers.triggeredJobs.map((job) => job.event),
-        events,
-      );
-    }
-  });
-
-  // Why: the owner reads this list, and an approval falls when it changes. So it has to be exact, or unknown.
-  test("jobs are told apart by their runner group and kept in full for comparison", async () => {
-    const { host, repo } = createFactsHost(fullOrgRoutes());
-    const jobsOf = async (content: string, effectClass: "git_push" | "merge" = "git_push", name = "ci.yml") => {
-      const workflowFiles = [{ path: `.github/workflows/${name}`, content }];
-      const target = { repo, effectClass, branch: "feat/x", headSha: SHA_B };
-      const read = await host.liveFacts({ ...target, pushedCommitTree: { commitSha: SHA_B, workflowFiles } });
-      const { triggers_executor: jobs } = okValue(read);
-      return jobs.status === "unknown"
-        ? jobs.reason
-        : jobs.triggeredJobs.map(({ runsOn, runnerGroup }) => [runnerGroup, ...runsOn]);
-    };
-    const on = (runner: string) => `on: push\njobs:\n  ci:\n    runs-on: ${runner}\n`;
-    assert.deepEqual(await jobsOf(on("prod")), [[undefined, "prod"]]);
-    assert.deepEqual(await jobsOf(on("{ group: prod }")), [["prod"]]);
-    assert.deepEqual(await jobsOf(on("{ group: prod, labels: [linux, x64] }")), [["prod", "linux", "x64"]]);
-    assert.deepEqual(await jobsOf(on("{ labels: linux }")), [[undefined, "linux"]]);
-    assert.equal(await jobsOf(on("{ group: 1 }")), "workflow_parse_error");
-    assert.equal(await jobsOf(on("{}")), "workflow_parse_error");
-
-    // GitHub may run it, and leaving it out would say "none".
-    assert.equal(await jobsOf(on("linux"), "git_push", "a\\b.yml"), "workflow_parse_error");
-    const many = Array.from({ length: 2_000 }, (_, index) => `  job${index}:\n    runs-on: linux\n`).join("");
-    assert.equal((await jobsOf(`on: push\njobs:\n${many}`)).length, 2_000);
-    assert.deepEqual(await jobsOf(`name: ${"n".repeat(300_000)}\n${on("linux")}`), [[undefined, "linux"]]);
-
-    // A merge starts no job of a pull request event, so that job's runner doesn't matter to it.
-    const opened = `on: pull_request\njobs:\n  ci:\n    runs-on: \${{ matrix.os }}\n`;
-    assert.deepEqual(await jobsOf(opened, "merge"), []);
-    assert.equal(
-      await jobsOf(opened.replace("pull_request", "{ pull_request: { types: [closed] } }"), "merge"),
-      "workflow_parse_error",
-    );
-  });
-
-  // Why: a lasting reason voids an approval that named the jobs. A repository that can't be read just now is none.
-  test("the jobs are unknown for the same passing reason as the repository", async () => {
-    const { host, repo } = createFactsHost(
-      fullOrgRoutes({
-        "/repos/acme/widget": () => {
-          throw new DOMException("Timed out", "TimeoutError");
-        },
-      }),
-    );
-    const read = await host.liveFacts({
-      repo,
-      effectClass: "open_pr",
-      branch: "feat/x",
-      baseBranch: "main",
-      pushedCommitTree: pushedWorkflow("push"),
-    });
-    assert.deepEqual(okValue(read).triggers_executor, { status: "unknown", reason: "timeout" });
-  });
-
-  // A stale snapshot or old ref must never hide workflows on the proposed commit.
-  for (const proposal of [
-    { headSha: SHA_B, pushedCommitTree: { commitSha: SHA_A, workflowFiles: [] } },
-    { pushedCommitTree: { commitSha: SHA_B, mirrorPath: "/mirror" } },
-  ]) {
-    test(`reads the exact proposed commit using ${proposal.headSha ? "headSha" : "the mirror commit SHA"}`, async () => {
-      const root = "1".repeat(64);
-      const { host, repo } = createFactsHost(
-        fullOrgRoutes({
-          "/repos/acme/widget/git/ref/heads/feat/x": json({
-            ref: "refs/heads/feat/x",
-            url: "https://api.github.com/repos/acme/widget/git/refs/heads/feat/x",
-            object: { sha: SHA_A, type: "commit" },
-          }),
-          [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: root } }),
-          ...workflowRoutes("on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n", root),
-        }),
-      );
-      const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x", ...proposal }));
-      assert.equal(facts.triggers_executor.status, "known");
-      assert.deepEqual(
-        facts.triggers_executor.triggeredJobs.map((j) => [j.source, j.jobId, j.event]),
-        [["pushed", "ci", "push"]],
-      );
-      assert.equal(facts.checks_on_head.status, "known");
-      assert.equal(facts.checks_on_head.checks.headSha, SHA_B);
-    });
-  }
 
   // Why: facts must verify the repository, ref and commit identity returned by GitHub so another repo, branch, SHA or fork PR can never satisfy a fact.
   test("fails closed when upstream responses name a different repository, ref, commit SHA or fork PR", async () => {
@@ -1461,7 +597,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(wrongRepoFacts.repo_visibility.status, "unknown");
@@ -1497,7 +633,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(wrongEntityFacts.ref_state.status, "unknown");
@@ -1506,15 +642,9 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
   });
 
   // Why: total_count mismatches, paginated branch rules, and unresolved ruleset bypass actors must never yield silently truncated or bypass-blind facts.
-  test("verifies total_count, paginates branch rules, resolves bypass actors, and classifies outside collaborators", async () => {
+  test("verifies total_count, paginates branch rules and resolves bypass actors", async () => {
     const mismatch = createFactsHost(
       fullOrgRoutes({
-        "/orgs/acme/installations?per_page=100": json({
-          total_count: 2,
-          installations: [
-            { id: 34, app_id: 12, app_slug: "factory-bot", permissions: { contents: "read", pull_requests: "read" } },
-          ],
-        }),
         [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({
           total_count: 2,
           check_runs: [CHECK_RUN],
@@ -1529,22 +659,13 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(mismatchFacts.audience.status, "unknown");
-    assert.equal(mismatchFacts.integrations.status, "unknown");
     assert.equal(mismatchFacts.checks_on_head.status, "unknown");
 
-    const paginatedAndOutside = createFactsHost(
+    const paginated = createFactsHost(
       fullOrgRoutes({
-        "/repos/acme/widget/collaborators?affiliation=all&per_page=100": json([
-          { id: 101, login: "alice", role_name: "maintain" },
-          { id: 202, login: "bob", role_name: "write" },
-        ]),
-        "/repos/acme/widget/collaborators?affiliation=outside&per_page=100": json([
-          { id: 202, login: "bob", role_name: "write" },
-        ]),
         "/repos/acme/widget/rules/branches/main?per_page=100": json(
           [
             {
@@ -1579,26 +700,16 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
       }),
     );
     const fullFacts = okValue(
-      await paginatedAndOutside.host.liveFacts({
-        repo: paginatedAndOutside.repo,
+      await paginated.host.liveFacts({
+        repo: paginated.repo,
         effectClass: "merge",
         branch: "feat/x",
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(fullFacts.audience.status, "known");
-    if (fullFacts.audience.status === "known") {
-      assert.deepEqual(
-        fullFacts.audience.members.map((m) => [m.accountId, m.affiliation]),
-        [
-          ["github:user:101", "direct"],
-          ["github:user:202", "outside"],
-        ],
-      );
-    }
     assert.equal(fullFacts.branch_protection.status, "known");
     if (fullFacts.branch_protection.status === "known") {
       assert.equal(fullFacts.branch_protection.requirePullRequest, true);
@@ -1631,7 +742,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.deepEqual(aheadFacts.headIncludesBase, {
@@ -1664,7 +775,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.deepEqual(divergedFacts.headIncludesBase, {
@@ -1687,7 +798,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         branch: "feat/new",
         baseBranch: "main",
         headSha: SHA_B,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(unpushedFacts.headIncludesBase.status, "unknown");
@@ -1742,7 +853,7 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
         baseBranch: "main",
         headSha: SHA_B,
         prNumber: 42,
-        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+        pushedCommitTree: { commitSha: SHA_B },
       }),
     );
     assert.equal(facts.pr_state.status, "known");

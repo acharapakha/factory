@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:UndoOwnInput:1
+title: UndoOwnInput
+$comment: "lifecycle: draft."
+description: Take back one change of the owner's own layer with a new change.
+type: object
+additionalProperties: false
+required: [requestId, commit]
+properties:
+  requestId: { type: string, format: uuid, description: The answer repeats it. }
+  commit: { type: string, maxLength: 64 }

@@ -492,14 +492,12 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     const entry = initial.value;
     const get = (url: string) => entry.send(url, "GET");
     const repoUrl = `${base.value}/repos/${owner}/${name}`;
-    const orgUrl = `${base.value}/orgs/${owner}`;
     const aliases = new Map<string, string>();
     return ok({
       baseUrl: base.value,
       repoUrl,
-      setPaginationIds(repoId, orgId) {
-        if (repoId !== undefined) aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
-        if (orgId !== undefined) aliases.set(orgUrl, `${base.value}/organizations/${orgId}`);
+      setRepositoryId(repoId) {
+        aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
       },
       hostname,
       invalidated: entry.invalidated,
