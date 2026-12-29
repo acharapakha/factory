@@ -1,7 +1,6 @@
 // The smallest work-source connector that passes the suite: it only polls, and has no webhooks, milestones,
-// client IDs, proven authors or writing of relations. `TrackerApi` is what the tool offers; a real connector
-// implements it with the tool's HTTP API or program. Take only types from the factory: a folder of your own
-// can't import its code.
+// client IDs, proven authors or writing of relations. `TrackerApi` describes the example HTTP service.
+// Take only types from the factory: a folder of your own can't import its code.
 
 import type {
   ObjectAuthorshipEvidence,
@@ -12,6 +11,7 @@ import type {
   WorkflowStateCategory,
   WorkSource,
   WorkSourceComment,
+  WorkSourceConnector,
   WorkSourceEffectClass,
   WorkSourceError,
   WorkSourceIntegrationSnapshot,
@@ -96,6 +96,41 @@ export interface TrackerApi {
   update(id: string, patch: Patch): Promise<Ticket>;
   addNote(ticketId: string, body: string): Promise<Note>;
 }
+
+const TRACKER_URL = "https://tracker.example";
+
+export const connector: WorkSourceConnector = {
+  id: "connector-example",
+  title: "Example tracker",
+  open({ connectorInstanceId, allowedTeamIds, secret }) {
+    async function request<T>(path: string, method = "GET", body?: object): Promise<T> {
+      const response = await fetch(`${TRACKER_URL}${path}`, {
+        method,
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${await secret("token")}`,
+          "Content-Type": "application/json",
+        },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+      });
+      if (!response.ok) throw Object.assign(new Error("The tracker refused the request."), { status: response.status });
+      return (await response.json()) as T;
+    }
+
+    const api: TrackerApi = {
+      me: () => request("/me"),
+      team: (id) => request(`/team?id=${encodeURIComponent(id)}`),
+      states: (id) => request(`/states?teamId=${encodeURIComponent(id)}`),
+      tickets: () => request("/tickets"),
+      notes: () => request("/notes"),
+      links: () => request("/links"),
+      create: (ticket) => request("/tickets", "POST", ticket),
+      update: (id, patch) => request(`/tickets?id=${encodeURIComponent(id)}`, "PATCH", patch),
+      addNote: (ticketId, body) => request("/notes", "POST", { ticketId, body }),
+    };
+    return connect(api, { instanceId: connectorInstanceId, allowedTeamIds });
+  },
+};
 
 const KINDS: Readonly<Record<WorkSourceEffectClass, WorkSourceRenderPayload["kind"]>> = {
   work_source_create_issue: "create_issue",
@@ -415,7 +450,7 @@ export function connect(
           tickets.push({
             key: ticket.key,
             title: ticket.title,
-            url: `https://tracker.example/${encodeURIComponent(ticket.key)}`,
+            url: `${TRACKER_URL}/${encodeURIComponent(ticket.key)}`,
             category: category as "unstarted" | "started",
             priority: ticket.priority,
             createdAtMs: ticket.createdAtMs,

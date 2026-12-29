@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 
 const SCRIPT = join(import.meta.dirname, "../scripts/check-connector.ts");
@@ -25,6 +25,8 @@ function check(kind: string, folder: string, flags: string[] = [], variables: No
 function connector(source?: string): string {
   const folder = mkdtempSync(join(temporary, "connector-"));
   if (source !== undefined) writeFileSync(join(folder, "conformance.ts"), source);
+  const id = JSON.stringify(basename(folder));
+  writeFileSync(join(folder, "index.ts"), `export const connector = { id: ${id}, title: "Tracker", open() {} };\n`);
   return folder;
 }
 
@@ -39,12 +41,41 @@ test("a fault ends with 1 and names its case", () => {
   assert.match(run.output, /✖ .*listQueue gives/);
 });
 
+test("a work-source without a plain connector export is refused before the suite", () => {
+  const stub = JSON.stringify(join(FIXTURES, "work-source-stub.ts"));
+  const folder = connector(`export { openInMemoryWorkSource as open } from ${stub};\n`);
+  for (const entry of [
+    "export const open = () => {};",
+    "export const connector = { id: 'tracker', title: 'Tracker' };",
+    "export const connector = new (class { id = 'tracker'; title = 'Tracker'; open() {} })();",
+  ]) {
+    writeFileSync(join(folder, "index.ts"), entry);
+    const run = check("work-source", folder);
+    assert.equal(run.status, 1, run.output);
+    assert.equal(
+      run.output,
+      `${join(folder, "index.ts")} must export a plain object \`connector\` with id, title and open.\n`,
+    );
+  }
+});
+
+test("a work-source with a different connector id is refused before the suite", () => {
+  const stub = JSON.stringify(join(FIXTURES, "work-source-stub.ts"));
+  const folder = connector(`export { openInMemoryWorkSource as open } from ${stub};\n`);
+  const file = join(folder, "index.ts");
+  writeFileSync(file, "export const connector = { id: 'another-tracker', title: 'Tracker', open() {} };");
+  const run = check("work-source", folder);
+  assert.equal(run.status, 1, run.output);
+  assert.equal(run.output, `${file} must use the folder name as its connector id.\n`);
+});
+
 test("a worker runtime is checked against its own suite", () => {
   const standIn = JSON.stringify(join(FIXTURES, "stand-in.ts"));
-  const run = check(
-    "worker-runtime",
-    connector(`import { openStandIn } from ${standIn};\nexport const open = async () => openStandIn("lines");\n`),
+  const folder = connector(
+    `import { openStandIn } from ${standIn};\nexport const open = async () => openStandIn("lines");\n`,
   );
+  rmSync(join(folder, "index.ts"));
+  const run = check("worker-runtime", folder);
   assert.equal(run.status, 0, run.output);
 });
 
