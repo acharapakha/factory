@@ -1,0 +1,84 @@
+// The owner's own layer over HTTP: what is there, one more entry, and taking a change back.
+import {
+  type ClientPrincipal,
+  type OwnChange,
+  type OwnList,
+  validateAddOwnInput,
+  validateUndoOwnInput,
+} from "@acharapakha/factory-contracts";
+import { addOwn, listOwn, type OwnKind, undoOwn } from "@acharapakha/factory-platform/own";
+import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
+
+/** Nothing may use these before the owner has said yes, and no command says it yet. */
+const WAITING: readonly OwnKind[] = ["tool", "connector"];
+
+/** Every error of the own layer is one sentence for the owner, without a path. */
+const refused = (error: unknown) => {
+  if (!(error instanceof Error)) throw error;
+  return { variant: "refused" as const, reason: error.message };
+};
+
+export function ownBindings(
+  root: string,
+  ownsInstance: (who: ClientPrincipal) => Promise<boolean>,
+): readonly Binding[] {
+  /** The owner in person: no chat, no program with a login of its own and no agent. */
+  const isOwner = async (caller: ClientPrincipal) => caller.verifiedOwnerChannel && (await ownsInstance(caller));
+
+  /** Nothing is written unscanned, or for a login that ended during the scan. */
+  async function mayWrite(check: CheckCommand | undefined, checkLogin: CheckCommand | undefined) {
+    if (!check || !checkLogin) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    await check();
+    await checkLogin();
+  }
+
+  const list: Binding[1] = async (caller): Promise<OwnList | undefined> => {
+    if (!(await isOwner(caller))) return;
+    const answer = await listOwn(root).then(
+      (entries) => ({
+        variant: "listed" as const,
+        entries: entries.map(({ kind, name, commit, time, why }) => ({
+          kind,
+          name,
+          state: WAITING.includes(kind) ? ("waiting" as const) : ("on" as const),
+          commit,
+          time,
+          why,
+        })),
+      }),
+      refused,
+    );
+    return { answer };
+  };
+
+  const add: Binding[1] = async (caller, input, _params, _stepUp, check, _clean, checkLogin) => {
+    if (!(await isOwner(caller))) return;
+    if (!validateAddOwnInput(input)) throw new OperationProblem("invalid_request");
+    await mayWrite(check, checkLogin);
+    const { requestId, kind, name, why } = input;
+    const files = input.files.map(({ path, content, executable }) => ({ path, bytes: content, executable }));
+    // The own layer refuses a kind that it doesn't know.
+    const answer = await addOwn(root, { kind: kind as OwnKind, name, files, why }).then(
+      (commit) => (commit ? { variant: "changed" as const, commit } : { variant: "unchanged" as const }),
+      refused,
+    );
+    return { requestId, answer } satisfies OwnChange;
+  };
+
+  const undo: Binding[1] = async (caller, input, _params, _stepUp, check, _clean, checkLogin) => {
+    if (!(await isOwner(caller))) return;
+    if (!validateUndoOwnInput(input)) throw new OperationProblem("invalid_request");
+    await mayWrite(check, checkLogin);
+    const answer = await undoOwn(root, input.commit).then(
+      (commit) => ({ variant: "changed" as const, commit }),
+      refused,
+    );
+    return { requestId: input.requestId, answer } satisfies OwnChange;
+  };
+
+  return [
+    ["ListOwn", list],
+    ["AddOwn", add],
+    ["UndoOwn", undo],
+  ];
+}

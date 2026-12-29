@@ -1,6 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
+import type { ActorRef, ClientPrincipal, Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
@@ -13,6 +13,7 @@ import { databaseLogin, openDatabase, StartError } from "./database.ts";
 import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
+import { ownBindings } from "./own.ts";
 import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
@@ -89,6 +90,9 @@ export async function openItems(
   const requests = env.FACTORY_PROJECT_REQUESTS;
   if (requests !== undefined && !isAbsolute(requests))
     throw new StartError("FACTORY_PROJECT_REQUESTS must be an absolute folder.");
+  const ownRoot = env.FACTORY_OWN_ROOT;
+  if (ownRoot !== undefined && !isAbsolute(ownRoot))
+    throw new StartError("FACTORY_OWN_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
   const passes = new Map<ProjectId, { pins: ReadonlySet<Digest>; expiresAt: number }>();
   const passed = (projectId: ProjectId) => {
@@ -125,6 +129,10 @@ export async function openItems(
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const researchAvailable = !!files;
   const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed, researchAvailable });
+  const ownsInstance = async (who: ActorRef | ClientPrincipal) => {
+    const instance = await opened.resolveScope(who, "_instance");
+    return instance.ok && isOwner(instance.value);
+  };
   const bindings = [
     ...admissionBindings(db, servingBuild),
     settingsBinding(
@@ -149,12 +157,10 @@ export async function openItems(
       folder: requests,
       db,
       bootId: env.FACTORY_BOOT_ID,
-      async ownsInstance(who) {
-        const instance = await opened.resolveScope(who, "_instance");
-        return instance.ok && isOwner(instance.value);
-      },
+      ownsInstance,
       listProjects: (caller) => db.listProjects(caller),
     }),
+    ...(ownRoot === undefined ? [] : ownBindings(ownRoot, ownsInstance)),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({

@@ -20,6 +20,14 @@ export const operations = [
     },
   },
   {
+    operationId: "AddOwn",
+    method: "POST",
+    path: "/v1/instance/own",
+    scope: "instance",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:configuration:AddOwnInput:1" },
+  },
+  {
     operationId: "AnswerAsk",
     method: "POST",
     path: "/v1/projects/{projectId}/pipelines/{id}/answers",
@@ -746,6 +754,7 @@ export const operations = [
       ],
     },
   },
+  { operationId: "ListOwn", method: "GET", path: "/v1/instance/own", scope: "instance", status: 200, input: null },
   {
     operationId: "ListWork",
     method: "GET",
@@ -1072,6 +1081,14 @@ export const operations = [
       targets: [],
       matchCommandId: false,
     },
+  },
+  {
+    operationId: "UndoOwn",
+    method: "POST",
+    path: "/v1/instance/own/undo",
+    scope: "instance",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:configuration:UndoOwnInput:1" },
   },
   {
     operationId: "UpdateMachineSettings",

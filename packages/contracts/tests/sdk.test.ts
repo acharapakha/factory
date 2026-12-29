@@ -230,6 +230,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
   const client = sdk.createClient({ ...options, onDeprecation: (notice: string) => notices.push(notice) });
   assert.deepEqual(Object.keys(client).sort(), [
     "acquireLease",
+    "addOwn",
     "answerAsk",
     "askDesk",
     "awaitDisposition",
@@ -292,6 +293,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "listHumanSteps",
     "listInstanceProjects",
     "listLeases",
+    "listOwn",
     "listWork",
     "pauseWork",
     "prepareEnrollment",
@@ -310,6 +312,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "submitDirection",
     "submitIntake",
     "submitSteer",
+    "undoOwn",
     "updateMachineSettings",
     "updateProjectSettings",
     "updateUserSettings",

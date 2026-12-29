@@ -80,6 +80,9 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
       "result",
       "connector_guide",
       "connector_check",
+      "own_list",
+      "own_add",
+      "own_undo",
     ],
   );
   assert.match(client.getInstructions() ?? "", /login create <device> --chats/);

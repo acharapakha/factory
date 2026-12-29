@@ -22,6 +22,7 @@ imports:
   - feature-projects
   - feature-session
   - platform-db
+  - platform-own
   - platform-packs
   - platform-scan
   - platform-skills
@@ -45,7 +46,15 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 
 `pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). It answers only a request whose `Host` is the address and port it was called on and that has no `Origin`, so a web page in a browser gets nothing. A client must therefore use the address that the process prints, not `localhost`. The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
-The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. It throws `OperationProblem` with a declared code for any other refusal. Any other error closes the connection without an answer. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+The HTTP binding accepts an injected request-bound client authenticator.
+Without one, protected requests answer unauthenticated.
+The binding checks login before version, route and input.
+Credentials stay in the authentication binding and verifier.
+Protected handlers receive the validated client principal, parsed input and path parameters.
+A handler returns no value for either missing or forbidden targets, which produces the same access problem.
+It throws `OperationProblem` with a declared code for any other refusal.
+Any other error closes the connection without an answer.
+Request bodies are limited to 64 KiB, that of `AddOwn` to 2 MiB and 64 KiB, and to a five-second read deadline, with the connection closed on refusal.
 
 ### Items
 
@@ -121,6 +130,17 @@ For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
 If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
+
+### The own layer
+
+`ListOwn`, `AddOwn` and `UndoOwn` read and change what the owner keeps for the whole factory, through `platform-own`.
+Only the owner in person may use them, and must own the installation (`_instance`).
+A chat, a program with a login of its own and everybody else get `access_denied`, and the tools of a running agent don't include them.
+`FACTORY_OWN_ROOT` names the folder, an absolute path.
+Without it the three operations are not registered.
+The whole input goes through the secret scan before anything is written.
+A refusal of the own layer is no HTTP problem: the answer holds its sentence unchanged.
+`ListOwn` calls instructions, skills and kinds of work `on`, and tools and connectors `waiting`, because nothing takes the owner's yes for them yet.
 
 ### Projects of the installation
 

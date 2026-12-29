@@ -60,6 +60,10 @@ const REFUSED = [
   "VerifyInstanceSettingsChallenge",
   "VerifySettingsChallenge",
   "WithdrawApproval",
+  // The owner's own layer.
+  "AddOwn",
+  "ListOwn",
+  "UndoOwn",
   // Control over work, projects and access.
   "CancelWork",
   "ChangeProject",

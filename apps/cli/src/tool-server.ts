@@ -11,7 +11,7 @@ import { DIGEST } from "./receipt-store.ts";
 import { type Progress, type Reason, summary, type Work } from "./status-text.ts";
 import { factoryRegistry } from "./verbs.ts";
 
-type Input = Readonly<Record<string, string | number | undefined>>;
+type Input = Readonly<Record<string, string | number | readonly object[] | undefined>>;
 type Json = Readonly<Record<string, unknown>>;
 
 /** What fits an agent's context well. A page of text says where the next one starts. */
@@ -209,6 +209,8 @@ export function toolServer(): McpServer {
     required: readonly string[],
     command: (input: Input) => Command,
     writes = false,
+    // Only the owner's login may use the own layer. For every other tool that login stays refused.
+    ownersLogin = false,
   ) {
     const project = id("Needed only when there are several projects.");
     const schema = { type: "object", properties: { ...properties, project }, required: [...required] } as const;
@@ -221,7 +223,7 @@ export function toolServer(): McpServer {
       },
       (input, ctx) => {
         const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
-        const registry = factoryRegistry(agentBinding, { checkLogin, signal });
+        const registry = factoryRegistry(agentBinding, { signal, ...(!ownersLogin && { checkLogin }) });
         return run(input, command(input), registry, reports);
       },
     );
@@ -349,6 +351,62 @@ export function toolServer(): McpServer {
     { id: { type: "string", pattern: "^[a-z0-9-]+$", description: "The folder's name." }, from },
     ["id"],
     (input) => ({ words: ["connector", "check", word(input.id)] }),
+  );
+  const ownLogin =
+    "It needs the owner's login in the file that FACTORY_TOKEN_FILE names. Every other tool refuses that login, so the owner sets up a server of its own for these three.";
+  tool(
+    "own_list",
+    `What the user keeps in their own layer for the whole factory: kind, name, last change and its commit, and whether it is on or waiting for the user's yes. ${ownLogin}`,
+    {},
+    [],
+    () => ({ words: ["own", "list"] }),
+    false,
+    true,
+  );
+  tool(
+    "own_add",
+    `Put an entry into the user's own layer, only when the user wants it. It replaces an earlier one of the same kind and name. ${ownLogin}`,
+    {
+      kind: { type: "string", description: "instruction, skill, work-type, tool or connector." },
+      name: {
+        type: "string",
+        maxLength: 128,
+        description:
+          "Small letters, digits and hyphens. An instruction is all, lead, validator, researcher, implement, review or investigate.",
+      },
+      files: {
+        type: "array",
+        description:
+          "The whole entry. An instruction is the one file <name>.md, a kind of work the one file <name>.yaml.",
+        items: {
+          type: "object",
+          properties: {
+            path: { type: "string", maxLength: 1024, description: "The path inside the entry, such as SKILL.md." },
+            content: { type: "string", description: "The text of the file, without any key or login." },
+            executable: { type: "boolean" },
+          },
+          required: ["path", "content"],
+          additionalProperties: false,
+        },
+      },
+      why: { type: "string", maxLength: 2000, description: "Why it changes, for the list." },
+    },
+    ["kind", "name", "files", "why"],
+    (input) => ({
+      options: [...named("why", input.why), `--files=${JSON.stringify(input.files)}`],
+      words: ["own", "add", word(input.kind), word(input.name)],
+    }),
+    true,
+    true,
+  );
+  tool(
+    "own_undo",
+    `Take back one change of the user's own layer, only when the user wants it. ${ownLogin}`,
+    { commit: { type: "string", pattern: "^[0-9a-f]{4,64}$", description: "The commit from factory_own_list." } },
+    ["commit"],
+    (input) => ({ words: ["own", "undo", word(input.commit)] }),
+    true,
+    true,
   );
   return server;
 }

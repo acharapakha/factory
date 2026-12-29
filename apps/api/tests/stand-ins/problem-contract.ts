@@ -70,4 +70,5 @@ Object.assign(process.env, {
   FACTORY_PROJECTS: projectId,
   FACTORY_INSTANCE_ID: caller.actor.instanceId,
   FACTORY_API_PORT: "0",
+  FACTORY_OWN_ROOT: "/unused/own",
 });
