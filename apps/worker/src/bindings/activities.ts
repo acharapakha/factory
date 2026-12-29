@@ -339,6 +339,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.probe.v1",
   "effect.propose.v1",
   "effect.reconcile.v1",
+  "effect.settleRound.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
   "gate.outsideReview.v1",

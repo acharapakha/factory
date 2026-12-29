@@ -102,7 +102,7 @@ describe("ticket rounds", () => {
     const factory = healthy();
     const read = factory["pipeline.readRound.v1"];
     const dispatch = fakes["effect.dispatch.v1"];
-    const probe = fakes["effect.probe.v1"];
+    const probe = fakes["effect.settleRound.v1"];
     if (!read || !dispatch || !probe) expect.unreachable();
     let readable = false;
     let shipment: StepDispatchRequest | undefined;
@@ -131,7 +131,7 @@ describe("ticket rounds", () => {
           }
           return result;
         },
-        "effect.probe.v1": async (input) => {
+        "effect.settleRound.v1": async (input) => {
           if (input.stepId === "merge" && !readable) return { code: "probe_unavailable", retryable: true };
           const result = await probe(input);
           if (input.stepId === "merge") mergedOperationId = input.operationId;
@@ -142,13 +142,13 @@ describe("ticket rounds", () => {
         await approve(item, "appr-1");
         await item.called("pipeline.readRound.v1");
         expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
-        expect(item.inputs("effect.probe.v1")).toContainEqual(
+        expect(item.inputs("effect.settleRound.v1")).toContainEqual(
           expect.objectContaining({ stepId: "merge", scope: expect.objectContaining({ itemId: item.itemId }) }),
         );
-        const polls = item.inputs("effect.probe.v1").length;
+        const polls = item.inputs("effect.settleRound.v1").length;
         const writes = item.inputs("pipeline.recordTransition.v1").length;
         await item.sleep("2 seconds");
-        expect(item.inputs("effect.probe.v1")).toHaveLength(polls);
+        expect(item.inputs("effect.settleRound.v1")).toHaveLength(polls);
         expect(item.inputs("pipeline.recordTransition.v1")).toHaveLength(writes);
         await item.sleep("1 minute");
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
@@ -158,7 +158,7 @@ describe("ticket rounds", () => {
         expect((await item.result()).item.tag).toBe("closed");
         expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
         const merge = item.inputs("effect.dispatch.v1").at(-1) as StepDispatchRequest;
-        expect(item.inputs("effect.probe.v1").at(-1)).toMatchObject({
+        expect(item.inputs("effect.settleRound.v1").at(-1)).toMatchObject({
           operationId: merge.operationId,
           stepId: "merge",
           scope: merge.scope,
@@ -179,7 +179,7 @@ describe("ticket rounds", () => {
         const store = healthy();
         const read = store["pipeline.readRound.v1"];
         const dispatch = fakes["effect.dispatch.v1"];
-        const probe = fakes["effect.probe.v1"];
+        const probe = fakes["effect.settleRound.v1"];
         if (!read || !dispatch || !probe) expect.unreachable();
         let lost: StepDispatchRequest | undefined;
         let proved = false;
@@ -220,8 +220,7 @@ describe("ticket rounds", () => {
               }
               throw ApplicationFailure.nonRetryable("lost", "invalid_request");
             },
-            "effect.probe.v1": async (input) => {
-              if (input.from !== "round") return probe(input);
+            "effect.settleRound.v1": async (input) => {
               proved = true;
               if (!absent) return probe(input);
               return {
@@ -247,8 +246,8 @@ describe("ticket rounds", () => {
               expect(transitions.find((t) => t.enteredStage && t.reasonRef)?.reasonRef).toBe("merge_refused");
             } else {
               expect(result.lastEscalation).toBeNull();
-              const roundProbes = item.inputs("effect.probe.v1") as { from: string }[];
-              expect(roundProbes.filter(({ from }) => from === "round")).toHaveLength(answer === "stored" ? 0 : 1);
+              const roundProbes = item.inputs("effect.settleRound.v1");
+              expect(roundProbes).toHaveLength(answer === "stored" ? 0 : 1);
               expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(1);
               expect(item.inputs("intake.startRepair.v1")).toStrictEqual(item.inputs("gate.verifyMain.v1"));
               expect(item.inputs("intake.startRepair.v1")).toHaveLength(1);
@@ -264,7 +263,7 @@ describe("ticket rounds", () => {
     const store = healthy();
     const read = store["pipeline.readRound.v1"];
     const dispatch = fakes["effect.dispatch.v1"];
-    const probe = fakes["effect.probe.v1"];
+    const probe = fakes["effect.settleRound.v1"];
     if (!read || !dispatch || !probe) expect.unreachable();
     let shipment: RoundState["shipment"];
     let push: StepDispatchRequest | undefined;
@@ -298,7 +297,7 @@ describe("ticket rounds", () => {
           }
           return dispatch(input);
         },
-        "effect.probe.v1": async (input) => {
+        "effect.settleRound.v1": async (input) => {
           if (!shipment || !push?.approval || input.stepId !== "push")
             return { code: "probe_unavailable", retryable: true };
           const { operationKey } = push;

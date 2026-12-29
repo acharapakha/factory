@@ -280,11 +280,11 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
           answer?.receiptState === "denied";
         if (answer?.receiptState === "denied") {
           refusal = reported(answer.recoveryRef ?? "approval_outdated");
-          await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
+          await run.finish(orNull(run.call.settleRound({ operationId, stepId, scope })));
         }
       }
     } else {
-      const proof = await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
+      const proof = await run.finish(orNull(run.call.settleRound({ operationId, stepId, scope })));
       if (proof && "variant" in proof) {
         const absent = proof.variant === "absent" && proof.authoritative;
         settled = proof.variant === "present_matching" || absent;

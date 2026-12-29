@@ -1974,7 +1974,7 @@ describe("ship storage", () => {
     return { ...f, look, before: sent, settle, uses };
   }
   const roundProbe = (f: Awaited<ReturnType<typeof factory>>, stepId: string, operationId = f.operationId) =>
-    f.broker["effect.probe.v1"]({ operationId, scope: f.proposal.scope, stepId, from: "round" });
+    f.broker["effect.settleRound.v1"]({ operationId, scope: f.proposal.scope, stepId });
 
   async function nextRound(f: Awaited<ReturnType<typeof factory>>) {
     const {

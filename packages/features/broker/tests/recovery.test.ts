@@ -5,7 +5,7 @@ import { fixture, head, merged, old } from "./fakes.ts";
 type Fixture = ReturnType<typeof fixture>;
 const MINUTE = 60_000;
 const roundProbe = (f: Fixture, stepId: string) =>
-  f.api["effect.probe.v1"]({ operationId: f.store.op.operationId, scope: f.proposal.scope, stepId, from: "round" });
+  f.api["effect.settleRound.v1"]({ operationId: f.store.op.operationId, scope: f.proposal.scope, stepId });
 
 /** Ships up to the step, whose sender then dies after its reservation was stored and before the call. */
 async function dies(f: Fixture, stepId: string) {
@@ -154,7 +154,7 @@ describe("recovery", () => {
     await f.probe("merge", "reconciling");
     expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
 
-    const recover = () => f.api["effect.probe.v1"]({ operationId, stepId, scope, from: "round" });
+    const recover = () => f.api["effect.settleRound.v1"]({ operationId, stepId, scope });
     await expect(recover()).resolves.toMatchObject({ code: "timeout" });
     await expect(recover()).resolves.toMatchObject({ code: "timeout" });
     expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);

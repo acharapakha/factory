@@ -8,6 +8,7 @@ import type { PartialDisposition } from "../types/effects/PartialDisposition.ts"
 import type { ProbeFailure } from "../types/effects/ProbeFailure.ts";
 import type { ProbeResult } from "../types/effects/ProbeResult.ts";
 import type { ReceiptState } from "../types/effects/ReceiptState.ts";
+import type { RoundSettlementRequest } from "../types/effects/RoundSettlementRequest.ts";
 import type { StepDispatchRequest } from "../types/effects/StepDispatchRequest.ts";
 import type { StepDisposition } from "../types/effects/StepDisposition.ts";
 import type { StepProbeRequest } from "../types/effects/StepProbeRequest.ts";
@@ -29,6 +30,7 @@ export declare const validatePartialDisposition: Validator<PartialDisposition>;
 export declare const validateProbeFailure: Validator<ProbeFailure>;
 export declare const validateProbeResult: Validator<ProbeResult>;
 export declare const validateReceiptState: Validator<ReceiptState>;
+export declare const validateRoundSettlementRequest: Validator<RoundSettlementRequest>;
 export declare const validateStepDispatchRequest: Validator<StepDispatchRequest>;
 export declare const validateStepDisposition: Validator<StepDisposition>;
 export declare const validateStepProbeRequest: Validator<StepProbeRequest>;

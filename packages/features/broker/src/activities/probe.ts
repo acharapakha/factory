@@ -4,6 +4,7 @@ import {
   type BaseJoinRequest,
   type ProbeFailure,
   type ProbeResult,
+  type RoundSettlementRequest,
   type StepProbeRequest,
   type StepReconciliation,
   validateDigest,
@@ -275,7 +276,24 @@ async function verify(tx: BrokerTransaction, op: BrokerOperation, observation: O
  * due, the activity fails once with that time as its retry, so the proof doesn't wait for the longer pause.
  */
 export async function probe(deps: BrokerDependencies, input: StepProbeRequest): Promise<ProbeResult | ProbeFailure> {
-  const { result, retryInMs } = await look(deps, input);
+  return probeResult(await deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx)));
+}
+
+export async function settleRound(
+  deps: BrokerDependencies,
+  input: RoundSettlementRequest,
+): Promise<ProbeResult | ProbeFailure> {
+  const { stepId } = input;
+  return probeResult(
+    await deps.store.transaction(input.operationId, (tx) => {
+      const op = operation(tx, input);
+      const previous = op.observations.findLast((o) => o.stepId === stepId);
+      return checkRound(deps, tx, op, stepId, previous);
+    }),
+  );
+}
+
+function probeResult({ result, retryInMs }: Awaited<ReturnType<typeof checkStep>>) {
   if (retryInMs === undefined) return result;
   throw ApplicationFailure.create({
     message: "The step was not found. Its absence is no proof yet.",
@@ -316,10 +334,6 @@ export async function readProbe(deps: Probes, op: BrokerOperation, stepId: strin
   return proof;
 }
 
-function look(deps: BrokerDependencies, input: StepProbeRequest) {
-  return deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx));
-}
-
 async function checkStep(
   deps: Probes,
   input: StepProbeRequest,
@@ -332,7 +346,6 @@ async function checkStep(
   const op = operation(tx, input);
   const previous = op.observations.findLast((o) => o.stepId === stepId);
   const state = receipt(op, stepId);
-  if (input.from === "round") return checkRound(deps, tx, op, stepId, previous);
   if (state.tag === "verified" || state.tag === "needs_owner") return { result: required(previous, "no_probe").result };
   // The step was released, but the reply that said so got lost.
   if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")

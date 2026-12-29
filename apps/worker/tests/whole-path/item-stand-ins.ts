@@ -335,7 +335,7 @@ function send(world: World, stepId: string, head: string, base: string): void {
 export const mergeOf = (head: string): string =>
   digest({ merged: head }).slice("sha256:".length, "sha256:".length + 40);
 
-export const probe: StandIn<"effect.probe.v1"> =
+export const probe: StandIn<"effect.settleRound.v1"> =
   (world: World) =>
   async ({ operationId, stepId, scope }) => {
     world.traversal(scope);

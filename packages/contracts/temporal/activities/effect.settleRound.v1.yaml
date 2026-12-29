@@ -1,0 +1,19 @@
+id: effect.settleRound.v1
+kind: activity
+execution: control
+owner: broker
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:effects:RoundSettlementRequest:1
+output:
+  - urn:factory:effects:ProbeResult:1
+  - urn:factory:effects:ProbeFailure:1
+identity: stepKey
+authority: policyDecision
+evidence:
+  - StepProbed
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0
