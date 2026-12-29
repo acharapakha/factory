@@ -215,6 +215,7 @@ A turn that nobody stopped can be lost with its host, for example when that cras
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
 - `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. `files.readAnswer(digest)` returns the answer of a review in the same way. Return `undefined` when a file is not there. The call is repeated, and after at least five misses over five minutes it fails for good with `journal_not_found`, `summary_not_found` or `answer_not_found`, which ends the run. A read that throws is no miss and is repeated without a limit. Worker and host must share these files.
+- `modelPrices` supplies the registered model prices for turn admission.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
 - `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. It refuses a journal that this attempt neither wrote nor took over. The checkpoint keeps the sealed summary digest even if another run adds labels to the same head. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
@@ -251,7 +252,9 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 
 ### Project spend
 
-`./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner or a chat of theirs. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
+`./api` exports `projectSpend(context, prices)` for the HTTP binding after it opens the project for its owner or a chat of theirs.
+The binding supplies the registered model prices and the newest verification date.
+The API reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
 
 ### Retro numbers
 

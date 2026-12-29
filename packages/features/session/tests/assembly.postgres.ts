@@ -621,6 +621,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   await host.ready();
   let bytes = Buffer.alloc(0);
   const control = sessionActivities({
+    modelPrices: [],
     context,
     tokenLifetimeMs: 60000,
     service: { instanceId: "local", actorId: "worker", build: "test" },
@@ -768,6 +769,7 @@ test("delegation writer commits without a change, helper commits report-only, an
     const res = await h.run({ ...execution, batchId, logicalTurn: turn, fence: req.fence });
     assert.equal(res.variant, "completed");
     const control = sessionActivities({
+      modelPrices: [],
       context,
       tokenLifetimeMs: 60_000,
       service: { instanceId: "i", actorId: "worker", build: "test" },
