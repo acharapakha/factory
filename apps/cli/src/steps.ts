@@ -11,7 +11,7 @@ function diagnosis(check: NonNullable<Step["view"]["lastObservation"]>) {
     case "met":
       return "Read access confirmed.";
     case "unavailable":
-      return "GitHub could not be checked. Current access is unknown.";
+      return "The code host could not be checked. Current access is unknown.";
     case "not_found":
       return "The repository is missing or inaccessible.";
     case "unmet":
@@ -21,7 +21,7 @@ function diagnosis(check: NonNullable<Step["view"]["lastObservation"]>) {
             case "repository_not_accessible":
               return "The repository is missing or inaccessible.";
             case "oauth_token_rejected":
-              return "The configured GitHub login could not be used.";
+              return "The configured code host login could not be used.";
             default:
               return "The account lacks read access.";
           }
@@ -46,14 +46,14 @@ function instructionLines({ view, latestNotice, revision }: Step, canReport: boo
   const { projectId, stepId, state, instructions, nextCheckAt, lastObservation, reports } = view;
   if (state === "cancelled") return [`Step ${stepId} was cancelled.`];
   if (state === "done") return [`Step ${stepId} is done. Read access confirmed.`];
-  if (state === "preparing") return [`Checking GitHub access for step ${stepId}.`];
+  if (state === "preparing") return [`Checking access to the code host for step ${stepId}.`];
   const statusLines = [
     ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
     ...(lastObservation ? [`Last check: ${diagnosis(lastObservation)}`] : []),
     ...(nextCheckAt ? [`Next check: ${nextCheckAt}`] : []),
   ];
   if (state === "verifying")
-    return [`Waiting for GitHub read access to be confirmed for step ${stepId}.`, ...statusLines];
+    return [`Waiting for read access to the code host to be confirmed for step ${stepId}.`, ...statusLines];
 
   // Reports arrive newest first. Even an accepted report can still show the check that prompted it.
   const [report] = reports.items;
@@ -68,7 +68,7 @@ function instructionLines({ view, latestNotice, revision }: Step, canReport: boo
     ];
   const lines = [`Step ${stepId}`, ...statusLines];
   if (state !== "with_human" || !instructions || lastObservation?.variant === "met") return lines;
-  if (!lastObservation) lines.push("Checking GitHub access.");
+  if (!lastObservation) lines.push("Checking access to the code host.");
   const { goal, agentReason, whyHuman, environment, actions, success, failureModes, reportBack } = instructions;
   const guide = [
     goal,
