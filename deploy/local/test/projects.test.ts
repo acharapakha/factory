@@ -202,12 +202,12 @@ test("status permission names one project's tracker and only teams the project c
   const second = (teams: string) => write("projects/second.yaml", `${file(2)}\ntrackerStatusTeamIds: ${teams}\n`);
   second("[team2]");
   const permissions = readProjects(home, defaults).projects.flatMap(({ project, ...launch }) => {
-    const { projectId, profileId, model } = project;
+    const { projectId, profileId, profiles } = project;
     const programs = plan(
       places(home),
       { database: "db", postgresPort: 1, temporalPort: 2, passwords: {} },
       {
-        project: { ...launch, projectId, profileId, ...model, extraProfiles: {} },
+        project: { ...launch, projectId, profileId, profiles },
         build: "build",
         linearPlugin: "/plugin",
         dockerSocket: "/socket",

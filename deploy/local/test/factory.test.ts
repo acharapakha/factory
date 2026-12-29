@@ -58,9 +58,7 @@ const machine: Machine = {
     file: "/project.yaml",
     projectId: PROJECT,
     profileId: "main",
-    model: "a-model",
-    effort: "high",
-    extraProfiles: {},
+    profiles: { main: { provider: "claude", model: "a-model", effort: "high", modelClass: "coding" } },
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
@@ -1314,7 +1312,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
   assert.equal(env("runner").FACTORY_CODEX_PROGRAM, undefined);
-  assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
+  assert.deepEqual(JSON.parse(env("runner").FACTORY_PROFILES ?? ""), machine.project.profiles);
 });
 
 // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
@@ -1588,8 +1586,9 @@ test("the private account file accepts one plain address per provider", (t) => {
   const second = "codex: other@example.com";
   assert.equal(problem(`${first}\n${second}\n`), undefined);
   assert.equal(problem(`${second}\n${first}`), undefined);
+  assert.equal(problem(second), undefined);
+  assert.match(accountProblem(at, ["claude"]) ?? "", /must hold one e-mail address per provider/);
   for (const content of [
-    second,
     `${first}\n${first}`,
     `${first}\n${second}\n\n`,
     `${first}\nunknown: other@example.com`,
@@ -1685,15 +1684,14 @@ test("only the runner gets the normalized project profiles and reserves extra ti
   parseRunnerConfig(runner.env);
   const host = parseHostSettings(runner.env);
   assert.deepEqual(host.profiles, parsed.value.profiles);
-  assert.equal(host.profileId, parsed.value.profileId);
   assert.equal(host.codexProgram, chosen);
   assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
   assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
   // Why: the programs are read one after the other. A slow one must not keep the others from starting.
   const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
-  assert.equal(Object.keys(project.extraProfiles).length, 2);
+  assert.equal(Object.keys(project.profiles).length, 3);
   assert.equal(limit(programs), 240_000);
-  const alone = { ...local, project: { ...project, extraProfiles: {} } };
+  const alone = { ...local, project: { ...project, profiles: machine.project.profiles } };
   assert.equal(
     limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
     160_000,

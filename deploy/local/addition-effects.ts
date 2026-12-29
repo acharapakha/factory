@@ -289,7 +289,7 @@ export function additionEffects({
       } catch {
         return checking("project_files_invalid");
       }
-      const taken = new Set(others.flatMap((p) => [p.profileId, ...Object.keys(p.extraProfiles)]));
+      const taken = new Set(others.flatMap((p) => Object.keys(p.profiles)));
       const job = jobs.edit(project, requestPaths(folder, requestKey(request)).request, [...taken]);
       if ((await step(projectId, job, "edit-")) === "stopped") return "stopped";
       const edited = JSON.parse(readFileSync(found, "utf8"));

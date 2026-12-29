@@ -140,7 +140,7 @@ for (const [name, text, line] of [
   ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
   ["profile ID", file.replace("profileId: default", "profileId: Default"), 3],
   ["effort", file.replace("effort: high", "effort: HIGH"), 5],
-  ["provider", file.replace("claude", "codex"), 2],
+  ["provider", file.replace("claude", "other"), 2],
   ["unknown", `${file}\nsecret: hidden`, 19],
   ["approval code in words", `${file}\napprovalCode: "false"`, 19],
   ["approval code without a value", `${file}\napprovalCode:`, 19],
