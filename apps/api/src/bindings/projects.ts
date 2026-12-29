@@ -135,9 +135,7 @@ const byRule =
   "To have GitHub refuse such a merge, too, change the rules of that branch on GitHub. Setup changes nothing there.";
 const mergeRules = {
   direct: directMerge,
-  queue:
-    "The target branch requires a merge queue, which the factory can't use yet, so GitHub will refuse the factory's " +
-    "merges there.",
+  queue: "The target branch requires a merge queue, so the factory uses it for approved changes.",
   noChecks: `GitHub requires no check before a merge into the target branch. The factory waits for the checks it sees. ${byRule}`,
   notUpToDate: `GitHub doesn't require a branch to be up to date before a merge into the target branch. The factory looks before each merge. ${byRule}`,
   unreadable:
@@ -229,7 +227,8 @@ function readProject(
     if ("workType" in parsed.error && typeof parsed.error.workType === "string")
       checkWorkType(parsed.error.workType, workTypes);
     const { code, line } = parsed.error;
-    throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
+    const message = "message" in parsed.error ? parsed.error.message : (fileProblems[code] ?? code);
+    throw new SetupProblem(`Project file, line ${line}: ${message}`);
   }
   const { launch } = parsed.value;
   const found = env?.FACTORY_MODELS;

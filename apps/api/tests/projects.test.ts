@@ -191,6 +191,7 @@ for (const [name, text, reason] of [
     `${review}\n  spend.hard_cap: { variant: money, limit: { amount: "1", currency: EUR } }`,
     /line \d+: .*USD.*greater than zero/,
   ],
+  ["external merge", `${review}\nmerge: external`, /line \d+: `merge: external` isn't supported yet\./],
   ["spending warning", `${review}\n  spend.warn_thresholds: [0]`, /line \d+: .*warning.*greater than zero/],
   [
     "research default",
@@ -393,14 +394,13 @@ test("setup says how changes get merged directly and what has to be there before
   }
 });
 
-test("setup says that the factory can't use a merge queue yet", (t) => {
+test("setup says that the factory uses a required merge queue", (t) => {
   const says = setupSays(t);
   // The queue can be known although the other rules aren't.
   for (const changes of [{}, unknown]) {
     assert.equal(
       says(readRule({ ...changes, requiresMergeQueue: true })),
-      "The target branch requires a merge queue, which the factory can't use yet, so GitHub will refuse the " +
-        "factory's merges there.",
+      "The target branch requires a merge queue, so the factory uses it for approved changes.",
     );
   }
 });

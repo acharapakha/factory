@@ -172,6 +172,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const mergeWay = mergeWayOf(input);
   if (!mergeWay) return fail("invalid_merge", "merge");
+  if (mergeWay.merge === "external")
+    return err({ code: "unsupported_merge", line: line("merge"), message: "`merge: external` isn't supported yet." });
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
