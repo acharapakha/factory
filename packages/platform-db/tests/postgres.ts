@@ -3912,7 +3912,7 @@ test("only the owner's login can answer a retro suggestion and its first answer 
   const reports = await readTogether(ctx, (read) => read.retroReports(itemId));
   assert.deepEqual(
     reports.map(({ answers }) => answers),
-    [[first.payload]],
+    [[{ ...first.payload, answeredAt: Date.parse(applied.acceptedAt) }]],
   );
 });
 

@@ -75,6 +75,7 @@ enum:
   - SubmitApprovalDecision
   - SubmitAttachInstruction
   - SubmitDirection
+  - ListSuggestionWork
   - ListSuggestions
   - AnswerSuggestion
   - SubmitIntake

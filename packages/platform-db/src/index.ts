@@ -78,6 +78,7 @@ export {
   readRepairSource,
   recordAdmission,
   START_NOT_DELIVERED,
+  SUGGESTION_SOURCE,
   submitIntake,
   submitRepair,
   WORK_TYPE_MISMATCH,

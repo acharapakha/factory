@@ -157,6 +157,28 @@ export function terminalFixture(scenario: string) {
     pending.actions = [{ ...action, operationId: "WithdrawApproval", stepUpRequired: false }];
   }
   const suggestionAnswers = new Map<number, string>();
+  const terminalSuggestionList = () => ({
+    projectId: "proj-1",
+    suggestions:
+      scenario !== "suggestions"
+        ? []
+        : [1, 2].map((number) => ({
+            id: `item-1.${number}`,
+            resultDigest: digest("retro"),
+            labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
+            state: suggestionAnswers.get(number) ?? "open",
+            suggestion: {
+              title: "Shorten checks",
+              happened: ["TICKET-1"],
+              cost: "Two runs",
+              change: "Reuse checks",
+              expect: "One run",
+              number: "checks",
+              kind: "factory",
+              own: { kind: "skill", name: "checks", text: "First line\nLast line" },
+            },
+          })),
+  });
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -670,32 +692,15 @@ export function terminalFixture(scenario: string) {
     ],
     write("SubmitIntake"),
     ["GetResult", () => undefined],
-    ...(scenario === "suggestions" || scenario === "no-suggestions"
+    ...(scenario === "suggestions" || scenario === "no-suggestions" || scenario === "suggestion-work"
       ? ([
+          ["ListSuggestions", terminalSuggestionList],
           [
-            "ListSuggestions",
-            () => ({
-              projectId: "proj-1",
-              suggestions:
-                scenario === "no-suggestions"
-                  ? []
-                  : [1, 2].map((number) => ({
-                      id: `item-1.${number}`,
-                      resultDigest: digest("retro"),
-                      labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
-                      state: suggestionAnswers.get(number) ?? "open",
-                      suggestion: {
-                        title: "Shorten checks",
-                        happened: ["TICKET-1"],
-                        cost: "Two runs",
-                        change: "Reuse checks",
-                        expect: "One run",
-                        number: "checks",
-                        kind: "factory",
-                        own: { kind: "skill", name: "checks", text: "First line\nLast line" },
-                      },
-                    })),
-            }),
+            "ListSuggestionWork",
+            () =>
+              scenario === "suggestion-work"
+                ? (readFixture("work/SuggestionWorkList/examples") as { value: unknown }).value
+                : terminalSuggestionList(),
           ],
           write("AnswerSuggestion", (_proof, payload) => {
             if (!validateAnswerSuggestion(payload) || payload.resultDigest !== digest("retro"))

@@ -346,6 +346,7 @@ export async function startHttp(
       researchRead ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
+      route.operationId === "ListSuggestionWork" ||
       route.operationId === "AnswerSuggestion";
     const result: unknown = scansResult
       ? await route.handler(principal, input.value, params, undefined, check, cleanResult)

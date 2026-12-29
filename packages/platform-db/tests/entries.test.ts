@@ -22,6 +22,7 @@ test("no package entry opens a transaction", () => {
     "REPAIR_SOURCE",
     "RETRO_SOURCE",
     "START_NOT_DELIVERED",
+    "SUGGESTION_SOURCE",
     "StorageError",
     "StorageRefusal",
     "TransactionError",

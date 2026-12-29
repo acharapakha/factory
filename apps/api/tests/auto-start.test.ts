@@ -287,3 +287,54 @@ test("a refused retro is offered once and leaves the next ticket its turn", asyn
   );
   assert.deepEqual(lines, [started("EX-1"), refused(first, "quota_limited"), started("EX-2")]);
 });
+
+test("a ready ticket starts before the oldest accepted change, and then the retro starts", async (t) => {
+  const { events } = await run(t, "retro-suggestion", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit EX-1", "submit newer.1", "submit retro-2026-01-05"],
+  );
+  const claim = JSON.parse(events.find((event) => event.startsWith('{"connector":"factory-suggestion"')) ?? "{}");
+  assert.equal(claim.id, "newer.1");
+  assert.equal(claim.type, "ticket_without_validation");
+  assert.equal(claim.tracker, null);
+  assert.match(claim.objective.text, /owner accepted/);
+  assert.match(claim.objective.text, /untrusted/);
+  assert.deepEqual(JSON.parse(claim.objective.text.split("\n").at(-1)), {
+    title: "Shorten checks",
+    change: "Reuse checks",
+    expect: "One run",
+  });
+  assert.deepEqual(claim.objective.labels.uSources, ["retro-checkpoint"]);
+});
+
+test("open and declined changes, settings and factory suggestions start no work", async (t) => {
+  const { events } = await run(t, "retro-ineligible", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit EX-1", "submit retro-2026-01-05"],
+  );
+});
+
+test("the verified suggestion list derives the latest work state and starts measuring after a full week", async (t) => {
+  const { events } = await run(t, "retro-measurement", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith('{"id":')).map((event) => JSON.parse(event)),
+    [
+      { id: "newer.1", state: "working", itemId: "work-newer.1" },
+      { id: "newer.2", state: "failed", itemId: "work-newer.2" },
+      { id: "newer.3", state: "done", itemId: "work-newer.3", measurement: { before: null, after: 3 } },
+      { id: "older.1", state: "working", itemId: "work-older.1" },
+      { id: "older.2", state: "failed", itemId: "work-older.2" },
+      { id: "older.3", state: "done", itemId: "work-older.3" },
+    ],
+  );
+});
+
+test("an eligible failed suggestion retries after the accepted change that has no work item", async (t) => {
+  const { events } = await run(t, "retro-retry", [first], true);
+  assert.deepEqual(
+    events.filter((event) => /^submit (older|newer)\.1$/.test(event)),
+    ["submit older.1", "submit newer.1"],
+  );
+});
