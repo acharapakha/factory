@@ -1,0 +1,1402 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mock, type TestContext, test } from "node:test";
+import * as timers from "node:timers/promises";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+import * as auth from "@acharapakha/factory-connectors/client-auth-file";
+import * as linear from "@acharapakha/factory-connectors/linear-agent";
+import {
+  type Id,
+  type Instant,
+  type ItemId,
+  type Labels,
+  type ProjectId,
+  type ResearchReport,
+  type RunId,
+  validateId,
+  validateInstant,
+  validateItemId,
+  validateProjectId,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
+import { canonicalJson, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
+import * as scan from "@acharapakha/factory-platform/scan";
+import * as database from "@acharapakha/factory-platform-db";
+import type {
+  IssueFacts,
+  WorkflowStateInfo,
+  WorkSource,
+  WorkSourceError,
+  WorkSourceIssue,
+  WorkSourceLiveFacts,
+  WorkSourceRelation,
+} from "@acharapakha/factory-ports/work-source";
+import { Pool } from "pg";
+import { principal } from "./fixtures/client-sessions.ts";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
+
+const asId = (value: string): Id => {
+  if (!validateId(value)) throw new Error(`Invalid Id: ${value}`);
+  return value;
+};
+const asProjectId = (value: string): ProjectId => {
+  if (!validateProjectId(value)) throw new Error(`Invalid ProjectId: ${value}`);
+  return value;
+};
+const asItemId = (value: string): ItemId => {
+  if (!validateItemId(value)) throw new Error(`Invalid ItemId: ${value}`);
+  return value;
+};
+const asRunId = (value: string): RunId => {
+  if (!validateRunId(value)) throw new Error(`Invalid RunId: ${value}`);
+  return value;
+};
+const asInstant = (value: string): Instant => {
+  if (!validateInstant(value)) throw new Error(`Invalid Instant: ${value}`);
+  return value;
+};
+
+const PROJECT_ID = asProjectId("11111111-aaaa-4111-8111-111111111111");
+const ORG = { id: "0a000000-0000-4000-8000-000000000001", slug: "org" };
+const CONNECTOR_ID = `linear:agent:${ORG.id}:${ORG.slug}`;
+const TEAM_ALLOWED = "7ea00000-0000-4000-8000-000000000001";
+const TEAM_READ_ONLY = "7ea00000-0000-4000-8000-000000000002";
+const LINEAR_PROJECT = "9a000000-0000-4000-8000-000000000001";
+const BOOT_MS = Date.parse("2026-12-29T08:00:00.000Z");
+const SECRET = "SECRET_CANARY_VALUE_987654";
+
+const UNTRUSTED_ONLY: Labels = { untrusted: true, sensitive: false, uSources: ["src-u"], sSources: [] };
+const SENSITIVE_ONLY: Labels = { untrusted: false, sensitive: true, uSources: [], sSources: ["src-s"] };
+const BOTH_LABELS: Labels = { untrusted: true, sensitive: true, uSources: ["src-u"], sSources: ["src-s"] };
+
+interface PlannedSpec {
+  readonly itemId: string;
+  readonly issueId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly teamId: string;
+  readonly liveTeamId?: string;
+  readonly linearProjectId?: string;
+  readonly workType?: string;
+  readonly status?: "delivered" | "closed" | "running";
+  readonly deliveredOffsetMs: number;
+  readonly findings: string;
+  readonly labels: unknown;
+}
+
+const ticketEntry = (key: string, blockedBy: string[] = [], after = "Something.") => ({
+  key,
+  title: `Ticket ${key}`,
+  today: "Nothing.",
+  after,
+  files: [`src/${key}.ts`],
+  checks: [{ text: "It works", command: "pnpm run lint" }],
+  blockedBy,
+});
+
+const validFindings = (entries = [ticketEntry("write", ["read"]), ticketEntry("read")]) =>
+  `Plan findings.\n\n\`\`\`json\n${JSON.stringify({ version: 1, tickets: entries })}\n\`\`\`\n`;
+
+function reportObject(itemId: string, findings: string): ResearchReport {
+  return {
+    kind: "report",
+    projectId: PROJECT_ID,
+    itemId: asItemId(itemId),
+    traversalId: asId(`trv-${itemId}`),
+    runId: asRunId(`run-${itemId}`),
+    sourceRevision: asId("a".repeat(40)),
+    body: {
+      findings,
+      references: [{ path: "src/index.ts", line: 1 }],
+      unverified: "None.",
+      recommendations: "Follow the plan.",
+      followUps: "None.",
+    },
+  };
+}
+
+interface StoredIssue {
+  id: string;
+  identifier: string;
+  teamId: string;
+  projectId?: string;
+  title: string;
+  description: string;
+  stateId: string;
+  archived: boolean;
+}
+
+if (process.env.PLAN_SCENARIO !== undefined) {
+  const scenario = process.env.PLAN_SCENARIO;
+  const dataRoot = process.env.FACTORY_DATA_ROOT ?? "";
+  const stateDumpFile = process.env.PLAN_STATE_DUMP ?? "";
+  const seedFile = process.env.PLAN_SEED_STATE ?? "";
+  const maxPasses = Number(process.env.PLAN_PASSES ?? "2");
+  const record = (line: string) => process.stdout.write(`event ${line}\n`);
+
+  mock.timers.enable({ apis: ["Date"], now: BOOT_MS + Number(process.env.PLAN_CLOCK_OFFSET_MS ?? "0") });
+
+  const statesOf = (teamId: string): WorkflowStateInfo[] => [
+    { id: `${teamId.slice(-2)}-backlog`, teamId, name: "Backlog", category: "backlog" },
+    { id: `${teamId.slice(-2)}-todo`, teamId, name: "Todo", category: "unstarted" },
+    { id: `${teamId.slice(-2)}-started`, teamId, name: "In Progress", category: "started" },
+    { id: `${teamId.slice(-2)}-done`, teamId, name: "Done", category: "completed" },
+  ];
+
+  const issues = new Map<string, StoredIssue>();
+  const relations: { issueId: string; relatedIssueId: string }[] = [];
+  let seq = 100;
+  let mutations = 0;
+  let createCalls = 0;
+  const openedTeams: (readonly string[])[] = [];
+  const issueReads: string[] = [];
+  const retryOnDiskDuringCreate: unknown[] = [];
+  const liveFactPasses: number[] = [];
+
+  if (seedFile && existsSync(seedFile)) {
+    const seeded = JSON.parse(readFileSync(seedFile, "utf8")) as {
+      issues: StoredIssue[];
+      relations: { issueId: string; relatedIssueId: string }[];
+      seq: number;
+    };
+    for (const issue of seeded.issues) issues.set(issue.id, issue);
+    relations.push(...seeded.relations);
+    seq = seeded.seq;
+  }
+
+  const specs: PlannedSpec[] = (() => {
+    switch (scenario) {
+      case "main":
+        return [
+          {
+            itemId: "item-old",
+            issueId: "15500000-0000-4000-8000-000000000001",
+            key: "DOC-1",
+            title: "Plan: Old plan",
+            teamId: TEAM_ALLOWED,
+            linearProjectId: LINEAR_PROJECT,
+            deliveredOffsetMs: -60_000,
+            findings: validFindings([ticketEntry("old-one")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-no-perm",
+            issueId: "15500000-0000-4000-8000-000000000002",
+            key: "OPS-1",
+            title: "Plan: Unpermitted team",
+            teamId: TEAM_READ_ONLY,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("ops-one")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-no-list",
+            issueId: "15500000-0000-4000-8000-000000000003",
+            key: "DOC-2",
+            title: "Plan: Without a list",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_000,
+            findings: "Findings with no json block at all.",
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-other-research",
+            issueId: "15500000-0000-4000-8000-000000000004",
+            key: "DOC-3",
+            title: "A plan: Only mentions a plan",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 3_000,
+            findings: validFindings([ticketEntry("not-a-plan")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-good",
+            issueId: "15500000-0000-4000-8000-000000000005",
+            key: "DOC-4",
+            title: "Plan: Build feature",
+            teamId: TEAM_ALLOWED,
+            linearProjectId: LINEAR_PROJECT,
+            deliveredOffsetMs: 4_000,
+            findings: validFindings(),
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      case "unknown-visibility":
+      case "unknown-members":
+        return [
+          {
+            itemId: "item-unknown",
+            issueId: "15500000-0000-4000-8000-000000000010",
+            key: "DOC-10",
+            title: "Plan: Closed tracker required",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("alpha")]),
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      case "unknown-recovery":
+        return [
+          {
+            itemId: "item-fresh",
+            issueId: "15500000-0000-4000-8000-000000000011",
+            key: "DOC-11",
+            title: "Plan: Fresh plan during outage",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("write", ["read"]), ticketEntry("read")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-half",
+            issueId: "15500000-0000-4000-8000-000000000012",
+            key: "DOC-12",
+            title: "Plan: Half-published plan during outage",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_000,
+            findings: validFindings([ticketEntry("write", ["read"]), ticketEntry("read")]),
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      case "labels":
+        return [
+          {
+            itemId: "item-both-labels",
+            issueId: "15500000-0000-4000-8000-000000000021",
+            key: "DOC-21",
+            title: "Plan: Both labels",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("both")]),
+            labels: BOTH_LABELS,
+          },
+          {
+            itemId: "item-missing-labels",
+            issueId: "15500000-0000-4000-8000-000000000022",
+            key: "DOC-22",
+            title: "Plan: Missing labels",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_000,
+            findings: validFindings([ticketEntry("missing")]),
+            labels: null,
+          },
+          {
+            itemId: "item-unreadable-labels",
+            issueId: "15500000-0000-4000-8000-000000000025",
+            key: "DOC-25",
+            title: "Plan: Unreadable labels",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_500,
+            findings: validFindings([ticketEntry("unreadable")]),
+            labels: { untrusted: false },
+          },
+          {
+            itemId: "item-untrusted-only",
+            issueId: "15500000-0000-4000-8000-000000000023",
+            key: "DOC-23",
+            title: "Plan: Untrusted only",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 3_000,
+            findings: validFindings([ticketEntry("only-u")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-sensitive-only",
+            issueId: "15500000-0000-4000-8000-000000000024",
+            title: "Plan: Sensitive only",
+            key: "DOC-24",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 4_000,
+            findings: validFindings([ticketEntry("only-s")]),
+            labels: SENSITIVE_ONLY,
+          },
+        ];
+      case "team-and-links":
+      case "link-blocked-moved":
+        return [
+          {
+            itemId: "item-moved-plan",
+            issueId: "15500000-0000-4000-8000-000000000031",
+            key: "DOC-31",
+            title: "Plan: Moved to read-only team",
+            teamId: TEAM_ALLOWED,
+            liveTeamId: TEAM_READ_ONLY,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("never-created")]),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-link-guard",
+            issueId: "15500000-0000-4000-8000-000000000032",
+            key: "DOC-32",
+            title: "Plan: Guard link ends",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_000,
+            findings: validFindings([ticketEntry("write", ["read"]), ticketEntry("read")]),
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      case "secrets":
+        return [
+          {
+            itemId: "item-escaped-secret",
+            issueId: "15500000-0000-4000-8000-000000000041",
+            key: "DOC-41",
+            title: "Plan: Escaped secret in ticket",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 1_000,
+            // Escaped in the raw JSON block so only decoding the ticket reveals the exact canary.
+            findings: validFindings([ticketEntry("leak")]).replace("Something.", `\\u0053${SECRET.slice(1)}`),
+            labels: UNTRUSTED_ONLY,
+          },
+          {
+            itemId: "item-secret-in-problem",
+            issueId: "15500000-0000-4000-8000-000000000042",
+            key: "DOC-42",
+            title: "Plan: Secret in invalid list field",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 2_000,
+            findings: `\`\`\`json\n{"version":1,"tickets":[],"${SECRET}":1}\n\`\`\`\n`,
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      case "retry-certain-fail":
+      case "retry-crash-lag":
+      case "retry-after-crash":
+      case "changed-ticket-resume":
+        return [
+          {
+            itemId: "item-retry",
+            issueId: "15500000-0000-4000-8000-000000000051",
+            key: "DOC-51",
+            title: "Plan: Resumable plan",
+            teamId: TEAM_ALLOWED,
+            deliveredOffsetMs: 1_000,
+            findings: validFindings([ticketEntry("write", ["read"]), ticketEntry("read")]),
+            labels: UNTRUSTED_ONLY,
+          },
+        ];
+      default:
+        return [];
+    }
+  })();
+
+  const store = fsArtifactStore({ root: join(dataRoot, "artifacts") });
+  const digests = new Map<string, `sha256:${string}`>();
+  for (const spec of specs) {
+    if (!issues.has(spec.issueId)) {
+      issues.set(spec.issueId, {
+        id: spec.issueId,
+        identifier: spec.key,
+        teamId: spec.liveTeamId ?? spec.teamId,
+        ...(spec.linearProjectId !== undefined && { projectId: spec.linearProjectId }),
+        title: spec.title,
+        description: "Goal",
+        stateId: `${(spec.liveTeamId ?? spec.teamId).slice(-2)}-started`,
+        archived: false,
+      });
+    }
+    const report = reportObject(spec.itemId, spec.findings);
+    const bytes = Buffer.from(canonicalJson({ ...report }));
+    const digest = digestBytes(bytes);
+    const put = await store.put(PROJECT_ID, bytes, digest);
+    assert.ok(put.ok);
+    digests.set(spec.itemId, digest);
+  }
+  // Also place a decoy ticket in TEAM_READ_ONLY that happens to share DOC-31's key, so looking up by key instead of ID would hit it.
+  if (scenario === "team-and-links") {
+    issues.set("15500000-0000-4000-8000-000000000099", {
+      id: "15500000-0000-4000-8000-000000000099",
+      identifier: "DOC-32",
+      teamId: TEAM_READ_ONLY,
+      title: "Wrong ticket with same key",
+      description: "Decoy",
+      stateId: `${TEAM_READ_ONLY.slice(-2)}-todo`,
+      archived: false,
+    });
+  }
+
+  let planPasses = 0;
+  let stopping = false;
+  const stopped = Promise.withResolvers<void>();
+  const httpChecked = Promise.withResolvers<void>();
+  if (process.env.PLAN_CHECK_HTTP !== "1") httpChecked.resolve();
+
+  const stopService = () => {
+    if (stopping) return;
+    stopping = true;
+    stopped.resolve();
+    void httpChecked.promise.then(() => {
+      if (stateDumpFile) {
+        writeFileSync(
+          stateDumpFile,
+          JSON.stringify({
+            issues: [...issues.values()],
+            relations,
+            seq,
+            mutations,
+            openedTeams,
+            issueReads,
+            retryOnDiskDuringCreate,
+            liveFactPasses,
+          }),
+        );
+      }
+      process.emit("SIGTERM", "SIGTERM");
+    });
+  };
+
+  mock.module("node:timers/promises", {
+    exports: {
+      ...timers,
+      setTimeout: async (ms: number, value?: unknown) => {
+        if (ms < 60_000) return timers.setTimeout(ms, value);
+        if (value !== "plans") {
+          await stopped.promise;
+          return value;
+        }
+        planPasses += 1;
+        record(`pass ${planPasses}`);
+        if (planPasses >= maxPasses) {
+          stopService();
+          await timers.setImmediate();
+          return value;
+        }
+        mock.timers.tick(ms);
+        await timers.setImmediate();
+        return value;
+      },
+    },
+  });
+
+  const intakeOf = (spec: PlannedSpec): database.Intake => ({
+    itemId: asItemId(spec.itemId),
+    tryNumber: 1,
+    workType: asId(spec.workType ?? "research"),
+    repository: "octo/repo",
+    baseRevision: "a".repeat(40),
+    record: {
+      intakeId: asId(`intake-${spec.itemId}`),
+      sourceObject: {
+        projectId: PROJECT_ID,
+        connectorInstanceId: asId(CONNECTOR_ID),
+        sourceObjectId: asId(spec.issueId),
+      },
+      sourceEvent: {
+        connectorInstanceId: asId(CONNECTOR_ID),
+        sourceEventId: asId(`ev-${spec.itemId}`),
+        observedAt: asInstant(new Date(BOOT_MS - 120_000).toISOString()),
+        provenanceRef: asId(`prov-${spec.itemId}`),
+      },
+      bindingRef: asId("binding-1"),
+      contentRef: {
+        projectId: PROJECT_ID,
+        kind: "intake-content",
+        id: asId(`content-${spec.itemId}`),
+        schemaId: "urn:factory:intake:Content:1",
+        labels: UNTRUSTED_ONLY,
+        provenanceRef: asId(`prov-${spec.itemId}`),
+      },
+      disposition: "admitted",
+      admittedItemId: asItemId(spec.itemId),
+    },
+    ticket: {
+      identifier: asId(spec.key),
+      title: spec.title,
+      tracker: { teamId: asId(spec.teamId), stateId: asId(`${spec.teamId.slice(-2)}-todo`) },
+      objective: { text: "Goal", labels: UNTRUSTED_ONLY },
+    },
+  });
+
+  mock.method(Pool.prototype, "connect", async () => ({
+    escapeLiteral: () => "''",
+    release() {},
+    getTransactionStatus: () => "I",
+    async query(q: string | { text: string }, params?: readonly unknown[]) {
+      if (typeof q !== "string") {
+        if (q.text.includes("public.principals")) return { rows: [{ grant_kind: 1, lifecycle: 2, revision: 1 }] };
+        if (q.text.includes("select t.checkpoint_id")) {
+          const itemId = String(params?.[0] ?? "");
+          const spec = specs.find((s) => s.itemId === itemId);
+          const resultDigest = digests.get(itemId);
+          return {
+            rows:
+              spec && resultDigest
+                ? [
+                    {
+                      checkpoint_id: `art-${itemId}`,
+                      run_id: `run-${itemId}`,
+                      traversal_id: `trv-${itemId}`,
+                      digest: resultDigest,
+                      labels: spec.labels,
+                    },
+                  ]
+                : [],
+          };
+        }
+        return { rows: [] };
+      }
+      if (q.startsWith("begin ")) return [{}, {}, { rows: [{ unsafe: false }] }];
+      return { rows: [{ unsafe: false }], command: q.toUpperCase() };
+    },
+  }));
+  const sqlRepos = database.openRepositories({
+    host: "local",
+    port: 5432,
+    database: "factory",
+    password: { revealText: () => "test" },
+    ready: { open: true },
+    max: 1,
+  });
+  const sqlScope = await sqlRepos.resolveScope(
+    { kind: "service", actorId: "gateway", instanceId: "instance" },
+    PROJECT_ID,
+  );
+  assert.ok(sqlScope.ok);
+  const sqlContext = sqlScope.value;
+
+  mock.module("@acharapakha/factory-platform-db", {
+    exports: {
+      ...database,
+      readiness: () => ({ selfCheck: () => true, close() {} }),
+      keepReady: () => () => {},
+      openRepositories: () => ({
+        resolveScope: async () => ({ ok: true, value: { projectId: PROJECT_ID } }),
+        listProjects: async () => [PROJECT_ID],
+        close: () => {
+          void sqlRepos.close();
+          record("closed");
+        },
+      }),
+      isProjectActive: async () => true,
+      isOwner: () => true,
+      readProjectSetup: async () => ({
+        digest: "setup-1",
+        snapshot: { values: { "project.bindings.{role}": {}, "item.history_soft_limit": 1000 } },
+        setup: {
+          provider: "claude",
+          profileId: "default",
+          workType: "ticket_without_validation",
+          allowedTeamIds: [TEAM_ALLOWED, TEAM_READ_ONLY],
+          configuration: {
+            connectors: [{ port: "work-source", connector: "connector-linear", connectorInstanceId: CONNECTOR_ID }],
+          },
+        },
+      }),
+      settleTrackerUpdates: async () => [],
+      reconcileTrackerUpdates: async () => [],
+      readTogether: async (_ctx: unknown, fn: (reads: Record<string, unknown>) => Promise<unknown>) =>
+        fn({
+          startedWork: async (after: string | null) => {
+            if (after !== null) return [];
+            return [...specs].reverse().map((spec) => {
+              const intake = intakeOf(spec);
+              const movedAt = new Date(BOOT_MS + spec.deliveredOffsetMs);
+              return {
+                itemId: spec.itemId,
+                ticket: intake.ticket,
+                startedAt: new Date(BOOT_MS - 120_000),
+                work: {
+                  item: {
+                    itemId: spec.itemId,
+                    workType: spec.workType ?? "research",
+                    status: spec.status ?? "delivered",
+                    route: [{ stageId: "investigate", traversalId: `trv-${spec.itemId}`, traversalSeq: 2 }],
+                    revision: 2,
+                    factRef: `fact-${spec.itemId}`,
+                    endReason: null,
+                    ciWaitUntil: null,
+                  },
+                  movedAt,
+                  intake: { ...intake, status: spec.status ?? "delivered", endReason: null, undelivered: false },
+                  runs: [],
+                },
+              };
+            });
+          },
+          deliveredAt: async (itemId: string) => {
+            const spec = specs.find((s) => s.itemId === itemId);
+            return spec ? new Date(BOOT_MS + spec.deliveredOffsetMs) : null;
+          },
+          item: async (itemId: string) => {
+            const spec = specs.find((s) => s.itemId === itemId);
+            return spec
+              ? {
+                  itemId,
+                  workType: spec.workType ?? "research",
+                  status: spec.status ?? "delivered",
+                  route: [{ stageId: "investigate", traversalId: `trv-${spec.itemId}`, traversalSeq: 2 }],
+                  revision: 2,
+                }
+              : null;
+          },
+          intake: async (itemId: string) => {
+            const spec = specs.find((s) => s.itemId === itemId);
+            return spec ? intakeOf(spec) : null;
+          },
+          researchBrief: (itemId: string) => database.readTogether(sqlContext, (read) => read.researchBrief(itemId)),
+          researchReport: (itemId: string) => database.readTogether(sqlContext, (read) => read.researchReport(itemId)),
+          direction: async () => null,
+        }),
+    },
+  });
+
+  mock.module("@acharapakha/factory-platform/scan", {
+    exports: {
+      ...scan,
+      openScanner: async () => ({
+        ok: true,
+        value: {
+          scan: async (bytes: Uint8Array) => ({
+            ok: true,
+            value: Buffer.from(bytes).toString("utf8").includes(SECRET) ? [{ ruleId: "test-secret" }] : [],
+          }),
+        },
+      }),
+    },
+  });
+
+  const ownerPrincipal = principal("owner");
+  mock.module("@acharapakha/factory-connectors/client-auth-file", {
+    exports: {
+      ...auth,
+      deviceLogins: () => ({
+        owner: async () => ownerPrincipal,
+        clientAuth: () => ({ authenticate: async () => ({ ok: true, value: ownerPrincipal }) }),
+      }),
+    },
+  });
+  const revealText = () => "synthetic-runner-key-value";
+  const fileSecretStore = () => ({
+    get: async () => ({ ok: true, value: { revealText, reveal: () => Buffer.from(revealText()) } }),
+  });
+  mock.module("@acharapakha/factory-connectors/secrets-file", { exports: { fileSecretStore } });
+
+  const realRenderer = linear.linearAgentWorkSource({
+    instanceId: CONNECTOR_ID,
+    organization: ORG,
+    allowedTeamIds: [TEAM_ALLOWED, TEAM_READ_ONLY],
+    agent: { executable: "/unused", pluginDir: "/unused", plugin: "tickets", server: "linear" },
+    run: async () => ({ code: 1, stdout: "" }),
+  });
+
+  const toWorkSourceIssue = (stored: StoredIssue): WorkSourceIssue => {
+    const state = statesOf(stored.teamId).find((s) => s.id === stored.stateId) ?? {
+      id: stored.stateId,
+      teamId: stored.teamId,
+      name: "Backlog",
+      category: "backlog" as const,
+    };
+    const issueRelations: WorkSourceRelation[] = relations.flatMap((rel): WorkSourceRelation[] => {
+      if (rel.issueId === stored.id) {
+        return [
+          {
+            id: `${rel.issueId}:blocks:${rel.relatedIssueId}`,
+            direction: "forward" as const,
+            type: "blocks" as const,
+            issueId: rel.issueId,
+            relatedIssueId: rel.relatedIssueId,
+          },
+        ];
+      }
+      if (rel.relatedIssueId === stored.id) {
+        return [
+          {
+            id: `${rel.issueId}:blocks:${rel.relatedIssueId}`,
+            direction: "inverse" as const,
+            type: "blocks" as const,
+            issueId: rel.issueId,
+            relatedIssueId: rel.relatedIssueId,
+          },
+        ];
+      }
+      return [];
+    });
+    return {
+      id: stored.id,
+      identifier: stored.identifier,
+      teamId: stored.teamId,
+      ...(stored.projectId !== undefined && { projectId: stored.projectId }),
+      title: stored.title,
+      description: stored.description,
+      state,
+      labelIds: [],
+      priority: 0,
+      archived: stored.archived,
+      createdAtMs: BOOT_MS,
+      updatedAtMs: BOOT_MS,
+      sourceRevision: "1",
+      authorship: {
+        connectorInstanceId: CONNECTOR_ID,
+        objectKind: "issue",
+        sourceObjectId: stored.id,
+        sourceRevision: "1",
+        verdict: "unattributed",
+        unattributedReason: "edited_unverified",
+      },
+      comments: [],
+      relations: issueRelations,
+    };
+  };
+
+  mock.module("@acharapakha/factory-connectors/linear-agent", {
+    exports: {
+      ...linear,
+      linearAgentWorkSource: (
+        options: linear.LinearAgentOptions,
+      ): WorkSource & {
+        getIssueFacts: (
+          ids: readonly string[],
+        ) => Promise<{ ok: true; value: readonly IssueFacts[] } | { ok: false; error: WorkSourceError }>;
+        stopReads: () => void;
+        dispose: () => Promise<void>;
+      } => {
+        const scopedTeams = [...options.allowedTeamIds];
+        openedTeams.push(scopedTeams);
+        const notFound = (resource: "issue" | "team", id: string) =>
+          ({ ok: false, error: { kind: "not_found", resource, id } }) as const;
+        return {
+          capabilities: () => realRenderer.capabilities(),
+          effectDeclarations: () => realRenderer.effectDeclarations(),
+          health: async () => ({ status: "ok", workspaceId: ORG.id, actorId: "acct-1", actorKind: "service" }),
+          render: (dest, payload, labels) => realRenderer.render(dest, payload, labels),
+          liveFacts: async (target) => {
+            const teamId = target.kind === "team" ? target.teamId : "";
+            if (!scopedTeams.includes(teamId)) return notFound("team", teamId);
+            const currentPass = planPasses + 1;
+            liveFactPasses.push(currentPass);
+            const transientUnknown = scenario === "unknown-recovery" && currentPass === 1;
+            const live: WorkSourceLiveFacts = {
+              teamVisibility: scenario === "unknown-visibility" || transientUnknown ? "unknown" : "private",
+              audience:
+                scenario === "unknown-members" ? "unknown" : { memberAccountIds: ["member-1"], hasGuests: false },
+              integrations: "unknown",
+              checkedAtMs: Date.now(),
+            };
+            return { ok: true, value: live };
+          },
+          getIssue: async (ref) => {
+            issueReads.push(ref.kind === "id" ? `id:${ref.id}` : `key:${ref.identifier}`);
+            const found =
+              ref.kind === "id"
+                ? issues.get(ref.id)
+                : [...issues.values()].find((item) => item.identifier === ref.identifier);
+            if (!found || !scopedTeams.includes(found.teamId)) {
+              return notFound("issue", ref.kind === "id" ? ref.id : ref.identifier);
+            }
+            return { ok: true, value: toWorkSourceIssue(found) };
+          },
+          getIssueFacts: async (ids) => {
+            const out: IssueFacts[] = [];
+            for (const id of ids) {
+              const found = issues.get(id);
+              if (!found || !scopedTeams.includes(found.teamId)) return notFound("issue", id);
+              const full = toWorkSourceIssue(found);
+              out.push({
+                id: full.id,
+                identifier: full.identifier,
+                teamId: full.teamId,
+                category: full.state.category,
+                archived: full.archived,
+                sourceRevision: full.sourceRevision,
+                relations: full.relations,
+              });
+            }
+            return { ok: true, value: out };
+          },
+          listIssues: async (query) => {
+            if (scenario === "retry-after-crash") {
+              // Simulate search lag so any second creation attempt would not be stopped by listIssues alone.
+              return { ok: true, value: { issues: [], endCursor: null, hasNextPage: false } };
+            }
+            const teams = query.teamIds ?? scopedTeams;
+            const prefix = query.markerPrefix ?? "";
+            const matched = [...issues.values()]
+              .filter((item) => teams.includes(item.teamId) && scopedTeams.includes(item.teamId))
+              .filter((item) => prefix === "" || item.description.includes(`factory:key=${prefix}`))
+              .map(toWorkSourceIssue);
+            return { ok: true, value: { issues: matched, endCursor: null, hasNextPage: false } };
+          },
+          listQueue: async () => ({
+            ok: true,
+            value: { tickets: [], complete: true, backlog: { count: 0, complete: true } },
+          }),
+          listWorkflowStates: async (teamId) => {
+            if (!scopedTeams.includes(teamId)) return notFound("team", teamId);
+            return { ok: true, value: statesOf(teamId) };
+          },
+          authenticateWebhook: (input) => realRenderer.authenticateWebhook(input),
+          resolveWebhookScope: (event) => realRenderer.resolveWebhookScope(event),
+          pollChanges: (cursor) => realRenderer.pollChanges(cursor),
+          createIssue: async ({ rendered }) => {
+            const fields = rendered.renderedFields;
+            if (fields.kind !== "create_issue") {
+              return { ok: false, error: { kind: "invalid_input", field: "kind", reason: "wrong kind" } };
+            }
+            createCalls += 1;
+            const statusFile = join(dataRoot, "plans", PROJECT_ID, "item-retry.json");
+            if (existsSync(statusFile)) {
+              retryOnDiskDuringCreate.push(JSON.parse(readFileSync(statusFile, "utf8")).retry ?? null);
+            }
+            if (scenario === "retry-certain-fail" && createCalls <= 2 && fields.title === "Ticket write") {
+              return { ok: false, error: { kind: "rate_limited", retryAfterMs: 1_000 } };
+            }
+            seq += 1;
+            const id = `15500000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
+            const identifier = `DOC-${seq}`;
+            const created: StoredIssue = {
+              id,
+              identifier,
+              teamId: fields.teamId,
+              ...(fields.projectId !== undefined && { projectId: fields.projectId }),
+              title: fields.title,
+              description: fields.description,
+              stateId: fields.stateId ?? `${fields.teamId.slice(-2)}-backlog`,
+              archived: false,
+            };
+            issues.set(id, created);
+            mutations += 1;
+            if (scenario === "retry-crash-lag" && fields.title === "Ticket write") {
+              if (stateDumpFile) {
+                writeFileSync(
+                  stateDumpFile,
+                  JSON.stringify({
+                    issues: [...issues.values()],
+                    relations,
+                    seq,
+                    mutations,
+                    openedTeams,
+                    issueReads,
+                    retryOnDiskDuringCreate,
+                    liveFactPasses,
+                  }),
+                );
+              }
+              process.exit(0);
+            }
+            if (
+              (scenario === "team-and-links" && fields.title === "Ticket read") ||
+              (scenario === "link-blocked-moved" && fields.title === "Ticket write")
+            ) {
+              created.teamId = TEAM_READ_ONLY;
+            }
+            return {
+              ok: true,
+              value: { issueId: id, identifier, teamId: fields.teamId, sourceRevision: "1", updatedAtMs: Date.now() },
+            };
+          },
+          updateIssue: async () => ({
+            ok: false,
+            error: { kind: "forbidden", reason: "updateIssue must not be called" },
+          }),
+          updateIssueStatus: async () => ({
+            ok: false,
+            error: { kind: "forbidden", reason: "tickets must stay in Backlog" },
+          }),
+          createComment: async () => ({
+            ok: false,
+            error: { kind: "forbidden", reason: "createComment must not be called" },
+          }),
+          createBlockingRelation: async ({ issueId, relatedIssueId }) => {
+            // Deliberately do not check scopedTeams here, to prove the caller checks both ends before calling this.
+            const exists = relations.some((r) => r.issueId === issueId && r.relatedIssueId === relatedIssueId);
+            if (!exists) {
+              relations.push({ issueId, relatedIssueId });
+              mutations += 1;
+            }
+            return {
+              ok: true,
+              value: {
+                relationId: `${issueId}:blocks:${relatedIssueId}`,
+                issueId,
+                relatedIssueId,
+                relationType: "blocks",
+              },
+            };
+          },
+          probe: (query) => realRenderer.probe(query),
+          stopReads() {},
+          dispose: async () => {},
+        };
+      },
+    },
+  });
+
+  if (process.env.PLAN_CHECK_HTTP === "1") {
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((...args: Parameters<typeof write>) => {
+      const [, baseUrl] = /^Listening on (\S+)/.exec(String(args[0])) ?? [];
+      if (baseUrl) {
+        setImmediate(async () => {
+          try {
+            const client = createClient({ baseUrl, token: "token-owner", projectId: PROJECT_ID });
+            for (const spec of specs) {
+              if (
+                spec.itemId === "item-missing-labels" ||
+                spec.itemId === "item-unreadable-labels" ||
+                spec.itemId === "item-sensitive-only"
+              ) {
+                continue;
+              }
+              const res = await client.getResearchResult(spec.itemId);
+              record(`readable ${spec.itemId} ${res.result.variant}`);
+            }
+          } finally {
+            httpChecked.resolve();
+          }
+        });
+      }
+      return write(...args);
+    }) as typeof write;
+  }
+} else {
+  interface RunOptions {
+    readonly dataRoot?: string;
+    readonly passes?: number;
+    readonly checkHttp?: boolean;
+    readonly clockOffsetMs?: number;
+    readonly seedState?: string;
+  }
+
+  async function runScenario(t: TestContext, scenario: string, options: RunOptions = {}) {
+    const root = options.dataRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "plan-tickets-")));
+    if (!options.dataRoot) {
+      chmodSync(root, 0o700);
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+    }
+    const artifacts = join(root, "artifacts");
+    mkdirSync(artifacts, { recursive: true, mode: 0o700 });
+    chmodSync(artifacts, 0o700);
+
+    const plugin = realpathSync(mkdtempSync(join(tmpdir(), "plan-plugin-")));
+    t.after(() => rmSync(plugin, { recursive: true, force: true }));
+    mkdirSync(join(plugin, ".claude-plugin"));
+    writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
+    writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+
+    const dumpFile = join(plugin, "dump.json");
+    const accountFile = join(plugin, "account.json");
+    writeFileSync(accountFile, '{"emails":[]}');
+
+    const child = spawn(
+      process.execPath,
+      ["--experimental-test-module-mocks", "--import", "./tests/plan-tickets.test.ts", "src/main.ts"],
+      {
+        cwd: new URL("../", import.meta.url),
+        env: {
+          PGHOST: "unused",
+          FACTORY_ACCOUNT_FILE: accountFile,
+          FACTORY_SECRETS_ROOT: "/unused",
+          FACTORY_PROJECTS: PROJECT_ID,
+          FACTORY_INSTANCE_ID: "instance",
+          FACTORY_API_PORT: "0",
+          FACTORY_CLAUDE_PROGRAM: "/unused",
+          FACTORY_LINEAR_PLUGIN: plugin,
+          FACTORY_DATA_ROOT: root,
+          FACTORY_TRACKER_STATUS: JSON.stringify([
+            { projectId: PROJECT_ID, connectorInstanceId: CONNECTOR_ID, teamIds: [TEAM_ALLOWED] },
+          ]),
+          PLAN_SCENARIO: scenario,
+          PLAN_STATE_DUMP: dumpFile,
+          PLAN_PASSES: String(options.passes ?? 2),
+          ...(options.checkHttp && { PLAN_CHECK_HTTP: "1" }),
+          ...(options.clockOffsetMs !== undefined && { PLAN_CLOCK_OFFSET_MS: String(options.clockOffsetMs) }),
+          ...(options.seedState !== undefined && { PLAN_SEED_STATE: options.seedState }),
+        },
+        timeout: PROGRAM_LIMIT_MS,
+        killSignal: "SIGKILL",
+      },
+    );
+    const closed = once(child, "close");
+    const stdout = child.stdout.setEncoding("utf8").toArray();
+    const stderr = child.stderr.setEncoding("utf8").toArray();
+    const [code, signal] = await closed;
+    const errors = (await stderr).join("");
+    assert.deepEqual([code, signal], [0, null], errors);
+    const events = (await stdout)
+      .join("")
+      .split("\n")
+      .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : []));
+    const dump = existsSync(dumpFile)
+      ? (JSON.parse(readFileSync(dumpFile, "utf8")) as {
+          issues: StoredIssue[];
+          relations: { issueId: string; relatedIssueId: string }[];
+          seq: number;
+          mutations: number;
+          openedTeams: string[][];
+          issueReads: string[];
+          retryOnDiskDuringCreate: unknown[];
+          liveFactPasses: number[];
+        })
+      : undefined;
+    const statusOf = (itemId: string) => {
+      const file = join(root, "plans", PROJECT_ID, `${itemId}.json`);
+      return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined;
+    };
+    return { root, dumpFile, events, stderr: errors, dump, statusOf };
+  }
+
+  test("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async (t) => {
+    const { root, events, stderr, dump, statusOf } = await runScenario(t, "main", { passes: 2, checkHttp: true });
+    assert.ok(dump);
+    const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
+    assert.deepEqual(
+      created.map((i) => ({
+        title: i.title,
+        teamId: i.teamId,
+        projectId: i.projectId,
+        stateId: i.stateId,
+      })),
+      [
+        {
+          title: "Ticket read",
+          teamId: TEAM_ALLOWED,
+          projectId: LINEAR_PROJECT,
+          stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+        },
+        {
+          title: "Ticket write",
+          teamId: TEAM_ALLOWED,
+          projectId: LINEAR_PROJECT,
+          stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+        },
+      ],
+    );
+    assert.deepEqual(dump.relations, [{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
+    // Exactly 2 ticket creations + 1 blocking relation across two passes.
+    assert.equal(dump.mutations, 3);
+    assert.equal(statSync(join(root, "plans")).mode & 0o777, 0o700);
+    assert.equal(statSync(join(root, "plans", PROJECT_ID)).mode & 0o777, 0o700);
+
+    const goodStatus = statusOf("item-good");
+    assert.equal(goodStatus?.state, "published");
+    assert.equal(goodStatus?.links, 1);
+
+    assert.equal(statusOf("item-old"), undefined);
+    assert.equal(statusOf("item-no-perm"), undefined);
+    assert.equal(statusOf("item-other-research"), undefined);
+
+    const noListStatus = statusOf("item-no-list");
+    assert.equal(noListStatus?.state, "refused");
+    assert.deepEqual(noListStatus?.problems, ["the findings have no json block"]);
+    assert.match(stderr, /item-no-list.*the findings have no json block/);
+
+    assert.ok(events.includes("readable item-no-list report"));
+    assert.ok(events.includes("readable item-good report"));
+  });
+
+  test("stops while team visibility or members are unknown, backs off with a growing pause, preserves half-published state, and finishes once known", async (t) => {
+    for (const [scenario, expected] of [
+      ["unknown-visibility", /visibility/i],
+      ["unknown-members", /member/i],
+    ] as const) {
+      const { events, stderr, dump, statusOf } = await runScenario(t, scenario, { passes: 7, checkHttp: true });
+      assert.equal(dump?.mutations, 0);
+      assert.deepEqual(dump?.liveFactPasses, [1, 3, 7]);
+      const status = statusOf("item-unknown");
+      assert.equal(status?.state, "stopped");
+      assert.match(JSON.stringify(status), expected);
+      assert.match(stderr, expected);
+      assert.ok(events.includes("readable item-unknown report"));
+    }
+
+    const seedHalfPublished = () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-unknown-recovery-")));
+      chmodSync(root, 0o700);
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const projectPlans = join(root, "plans", PROJECT_ID);
+      mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
+      writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
+        mode: 0o600,
+      });
+      const marker = linear
+        .linearAgentWorkSource({
+          instanceId: CONNECTOR_ID,
+          organization: ORG,
+          allowedTeamIds: [TEAM_ALLOWED],
+          agent: { executable: "/unused", pluginDir: "/unused", plugin: "tickets", server: "linear" },
+          run: async () => ({ code: 1, stdout: "" }),
+        })
+        .render(
+          { effectClass: "work_source_create_issue", targetRef: TEAM_ALLOWED },
+          {
+            kind: "create_issue",
+            teamId: TEAM_ALLOWED,
+            title: "Ticket read",
+            description: linear.describeTicket(ticketEntry("read")),
+            markerKey: `p${createHash("sha256").update("item-half").digest("hex").slice(0, 16)}.read`,
+          },
+          UNTRUSTED_ONLY,
+        );
+      assert.ok(marker.ok && marker.value.renderedFields.kind === "create_issue");
+      const seedFile = join(root, "seed.json");
+      writeFileSync(
+        seedFile,
+        JSON.stringify({
+          seq: 101,
+          relations: [],
+          issues: [
+            {
+              id: "15500000-0000-4000-8000-000000000101",
+              identifier: "DOC-101",
+              teamId: TEAM_ALLOWED,
+              title: "Ticket read",
+              description: marker.value.renderedFields.description,
+              stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+              archived: false,
+            },
+          ],
+        }),
+      );
+      writeFileSync(
+        join(projectPlans, "item-half.journal.json"),
+        JSON.stringify({
+          planId: "item-half",
+          tickets: { read: "15500000-0000-4000-8000-000000000101", write: "intended" },
+          texts: {},
+        }),
+        { mode: 0o600 },
+      );
+      const createdRead = [
+        { key: "read", issueId: "15500000-0000-4000-8000-000000000101", identifier: "DOC-101", differs: [] },
+      ];
+      writeFileSync(
+        join(projectPlans, "item-half.json"),
+        JSON.stringify({ state: "stopped", reason: "timeout", created: createdRead, retry: ["write"] }),
+        { mode: 0o600 },
+      );
+      return { root, seedFile, createdRead };
+    };
+
+    // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and retry keys.
+    const outage = seedHalfPublished();
+    const duringOutage = await runScenario(t, "unknown-recovery", {
+      dataRoot: outage.root,
+      passes: 1,
+      clockOffsetMs: 5_000,
+      seedState: outage.seedFile,
+    });
+    assert.equal(duringOutage.dump?.mutations, 0);
+    assert.equal(duringOutage.statusOf("item-fresh")?.state, "stopped");
+    assert.deepEqual(duringOutage.statusOf("item-half")?.created, outage.createdRead);
+    assert.deepEqual(duringOutage.statusOf("item-half")?.retry, ["write"]);
+
+    // Across passes, pass 2 waits out the 2-minute pause and pass 3 publishes both the fresh and half-published plans.
+    const recovery = seedHalfPublished();
+    const recovered = await runScenario(t, "unknown-recovery", {
+      dataRoot: recovery.root,
+      passes: 3,
+      clockOffsetMs: 5_000,
+      seedState: recovery.seedFile,
+    });
+    assert.deepEqual(recovered.dump?.liveFactPasses, [1, 3]);
+    assert.equal(recovered.statusOf("item-fresh")?.state, "published");
+    assert.equal(recovered.statusOf("item-fresh")?.links, 1);
+    assert.equal(recovered.statusOf("item-half")?.state, "published");
+    assert.equal(recovered.statusOf("item-half")?.links, 1);
+    assert.equal(recovered.dump?.relations.length, 2);
+  });
+
+  test("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async (t) => {
+    const { events, stderr, dump, statusOf } = await runScenario(t, "labels", { passes: 2, checkHttp: true });
+    assert.ok(dump);
+    const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
+    assert.deepEqual(
+      created.map((i) => i.title),
+      ["Ticket only-u", "Ticket only-s"],
+    );
+    assert.equal(dump.mutations, 2);
+    // None of the refused plans even read its issue in the tracker.
+    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021"));
+    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022"));
+    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000025"));
+
+    assert.equal(statusOf("item-both-labels")?.state, "refused");
+    assert.match(JSON.stringify(statusOf("item-both-labels")), /untrusted.*sensitive/i);
+    assert.equal(statusOf("item-missing-labels")?.state, "refused");
+    assert.equal(statusOf("item-missing-labels")?.reason, "labels_missing");
+    assert.match(JSON.stringify(statusOf("item-missing-labels")), /label/i);
+    assert.equal(statusOf("item-unreadable-labels")?.state, "refused");
+    assert.equal(statusOf("item-unreadable-labels")?.reason, "labels_missing");
+    assert.match(stderr, /item-missing-labels.*labels_missing/);
+    assert.match(stderr, /item-unreadable-labels.*labels_missing/);
+
+    assert.equal(statusOf("item-untrusted-only")?.state, "published");
+    assert.equal(statusOf("item-sensitive-only")?.state, "published");
+    assert.ok(events.includes("readable item-both-labels report"));
+    assert.ok(events.includes("readable item-untrusted-only report"));
+  });
+
+  test("scopes the publisher to the plan's own permitted team, reads the plan ticket by stable ID, and checks both ends of every link", async (t) => {
+    for (const scenario of ["team-and-links", "link-blocked-moved"] as const) {
+      const { dump, statusOf } = await runScenario(t, scenario, { passes: 1 });
+      assert.ok(dump);
+      // Every publisher opened for plan creation was scoped strictly to TEAM_ALLOWED, never TEAM_READ_ONLY.
+      const publisherScopes = dump.openedTeams.filter((teams) => teams.length === 1);
+      assert.ok(publisherScopes.length >= 1);
+      assert.ok(publisherScopes.every((teams) => teams[0] === TEAM_ALLOWED));
+      // Only stable IDs were queried, never keys such as DOC-31 or DOC-32.
+      assert.ok(dump.issueReads.every((read) => read.startsWith("id:")));
+      // No blocking relation was created after either end moved to TEAM_READ_ONLY.
+      assert.deepEqual(dump.relations, []);
+      assert.notEqual(statusOf("item-link-guard")?.state, "published");
+    }
+  });
+
+  test("scans decoded ticket texts for secrets and never logs unchecked problem text", async (t) => {
+    const { stderr, dump, statusOf } = await runScenario(t, "secrets", { passes: 1 });
+    assert.equal(dump?.mutations, 0);
+    assert.equal(statusOf("item-escaped-secret")?.state, "refused");
+    assert.equal(statusOf("item-escaped-secret")?.reason, "quarantined");
+    assert.equal(statusOf("item-secret-in-problem")?.state, "refused");
+    assert.equal(statusOf("item-secret-in-problem")?.reason, "quarantined");
+    assert.ok(!stderr.includes(SECRET));
+    assert.ok(!JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET));
+  });
+
+  test("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async (t) => {
+    // 1. Certain failures (rate_limited on pass 1 and pass 2) give retry permission back so pass 3 finishes cleanly.
+    const recovered = await runScenario(t, "retry-certain-fail", { passes: 4 });
+    assert.equal(recovered.statusOf("item-retry")?.state, "published");
+    assert.deepEqual(
+      recovered.dump?.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001")).map((i) => i.title),
+      ["Ticket read", "Ticket write"],
+    );
+    // While createIssue ran on pass 2 and pass 3, retry on disk had already been consumed.
+    assert.ok(recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null));
+
+    // 2. If retry permission was on disk, and the process crashes right after createIssue sends the write,
+    //    a restart while Linear search lags must NOT create the ticket a second time.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-crash-")));
+    chmodSync(root, 0o700);
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const projectPlans = join(root, "plans", PROJECT_ID);
+    mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
+    writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
+      mode: 0o600,
+    });
+    // Seed journal with `write: "intended"` and status file with `retry: ["write"]`.
+    writeFileSync(
+      join(projectPlans, "item-retry.journal.json"),
+      JSON.stringify({ planId: "item-retry", tickets: { write: "intended" }, texts: {} }),
+      { mode: 0o600 },
+    );
+    writeFileSync(join(projectPlans, "item-retry.json"), JSON.stringify({ state: "pending", retry: ["write"] }), {
+      mode: 0o600,
+    });
+
+    const crashed = await runScenario(t, "retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
+    assert.equal(crashed.dump?.mutations, 2); // Created `read` and `write` once, then exited before publishPlan returned.
+    assert.deepEqual(crashed.dump?.retryOnDiskDuringCreate, [null, null]);
+
+    const restarted = await runScenario(t, "retry-after-crash", {
+      dataRoot: root,
+      passes: 1,
+      clockOffsetMs: 10_000,
+      seedState: crashed.dumpFile,
+    });
+    // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
+    assert.equal(restarted.dump?.mutations, 0);
+    assert.equal(restarted.dump?.issues.filter((i) => i.title === "Ticket write").length, 1);
+  });
+
+  test("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-changed-")));
+    chmodSync(root, 0o700);
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const seedFile = join(root, "seed.json");
+    // Pre-existing `Ticket read` with the plan's marker, an edited title, and no `first` text recorded in any journal.
+    const marker = linear
+      .linearAgentWorkSource({
+        instanceId: CONNECTOR_ID,
+        organization: ORG,
+        allowedTeamIds: [TEAM_ALLOWED],
+        agent: { executable: "/unused", pluginDir: "/unused", plugin: "tickets", server: "linear" },
+        run: async () => ({ code: 1, stdout: "" }),
+      })
+      .render(
+        { effectClass: "work_source_create_issue", targetRef: TEAM_ALLOWED },
+        {
+          kind: "create_issue",
+          teamId: TEAM_ALLOWED,
+          title: "Ticket read",
+          description: linear.describeTicket(ticketEntry("read")),
+          markerKey: `p${createHash("sha256").update("item-retry").digest("hex").slice(0, 16)}.read`,
+        },
+        UNTRUSTED_ONLY,
+      );
+    assert.ok(marker.ok && marker.value.renderedFields.kind === "create_issue");
+    const markerLine = marker.value.renderedFields.description.slice(
+      marker.value.renderedFields.description.lastIndexOf("\n\n"),
+    );
+    writeFileSync(
+      seedFile,
+      JSON.stringify({
+        seq: 101,
+        relations: [],
+        issues: [
+          {
+            id: "15500000-0000-4000-8000-000000000101",
+            identifier: "DOC-101",
+            teamId: TEAM_ALLOWED,
+            title: "Edited title for read",
+            description: `${linear.describeTicket(ticketEntry("read"))}${markerLine}`,
+            stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+            archived: false,
+          },
+        ],
+      }),
+    );
+    const { dump, statusOf } = await runScenario(t, "changed-ticket-resume", {
+      dataRoot: root,
+      passes: 1,
+      seedState: seedFile,
+    });
+    assert.ok(dump);
+    const status = statusOf("item-retry");
+    assert.equal(status?.state, "published");
+    assert.deepEqual(status?.changed, [{ key: "read", identifier: "DOC-101", differs: ["title"] }]);
+
+    // If a marker is copied onto another ticket than the journal recorded, the pass refuses before changing anything.
+    const conflictRoot = realpathSync(mkdtempSync(join(tmpdir(), "plan-conflict-")));
+    chmodSync(conflictRoot, 0o700);
+    t.after(() => rmSync(conflictRoot, { recursive: true, force: true }));
+    const conflictPlans = join(conflictRoot, "plans", PROJECT_ID);
+    mkdirSync(conflictPlans, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(conflictPlans, "item-retry.journal.json"),
+      JSON.stringify({
+        planId: "item-retry",
+        tickets: { read: "15500000-0000-4000-8000-000000000999" },
+        texts: {},
+      }),
+      { mode: 0o600 },
+    );
+    const conflicted = await runScenario(t, "changed-ticket-resume", {
+      dataRoot: conflictRoot,
+      passes: 1,
+      seedState: seedFile,
+    });
+    assert.equal(conflicted.dump?.mutations, 0);
+    assert.deepEqual(conflicted.dump?.relations, []);
+    assert.equal(conflicted.statusOf("item-retry")?.state, "stopped");
+    assert.equal(conflicted.statusOf("item-retry")?.key, "read");
+  });
+}

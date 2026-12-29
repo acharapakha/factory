@@ -2621,7 +2621,7 @@ test("project confirmation and approvals share the owner's codes and lockout", a
           return code;
         },
       };
-      const prove = () => proveProjectChange(change, db, process.env, terminal);
+      const prove = () => proveProjectChange(change, db, process.env, {approvalCode: true, yes: undefined}, terminal);
       await assert.rejects(prove, /stepup enroll/);
       assert.equal(output, "");
       const seed = randomBytes(20);
@@ -2864,7 +2864,9 @@ test("settings add confirms one new path and recovers its receipt after restart"
   assert.ok(before?.snapshot);
   const path = "tools/new/**";
   const args = ["settings", "add", projectId, protectedPaths, path];
-  const { env, record, code } = confirmation();
+  appendFileSync(file, "approvalCode: true\n");
+  const { env: credentials, record, code } = confirmation();
+  const env = { ...credentials, FACTORY_PROJECT_FILE: file };
   const attempt = (words: string[], extra?: Record<string, string>) =>
     start(words, { env: { ...env, ...extra } }).ended;
   const refused = async (words: string[], why: RegExp, extra?: Record<string, string>) => {
@@ -2986,7 +2988,8 @@ async function rejectedChange(projectId: ProjectId) {
 }
 
 /** What the launcher needs to archive with the factory stopped. The owner gets a new authenticator each time. */
-async function archiving(t: TestContext, projectId: ProjectId) {
+async function archiving(t: TestContext, projectId: ProjectId, file: string) {
+  writeFileSync(join(root, "project.yaml"), `${readFileSync(file, "utf8")}approvalCode: true\n`, { mode: 0o600 });
   const secrets = join(root, "secrets");
   rmSync(secrets, { recursive: true, force: true });
   mkdirSync(secrets, { mode: 0o700 });
@@ -3021,11 +3024,65 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   return { secrets, credentials, env, code, review };
 }
 
+test("settings changes and permanent archive take only the answer chosen in the project file", async (t) => {
+  const { projectId, file, run } = project("plain");
+  await run({ olderRelease: true });
+  await run();
+  const { env, secrets } = await archiving(t, projectId, file);
+  const local = join(root, "project.yaml");
+  const original = readFileSync(file, "utf8");
+  const options = { ...env, FACTORY_PROJECT_FILE: local };
+  const seed = join(secrets, "stepup/owner");
+  const enrolled = readFileSync(seed);
+  for (const args of [
+    ["settings", "allow-questions", projectId, "1"],
+    ["settings", "add", projectId, protectedPaths, "tools/new/**"],
+    ["launcher", "archive", projectId],
+  ]) {
+    const answer = (reply: string) => {
+      const attempt = start(args, { env: options, terminal: true });
+      attempt.child.stdin.end(`${reply}\n`);
+      return attempt.ended;
+    };
+    const script = (...flags: string[]) => start([...args, ...flags], { env: options }).ended;
+    const before = await rows(projectId);
+    writeFileSync(local, `${original}approvalCode: true\n`);
+    writeFileSync(seed, enrolled, { mode: 0o600 });
+    const refused = await answer("yes");
+    assert.ok(!refused.ok, refused.output);
+    assert.match(refused.output, /Authenticator code/);
+    assert.match((await script("--yes", digest("change"))).output, /authenticator code/);
+    rmSync(seed);
+    writeFileSync(local, original);
+    if (args[1] === "allow-questions")
+      assert.doesNotMatch((await setting(projectId, "explain", hardDeny, options)).questions, /enroll/);
+    const preview = await script();
+    assert.ok(!preview.ok, preview.output);
+    const reviewed = preview.output.match(/Digest: (sha256:[a-f0-9]{64})/)?.[1] ?? assert.fail(preview.output);
+    assert.ok(!(await script("--yes")).ok);
+    const cancelled = await answer("no");
+    assert.ok(!cancelled.ok, cancelled.output);
+    assert.match(cancelled.output, /Type yes to confirm/);
+    assert.deepEqual(await rows(projectId), before);
+    if (args[1] === "archive") {
+      await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
+      const stale = await script("--yes", reviewed);
+      assert.ok(!stale.ok, stale.output);
+      assert.match(stale.output, /Project version .*\nDigest: sha256:/);
+      assert.ok(!stale.output.includes(reviewed));
+    }
+    const result = args[1] === "add" ? await script("--yes", reviewed) : await answer("yes");
+    assert.ok(result.ok, result.output);
+    assert.match(result.output, /"disposition": "applied"/);
+  }
+  assert.equal(await lifecycle(projectId), 4);
+});
+
 // Why: both commands change the same state, and an archive can't be taken back.
 test("a stop during the review of an archive wins, and a stopped project is archived for good", async (t) => {
-  const { projectId, run } = project("archive-stopped");
+  const { projectId, file, run } = project("archive-stopped");
   await run();
-  const { credentials, code, review } = await archiving(t, projectId);
+  const { credentials, code, review } = await archiving(t, projectId, file);
   const folder = mkdtempSync(join(root, "control-"));
   const bootId = crypto.randomUUID();
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
@@ -3057,10 +3114,10 @@ test("a stop during the review of an archive wins, and a stopped project is arch
 });
 
 test("permanent archive rechecks work after confirmation, replays offline and keeps the rejected diff readable", async (t) => {
-  const { projectId, run, refused } = project("archive");
+  const { projectId, file, run, refused } = project("archive");
   await run();
   await rejectedChange(projectId);
-  const { secrets, credentials, env, code, review } = await archiving(t, projectId);
+  const { secrets, credentials, env, code, review } = await archiving(t, projectId, file);
   const args = ["launcher", "archive", projectId, "--command-id", "archive-one"];
   const attempt = () => start(args, { env }).ended;
   await operator.query("update public.projects set version=7 where id=$1", [projectId]);
@@ -3529,6 +3586,7 @@ test("the next setup takes back its own denial of a skill that now ships, and no
   assert.deepEqual(after.values["policy.protected_paths"], before.values["policy.protected_paths"]);
   assert.ok(after.values["policy.protected_paths"].includes("skill:least-change"));
 
+  appendFileSync(path, "approvalCode: true\n");
   // Only the owner's code can lift the one that stayed. A skill that doesn't ship isn't offered.
   const { env: credentials, code } = confirmation();
   const env = { ...credentials, FACTORY_PROJECT_FILE: path };
@@ -3554,6 +3612,7 @@ test("the next setup takes back its own denial of a skill that now ships, and no
 
 test("questions survive a deferred update until a setup that no longer serves them", async (t) => {
   const { projectId, file, run } = project("deferred");
+  appendFileSync(file, "approvalCode: false\n");
   await run({ olderRelease: true });
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
@@ -3564,9 +3623,7 @@ test("questions survive a deferred update until a setup that no longer serves th
     assert.ok(stored?.snapshot);
     return stored.snapshot;
   };
-  const { env: credentials, code } = confirmation();
   const env = {
-    ...credentials,
     FACTORY_PROJECT_FILE: file,
     FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"c".repeat(64)}`,
   };
@@ -3582,11 +3639,10 @@ test("questions survive a deferred update until a setup that no longer serves th
   assert.match(await run({ env }), /FACTORY_SANDBOX_IMAGE=/);
   assert.deepEqual(await snapshot(), before);
   assert.match(await offer(), /allow-questions .* 1/);
-  await resetCodes(projectId);
   const args = ["settings", "allow-questions", projectId, "1", "--command-id", "deferred"];
-  const pending = start(args, { env, terminal: true });
-  pending.child.stdin.end(`${code()}\n`);
-  const result = await pending.ended;
+  const { output } = await start(args, { env }).ended;
+  const reviewed = output.match(/Digest: (\S+)/)?.[1] ?? assert.fail(output);
+  const result = await start([...args, "--yes", reviewed], { env }).ended;
   assert.ok(result.ok, result.output);
   const after = await snapshot();
   assert.deepEqual(after.values, {
@@ -3613,7 +3669,7 @@ test("questions survive a deferred update until a setup that no longer serves th
 test("only the owner's confirmed removal releases questions, once, for later tickets", async (t) => {
   const { projectId, file, write, run } = project("questions");
   const named = () => write("policy.hard_deny:\n    - effect:git_push\n    - tool:pipeline_ask");
-  const omit = () => write("policy.hard_deny: [effect:git_push]");
+  const omit = () => write("policy.hard_deny: [effect:git_push]\napprovalCode: true");
   named();
   await run();
   const { env: credentials, code } = confirmation();

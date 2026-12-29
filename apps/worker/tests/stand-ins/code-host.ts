@@ -216,12 +216,6 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
             ownerType: "User",
             defaultBranch: repo.defaultBranch,
           },
-          // As GitHub answers for a person's repository and a login that doesn't administer it.
-          audience: { status: "unknown", reason: "app_installations_unenumerable" },
-          integrations: { status: "unknown", reason: "missing_permission" },
-          triggers_executor: pushed
-            ? { status: "known", triggeredJobs: [] }
-            : { status: "unknown", reason: "pushed_workflows_unverified" },
           ref_state:
             sha === undefined ? { status: "known", state: "absent" } : { status: "known", state: "present", sha },
           base_ref:

@@ -151,7 +151,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (!mapping(input)) return fail("expected_project");
   const { projectId, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
-  const { settings = {}, approvalCode = true, allowedHosts, linearProjectId } = input;
+  const { settings = {}, approvalCode = false, allowedHosts, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -164,14 +164,17 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
     return err({ code: "ticket_only", line: line("workType"), workType });
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
-  if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
+  if (passthrough === undefined || (passthrough && input.approvalCode !== false))
+    return fail("invalid_passthrough", "passthrough");
   const reviewApproval = reviewApprovalOf(input);
-  if (reviewApproval === undefined || (reviewApproval && approvalCode))
+  if (reviewApproval === undefined || (reviewApproval && input.approvalCode !== false))
     return fail("invalid_review_approval", "reviewApproval");
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const mergeWay = mergeWayOf(input);
   if (!mergeWay) return fail("invalid_merge", "merge");
+  if (mergeWay.merge === "external")
+    return err({ code: "unsupported_merge", line: line("merge"), message: "`merge: external` isn't supported yet." });
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))

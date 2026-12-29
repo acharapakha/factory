@@ -1,5 +1,5 @@
 import type { ClientPrincipal, CommandId, SettingsSnapshotResult } from "@acharapakha/factory-contracts";
-import type { ProjectChange, StepUpState } from "@acharapakha/factory-domain/policy";
+import type { ProjectChange } from "@acharapakha/factory-domain/policy";
 import { projectTransition } from "@acharapakha/factory-domain/settings";
 import {
   type openRepositories,
@@ -8,16 +8,16 @@ import {
   replayCommand,
 } from "@acharapakha/factory-platform-db";
 import type { openDirectory, ProjectChangeRequest } from "@acharapakha/factory-platform-db/provision";
-import { checkedProjectChange } from "./proof.ts";
+import { checkedProjectChange, type ProveProjectChange } from "./proof.ts";
 import { ownerScopes } from "./settings.ts";
 
-/** Archive keeps the setup as it was. No installed defaults or project file are needed. */
+/** Archive keeps the stored setup and needs no installed defaults. */
 export async function archiveProject(
   repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">,
   directory: Pick<ReturnType<typeof openDirectory>, "archivePreview" | "commitChange">,
   owner: ClientPrincipal,
   { projectId, commandId }: { projectId: string; commandId: CommandId },
-  prove: (change: ProjectChange) => Promise<Extract<StepUpState, { tag: "verified" }>>,
+  prove: ProveProjectChange,
 ) {
   const { project } = await ownerScopes(repositories, owner, projectId);
   const request: ProjectChangeRequest = {
@@ -57,9 +57,14 @@ export async function archiveProject(
     snapshotRef: snapshot.snapshotRef,
     layerRevisionRefs: snapshot.layerRevisionRefs,
   });
-  const proof = await prove(change(owner, version, setup.digest, setup.snapshot));
+  const { proof, approvalCode } = await prove(change(owner, version, setup.digest, setup.snapshot));
   return directory.commitChange(project, request, proof, ({ principal, projectVersion, stored, now }) => {
-    const checked = checkedProjectChange(change(principal, projectVersion, stored.digest, stored.snapshot), proof, now);
+    const checked = checkedProjectChange(
+      change(principal, projectVersion, stored.digest, stored.snapshot),
+      proof,
+      now,
+      approvalCode,
+    );
     if (checked?.subject.operation !== "archive") return;
     // The operator has just checked the blockers again while holding the project row.
     const transition = projectTransition(

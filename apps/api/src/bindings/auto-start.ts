@@ -1,10 +1,11 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import { commandLine } from "@acharapakha/factory-contracts/words";
 import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
+import { readRetroObjective } from "@acharapakha/factory-features/session/api";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
-import { admitAuto, type IntakeSource } from "./intake.ts";
+import { admitAuto, admitRetro, type IntakeSource } from "./intake.ts";
 import type { ProjectReady } from "./readiness.ts";
 import type { TicketReader } from "./trackers.ts";
 
@@ -45,6 +46,7 @@ interface Options {
 }
 
 interface Known {
+  retroDay?: string;
   asked?: { readonly wall: number; readonly steady: number };
   /** The reasons already written, so that a lasting one is written once. */
   said: ReadonlySet<string>;
@@ -101,6 +103,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     known.asked = { wall: Date.now(), steady: performance.now() };
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
+    let queueExhausted = false;
     while (!stopped && places > 0) {
       const selected = await selectReadyTicket({
         reader: kept,
@@ -117,6 +120,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       }
       if (selected.value.variant !== "ready") {
         if (selected.value.reason !== "no_eligible_candidate") report(selected.value.reason);
+        queueExhausted = selected.value.reason !== "incomplete_queue";
         break;
       }
       const { key, ticket, labeled } = selected.value;
@@ -132,6 +136,23 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       const [code = ""] = result.reason.split(":", 1);
       if (!ONE_TICKET.has(result.reason) && !(ticket.workType !== project.workType && KIND_SPECIFIC.has(code))) break;
       local.set(ticket.id, "failed");
+    }
+    if (!stopped && places > 0 && queueExhausted && researchAvailable) {
+      const now = Date.now();
+      const id = `retro-${new Date(now).toISOString().slice(0, 10)}`;
+      if (known.retroDay !== id) {
+        try {
+          const objective = await readRetroObjective(context, id, now);
+          if (!stopped && objective) {
+            known.retroDay = id;
+            const result = await admitRetro(context, setup, id, objective, ready, passed);
+            if (result.variant === "refused") report(result.reason);
+          }
+        } catch {
+          known.retroDay = id;
+          report("retro_failed");
+        }
+      }
     }
     return true;
   }

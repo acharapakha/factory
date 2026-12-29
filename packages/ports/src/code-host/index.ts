@@ -19,10 +19,6 @@ export type CodeHostAuthKind = "app_installation" | "github_app" | "service_acco
 export const CODE_HOST_EFFECT_CLASSES = ["git_push", "open_pr", "update_pr", "merge"] as const;
 export type CodeHostEffectClass = (typeof CODE_HOST_EFFECT_CLASSES)[number];
 
-/** Reach-evaluation live fact names declared on every code-host effect class. */
-export const CODE_HOST_REACH_FACTS = ["repo_visibility", "audience", "triggers_executor", "integrations"] as const;
-export type CodeHostReachFactName = (typeof CODE_HOST_REACH_FACTS)[number];
-
 /** Receipt probe names referenced by code-host effect declarations. */
 export type CodeHostProbeName = "ref_equals_sha" | "pr_exists_matching" | "pr_matches_digest" | "pr_merged_at_sha";
 
@@ -100,19 +96,17 @@ export interface CodeHostCapabilities {
 
 /**
  * Connector effect declaration structurally matching `urn:factory:security:EffectDeclaration:1`.
- * `live_facts` lists the reach-evaluation facts known to `domain-policy`; precondition and merge
- * facts (`ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state`) are returned alongside
- * them by `liveFacts(target)` without inflating reach floors when safe.
+ * All code-host destinations are outside, independent of the current readers.
  */
 export interface CodeHostEffectDeclaration {
   readonly effectClass: CodeHostEffectClass;
-  readonly reach_floor: CodeHostReach;
+  readonly reach_floor: "outside";
   readonly shipping: boolean;
   readonly caller_controlled: string[];
-  readonly live_facts: CodeHostReachFactName[];
+  readonly live_facts: [];
   readonly triggers_executor: {
     readonly probe: "workflow_triggers_for_ref";
-    readonly on_unknown: "project_active" | "outside";
+    readonly on_unknown: "outside";
   };
   readonly probe: CodeHostProbeName;
   /**
@@ -185,20 +179,12 @@ export interface RenderedBody {
   readonly stripped: readonly StrippedConstructKind[];
 }
 
-export interface WorkflowFileSnapshot {
-  readonly path: string;
-  readonly content: string;
-}
-
 export interface PushedCommitTree {
   readonly commitSha: GitObjectId;
   readonly mirrorPath?: string;
-  readonly workflowFiles?: readonly WorkflowFileSnapshot[];
 }
 
 export interface CodeHostLiveFactsTarget {
-  /** An observation of refs and checks alone needs no workflow reads. */
-  readonly skipWorkflows?: true;
   readonly repo: CodeHostRepo;
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
@@ -211,18 +197,9 @@ export interface CodeHostLiveFactsTarget {
 }
 
 export type CodeHostUnknownFactReason =
-  | "app_installations_unenumerable"
   | "ancestry_unverified"
   | "base_workflows_unverified"
-  | "pushed_workflows_unverified"
-  | "dynamic_runs_on"
-  | "reusable_workflow_unresolved"
-  | "workflow_parse_error"
-  | "too_many_jobs"
-  | "not_requested"
   | "team_review_required"
-  | "truncated_audience"
-  | "truncated_integrations"
   | "truncated_tree"
   | "truncated_checks"
   | "missing_permission"
@@ -279,81 +256,6 @@ export type RepoVisibilityFact =
       readonly defaultBranch: string;
     }
   | CodeHostUnknownFact;
-
-export interface CodeHostAudienceMember {
-  readonly accountId: string;
-  readonly login?: string;
-  readonly affiliation: "direct" | "outside" | "team";
-  readonly role: string;
-}
-
-export interface CodeHostTeamSummary {
-  readonly teamId: string;
-  readonly slug: string;
-  readonly permission: string;
-}
-
-export interface CodeHostAppInstallationSummary {
-  readonly installationId: string;
-  readonly appId: string;
-  readonly appSlug?: string;
-  readonly permissions: CodeHostGrantedPermissions;
-}
-
-export type AudienceFact =
-  | {
-      readonly status: "known";
-      readonly members: readonly CodeHostAudienceMember[];
-      readonly teams: readonly CodeHostTeamSummary[];
-      readonly appInstallations: readonly CodeHostAppInstallationSummary[];
-    }
-  | CodeHostUnknownFact;
-
-export interface CodeHostWebhookSummary {
-  readonly id: string;
-  readonly scope: "repo" | "org";
-  readonly active: boolean;
-  readonly events: readonly string[];
-  readonly url?: string;
-}
-
-export type IntegrationsFact =
-  | {
-      readonly status: "known";
-      readonly webhooks: readonly CodeHostWebhookSummary[];
-      readonly appInstallations: readonly CodeHostAppInstallationSummary[];
-    }
-  | CodeHostUnknownFact;
-
-export interface TriggeredWorkflowJob {
-  readonly source: "pushed" | "base";
-  readonly workflowPath: string;
-  readonly workflowName?: string;
-  readonly jobId: string;
-  readonly event: string;
-  readonly runsOn: readonly string[];
-  /** A group is no label: a runner has to be in it and have all labels. */
-  readonly runnerGroup?: string;
-}
-
-export interface WorkflowListeners {
-  readonly files: readonly { readonly path: string; readonly name: string }[];
-  /** Covers the contents too, including jobs whose runners are chosen at run time. */
-  readonly digest: Sha256Digest;
-  readonly incomplete: boolean;
-}
-
-export type TriggersExecutorFact = (
-  | {
-      readonly status: "known";
-      readonly triggeredJobs: readonly TriggeredWorkflowJob[];
-    }
-  | CodeHostUnknownFact
-) & {
-  readonly listeners?: WorkflowListeners;
-  /** Workflow and local action definitions on the target and default branches, even when jobs are unknown. */
-  readonly workflowDigest?: Sha256Digest;
-};
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }
@@ -448,9 +350,6 @@ export type HeadIncludesBaseFact =
 export interface CodeHostLiveFacts {
   readonly checkedAtMs: number;
   readonly repo_visibility: RepoVisibilityFact;
-  readonly audience: AudienceFact;
-  readonly triggers_executor: TriggersExecutorFact;
-  readonly integrations: IntegrationsFact;
   readonly ref_state: RefStateFact;
   /** Where the target branch is now. Known also when nothing can tell whether the change includes that commit. */
   readonly base_ref: RefStateFact;

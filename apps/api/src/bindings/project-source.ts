@@ -1,28 +1,164 @@
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
+import type { WorkSource, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
 import { trackerQuota } from "./tracker-quota.ts";
 import { type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } from "./trackers.ts";
 
+type PlanCapable = TicketReader &
+  Pick<
+    WorkSource,
+    "render" | "liveFacts" | "getIssue" | "listIssues" | "listWorkflowStates" | "createIssue" | "createBlockingRelation"
+  >;
+
+function isPlanCapable(reader: TicketReader): reader is PlanCapable {
+  const candidate = reader as Partial<WorkSource>;
+  return (
+    typeof candidate.render === "function" &&
+    typeof candidate.liveFacts === "function" &&
+    typeof candidate.getIssue === "function" &&
+    typeof candidate.listIssues === "function" &&
+    typeof candidate.listWorkflowStates === "function" &&
+    typeof candidate.createIssue === "function" &&
+    typeof candidate.createBlockingRelation === "function"
+  );
+}
+
+const teamDenied = (): WorkSourceResult<never> => ({
+  ok: false,
+  error: { kind: "scope_violation", rule: "allowed_teams", reason: "the team is not allowed" },
+});
+
+const unsupported = (capability: string) => async (): Promise<WorkSourceResult<never>> => ({
+  ok: false,
+  error: { kind: "unsupported", capability, reason: "not available on a plan publisher" },
+});
+
+/** Locks a plan publisher to the plan's own team and checks both ends of every blocking link before it is made. */
+function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
+  return {
+    capabilities: () => ({
+      port: "work-source",
+      connector: "connector-linear",
+      webhooks: false,
+      polling: false,
+      clientSuppliedIds: false,
+      perRevisionAuthor: false,
+      blockingRelations: true,
+      milestones: false,
+    }),
+    effectDeclarations: () => [],
+    health: () => raw.health(),
+    render(destination, payload, labels) {
+      if (payload.kind !== "create_issue" || payload.teamId !== teamId || destination.targetRef !== teamId) {
+        return teamDenied();
+      }
+      return raw.render(destination, payload, labels);
+    },
+    async liveFacts(target) {
+      if (target.kind !== "team" || target.teamId !== teamId) return teamDenied();
+      return raw.liveFacts(target);
+    },
+    async getIssue(ref) {
+      const result = await raw.getIssue(ref);
+      if (result.ok && result.value.teamId !== teamId) {
+        return {
+          ok: false,
+          error: { kind: "not_found", resource: "issue", id: ref.kind === "id" ? ref.id : ref.identifier },
+        };
+      }
+      return result;
+    },
+    async listIssues(query) {
+      if (query.teamIds?.some((id) => id !== teamId)) return teamDenied();
+      const result = await raw.listIssues({ ...query, teamIds: [teamId] });
+      if (!result.ok) return result;
+      return {
+        ok: true,
+        value: {
+          ...result.value,
+          issues: result.value.issues.filter((issue) => issue.teamId === teamId),
+        },
+      };
+    },
+    listQueue: unsupported("queue"),
+    async listWorkflowStates(requestedTeamId) {
+      if (requestedTeamId !== teamId) return teamDenied();
+      return raw.listWorkflowStates(teamId);
+    },
+    authenticateWebhook: unsupported("webhooks"),
+    resolveWebhookScope: unsupported("webhooks"),
+    pollChanges: unsupported("polling"),
+    async createIssue(input) {
+      const fields = input.rendered.renderedFields;
+      if (input.rendered.targetRef !== teamId || fields.kind !== "create_issue" || fields.teamId !== teamId) {
+        return teamDenied();
+      }
+      return raw.createIssue(input);
+    },
+    updateIssue: async () => teamDenied(),
+    updateIssueStatus: async () => teamDenied(),
+    createComment: async () => teamDenied(),
+    async createBlockingRelation({ issueId, relatedIssueId, clientRelationId }) {
+      if (issueId === relatedIssueId) {
+        return { ok: false, error: { kind: "invalid_input", field: "relatedIssueId", reason: "is the same ticket" } };
+      }
+      if (typeof raw.getIssueFacts === "function") {
+        const facts = await raw.getIssueFacts([issueId, relatedIssueId]);
+        if (!facts.ok) return facts;
+        const from = facts.value.find((item) => item.id === issueId);
+        const to = facts.value.find((item) => item.id === relatedIssueId);
+        if (!from || !to || from.teamId !== teamId || to.teamId !== teamId) return teamDenied();
+      } else {
+        const [from, to] = await Promise.all([
+          raw.getIssue({ kind: "id", id: issueId }),
+          raw.getIssue({ kind: "id", id: relatedIssueId }),
+        ]);
+        if (!from.ok) return from;
+        if (!to.ok) return to;
+        if (from.value.teamId !== teamId || to.value.teamId !== teamId) return teamDenied();
+      }
+      return raw.createBlockingRelation({
+        issueId,
+        relatedIssueId,
+        ...(clientRelationId === undefined ? {} : { clientRelationId }),
+      });
+    },
+    probe: unsupported("probe"),
+  };
+}
+
+export type ProjectSourceItem = IntakeSource & {
+  readonly reader: TicketReader;
+  publisher(teamId: string): WorkSource | undefined;
+};
+
+interface ActiveReaders {
+  readonly digest: string;
+  readonly reader: TicketReader;
+  readonly publishers: Map<string, TicketReader>;
+}
+
+function allReaders(current: ActiveReaders | undefined): TicketReader[] {
+  return current ? [current.reader, ...current.publishers.values()] : [];
+}
+
 /** Finds what a start needs to know of its project in what the setup stored. */
 export async function projectSource(trackers: readonly TrackerEntry[], db: Repositories, env: NodeJS.ProcessEnv) {
   const principal = gateway(env);
   const { workTypes, shippedPacks } = await loadPacks();
-  const readers = new Map<
-    string,
-    { entry: TrackerEntry; open: OpenTracker; current?: { digest: string; reader: TicketReader } }
-  >();
+  const readers = new Map<string, { entry: TrackerEntry; open: OpenTracker; current?: ActiveReaders }>();
   let stopping = false;
-  const source = async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
+  const source = async (context: ProjectContext): Promise<ProjectSourceItem | undefined> => {
     const stored = await readProjectSetup(context);
     if (stopping) return;
     const { projectId } = context;
     const known = readers.get(projectId);
     // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
     if (known?.current && (!stored?.snapshot || known.current.digest !== stored.digest)) {
-      void known.current.reader.dispose?.();
+      for (const active of allReaders(known.current)) void active.dispose?.();
       delete known.current;
     }
     if (!stored?.snapshot) return undefined;
@@ -49,9 +185,25 @@ export async function projectSource(trackers: readonly TrackerEntry[], db: Repos
       );
     const reader = same?.current?.reader ?? open({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    readers.set(projectId, { entry, open, current: { digest, reader } });
+    const current: ActiveReaders = same?.current ?? { digest, reader, publishers: new Map() };
+    readers.set(projectId, { entry, open, current });
     return {
       reader,
+      publisher(teamId: string) {
+        if (stopping || !allowedTeamIds.includes(teamId) || readers.get(projectId)?.current !== current) {
+          return undefined;
+        }
+        const existing = current.publishers.get(teamId);
+        if (existing) return isPlanCapable(existing) ? teamPublisher(existing, teamId) : undefined;
+        const opened = open({ connectorInstanceId, allowedTeamIds: [teamId] });
+        if (!opened) return undefined;
+        if (!isPlanCapable(opened)) {
+          void opened.dispose?.();
+          return undefined;
+        }
+        current.publishers.set(teamId, opened);
+        return teamPublisher(opened, teamId);
+      },
       workTypes,
       shippedPacks,
       setupDigest: digest,
@@ -81,10 +233,14 @@ export async function projectSource(trackers: readonly TrackerEntry[], db: Repos
   return Object.assign(source, {
     stopReads() {
       stopping = true;
-      for (const { current } of readers.values()) current?.reader.stopReads?.();
+      for (const { current } of readers.values()) {
+        for (const active of allReaders(current)) active.stopReads?.();
+      }
     },
     async dispose() {
-      await Promise.allSettled(Array.from(readers.values(), ({ current }) => current?.reader.dispose?.()));
+      await Promise.allSettled(
+        Array.from(readers.values()).flatMap(({ current }) => allReaders(current).map((active) => active.dispose?.())),
+      );
     },
   });
 }

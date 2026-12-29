@@ -132,6 +132,17 @@ export const runStart = declare<[string], { headRevision: string; journalId: str
     return { headRevision: start.headRevision, journalId: start.journalId };
   },
 );
+const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
+    t.checkpoint->'disposition'->'labels' as labels
+   from (
+     select r.project_id, r.run_id, r.traversal_id
+     from public.items_projection i join public.runs r using(project_id,item_id)
+     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
+     order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
+   ) r join public.run_fences f using(project_id,run_id)
+   join public.turns t using(project_id,run_id)
+   where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
+   order by t.logical_turn_seq desc limit 1`;
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
 export const researchResult = declare<
   [string, string | null],
@@ -144,17 +155,7 @@ export const researchResult = declare<
   }
 >(
   "callback",
-  `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
-    t.checkpoint->'disposition'->'labels' as labels
-   from (
-     select r.project_id, r.run_id, r.traversal_id
-     from public.items_projection i join public.runs r using(project_id,item_id)
-     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
-     order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
-   ) r join public.run_fences f using(project_id,run_id)
-   join public.turns t using(project_id,run_id)
-   where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
-   order by t.logical_turn_seq desc limit 1`,
+  researchResultSql,
   ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
     if (
       !C.validateId(artifactId) ||
@@ -166,6 +167,31 @@ export const researchResult = declare<
     )
       throw new Error("Invalid stored research result");
     return { artifactId, runId, traversalId, resultDigest, labels };
+  },
+);
+/** Keeps missing or unreadable labels as null so callers can report why a stored result cannot be used. */
+export const researchReport = declare<
+  [string, string | null],
+  {
+    artifactId: string;
+    runId: C.RunId;
+    traversalId: string;
+    resultDigest: C.Digest | null;
+    labels: C.Labels | null;
+  }
+>(
+  "callback",
+  researchResultSql,
+  ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
+    if (!C.validateId(artifactId) || !C.validateRunId(runId) || !C.validateId(traversalId))
+      throw new Error("Invalid stored research result");
+    return {
+      artifactId,
+      runId,
+      traversalId,
+      resultDigest: C.validateDigest(resultDigest) ? resultDigest : null,
+      labels: C.validateLabels(labels) && !C.checkRules(labels).length ? labels : null,
+    };
   },
 );
 export interface StoredReview {
@@ -440,4 +466,30 @@ export const saveDirection = declare<[string, string, string, string, string, st
   "callback",
   "insert into public.research_directions values ($1,$2,$3,$4,$5,$6)",
   () => {},
+);
+
+/** Every completed review of the item with a valid answer for its commit and diff, the oldest first. */
+export const itemReviews = declare<[string], { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null }>(
+  "callback",
+  `select * from (select distinct on (r.run_id) public.run_began_at(r.run_id) as began,
+ r.run_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+ v.launch_content->'review'->>'diffDigest' as diff_digest,
+ (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
+  order by t.logical_turn_seq desc limit 1) as answer
+ from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
+ join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
+ join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
+ where r.item_id=$1 and f.run_state->>'tag'='completed' and v.launch_content->'review' is not null
+ order by r.run_id,a.generation desc
+ ) reviews order by began nulls last,run_id`,
+  ({ run_id: runId, head_revision: headRevision, diff_digest: diffDigest, answer }) => {
+    if (!C.validateRunId(runId) || !C.validateId(headRevision) || !C.validateDigest(diffDigest))
+      throw new Error("Invalid stored review");
+    const valid =
+      C.validateReviewAnswer(answer) &&
+      answer.headRevision === headRevision &&
+      answer.diffDigest === diffDigest &&
+      (answer.answer === "approve") === (answer.reasons.length === 0);
+    return valid ? { runId, answer } : { runId, answer: null };
+  },
 );

@@ -64,9 +64,6 @@ function liveFacts(): CodeHostLiveFacts {
   return {
     checkedAtMs: 0,
     repo_visibility: unknown,
-    audience: unknown,
-    triggers_executor: unknown,
-    integrations: unknown,
     ref_state: { status: "known", state: "absent" },
     base_ref: { status: "known", state: "present", sha: base },
     branch_protection: unknown,

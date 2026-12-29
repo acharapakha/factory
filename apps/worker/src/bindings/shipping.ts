@@ -115,7 +115,7 @@ interface ForRuns {
   ): Promise<
     ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
   >;
-  /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
+  /** The assignment's earlier change, or the first writer's change when the second begins. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
@@ -166,6 +166,14 @@ export function shipping({
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
+  function secondWriter(item: Item) {
+    const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
+    if (type?.definition.initialStage !== "implement") return undefined;
+    return type.stageBindings.find(
+      ({ primaryRole, stageId }) => primaryRole === "lead" && stageId !== "implement" && stageId !== "ship",
+    )?.stageId;
+  }
+
   /**
    * The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. A stage
    * that only reads, such as a review, is passed over.
@@ -174,6 +182,17 @@ export function shipping({
     const item = itemId ? await read.item(itemId) : null;
     if (!itemId || !item) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
+    const second = secondWriter(item);
+    if (second) {
+      // An absent second result must never make the first writer's commit eligible for delivery.
+      const [first, last, review] = item.route;
+      if (first?.stageId !== "implement" || last?.stageId !== second || review?.stageId !== "review" || at < 2)
+        return null;
+      const [prior, change] = await Promise.all(
+        [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read)),
+      );
+      return prior && change && prior.headRevision !== change.headRevision ? change : null;
+    }
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
     const change = await changeIn(
       itemId,
@@ -203,6 +222,15 @@ export function shipping({
       const summary = await read.changeSummary(itemId, headRevision);
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
+      if (
+        secondWriter(item) &&
+        (summary.repository !== repoId ||
+          summary.headRevision !== headRevision ||
+          headRevision === intake.baseRevision ||
+          !isGitObjectId(headRevision) ||
+          !/^journal-[0-9a-f]{64}$/.test(journalId))
+      )
+        return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
       const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
       const original = connectorInstanceId === REPAIR_SOURCE ? await read.intake(sourceObjectId) : intake;
@@ -214,6 +242,7 @@ export function shipping({
       return {
         item,
         itemId,
+        runId: run.runId,
         assignmentId: run.assignmentId,
         ticket: named,
         repairs: connectorInstanceId === REPAIR_SOURCE,
@@ -240,6 +269,21 @@ export function shipping({
     const { itemId, item, assignmentId } = change;
     const providers = new Set(change.providers);
     let delegated = change.reviewStage !== undefined;
+    if (secondWriter(item)) {
+      const attempts = (await read.itemAttemptUsage(itemId)).filter(({ review }) => !review);
+      const first = item.route[0];
+      const prior = first && (await changeIn(itemId, item, [first.traversalId], read));
+      if (
+        !prior ||
+        ![prior, change].every((writer) =>
+          attempts.some((a) => a.runId === writer.runId && writer.providers.includes(a.provider)),
+        )
+      )
+        return undefined;
+      // A return drops the old pass from the route. Its launch still records whether the provider wrote.
+      for (const attempt of attempts) providers.add(attempt.provider);
+      return { delegated, providers: [...providers] };
+    }
     if ((await read.returns(itemId)).length) {
       const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
       const attempts = await read.itemAttemptUsage(itemId);
@@ -516,11 +560,25 @@ export function shipping({
       if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
       const pushed = await lastPush(itemId, read);
       const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      const second = item && secondWriter(item);
+      if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
+      if (item && second && stage?.stageId === second && !pass && !pushed) {
+        const [first, next] = item.route;
+        if (first?.stageId !== "implement" || next !== stage || (await read.returns(itemId)).length)
+          throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
+        const prior = await changeIn(itemId, item, [first.traversalId], read);
+        if (!prior || prior.assignmentId === assignmentId)
+          throw new StorageRefusal(
+            "invalid_request",
+            "implement must have one finished change with a journal on the original base",
+          );
+        return { headRevision: prior.headRevision, journalId: prior.journalId };
+      }
       if (!pass && !pushed) return undefined;
       const change = pass && item && (await changeIn(itemId, item, [pass], read));
       // Begun anew it would lose the change that somebody wants corrected.
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
-      if (!change || other || (pushed && change.assignmentId !== assignmentId))
+      if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
       const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
@@ -744,7 +802,7 @@ export function shipping({
       const branch = branchOf(change.itemId);
       return {
         repo,
-        // The project's own repository. What it may receive is decided by its visibility and its readers.
+        // Keep project membership in the stored source. Even the project's own repository has outside reach.
         destination: "inside",
         branch,
         headRevision,

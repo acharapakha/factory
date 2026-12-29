@@ -325,8 +325,6 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       brokerActivities({
         ...broker,
         // Nobody has said who belongs to the project or which runners are closed, so neither may be taken as safe.
-        audience: () => "unknown",
-        runner: () => ({ listedRunner: false, probeCurrent: "unknown", destinationsInside: "unknown" }),
       }),
     ),
   ];

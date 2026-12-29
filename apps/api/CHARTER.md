@@ -218,9 +218,19 @@ The setup can't know which recovery codes an approval has used, so a used one st
 
 ### Project change confirmation
 
-Set `FACTORY_PROJECT_FILE` to the project file in force. The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>]` when the release serves the tool and the project alone denies it or a skill of the release. It names every denial that it takes back. Only tickets started after confirmation get them.
+Set `FACTORY_PROJECT_FILE` to the project file in force.
+The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>]` when the release serves the tool and the project alone denies it or a skill of the release.
+It names every denial that it takes back.
+Only tickets started after confirmation get them.
 
-The local operator shows the project UUID, change, revision and command ID before asking for six hidden digits in an interactive terminal. Project changes always require an enrolled authenticator, including when a merge takes a plain yes. They share the installation owner's spent codes and lockout with approvals. A confirmation expires after five minutes.
+In a terminal the operator shows the project UUID, change, revision and command ID before asking the owner to confirm.
+Only a project with `approvalCode: true` requires six hidden digits in an interactive terminal and shares the installation owner's spent codes and lockout with approvals.
+Otherwise the owner can type `yes` in a terminal.
+Without a terminal the first call shows the change and its digest and issues no challenge.
+With the owner's terminal login, `--yes <digest>` confirms only the same change while the code is off.
+A confirmation expires after five minutes.
+Incident confirmation always requires a terminal and a readable file for every project that is not archived.
+If any of those projects requires a code, so does the incident.
 
 The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 
@@ -250,7 +260,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                              |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names `connector-linear`.                            |
 
-In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. The command's answer says in one sentence that the factory merges an approved change itself, directly into the target branch, and which reviews and resolved conversations GitHub requires there. For a branch that requires a merge queue it says instead that the factory can't use one, so those merges will be refused. If GitHub doesn't require checks and an up-to-date branch there, the same line says so. If the rules can't be read, it says that. That never refuses a setup and changes nothing on GitHub.
+In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. The command's answer says in one sentence that the factory merges an approved change itself, directly into the target branch, and which reviews and resolved conversations GitHub requires there. For a branch that requires a merge queue, it says the factory uses the queue for approved changes. If GitHub doesn't require checks and an up-to-date branch there, the same line says so. If the rules can't be read, it says that. That never refuses a setup and changes nothing on GitHub.
 
 `src/bindings/code-hosts.ts` is the one list of code hosts, for setup, repository claims and pull request links.
 The `code-host` connector whose `connectorInstanceId` matches a repository's `codeHostInstanceId` picks the entry by its name, and setup refuses each `code-host` name that isn't in the list, also one that nothing uses yet.

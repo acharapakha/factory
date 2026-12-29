@@ -44,13 +44,15 @@ export type StepUpState =
   | { readonly tag: "expired"; readonly challenge: StepUpChallenge }
   | { readonly tag: "cancelled"; readonly challenge: StepUpChallenge };
 
+type ScopeKind = ApprovalScope["kind"] | "project_change";
+
 export type StepUpEvent =
-  /** `scopeKind`: what the proof approves. Without it, or for anything but a gate, a `yes` is refused. */
+  /** The caller names the scope only when it permits a plain yes. */
   | {
       readonly type: "proof_received";
       readonly proof: StepUpRef;
       readonly at: Instant;
-      readonly scopeKind?: ApprovalScope["kind"] | undefined;
+      readonly scopeKind?: ScopeKind | undefined;
     }
   /** Deliver a locked result to every issued challenge for this owner. Only the connector signals the notice. */
   | { readonly type: "verification_failed"; readonly error: StepUpError }
@@ -79,27 +81,30 @@ function validChallenge(c: Binding & { issuedAt: number; expiresAt: number }): c
   );
 }
 
-/** The one place that says which proof counts. A `yes` counts only for a caller that names a gate. */
-function matches(c: StepUpChallenge, proof: StepUpRef, scopeKind?: ApprovalScope["kind"]): boolean {
+/** The one place that says which proof counts. */
+function matches(c: StepUpChallenge, proof: StepUpRef, scopeKind?: ScopeKind): boolean {
   return (
     isRecord(proof) &&
     proof.challengeId === c.challengeId &&
     proof.approvalId === c.approvalId &&
     proof.aggregateDigest === c.aggregateDigest &&
-    (((proof.method === "recovery" || (proof.method === "yes" && scopeKind === "gate")) && !("timeStep" in proof)) ||
+    (((proof.method === "recovery" ||
+      (proof.method === "yes" && (scopeKind === "gate" || scopeKind === "project_change"))) &&
+      !("timeStep" in proof)) ||
       (proof.method === "totp" && isWithin(proof.timeStep, 0, Number.MAX_SAFE_INTEGER)))
   );
 }
 
-/** Recheck persisted evidence against its original challenge and the time of use. A `yes` never passes here. */
+/** Recheck persisted evidence against its original challenge and the time of use. */
 export function isVerifiedAt(
   state: StepUpState | undefined,
   now: Instant | undefined,
+  scopeKind?: "project_change",
 ): state is Extract<StepUpState, { tag: "verified" }> {
   return (
     state?.tag === "verified" &&
     validChallenge(state.challenge) &&
-    matches(state.challenge, state.proof) &&
+    matches(state.challenge, state.proof, scopeKind) &&
     isInstant(state.verifiedAt) &&
     isInstant(now) &&
     state.challenge.issuedAt <= state.verifiedAt &&

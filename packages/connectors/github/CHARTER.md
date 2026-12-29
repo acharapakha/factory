@@ -6,7 +6,7 @@ owner: core
 implements_port: code-host
 imports: [contracts, platform-scan, ports/code-host]
 external:
-  - { name: yaml, verdict: direct, reason: "YAML 1.2 parser for GitHub Actions workflow trigger analysis" }
+  - { name: yaml, verdict: direct, reason: "YAML 1.2 parser for the guard workflow audit" }
   - {
       name: marked,
       dev: true,
@@ -64,8 +64,9 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `checks_on_head` is unknown with `unverified_404` if GitHub says that it has no such commit, as before the push. Any other failed read has another reason.
 - `includesCommit(repo, branch, base, head)` compares two fixed commits on GitHub and returns null for an unknown result.
 - `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
-- `triggers_executor` reads the workflow files of the pushed commit from the trusted mirror first, so the answer is the same before and after the push. Without a mirror it asks GitHub. A merge and an update of a pull request start no job of a pull request event. It reads `pull_request_target` from the default branch. For a step that starts a run it lists all `workflow_run` files there and binds their contents by digest. A merge into the default branch uses the proposed files. The gate observation skips workflow reads.
-- `triggers_executor.workflowDigest` binds the Git trees of `.github/workflows` and `.github/actions` on the target and default branches, in that order. It includes every file under those directories, even for unknown jobs. It excludes other paths, so a script elsewhere on the target branch that a job calls can change. A missing directory counts as empty. A reading without evidence for both branches omits the digest. For a pull request update on another branch the connector reads just enough of the default branch to identify those trees.
+- All four effects declare outside reach and no live facts for reach.
+  Delivery does not enumerate readers, hooks or installations and does not read workflows to predict jobs.
+  The separate protection audit still reads the guard workflow.
 - Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State

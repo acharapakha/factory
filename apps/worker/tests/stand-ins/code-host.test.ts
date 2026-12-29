@@ -93,8 +93,6 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
   // What GitHub told about a commit nobody had pushed. A stand-in that knew more hid that no proposal was possible.
   const unknown = (reason: string) => ({ status: "unknown", reason });
   assert.deepEqual(before.checks_on_head, unknown("unverified_404"));
-  assert.deepEqual(before.triggers_executor, unknown("pushed_workflows_unverified"));
-  assert.deepEqual(before.integrations, unknown("missing_permission"));
   assert.deepEqual(before.branch_protection, unknown("missing_permission"));
   assert.deepEqual(before.pr_state, { status: "not_applicable" });
   assert.equal(before.headIncludesBase.status === "known" && before.headIncludesBase.includesBase, true);

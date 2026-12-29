@@ -52,7 +52,7 @@ function incident(t: TestContext, rotated = false, entryIds: string[] = [entry],
           MODE: mode,
           PROJECT: projectId,
           FACTORY_TOKEN: "synthetic",
-          FACTORY_APPROVAL_CODE: String(mode === "require-code"),
+          FACTORY_APPROVAL_CODE: String(mode === "require-code" || mode === "spent"),
           FACTORY_INCIDENT_REGISTER: path,
           FACTORY_INCIDENT_SCOPE: digest(["incident", installation, 1, current, args]),
         },
@@ -71,13 +71,20 @@ test("a non-UUID in the register never reaches the confirmation prompt", (t) => 
 
 test("only the owner's current session can answer for a known detection", (t) => {
   const run = incident(t);
-  for (const mode of ["delegated", "member", "other-installation"]) {
+  for (const mode of ["delegated", "member", "other-installation", "web"]) {
     const denied = run(clear, "yes", mode);
     assert.equal(denied.status, 1);
     assert.equal(denied.stdout, "");
   }
   assert.equal(run(["false-positive", randomUUID()], "yes").status, 1);
   assert.equal(run(clear, "yes", "renewed").status, 1);
+});
+
+test("incident confirmation requires an answer in a terminal", (t) => {
+  const run = incident(t);
+  assert.equal(run(clear, "yes", "pipe").status, 1);
+  assert.equal(run([...clear, "--yes"], "", "pipe").status, 1);
+  assert.equal(run([...clear, "--yes"], "yes").status, 1);
 });
 
 test("a false positive needs the configured answer before the five-minute deadline", (t) => {
@@ -90,7 +97,7 @@ test("a false positive needs the configured answer before the five-minute deadli
   assert.ok(accepted.stdout.includes(detectionId) && accepted.stdout.includes(entry));
 });
 
-test("removal needs a fresh authenticator code for one exact target after rotation", (t) => {
+test("removal confirms one exact target with the installation’s chosen method after rotation", (t) => {
   assert.equal(incident(t)(remove, code).status, 1);
   const run = incident(t, true);
   assert.equal(run(clear, "yes").status, 1);
@@ -99,16 +106,18 @@ test("removal needs a fresh authenticator code for one exact target after rotati
     assert.equal(wrong.status, 1);
     assert.equal(wrong.stdout, "");
   }
-  assert.equal(run(remove, "yes").status, 1);
+  assert.equal(run(remove, "no").status, 1);
+  assert.equal(run(remove, "yes").status, 0);
+  assert.equal(run(remove, "yes", "require-code").status, 1);
   assert.equal(run(remove, code, "spent").status, 1);
-  assert.equal(run(remove, code).status, 0);
+  assert.equal(run(remove, code, "require-code").status, 0);
 });
 
 test("an empty set has its own confirmation and a changed rotation invalidates the question", (t) => {
   const run = incident(t, true, []);
   const empty = ["confirm", detectionId, "empty"];
-  assert.equal(run(empty, code, "changed").status, 1);
-  const accepted = run(empty, code);
+  assert.equal(run(empty, "yes", "changed").status, 1);
+  const accepted = run(empty, "yes");
   assert.equal(accepted.status, 0);
   assert.match(accepted.stdout, /no affected entries/);
 });

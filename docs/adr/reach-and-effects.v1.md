@@ -2,11 +2,11 @@
 id: ADR-0013
 feature: reach-and-effects
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: reach-and-effects.v2.md
 related: [ADR-0012, ADR-0004, ADR-0010, ADR-0014]
 knowledge_links: []
 ---

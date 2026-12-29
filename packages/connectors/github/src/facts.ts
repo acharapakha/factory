@@ -1,32 +1,23 @@
 import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import {
-  type AudienceFact,
   type BranchProtectionFact,
   type CheckConclusion,
   type CheckEntry,
   type CheckSuite,
   type ChecksOnHeadFact,
   CODE_HOST_EFFECT_CLASSES,
-  type CodeHostAppInstallationSummary,
-  type CodeHostAudienceMember,
   type CodeHostEffectClass,
   type CodeHostError,
-  type CodeHostGrantedPermissions,
   type CodeHostLiveFacts,
   type CodeHostLiveFactsTarget,
-  type CodeHostPermissionLevel,
   type CodeHostRepo,
   type CodeHostResult,
-  type CodeHostTeamSummary,
   type CodeHostUnknownFact,
   type CodeHostUnknownFactReason,
-  type CodeHostWebhookSummary,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
   type HeadIncludesBaseFact,
-  type IntegrationsFact,
   isFailedConclusion,
   judgeChecks,
   missingCheck,
@@ -34,24 +25,21 @@ import {
   type RefStateFact,
   type RepoVisibilityFact,
   type RequiredCheck,
-  type TriggersExecutorFact,
-  type WorkflowFileSnapshot,
 } from "@acharapakha/factory-ports/code-host";
 import { rejected, renewOnce } from "./access.ts";
 import { checkMirrorAncestry } from "./git.ts";
 import type { gitRunner } from "./git-runner.ts";
 import { invalid, isNoCommit, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
-import { mirrorWorkflows } from "./mirror-workflows.ts";
+
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
-import { analyzeWorkflowTriggers, workflowListeners } from "./workflows.ts";
 
 export interface ReadSession {
   readonly hostname: string;
   readonly binding: keyof typeof rejected;
   readonly baseUrl: string;
   readonly repoUrl: string;
-  setPaginationIds(repoId: number | undefined, orgId: number | undefined): void;
+  setRepositoryId(repoId: number): void;
   invalidated(): boolean;
   now(): number;
   canQuery(name: string): boolean;
@@ -64,14 +52,6 @@ export interface ReadSession {
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
 
 const EFFECT_CLASSES: ReadonlySet<string> = new Set(CODE_HOST_EFFECT_CLASSES);
-const RELEVANT_HOOK_EVENTS = new Set([
-  "*",
-  "push",
-  "pull_request",
-  "pull_request_review",
-  "pull_request_review_comment",
-  "issue_comment",
-]);
 const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "success",
   "neutral",
@@ -84,7 +64,6 @@ const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "startup_failure",
   "pending",
 ]);
-const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
 
 const unknownFact = (reason: CodeHostUnknownFactReason): CodeHostUnknownFact => ({ status: "unknown", reason });
 
@@ -103,10 +82,6 @@ function isNonNegativeInt(value: unknown): value is number {
 function isNonEmptyString(value: unknown): value is string {
   // Storage takes no zero character and no half of a sign.
   return typeof value === "string" && value.trim().length > 0 && !value.includes("\0") && value.isWellFormed();
-}
-
-function isPermissionLevel(value: unknown): value is CodeHostPermissionLevel {
-  return typeof value === "string" && PERMISSION_LEVELS.has(value);
 }
 
 function isCheckConclusion(value: unknown): value is CheckConclusion {
@@ -211,50 +186,21 @@ function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget
     ) {
       return invalid("pushedCommitTree.mirrorPath");
     }
-    let workflowFiles: WorkflowFileSnapshot[] | undefined;
-    if (target.pushedCommitTree.workflowFiles !== undefined) {
-      if (!Array.isArray(target.pushedCommitTree.workflowFiles)) return invalid("pushedCommitTree.workflowFiles");
-      workflowFiles = [];
-      for (const file of target.pushedCommitTree.workflowFiles) {
-        if (
-          !record(file) ||
-          !isNonEmptyString(file.path) ||
-          file.path.includes("..") ||
-          file.path.includes("\0") ||
-          typeof file.content !== "string"
-        ) {
-          return invalid("pushedCommitTree.workflowFiles");
-        }
-        workflowFiles.push({ path: file.path, content: file.content });
-      }
-    }
     pushedCommitTree = {
       commitSha,
       ...(mirrorPath === undefined ? {} : { mirrorPath }),
-      ...(workflowFiles === undefined ? {} : { workflowFiles }),
     };
   }
   return ok({
     repo: { owner, name, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
     effectClass: target.effectClass,
     branch: target.branch,
-    ...(target.skipWorkflows === true && { skipWorkflows: true }),
     ...(baseBranch === undefined ? {} : { baseBranch }),
     ...(headSha === undefined ? {} : { headSha }),
     ...(prNumber === undefined ? {} : { prNumber }),
     ...(requiredChecks === undefined ? {} : { requiredChecks: [...requiredChecks] }),
     ...(pushedCommitTree === undefined ? {} : { pushedCommitTree }),
   });
-}
-
-function parsePermissionsMap(value: unknown): CodeHostGrantedPermissions | null {
-  if (!record(value)) return null;
-  const result: Record<string, CodeHostPermissionLevel> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (!isPermissionLevel(v)) return null;
-    result[k] = v;
-  }
-  return Object.freeze(result);
 }
 
 async function fetchRepoVisibility(session: ReadSession, owner: string, name: string): Promise<RepoVisibilityFact> {
@@ -278,207 +224,8 @@ async function fetchRepoVisibility(session: ReadSession, owner: string, name: st
   if (typeof defaultBranch !== "string" || !GIT_BRANCH_NAME.test(defaultBranch)) {
     return unknownFact("upstream_error");
   }
-  session.setPaginationIds(
-    isPositiveInt(body.id) ? body.id : undefined,
-    repoOwner.type === "Organization" && isPositiveInt(repoOwner.id) ? repoOwner.id : undefined,
-  );
+  if (isPositiveInt(body.id)) session.setRepositoryId(body.id);
   return { status: "known", visibility, ownerType: repoOwner.type, defaultBranch };
-}
-
-type OrgInstallationsOutcome =
-  | { readonly ok: true; readonly installations: readonly CodeHostAppInstallationSummary[] }
-  | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
-
-async function fetchOrgInstallations(
-  session: ReadSession,
-  org: string,
-  truncationReason: CodeHostUnknownFactReason,
-): Promise<OrgInstallationsOutcome> {
-  const pagesRes = await session.getPages(`${session.baseUrl}/orgs/${org}/installations?per_page=100`);
-  if (!pagesRes.ok) {
-    if (isTimeout(pagesRes.error)) return { ok: false, reason: "timeout" };
-    if (isTruncatedPagination(pagesRes.error)) return { ok: false, reason: truncationReason };
-    if (pagesRes.error.kind === "permission_denied" || is404(pagesRes.error)) {
-      return { ok: false, reason: "app_installations_unenumerable" };
-    }
-    return { ok: false, reason: "upstream_error" };
-  }
-  const installations: CodeHostAppInstallationSummary[] = [];
-  let expectedTotal: number | undefined;
-  for (const page of pagesRes.value) {
-    if (!record(page) || !isNonNegativeInt(page.total_count) || !Array.isArray(page.installations)) {
-      return { ok: false, reason: "upstream_error" };
-    }
-    if (expectedTotal === undefined) expectedTotal = page.total_count;
-    else if (expectedTotal !== page.total_count) return { ok: false, reason: "upstream_error" };
-    for (const item of page.installations) {
-      if (!record(item) || !isPositiveInt(item.id) || !isPositiveInt(item.app_id)) {
-        return { ok: false, reason: "upstream_error" };
-      }
-      const perms = parsePermissionsMap(item.permissions);
-      if (perms === null) return { ok: false, reason: "upstream_error" };
-      const appSlug = isNonEmptyString(item.app_slug) ? item.app_slug : undefined;
-      installations.push({
-        installationId: String(item.id),
-        appId: String(item.app_id),
-        ...(appSlug === undefined ? {} : { appSlug }),
-        permissions: perms,
-      });
-    }
-  }
-  if (expectedTotal === undefined || installations.length !== expectedTotal) {
-    return {
-      ok: false,
-      reason: expectedTotal !== undefined && installations.length < expectedTotal ? truncationReason : "upstream_error",
-    };
-  }
-  return { ok: true, installations };
-}
-
-async function fetchAudience(
-  session: ReadSession,
-  repoVisibility: RepoVisibilityFact,
-  orgInstallations: OrgInstallationsOutcome | null,
-): Promise<AudienceFact> {
-  if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
-  if (repoVisibility.ownerType === "User") return unknownFact("app_installations_unenumerable");
-
-  const [collabRes, outsideRes, teamsRes] = await Promise.all([
-    session.getPages(`${session.repoUrl}/collaborators?affiliation=all&per_page=100`),
-    session.getPages(`${session.repoUrl}/collaborators?affiliation=outside&per_page=100`),
-    session.getPages(`${session.repoUrl}/teams?per_page=100`),
-  ]);
-
-  if (!collabRes.ok) return unknownFact(mapErrorReason(collabRes.error, "truncated_audience"));
-  if (!outsideRes.ok) return unknownFact(mapErrorReason(outsideRes.error, "truncated_audience"));
-  if (!teamsRes.ok) return unknownFact(mapErrorReason(teamsRes.error, "truncated_audience"));
-
-  const outsideIds = new Set<number>();
-  for (const page of outsideRes.value) {
-    if (!Array.isArray(page)) return unknownFact("upstream_error");
-    for (const item of page) {
-      if (!record(item) || !isPositiveInt(item.id)) return unknownFact("upstream_error");
-      outsideIds.add(item.id);
-    }
-  }
-
-  const allIds = new Set<number>();
-  const members: CodeHostAudienceMember[] = [];
-  for (const page of collabRes.value) {
-    if (!Array.isArray(page)) return unknownFact("upstream_error");
-    for (const item of page) {
-      if (!record(item) || !isPositiveInt(item.id)) return unknownFact("upstream_error");
-      allIds.add(item.id);
-      const role = isNonEmptyString(item.role_name) ? item.role_name : "member";
-      const login = isNonEmptyString(item.login) ? item.login : undefined;
-      members.push({
-        accountId: `github:user:${item.id}`,
-        ...(login === undefined ? {} : { login }),
-        affiliation: outsideIds.has(item.id) ? "outside" : "direct",
-        role,
-      });
-    }
-  }
-  for (const id of outsideIds) {
-    if (!allIds.has(id)) return unknownFact("upstream_error");
-  }
-
-  const teams: CodeHostTeamSummary[] = [];
-  for (const page of teamsRes.value) {
-    if (!Array.isArray(page)) return unknownFact("upstream_error");
-    for (const item of page) {
-      if (!record(item) || !isPositiveInt(item.id) || !isNonEmptyString(item.slug)) {
-        return unknownFact("upstream_error");
-      }
-      const permission = isNonEmptyString(item.permission) ? item.permission : "pull";
-      teams.push({ teamId: String(item.id), slug: item.slug, permission });
-    }
-  }
-
-  if (orgInstallations === null) return unknownFact("app_installations_unenumerable");
-  if (!orgInstallations.ok) return unknownFact(orgInstallations.reason);
-
-  return {
-    status: "known",
-    members,
-    teams,
-    appInstallations: orgInstallations.installations,
-  };
-}
-
-function parseHooksPages(
-  pages: readonly unknown[],
-  scope: "repo" | "org",
-  scopeUrl: string,
-): readonly CodeHostWebhookSummary[] | null {
-  const hooks: CodeHostWebhookSummary[] = [];
-  for (const page of pages) {
-    if (!Array.isArray(page)) return null;
-    for (const item of page) {
-      if (
-        !record(item) ||
-        !isPositiveInt(item.id) ||
-        !entity(item, scopeUrl, `/hooks/${item.id}`) ||
-        typeof item.active !== "boolean" ||
-        !Array.isArray(item.events)
-      ) {
-        return null;
-      }
-      const events: string[] = [];
-      for (const ev of item.events) {
-        if (typeof ev !== "string") return null;
-        events.push(ev);
-      }
-      if (!events.some((ev) => RELEVANT_HOOK_EVENTS.has(ev))) continue;
-      const url = record(item.config) && isNonEmptyString(item.config.url) ? item.config.url : undefined;
-      hooks.push({
-        id: String(item.id),
-        scope,
-        active: item.active,
-        events,
-        ...(url === undefined ? {} : { url }),
-      });
-    }
-  }
-  return hooks;
-}
-
-async function fetchIntegrations(
-  session: ReadSession,
-  owner: string,
-  repoVisibility: RepoVisibilityFact,
-  orgInstallations: OrgInstallationsOutcome | null,
-): Promise<IntegrationsFact> {
-  if (!session.canQuery("repository_hooks")) return unknownFact("missing_permission");
-  if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
-
-  const repoHooksRes = await session.getPages(`${session.repoUrl}/hooks?per_page=100`);
-  if (!repoHooksRes.ok) return unknownFact(mapErrorReason(repoHooksRes.error, "truncated_integrations"));
-  const repoHooks = parseHooksPages(repoHooksRes.value, "repo", session.repoUrl);
-  if (repoHooks === null) return unknownFact("upstream_error");
-
-  if (repoVisibility.ownerType === "User") return unknownFact("app_installations_unenumerable");
-
-  const orgHooksRes = await session.getPages(`${session.baseUrl}/orgs/${owner}/hooks?per_page=100`);
-  if (!orgHooksRes.ok) return unknownFact(mapErrorReason(orgHooksRes.error, "truncated_integrations"));
-  const orgHooks = parseHooksPages(orgHooksRes.value, "org", `${session.baseUrl}/orgs/${owner}`);
-  if (orgHooks === null) return unknownFact("upstream_error");
-
-  if (orgInstallations === null) return unknownFact("app_installations_unenumerable");
-  if (!orgInstallations.ok) {
-    const reason =
-      orgInstallations.reason === "truncated_audience" ? "truncated_integrations" : orgInstallations.reason;
-    return unknownFact(reason);
-  }
-
-  const readCapableApps = orgInstallations.installations.filter(
-    (app) => app.permissions.contents !== undefined || app.permissions.pull_requests !== undefined,
-  );
-  return {
-    status: "known",
-    webhooks: [...repoHooks, ...orgHooks],
-    appInstallations: readCapableApps,
-  };
 }
 
 interface RefLookupResult {
@@ -506,17 +253,14 @@ async function lookupBranchRef(session: ReadSession, branch: string): Promise<Re
   return { state: "present", sha: body.object.sha };
 }
 
-type WorkflowTrees = { workflows: string | null; actions: string | null };
+type WorkflowFileSnapshot = { path: string; content: string };
+
 type TreeWorkflowsOutcome =
-  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[]; readonly trees: WorkflowTrees | null }
+  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[] }
   | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
 
-async function fetchWorkflowFilesAtCommit(
-  session: ReadSession,
-  commitSha: string,
-  unverifiedReason: "base_workflows_unverified" | "pushed_workflows_unverified",
-  treesOnly = false,
-): Promise<TreeWorkflowsOutcome> {
+async function fetchWorkflowFilesAtCommit(session: ReadSession, commitSha: string): Promise<TreeWorkflowsOutcome> {
+  const unverifiedReason = "base_workflows_unverified";
   const commitRes = await session.get(`${session.repoUrl}/git/commits/${commitSha}`);
   if (!commitRes.ok) {
     return { ok: false, reason: unverified(commitRes.error, unverifiedReason) };
@@ -531,7 +275,6 @@ async function fetchWorkflowFilesAtCommit(
   }
 
   let treeSha = commitBody.tree.sha;
-  let trees: WorkflowTrees | null = { workflows: null, actions: null };
   const entries = new Map<string, { type: "blob" | "tree" | "commit"; sha: string }>();
   for (const directory of [".github", "workflows", null]) {
     const path = `/git/trees/${treeSha}`;
@@ -565,17 +308,10 @@ async function fetchWorkflowFilesAtCommit(
     }
     if (directory === null) break;
     const child = entries.get(directory);
-    if (directory === "workflows") {
-      // The .github listing identifies both complete subtrees, including files the job parser never opens.
-      const actions = entries.get("actions");
-      trees =
-        actions && actions.type !== "tree" ? null : { workflows: child?.sha ?? null, actions: actions?.sha ?? null };
-    }
-    if (!child) return { ok: true, files: [], trees };
+    if (!child) return { ok: true, files: [] };
     if (child.type !== "tree") {
       return { ok: false, reason: unverifiedReason };
     }
-    if (treesOnly && directory === "workflows") return { ok: true, files: [], trees };
     treeSha = child.sha;
   }
 
@@ -602,124 +338,7 @@ async function fetchWorkflowFilesAtCommit(
     }
     files.push({ path: `.github/workflows/${path}`, content: bytes.toString("utf8") });
   }
-  return { ok: true, files, trees };
-}
-
-async function fetchTriggersExecutor(
-  session: ReadSession,
-  target: CodeHostLiveFactsTarget,
-  baseBranch: string | undefined,
-  visibility: RepoVisibilityFact,
-  refState: RefStateFact,
-  lookup: (branch: string) => Promise<RefLookupResult>,
-  runner: ReturnType<typeof gitRunner>,
-): Promise<TriggersExecutorFact> {
-  if (target.skipWorkflows) return unknownFact("not_requested");
-  if (!session.canQuery("contents")) return unknownFact("missing_permission");
-  const { owner, name } = target.repo;
-  // Without the default branch nobody can say which files count. That can be over a moment later.
-  if (visibility.status === "unknown") return unknownFact(visibility.reason);
-  const { defaultBranch } = visibility;
-  if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
-  if (!target.headSha) return unknownFact("pushed_workflows_unverified");
-  const snapshot = target.pushedCommitTree;
-  const local = snapshot?.commitSha === target.headSha ? snapshot : undefined;
-  let pushedFiles = local?.workflowFiles;
-  if (!pushedFiles) {
-    // The local copy comes first: it has the commit before the push, and gives the same answer after it.
-    const copied = local?.mirrorPath ? await mirrorWorkflows(runner, local.mirrorPath, target.headSha) : undefined;
-    if (copied) pushedFiles = copied;
-    else {
-      const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
-      // When the copy only couldn't be read just now, that GitHub doesn't have the commit is no lasting answer.
-      if (!fetched.ok) return unknownFact(copied === null ? "upstream_error" : fetched.reason);
-      pushedFiles = fetched.files;
-    }
-  }
-
-  const prBases = new Set<string>();
-  if (target.effectClass === "git_push") {
-    if (refState.status !== "known") return unknownFact(refState.reason);
-    if (!session.canQuery("pull_requests")) return unknownFact("missing_permission");
-    const openPrsRes = await session.getPages(
-      `${session.repoUrl}/pulls?state=open&head=${encodeURIComponent(`${owner}:${target.branch}`)}&per_page=100`,
-    );
-    if (!openPrsRes.ok) return unknownFact(mapErrorReason(openPrsRes.error));
-    for (const page of openPrsRes.value) {
-      if (!Array.isArray(page)) return unknownFact("upstream_error");
-      for (const item of page) {
-        if (
-          !record(item) ||
-          item.state !== "open" ||
-          !record(item.head) ||
-          item.head.ref !== target.branch ||
-          !entity(item.head.repo, session.repoUrl, "") ||
-          !matchesFullName(item.head.repo.full_name, owner, name) ||
-          !record(item.base) ||
-          typeof item.base.ref !== "string" ||
-          !GIT_BRANCH_NAME.test(item.base.ref) ||
-          !entity(item.base.repo, session.repoUrl, "") ||
-          !matchesFullName(item.base.repo.full_name, owner, name)
-        ) {
-          return unknownFact("upstream_error");
-        }
-        prBases.add(item.base.ref);
-      }
-    }
-  } else {
-    prBases.add(baseBranch);
-  }
-
-  // Two branches can name the same commit. Reuse its reading only within this call.
-  const commits = new Map<string, Extract<TreeWorkflowsOutcome, { ok: true }>>();
-  const filesAt = async (branch: string, treesOnly = false): Promise<TreeWorkflowsOutcome> => {
-    const ref = await lookup(branch);
-    if (ref.state !== "present" || !ref.sha)
-      return { ok: false, reason: unverified(ref.error, "base_workflows_unverified") };
-    const tree =
-      commits.get(ref.sha) ??
-      (await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified", treesOnly));
-    if (tree.ok) commits.set(ref.sha, tree);
-    return tree;
-  };
-  // pull_request_target reads the default branch but filters on each PR's base.
-  const branches = new Set([baseBranch, ...prBases]);
-  if (prBases.size && (target.effectClass === "git_push" || target.effectClass === "open_pr"))
-    branches.add(defaultBranch);
-  const baseFiles = new Map<string, readonly WorkflowFileSnapshot[]>();
-  for (const branch of branches) {
-    const tree = await filesAt(branch);
-    if (!tree.ok) return unknownFact(tree.reason);
-    baseFiles.set(branch, tree.files);
-  }
-
-  const { fact, started } = analyzeWorkflowTriggers({
-    effectClass: target.effectClass,
-    branch: target.branch,
-    creating: refState.status === "known" && refState.state === "absent",
-    baseBranch,
-    defaultBranch,
-    prBases,
-    pushedFiles,
-    baseFiles,
-  });
-  const merging = target.effectClass === "merge" && baseBranch === defaultBranch;
-  let files = merging ? pushedFiles : baseFiles.get(defaultBranch);
-  if (!files && (started || target.effectClass === "update_pr")) {
-    const tree = await filesAt(defaultBranch, !started);
-    // A host that is busy for a moment must not look like a changed list. The caller asks again.
-    if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
-    if (tree.ok) files = tree.files;
-  }
-  // Only a pull request can open after its target moved. The other steps then stop anyway.
-  const opening = target.effectClass === "open_pr" || target.effectClass === "update_pr";
-  const base = opening && commits.get((await lookup(baseBranch)).sha ?? "")?.trees;
-  const main = opening && commits.get((await lookup(defaultBranch)).sha ?? "")?.trees;
-  return {
-    ...fact,
-    ...(base && main && { workflowDigest: digest([base, main]) }),
-    ...(started && { listeners: workflowListeners(files) }),
-  };
+  return { ok: true, files };
 }
 
 function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {
@@ -1561,7 +1180,7 @@ async function readFacts(
     }
   }
 
-  // Resolve the subject once for workflows, checks and ancestry. A push replaces the current ref.
+  // Resolve the subject once for checks and ancestry. A push replaces the current ref.
   const headSha =
     target.headSha ??
     (target.effectClass === "git_push"
@@ -1570,30 +1189,18 @@ async function readFacts(
         ? ref_state.sha
         : undefined);
   const subject = headSha ? { ...target, headSha } : target;
-  const orgInstallations =
-    repo_visibility.status === "known" && repo_visibility.ownerType === "Organization"
-      ? await fetchOrgInstallations(session, owner, "truncated_audience")
-      : null;
-
   const protectionBranch = target.effectClass === "git_push" ? target.branch : (baseBranch ?? target.branch);
 
-  const [audience, integrations, triggers_executor, branch_protection, checks_on_head, pr_state, headIncludesBase] =
-    await Promise.all([
-      fetchAudience(session, repo_visibility, orgInstallations),
-      fetchIntegrations(session, owner, repo_visibility, orgInstallations),
-      fetchTriggersExecutor(session, subject, baseBranch, repo_visibility, ref_state, lookup, runner),
-      fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
-      fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
-      fetchPrState(session, target),
-      fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup, runner),
-    ]);
+  const [branch_protection, checks_on_head, pr_state, headIncludesBase] = await Promise.all([
+    fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
+    fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
+    fetchPrState(session, target),
+    fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup, runner),
+  ]);
 
   return ok({
     checkedAtMs: now(),
     repo_visibility,
-    audience,
-    triggers_executor,
-    integrations,
     ref_state,
     base_ref,
     branch_protection,

@@ -713,13 +713,7 @@ test("the third proved absence goes to the owner", async () => {
 // Why: an earlier merge can land after its absence was proved. The owner must not read that nothing was merged, only
 // because the settings changed or the item was paused meanwhile.
 test("a merge that landed late is found, whatever became of the right to merge", async () => {
-  const changes = [
-    { policyRevision: "next" },
-    { revocationClear: false },
-    { access: "acl_deny" },
-    "readers",
-    "refused",
-  ];
+  const changes = [{ policyRevision: "next" }, { revocationClear: false }, { access: "acl_deny" }, "refused"];
   for (const change of changes) {
     const f = fixture();
     const { show, sent } = await dies(f, "merge");
@@ -740,9 +734,6 @@ test("a merge that landed late is found, whatever became of the right to merge",
         return { ok: false, error };
       };
     else mergeLands(f);
-    const reader = { accountId: "new", role: "read", affiliation: "outside" } as const;
-    if (change === "readers")
-      f.remote.facts.audience = { status: "known", members: [reader], teams: [], appInstallations: [] };
     if (typeof change === "object") Object.assign(f.store.access, change);
     const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
     assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);

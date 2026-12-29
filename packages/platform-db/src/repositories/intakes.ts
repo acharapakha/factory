@@ -325,7 +325,8 @@ function startIntake(
     if (
       auto &&
       last &&
-      (running ||
+      (connectorInstanceId === RETRO_SOURCE ||
+        running ||
         !mayTryAgain(last, (await tx.query(sql.countedTries, connectorInstanceId, sourceObjectId))[0]) ||
         (await tx.query(sql.ruledOut, last.itemId))[0])
     )
@@ -440,6 +441,8 @@ async function saveStart(
     resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
   };
 }
+
+export const RETRO_SOURCE = "factory-retro";
 
 /** A synthetic source has one try for the lifetime of the original, even if the host later selects another job. */
 export const REPAIR_SOURCE = "factory-repair";

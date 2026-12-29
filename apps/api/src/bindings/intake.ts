@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type CommandReceipt,
+  type Labels,
   type ProblemCode,
   type ProjectId,
   type QuotaQuery,
@@ -25,6 +26,7 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
+  RETRO_SOURCE,
   readCapacityPools,
   readRuntimeRelease,
   readTogether,
@@ -126,6 +128,16 @@ async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSour
   return release;
 }
 
+/** The same choices, with only these profiles for the role. */
+function choicesOf(
+  choices: IntakeSource["project"]["choices"],
+  { role, profiles }: { role: string; profiles: string[] },
+): IntakeSource["project"]["choices"] {
+  const binding = choices?.bindings[role];
+  if (!choices || !binding || (role === "researcher" && !binding.chain.length)) return choices;
+  return { ...choices, bindings: { ...choices.bindings, [role]: { ...binding, chain: profiles } } };
+}
+
 function prepare(
   context: ProjectContext,
   project: IntakeSource["project"],
@@ -144,13 +156,10 @@ function prepare(
       workType,
       releaseId: release.releaseId,
     },
-    /** With `writers`, one of those must be able to write. The start still names every writer of the project. */
-    build(tryNumber: number, writers?: readonly string[]) {
+    /** Check the account's profiles for the starting role while keeping the full chain in the start. */
+    build(tryNumber: number, accountProfiles?: { role: string; profiles: string[] }) {
       const start = buildWorkItemStart({ ...project, workType }, chosen, ticket, tryNumber);
-      let { choices } = project;
-      const lead = choices?.bindings.lead;
-      if (choices && lead && writers)
-        choices = { ...choices, bindings: { ...choices.bindings, lead: { ...lead, chain: [...writers] } } };
+      const choices = accountProfiles ? choicesOf(project.choices, accountProfiles) : project.choices;
       return choices || passed
         ? checkStart(start, choices, chosen, release.manifest, passed?.(context.projectId))
         : start;
@@ -158,36 +167,118 @@ function prepare(
   };
 }
 
-interface WriterAccount {
+interface RoleAccount {
   readonly account: QuotaQuery;
-  /** The profiles of the lead that use it. */
-  readonly writers: string[];
+  /** The profiles of the starting role that use this account. */
+  readonly profiles: string[];
 }
 
-/** The different accounts of the lead's profiles, in the order of its list. Empty if a profile has no single pool. */
-async function leadAccounts(context: ProjectContext, { choices, profileId, provider }: IntakeSource["project"]) {
-  const chain = choices ? choices.bindings.lead?.chain : [profileId];
-  const accounts: WriterAccount[] = [];
-  for (const id of chain ?? []) {
+/** The accounts of the starting role in chain order. Empty if a profile has no single pool. */
+async function roleAccounts(
+  context: ProjectContext,
+  { choices, profileId, provider }: IntakeSource["project"],
+  role: string,
+) {
+  const chain = choices?.bindings[role]?.chain;
+  const usePrimary = !choices || (role === "researcher" && !chain?.length);
+  const accounts: RoleAccount[] = [];
+  for (const id of (usePrimary ? [profileId] : chain) ?? []) {
     const [pool, other] = await readCapacityPools(context, id);
-    const expected = choices ? choices.profiles[id]?.provider : provider;
+    const expected = usePrimary ? provider : choices.profiles[id]?.provider;
     if (!pool || other || pool.provider !== expected) return [];
     const account = { provider: pool.provider, providerAccountRef: pool.providerAccountRef };
     const known = accounts.find((one) => isDeepStrictEqual(one.account, account));
-    if (known) known.writers.push(id);
-    else accounts.push({ account, writers: [id] });
+    if (known) known.profiles.push(id);
+    else accounts.push({ account, profiles: [id] });
   }
   return accounts;
 }
 
-/** Only these can end differently with another writer's account. */
-const NOT_THIS_WRITER: ReadonlySet<string> = new Set([
+/** Only these can end differently with another account. */
+const RETRY_WITH_NEXT_ACCOUNT: ReadonlySet<string> = new Set([
   "quota_limited",
   "provider_unavailable",
   "profile_missing",
   "profile_not_checked",
   "unsatisfiable_diversity",
 ]);
+
+/** Admission checks one account under its lock. The session chooses again from the whole list. */
+async function submitWith<T extends { variant: string; reason?: string }>(
+  first: RoleAccount,
+  others: readonly RoleAccount[],
+  submit: (account: RoleAccount) => Promise<T>,
+) {
+  let result = await submit(first);
+  for (const next of others) {
+    if (result.variant !== "refused" || !RETRY_WITH_NEXT_ACCOUNT.has(result.reason?.split(":", 1)[0] ?? "")) break;
+    result = await submit(next);
+  }
+  return result;
+}
+
+const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
+  stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
+
+/** Admits a daily retro without tracker state. */
+export async function admitRetro(
+  context: ProjectContext,
+  { project, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  id: string,
+  objective: { text: string; labels: Labels },
+  ready: ProjectReady,
+  passed: NonNullable<Options["passed"]>,
+) {
+  const refused = (reason: string) => ({ variant: "refused", reason }) as const;
+  if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
+    return refused("project_not_ready");
+  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === "retro");
+  if (!chosen || others.length) return refused("invalid_work_type");
+  const release = await matchingRelease(context, shippedPacks);
+  if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
+  const role = startingRole(chosen);
+  if (!role) return refused("invalid_bindings");
+  const [first, ...next] = await roleAccounts(context, project, role);
+  if (!first) return refused("provider_unavailable");
+  const scope = { ...project, workType: "retro", connectorInstanceId: RETRO_SOURCE, allowedTeamIds: [RETRO_SOURCE] };
+  const submit = ({ account, profiles }: RoleAccount) =>
+    submitIntake(context, {
+      source: {
+        connectorInstanceId: RETRO_SOURCE,
+        sourceObjectId: id,
+        ticket: { identifier: id, objective },
+        workType: "retro",
+        releaseId: release.releaseId,
+        setupDigest,
+        trackerVersion: 0,
+      },
+      build: (tryNumber) => {
+        const start = buildWorkItemStart(
+          scope,
+          chosen,
+          {
+            projectId: context.projectId,
+            connectorInstanceId: RETRO_SOURCE,
+            teamId: RETRO_SOURCE,
+            id,
+          },
+          tryNumber,
+        );
+        return checkStart(
+          start,
+          choicesOf(project.choices, { role, profiles }),
+          chosen,
+          release.manifest,
+          passed(context.projectId),
+        );
+      },
+      ready: () => ready(context.projectId),
+      blockerIds: [],
+      account,
+      deadlines: trackerDeadlines,
+    });
+  return submitWith(first, next, submit);
+}
 
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
@@ -213,30 +304,24 @@ export async function admitAuto(
   if (readOnly && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  // Use the project's own account for read-only admission.
-  const { choices: _, ...own } = project;
-  const [first, ...others] = await leadAccounts(context, readOnly ? own : project);
+  const role = startingRole(chosen);
+  if (!role) return refused("invalid_bindings");
+  const [first, ...others] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await readTrackerVersion(context);
   const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen, ticket.value, release, passed);
-  const submit = ({ account, writers }: WriterAccount) =>
+  const submit = ({ account, profiles }: RoleAccount) =>
     submitIntake(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },
-      build: (tryNumber) => prepared.build(tryNumber, writers),
+      build: (tryNumber) => prepared.build(tryNumber, { role, profiles }),
       ready: () => ready(context.projectId),
       blockerIds: selected.blockerIds,
       account,
       deadlines: trackerDeadlines,
     });
-  // Admission checks one account under its lock. The session chooses again from the whole list.
-  let result = await submit(first);
-  for (const next of others) {
-    if (result.variant !== "refused" || !NOT_THIS_WRITER.has(result.reason.split(":", 1)[0] ?? "")) break;
-    result = await submit(next);
-  }
-  return result;
+  return submitWith(first, others, submit);
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */

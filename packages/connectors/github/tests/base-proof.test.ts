@@ -141,7 +141,7 @@ function createHost(
         branch: "feat/new",
         baseBranch: "main",
         headSha,
-        pushedCommitTree: { commitSha: pushedCommitSha, mirrorPath, workflowFiles: [] },
+        pushedCommitTree: { commitSha: pushedCommitSha, mirrorPath },
       }),
     );
   }
@@ -485,7 +485,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
         branch: "feat/new",
         baseBranch: "main",
         headSha: fixture.aheadSha,
-        pushedCommitTree: { commitSha: fixture.aheadSha, mirrorPath: fixture.mirrorPath, workflowFiles: [] },
+        pushedCommitTree: { commitSha: fixture.aheadSha, mirrorPath: fixture.mirrorPath },
       });
 
     const refused = await factsFor("other");

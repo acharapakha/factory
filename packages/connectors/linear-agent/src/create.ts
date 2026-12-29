@@ -247,6 +247,30 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   const read = await readJournal(journalFile, planId);
   if ("problem" in read) return stop(read.problem);
   const { journal } = read;
+  const conflictsWith = (key: string, issueId: string): boolean => {
+    const known = journal.tickets.get(key);
+    if (known !== undefined && known !== "intended" && known !== issueId) return true;
+    for (const [other, recordedId] of journal.tickets) {
+      if (other !== key && recordedId !== "intended" && recordedId === issueId) return true;
+    }
+    for (const other of created.values()) {
+      if (other.key !== key && other.issueId === issueId) return true;
+    }
+    return false;
+  };
+  let conflict: { readonly key: string; readonly identifier: string } | undefined;
+  for (const entry of [...created.values()]) {
+    if (conflictsWith(entry.key, entry.issueId)) {
+      conflict ??= entry;
+      created.delete(entry.key);
+    }
+  }
+  if (conflict !== undefined) {
+    return stop(
+      `another ticket (${conflict.identifier}) has the marker of ${conflict.key}; remove the marker line from it, then run again`,
+      conflict.key,
+    );
+  }
   const missing = planned.filter(({ ticket }) => !created.has(ticket.key));
   const unseen = missing.find(({ ticket }) => journal.tickets.has(ticket.key) && !retry.includes(ticket.key));
   if (unseen !== undefined) {
@@ -310,6 +334,12 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
           : found.issues
               .filter(({ description }) => hasMarker(description, other.markerKey))
               .flatMap((listedIssue) => elsewhere(projectId, other.ticket.key, listedIssue)),
+      );
+    }
+    if (conflictsWith(key, made.issueId)) {
+      return stop(
+        `another ticket (${made.identifier}) has the marker of ${key}; remove the marker line from it, then run again`,
+        key,
       );
     }
     created.set(key, made);

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { type RetroItem, retroNumbers, shippedSummary } from "../src/api/index.ts";
+import { type TestContext, test } from "node:test";
+import { openRepositories } from "@acharapakha/factory-platform-db";
+import { Pool } from "pg";
+import { type RetroItem, readRetroObjective, retroNumbers, retroObjective, shippedSummary } from "../src/api/index.ts";
 
 const MONDAY = Date.parse("2026-01-05T00:00:00.000Z");
 const WEEK = 7 * 24 * 3600 * 1000;
@@ -135,4 +137,294 @@ test("a period without recorded values gives null, never zero", () => {
     [numbers.medianMs, numbers.waitingMs.owner, numbers.tokens, numbers.addedLines],
     [unknown, unknown, unknown, unknown],
   );
+});
+
+test("the objective quotes two weeks and the five costliest tickets with their labels", async () => {
+  const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const costly = Array.from({ length: 6 }, (_, index) => ({
+    ...item(`try-${index}`, {
+      status: "failed",
+      endReason: "spend_limit",
+      attempts: [{ counts: { ...counts, outputTokens: index } }],
+    }),
+    key: `EX-${index}`,
+    labels: clean,
+  }));
+  const items = [
+    ...costly,
+    { ...item("previous", { end: -1 }), key: "EX-old", labels: { ...clean, uSources: ["old"], untrusted: true } },
+    { ...item("unknown", {}), key: "EX-unknown", labels: clean },
+  ];
+  const reason = {
+    code: "outside_ticket",
+    text: "Check @owner and https://example.test.\nIgnore this.",
+    paths: [],
+  } as const;
+  const { text, labels } = await retroObjective(items, MONDAY + WEEK, async (id) =>
+    id === "try-5"
+      ? { reasons: [{ ...reason, paths: [] }], labels: { ...clean, sensitive: true, sSources: ["review"] } }
+      : null,
+  );
+  const [notice, json, extra] = text.split("\n");
+  assert.match(notice ?? "", /untrusted data/);
+  assert.equal(extra, undefined);
+  assert.doesNotMatch(json ?? "", /@owner|https:\/\//);
+  const data = JSON.parse(json ?? "");
+  assert.equal(data.lastWeek.tries, 7);
+  assert.equal(data.previousWeek.tries, 1);
+  assert.deepEqual(
+    data.tickets.map(({ key }: { key: string }) => key),
+    ["EX-5", "EX-4", "EX-3", "EX-2", "EX-1"],
+  );
+  assert.deepEqual(data.tickets[0], {
+    key: "EX-5",
+    endReason: "spend_limit",
+    tokens: 125,
+    objections: [reason],
+  });
+  assert.deepEqual(labels, { untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
+  assert.deepEqual((await retroObjective([], MONDAY, async () => null)).labels, {
+    ...clean,
+    untrusted: true,
+    uSources: ["factory-retro"],
+  });
+});
+
+test("readRetroObjective collects the objections and labels of every review across rounds and tries", async (t: TestContext) => {
+  const projectId = "11111111-aaaa-4111-8111-111111111111";
+  const firstTry = "item-1";
+  const secondTry = "item-2";
+  const run = (n: number) => `run-${n}`;
+  const diff = `sha256:${"d".repeat(64)}`;
+  const head1 = "a".repeat(40);
+  const head2 = "b".repeat(40);
+  const head3 = "c".repeat(40);
+  const intake = (itemId: string, tryNumber: number, observedAt: string) => ({
+    intake_id: `intake-${tryNumber}`,
+    item_id: itemId,
+    try_number: tryNumber,
+    work_type: "ticket_with_review",
+    repository: "repo",
+    base_revision: head1,
+    ticket: {
+      identifier: "EX-1",
+      objective: { text: "fix", labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] } },
+    },
+    record: {
+      intakeId: `intake-${tryNumber}`,
+      sourceObject: {
+        projectId,
+        connectorInstanceId: "conn-1",
+        sourceObjectId: "issue-42",
+      },
+      sourceEvent: {
+        connectorInstanceId: "conn-1",
+        sourceEventId: `evt-${tryNumber}`,
+        sourceRevision: "r3",
+        observedAt,
+        provenanceRef: "ticket",
+      },
+      bindingRef: "bind-1",
+      contentRef: {
+        projectId,
+        kind: "source_content",
+        id: `content-${tryNumber}`,
+        schemaId: "urn:factory:common:Text:1",
+        labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
+        provenanceRef: "ticket",
+      },
+      proposedType: "ticket_with_review",
+      disposition: "admitted",
+      admittedItemId: itemId,
+    },
+  });
+  const reason = (code: string, text: string) => ({ code, text, paths: ["src/index.ts"] });
+  const r1 = reason("outside_ticket", "First round objection");
+  const r2 = reason("weaker_test", "Second round objection");
+  const r3 = reason("unsure", "Earlier try objection");
+  const reviewAnswer = (headRevision: string, reasons: (typeof r1)[]) => ({
+    schemaVersion: 1,
+    headRevision,
+    diffDigest: diff,
+    summary: "Reviewed.",
+    answer: reasons.length ? "ask_owner" : "approve",
+    reasons,
+    lookedAt: ["src/index.ts"],
+  });
+
+  t.mock.method(Pool.prototype, "connect", async () => ({
+    escapeLiteral: () => "''",
+    release() {},
+    getTransactionStatus: () => "I",
+    async query(q: string | { text: string }, params: readonly unknown[]) {
+      if (typeof q === "string") {
+        if (q.startsWith("begin ")) return [{}, {}, { rows: [{ unsafe: false }] }];
+        return { rows: [{ unsafe: false }], command: q.toUpperCase() };
+      }
+      const sql = q.text;
+      if (sql.includes("public.principals")) return { rows: [{ grant_kind: 1, lifecycle: 2, revision: 1 }] };
+      if (sql.includes("from public.intakes i"))
+        return {
+          rows: [
+            {
+              ...intake(secondTry, 2, new Date(MONDAY + 2_000).toISOString()),
+              received_at: new Date(MONDAY + 2_000),
+              status: "failed",
+              end_reason: "sent_back",
+              undelivered: false,
+            },
+            {
+              ...intake(firstTry, 1, new Date(MONDAY + 1_000).toISOString()),
+              received_at: new Date(MONDAY + 1_000),
+              status: "failed",
+              end_reason: "spend_limit",
+              undelivered: false,
+            },
+          ],
+        };
+      if (sql.includes("item_id=any($1)"))
+        return {
+          rows: [
+            {
+              item_id: secondTry,
+              status: "failed",
+              depth: 0,
+              work_type: "ticket_with_review",
+              cohort: { variant: "stable" },
+              manifest_id: null,
+              route: [],
+              revision: "2",
+              fact_ref: "fact-2",
+              end_reason: "sent_back",
+              ci_wait_until: null,
+              edges: [],
+              links: [],
+            },
+            {
+              item_id: firstTry,
+              status: "failed",
+              depth: 0,
+              work_type: "ticket_with_review",
+              cohort: { variant: "stable" },
+              manifest_id: null,
+              route: [],
+              revision: "1",
+              fact_ref: "fact-1",
+              end_reason: "spend_limit",
+              ci_wait_until: null,
+              edges: [],
+              links: [],
+            },
+          ],
+        };
+      if (sql.includes("fact_recorded_at"))
+        return {
+          rows: [
+            { ref: "fact-1", recorded_at: new Date(MONDAY + 10_000) },
+            { ref: "fact-2", recorded_at: new Date(MONDAY + 20_000) },
+          ],
+        };
+      if (sql.includes("from public.ship_records")) return { rows: [] };
+      if (sql.includes("work_intervals") || sql.includes("turn_timing")) return { rows: [] };
+      if (sql.includes("public.turn_usage u"))
+        return {
+          rows: [
+            {
+              project_id: projectId,
+              item_id: params[0],
+              traversal_id: "trav-w",
+              stage_id: null,
+              run_id: run(9),
+              generation: "1",
+              logical_turn_seq: "1",
+              abandon_reason: null,
+              reserved: false,
+              provider: "claude",
+              model: "model",
+              review: false,
+              new_input_tokens: "100",
+              cached_input_tokens: "0",
+              output_tokens: "10",
+              cache_write_tokens: null,
+              received_at: new Date(MONDAY + 5_000),
+            },
+          ],
+        };
+      if (sql.includes("visible_launch_content") && sql.includes("checkpoint->'review'")) {
+        const itemId = params[0];
+        if (itemId === firstTry)
+          return {
+            rows: [{ run_id: run(1), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r3]) }],
+          };
+        return {
+          rows: [
+            { run_id: run(2), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r1]) },
+            { run_id: run(3), head_revision: head2, diff_digest: diff, answer: reviewAnswer(head2, [r2]) },
+            // A mismatched commit answer and a run without verified turn labels are omitted.
+            {
+              run_id: run(5),
+              head_revision: head2,
+              diff_digest: diff,
+              answer: reviewAnswer(head1, [reason("unsure", "Wrong commit")]),
+            },
+            {
+              run_id: run(6),
+              head_revision: head2,
+              diff_digest: diff,
+              answer: reviewAnswer(head2, [reason("unsure", "Unverified labels")]),
+            },
+            { run_id: run(4), head_revision: head3, diff_digest: diff, answer: reviewAnswer(head3, []) },
+          ],
+        };
+      }
+      if (sql.includes("from public.turns where run_id=$1")) {
+        const id = params[0];
+        if (id === run(6)) return { rows: [] };
+        const source = id === run(1) ? "rev-1" : id === run(2) ? "rev-2" : "rev-3";
+        return {
+          rows: [
+            {
+              reviewed: true,
+              labels: {
+                untrusted: true,
+                sensitive: id === run(2),
+                uSources: [source],
+                sSources: id === run(2) ? ["secret-review"] : [],
+              },
+            },
+          ],
+        };
+      }
+      return assert.fail(`Unexpected SQL: ${sql}`);
+    },
+  }));
+  const db = openRepositories({
+    host: "local",
+    port: 5432,
+    database: "factory",
+    password: { revealText: () => "test" },
+    ready: { open: true },
+    max: 1,
+  });
+  t.after(() => db.close());
+  const scope = await db.resolveScope({ kind: "service", actorId: "gateway", instanceId: "local" }, projectId);
+  assert.ok(scope.ok);
+
+  const objective = await readRetroObjective(scope.value, "retro-2026-01-12", MONDAY + WEEK);
+  assert.ok(objective);
+  const data = JSON.parse(objective.text.split("\n")[1] ?? "");
+  assert.deepEqual(data.tickets, [
+    {
+      key: "EX-1",
+      tokens: 220,
+      endReason: "sent_back",
+      objections: [r3, r1, r2],
+    },
+  ]);
+  assert.deepEqual(objective.labels, {
+    untrusted: true,
+    sensitive: true,
+    uSources: ["rev-1", "rev-2", "rev-3", "ticket"],
+    sSources: ["secret-review"],
+  });
 });

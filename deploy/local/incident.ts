@@ -85,20 +85,20 @@ async function run(at: Places, args: string[]) {
     return;
   }
   using _lock = onlyStart(at);
-  const { scope } = question(load(at), args);
+  const { scope, current: detection } = question(load(at), args);
   if (!FACTORY_TOKEN) throw new Error();
   const projects = await localProjects(at, settings);
   await incidentStack(at, settings, (stack, states) => {
-    const current = projects.filter((p) => states.get(p.projectId)?.lifecycle !== "archived");
-    if (!current.length && (!states.size || [...states.values()].some(({ lifecycle }) => lifecycle !== "archived")))
-      throw new Error();
+    const current = (id: string) => states.get(id)?.lifecycle !== "archived";
+    for (const id of [...states.keys(), detection.projectId])
+      if (current(id) && !projects.some((p) => p.projectId === id)) throw new Error();
     return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
       stdio: "inherit",
       env: {
         ...databaseEnv(at, stack),
         FACTORY_LOGIN_ROOT: at.logins,
         FACTORY_TOKEN,
-        FACTORY_APPROVAL_CODE: String(current.some((p) => p.approvalCode)),
+        FACTORY_APPROVAL_CODE: String(projects.some((p) => current(p.projectId) && p.approvalCode)),
         FACTORY_INCIDENT_REGISTER: registerPath(at),
         FACTORY_INCIDENT_SCOPE: scope,
       },

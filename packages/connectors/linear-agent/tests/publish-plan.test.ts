@@ -377,3 +377,39 @@ test("a ticket that is only found after a stop has no first text", async () => {
     assert.deepEqual(result.changed, keepUnknown ? [{ key: "read", differs: ["title"] }] : undefined);
   }
 });
+
+// Why: a marker copied onto another ticket must not replace the ticket that the journal recorded or link the other one.
+test("a copied marker that conflicts with the journal stops the plan before anything is changed", async () => {
+  const { fake, source, publish, journalFile, links, titles } = open();
+  let creates = 0;
+  const partial: WorkSource = {
+    ...source,
+    async createIssue(input) {
+      creates += 1;
+      if (creates === 3) throw new Error("stopped");
+      return source.createIssue(input);
+    },
+  };
+  await assert.rejects(publish({ source: partial }), /stopped/);
+  const recorded = readFileSync(journalFile, "utf8");
+  const original = shown(fake, "write");
+  const marker = original.description.slice(original.description.lastIndexOf("\n\n"));
+  fake.issues.delete(original.id);
+  const foreign = fake.addIssue({
+    teamId: TEAM,
+    title: "Unrelated ticket",
+    description: `Unrelated work.${marker}`,
+  });
+  const mutationsBefore = fake.mutations;
+
+  for (const retry of [[], ["write"]]) {
+    const result = await publish({ retry });
+    assert.ok(!result.ok && result.step === "create", JSON.stringify(result));
+    assert.equal(result.key, "write");
+    assert.equal(fake.mutations, mutationsBefore);
+    assert.equal(readFileSync(journalFile, "utf8"), recorded);
+    assert.deepEqual(links(), []);
+    assert.ok(!titles().includes("Ticket show"));
+    assert.ok(fake.issues.has(foreign.id));
+  }
+});

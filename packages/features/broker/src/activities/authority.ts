@@ -11,7 +11,6 @@ import {
   finalCheckEvent,
   receiveRequest,
   type VoidCause,
-  widerReach,
 } from "@acharapakha/factory-domain/policy";
 import {
   baseMoved,
@@ -26,7 +25,6 @@ import {
   hasFailed,
   hasSucceeded,
   missingCheck,
-  unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
 import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
@@ -109,23 +107,6 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
   const { stepScopeDigest, maximumInvocations, evidenceDigest, ...approved } = entry;
   const { observedAt, checks, branchHead, headIncludesBase, ...planned } = facts;
   return isDeepStrictEqual(approved, planned);
-}
-
-/**
- * Compare the complete facts even when the card shortened a list. A repeated push may start fewer jobs because
- * its branch exists. A changed listener matters even when the direct runner was unknown.
- */
-function sameJobs(planned: Snapshot, live: CodeHostLiveFacts, moved: boolean): boolean | null {
-  const shown = planned.live?.triggers_executor;
-  const now = live.triggers_executor;
-  if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return null;
-  if (moved && (!shown?.workflowDigest || shown.workflowDigest !== now.workflowDigest)) return false;
-  if (now.status === "known" && !now.triggeredJobs.length && !now.listeners) return true;
-  if (!isDeepStrictEqual(now.listeners, shown?.listeners)) return false;
-  if (shown?.status !== "known") return true;
-  if (now.status === "unknown") return false;
-  if (isDeepStrictEqual(now.triggeredJobs, shown.triggeredJobs)) return true;
-  return now.triggeredJobs.every((job) => shown.triggeredJobs.some((known) => isDeepStrictEqual(job, known)));
 }
 
 /**
@@ -221,7 +202,6 @@ function targetFacts(
             headIncludesBase.headSha === head)
         : null),
     pull(),
-    sameJobs(planned, live, movedBase !== undefined),
   ];
 }
 
@@ -309,14 +289,10 @@ export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksS
 
 /** Whether what the owner approved is no longer what the step would do. */
 function changes(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, target: string | null = null) {
-  const { reach } = planned.destination;
   return {
     targetPreconditionsMatch: targetFacts(op, planned, current, target).every((fact) => fact === true),
     digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
-    // Who reads the repository now says nothing about a merge that is done.
-    audienceMatches:
-      hasMerged(op, planned, current) ||
-      (current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach),
+    audienceMatches: hasMerged(op, planned, current) || current.facts.audience === planned.facts.audience,
   };
 }
 
@@ -328,7 +304,7 @@ export function ruledOut(op: BrokerOperation, current: DispatchSnapshot) {
 
 /**
  * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
- * and audience as a wait. The host's refusal by itself says nothing about the checks.
+ * and repository as a wait. The host's refusal by itself says nothing about the checks.
  */
 export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, reason: string) {
   const refusal =
@@ -340,7 +316,7 @@ export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Di
       : {};
   if (refusal.moved && movedPullRequestBase(op, current) === undefined) return refusal;
   if (targetChanged(op, planned, current)) return refusal;
-  if (unread(current, planned, op)) return { awaited: HOST_UNREADABLE };
+  if (unread(current, op)) return { awaited: HOST_UNREADABLE };
   if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };

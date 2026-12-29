@@ -171,7 +171,7 @@ export async function verifyGuard(
     if (bypassed) return missing("bypass");
     return missing("required_status_check");
   }
-  const files = await fetchWorkflowFilesAtCommit(s, ref.sha, "base_workflows_unverified");
+  const files = await fetchWorkflowFilesAtCommit(s, ref.sha);
   if (!files.ok || s.invalidated()) return unknown("workflow");
   for (const file of files.files) {
     if (file.path === GUARD_PATH) continue;
