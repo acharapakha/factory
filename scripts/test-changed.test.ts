@@ -169,6 +169,38 @@ test("uses the merge base, the package directory and the test exit status", (t) 
   assert.match(fallback, /^apps\/cli\/tests\/terminal.live.ts$/m);
 });
 
+// Why: agents test beside each other, so a change that reaches half the repository leaves that half to CI.
+test("runs only the nearest tests of a change that reaches too many", (t) => {
+  const { git, write, list } = repository(t);
+  git("init", "--template=", "-q");
+  for (const name of ["one", "two"])
+    write(`packages/${name}/package.json`, JSON.stringify({ name: `@acharapakha/factory-${name}` }));
+  write("packages/one/src/x.ts", "export const x = 1;");
+  write("packages/one/src/y.ts", 'export { x } from "./x.ts";');
+  write("packages/one/tests/direct.test.ts", 'import { x } from "../src/x.ts";');
+  write("packages/two/tests/direct.test.ts", 'import { x } from "../../one/src/x.ts";');
+  for (let n = 0; n < 27; n++) write(`packages/one/tests/far${n}.test.ts`, 'import { x } from "../src/y.ts";');
+  git("add", ".");
+  git("commit", "-qm", "base");
+  write("packages/one/src/x.ts", "export const x = 2;");
+  write("packages/one/tests/changed.test.ts", 'import { x } from "../src/y.ts";');
+  assert.equal(list("--base", "HEAD").length, 30);
+  write("packages/one/tests/far27.test.ts", 'import { x } from "../src/y.ts";');
+  git("add", ".");
+  git("commit", "-qm", "one more");
+  write("packages/one/src/x.ts", "export const x = 3;");
+  write("packages/one/tests/changed.test.ts", 'import { x } from "../src/y.ts"; x;');
+  const lines = list("--base", "HEAD");
+  assert.equal(
+    lines[0],
+    "The change reaches 31 local test files. 29 are left out: CI runs those of the changed packages now, the others in its next full run.",
+  );
+  assert.deepEqual(
+    lines.slice(1).map((line) => line.split(" -> ").at(-1)),
+    ["packages/one/tests/changed.test.ts", "packages/one/tests/direct.test.ts"],
+  );
+});
+
 // Why: the policy test names the source on disk while the project test imports it.
 test("project switches reach both tests and no connector", (t) => {
   const { cwd, list } = repository(t);

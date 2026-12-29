@@ -168,7 +168,7 @@ function programReader(
   ];
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
   try {
-    const reader = runtime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
+    const reader = runtime({ program, profile, tools, runToken });
     return () => reader.pins().catch(() => null);
   } catch {
     throw new SetupRefused("model_profile", line);

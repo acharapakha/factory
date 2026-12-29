@@ -1,7 +1,7 @@
 ---
 kind: connector
 name: runtime-agy
-purpose: Runs the installed Antigravity program on the host with its own tools off, after a check has proven that they are.
+purpose: Runs the installed Antigravity program on the host with its own tools off.
 owner: core
 implements_port: worker-runtime
 imports: [contracts, platform-host-program, ports/worker-runtime]
@@ -10,7 +10,7 @@ external: []
 
 # connector-runtime-agy (module)
 
-Runs the Antigravity program (`agy`) that is installed and logged in on this machine, one process per turn. The program's own tools are off, so it can act only through the two tool servers of the run. It may start only after a check has shown this for exactly this program and these start settings.
+Runs the Antigravity program (`agy`) that is installed and logged in on this machine, one process per turn. The program's own tools are off, so it can act only through the two tool servers of the run.
 
 ## Boundary
 
@@ -22,10 +22,9 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 
 `agyRuntime(options)` gives the port's runtime for one program, one profile and one list of tools.
 
-- `pins` says what is installed, and `probe` checks exactly that. A pass is held in memory for this program, its settings and its tools. A newer request, another program or a tool of the host that answered in a turn takes it back.
-- `start` refuses without a pass, with another profile, or with a tool that wasn't checked. The program and the pass are looked at again directly before the program starts.
-- `probe` first looks for hooks, tool servers and plugins of the user, because the user can remove them at once.
-- `pollQuota(account)` also needs the pass.
+- `pins` says what is installed. It refuses while the user has a hook, a tool server or a plugin that brings one, so the profile isn't offered then.
+- `start` refuses another profile or a tool that isn't in the list. The program is looked at again directly before it starts, and another one than at the beginning is refused with `program_changed`.
+- `pollQuota(account)` asks the installed program.
 - `resume` is refused: every turn is a new conversation.
 
 It is made of these parts, which the entry point also gives to the tests:
@@ -34,7 +33,7 @@ It is made of these parts, which the entry point also gives to the tests:
 - `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused, and so is a version before 1.6.1 (`program_too_old`).
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. On a machine without `/usr/bin/curl` it ends with `curl_missing`, because it then could not see an open network. A cause such as `login_refused` or `provider_limit` is thrown.
-- `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called.
+- `openSession(plan)` gives a handle for one turn. The caller supplies the program.
 - `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
 
 ## How the program works closed
@@ -65,6 +64,8 @@ All of the user's `agy` programs and the Antigravity app share one login in the 
 
 ## The check
 
+The check runs by hand and not at a start: `pnpm run live-agy`, once for each new version of the program, before a release. It shows that the start settings close the program's own tools.
+
 The first starts of the check have a home made for them and a stand-in for the model on this machine, so no login is found or sent. A request with any other key than the check's makes the result worthless.
 
 1. An open start, with the program's own tools on, must find harmless files made for this check. Every hook, tool server and plugin planted in its home must run. If it misses one, there is no pass.
@@ -85,8 +86,8 @@ The program never puts a file into the prompt only because the prompt names it, 
 - While an answer streams, text fragments give `working` at most once a second per answer. A finished answer held for later gives it again. The event carries no words. Provider retries give no activity.
 - The words of an answer are told once it is clear that they stay. If the program asks the model again, or calls a tool that the host isn't told of, the earlier words are dropped: the host joins all words since the last call it knows.
 - After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
-- A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered` and takes the pass back. The lines are read to the end for this, also after another problem, a stop, or when nobody reads the turn any more.
-- The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. The check is what rules that out.
+- A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`. The lines are read to the end for this, also after another problem or a stop.
+- The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. Only the check by hand can find one.
 - After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
 - A line of an unknown type ends the turn with `unknown_frame`. Only names that are known here can follow, because the reason is stored. Run `pnpm run live-agy` for every new version of the program.
 - Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work. The program tries again by itself after too many requests, so such a turn reports no tokens. Nothing is told before the session has started. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.

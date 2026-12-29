@@ -99,7 +99,20 @@ const linearEntry: Connector = {
   },
 };
 
-export const CONNECTORS: readonly Connector[] = [...PROVIDERS.map(providerEntry), githubEntry(), linearEntry];
+const folderEntry: Connector = {
+  id: "tickets-folder",
+  name: "A folder of Markdown files",
+  purpose: "holds the tickets",
+  // It needs no program and no login. It is ready once the API's list of trackers has it.
+  check: async () => ({ state: "unclear", detail: "no project can use it yet" }),
+};
+
+export const CONNECTORS: readonly Connector[] = [
+  ...PROVIDERS.map(providerEntry),
+  githubEntry(),
+  linearEntry,
+  folderEntry,
+];
 
 /** The folders in `packages/connectors` that nobody chooses: the factory uses them by itself. */
 export const INTERNAL: readonly string[] = [
