@@ -1,12 +1,12 @@
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import type { LaunchContent } from "@acharapakha/factory-contracts";
-import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
-import { hash, requireHost } from "./private.ts";
+import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
@@ -34,8 +34,8 @@ export async function stageSkills(host: SessionHostOptions, root: string, skills
     requireHost(SAFE_ID.test(skillId), "invalid_skill");
     const folder = join(root, skillId);
     await mkdir(folder, { mode: 0o755 });
-    const lines = [];
-    for (const file of await host.skill(skillId)) {
+    const files = await host.skill(skillId, digest);
+    for (const file of files) {
       const { path, executable } = file;
       requireHost(
         !/[\\\r\n\0]/.test(path) && path.split("/").every((p) => p && p !== "." && p !== ".."),
@@ -47,13 +47,8 @@ export async function stageSkills(host: SessionHostOptions, root: string, skills
       const mode = executable ? 0o555 : 0o444;
       await writeFile(target, bytes, { flag: "wx", mode });
       await chmod(target, mode);
-      lines.push({
-        path: Buffer.from(path),
-        line: `${digestBytes(bytes).slice(7)} ${executable ? "x" : "-"} ${path}\n`,
-      });
     }
-    lines.sort((a, b) => a.path.compare(b.path));
-    requireHost(hash(lines.map((l) => l.line).join("")) === digest, "skill_mismatch");
+    requireHost(skillDigest(files) === digest, "skill_mismatch");
   }
 }
 

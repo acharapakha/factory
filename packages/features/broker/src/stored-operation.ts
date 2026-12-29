@@ -88,6 +88,8 @@ export function isOperation(body: unknown): body is BrokerOperation {
     text(source.repo.name) &&
     (source.openPr === null || count(source.openPr)) &&
     optional(verifiedPrNumber, count) &&
+    optional(body.viaQueue, (v) => typeof v === "boolean") &&
+    optional(body.queued, (v) => v === true && body.viaQueue === true) &&
     optional(redSince, validateInstant) &&
     optional(
       pushAnswer,

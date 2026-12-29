@@ -32,8 +32,11 @@ import type {
   CodeHostLiveFacts,
   CodeHostProbeObservation,
   CodeHostRepo,
+  CodeHostResult,
+  CodeHostUnknownFact,
   LivePrState,
   MergeMethod,
+  MergeQueue,
   MergeReceipt,
   PrReceipt,
   PushReceipt,
@@ -57,7 +60,13 @@ export type BrokerHost = Pick<
   | "probeRef"
   | "probePr"
   | "probeMerge"
->;
+> &
+  MergeQueue & {
+    mergeRule(
+      repo: CodeHostRepo,
+      branch: string,
+    ): Promise<CodeHostResult<{ requiresMergeQueue: boolean | CodeHostUnknownFact }>>;
+  };
 
 export interface BrokerDependencies {
   store: BrokerStore;
@@ -93,6 +102,8 @@ export interface ShipSource {
   expectedPreviousRepresentationDigest?: Digest;
   /** The pull request may still show this base until the joined push is visible. */
   previousBaseSha?: string;
+  /** The change repairs the target branch, so its own failed check never waits for that branch to be repaired. */
+  repairsTarget?: true;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }
@@ -133,6 +144,8 @@ export interface BrokerTransaction {
   access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
   /** Until when the item waits, as stored with it, or null while it doesn't wait. */
   waitsUntil(scope: Scope): Promise<string | null>;
+  /** Whether another operation has a write out. Until this transaction ends, no other one gets an answer. */
+  otherWrite(): Promise<boolean>;
 }
 
 export interface Snapshot {
@@ -206,6 +219,10 @@ export interface BrokerOperation {
   };
   /** The approval that started this operation. */
   approvalId?: string;
+  /** Only a known requirement chooses the queue. Keep that choice across dispatches. */
+  viaQueue?: boolean;
+  /** It was seen in the queue, so a removal is an answer to this operation and not to an earlier one. */
+  queued?: true;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
   redSince?: string;
   /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
