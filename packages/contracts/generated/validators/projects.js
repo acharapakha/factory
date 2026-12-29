@@ -3398,6 +3398,8 @@ const schema69 = {
     "SubmitApprovalDecision",
     "SubmitAttachInstruction",
     "SubmitDirection",
+    "ListSuggestions",
+    "AnswerSuggestion",
     "SubmitIntake",
     "SubmitSteer",
     "UpdateProjectSettings",

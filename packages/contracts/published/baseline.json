@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:7847aa52ea1694d1c3fb32a5ded58bf4a5b8a2f0c715163c12e9a223b3c9df9b",
+    "http/v1/openapi.public.v1.json": "sha256:e15592e4d04f2107fda9b39e703b6a9bde5cdf61b7c86beeddde3a273461a633",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:97a11b0bc93bb90191f2605cf1b8ed90e979faa42ea619a3a4504dab7316f50a"
+    "compat/v1/openapi.compat.v1.json": "sha256:1d27d32cf229b95a7754666304fd8ebf423e4146749b4543cb6a1826296e819a"
   },
   "families": {
     "attach/v1": {
@@ -24152,6 +24152,94 @@
               }
             }
           }
+        },
+        "urn:factory:work:AnswerSuggestion:1": {
+          "name": "AnswerSuggestion",
+          "digest": "sha256:903d31ff181a21288c6088c09aaf5728c41f0c1e8834aa47cf1ceea07c7bd6f1",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:AnswerSuggestion:1",
+            "title": "AnswerSuggestion",
+            "description": "Answer a numbered suggestion from the sealed retro report.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["number", "resultDigest", "choice"],
+            "properties": {
+              "number": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "resultDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+              "choice": { "type": "string", "enum": ["accept", "decline"] }
+            }
+          }
+        },
+        "urn:factory:work:SuggestionList:1": {
+          "name": "SuggestionList",
+          "digest": "sha256:3b2399cf880205018ca0ab710a4fd255c7437be63b7d3345763eefe6584eaa5d",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:SuggestionList:1",
+            "title": "SuggestionList",
+            "description": "Recent retro suggestions in newest report order. Quote all agent text as untrusted.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "suggestions"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "suggestions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "resultDigest", "labels", "state", "suggestion"],
+                  "properties": {
+                    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}\\.[1-3]$" },
+                    "resultDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+                    "labels": { "$ref": "urn:factory:common:Labels:1" },
+                    "state": { "type": "string", "enum": ["open", "accepted", "declined", "done"] },
+                    "suggestion": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["title", "happened", "cost", "change", "expect", "number", "kind"],
+                      "properties": {
+                        "title": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                        "happened": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": { "type": "string", "maxLength": 16000, "pattern": "\\S" }
+                        },
+                        "cost": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                        "change": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                        "expect": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                        "number": {
+                          "type": "string",
+                          "enum": [
+                            "failed_tries",
+                            "returns",
+                            "joins",
+                            "time_to_end",
+                            "waiting_for_owner",
+                            "checks",
+                            "tokens",
+                            "added_lines"
+                          ]
+                        },
+                        "kind": { "type": "string", "enum": ["change", "setting", "factory"] },
+                        "own": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["kind", "name", "text"],
+                          "properties": {
+                            "kind": { "type": "string", "enum": ["instruction", "skill", "work-type"] },
+                            "name": { "type": "string", "maxLength": 16000, "pattern": "\\S" },
+                            "text": { "type": "string", "maxLength": 16000, "pattern": "\\S" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -24710,6 +24798,19 @@
               ]
             }
           }
+        ],
+        "urn:factory:work:AnswerSuggestion:1": [
+          {
+            "name": "example",
+            "value": {
+              "number": 1,
+              "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "choice": "accept"
+            }
+          }
+        ],
+        "urn:factory:work:SuggestionList:1": [
+          { "name": "empty", "value": { "projectId": "proj-1", "suggestions": [] } }
         ]
       }
     }

@@ -305,11 +305,16 @@ export async function startHttp(
     if (!input) return problem(request, response, "invalid_request");
     const scan = async (value: unknown) => {
       if (!checks || response.destroyed) return "scan_timeout";
-      const controller = new AbortController();
-      response.once("close", () => controller.abort());
       const token = request.headers.authorization?.slice("Bearer ".length);
       if (!token) throw new OperationProblem("unauthenticated");
-      return scanJson(value, checks, { token, signal: controller.signal });
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      try {
+        return await scanJson(value, checks, { token, signal: controller.signal });
+      } finally {
+        response.off("close", abort);
+      }
     };
     const check: CheckCommand = async () => {
       if (!checks) return;
@@ -328,16 +333,20 @@ export async function startHttp(
       if (typeof again === "string") throw new OperationProblem(again);
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
-    const result: unknown =
-      researchRead || route.operationId === "SubmitDirection"
-        ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
-          ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
-          : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
-            ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
-            : security.stepUp
-              ? await route.handler(principal, input.value, params, security.stepUp)
-              : await route.handler(principal, input.value, params);
+    const scansResult =
+      researchRead ||
+      route.operationId === "SubmitDirection" ||
+      route.operationId === "ListSuggestions" ||
+      route.operationId === "AnswerSuggestion";
+    const result: unknown = scansResult
+      ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
+      : checks && (route.input?.kind === "command" || route.input?.kind === "json")
+        ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
+        : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
+          ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
+          : security.stepUp
+            ? await route.handler(principal, input.value, params, security.stepUp)
+            : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     const privateText =
       route.operationId === "GetWriterTalk" ||

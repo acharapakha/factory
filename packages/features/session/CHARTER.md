@@ -42,7 +42,7 @@ external:
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
 entries: ["./activities", "./activities/host", "./api", "./workflows"]
 api:
-  imports: [contracts, domain-policy, domain-usage, platform-db]
+  imports: [contracts, domain-policy, domain-usage, domain-work, platform-db]
 activities:
   imports:
     [
@@ -252,6 +252,11 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 ### Project spend
 
 `./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner or a chat of theirs. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
+
+### Retro suggestions
+
+`retroSuggestions` reads the suggestion block from a verified report, numbers the suggestions in order and reports their state from the stored answers.
+An accepted setting is shown as `done`.
 
 ### Retro numbers
 

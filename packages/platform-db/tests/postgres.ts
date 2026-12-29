@@ -3832,6 +3832,90 @@ test("storage refuses a chat every write on an approval and a direction, and lis
   assert.deepEqual((await db.listProjects(client)).toSorted(), [p1, p2].toSorted());
 });
 
+test("only the owner's login can answer a retro suggestion and its first answer stays", async (t) => {
+  const { db, owner } = await repositories(t);
+  const projectId = crypto.randomUUID();
+  await owner.query("insert into public.projects values ($1,1,2,1)", [projectId]);
+  await owner.query(`set app.project_id='${projectId}'`);
+  const login = proofChannels("retro-owner");
+  const member = proofChannels("retro-member");
+  await enrol(owner, login.actor, [[projectId, "owner"]]);
+  await enrol(owner, member.actor, [[projectId, "member"]]);
+  const opened = await db.resolveScope(login, projectId);
+  const memberContext = await db.resolveScope(member, projectId);
+  assert.ok(opened.ok && memberContext.ok);
+  const ctx = opened.value;
+
+  const itemId = "retro-for-answers";
+  const resultDigest = digest("retro-report");
+  await recordActivity(ctx, { ...activity, workflowId: itemId }, async ({ labelCursor }) => ({
+    result: true,
+    entries: [
+      {
+        ...observation,
+        eventId: "retro-finished",
+        aggregate: { kind: "item", id: itemId },
+        body: { variant: "fact", statement: "Retro finished", factType: "saved", subjectId: itemId, evidence: [] },
+        labelCursor: await labelCursor(),
+      },
+    ],
+  }));
+  await owner.query(
+    `insert into public.items_projection values
+       ($1,$2,'retro','delivered',0,'{}',null,'[{"stageId":"investigate","traversalId":"visit"}]',1,'retro-finished')`,
+    [projectId, itemId],
+  );
+  await owner.query(
+    `insert into public.run_fences values
+       ($1,'retro-run',2,null,'attempt','stop',false,'{"tag":"completed","runId":"retro-run"}',2)`,
+    [projectId],
+  );
+  await owner.query("insert into public.runs values ($1,'retro-run',$2,'visit','retro-assignment','provider',null)", [
+    projectId,
+    itemId,
+  ]);
+  await owner.query("insert into public.attempts values ($1,'retro-run',1,'attempt')", [projectId]);
+  await owner.query(
+    `insert into public.turns
+       (project_id,assignment_id,logical_turn_seq,run_id,generation,attempt_id,lineage,reserved,checkpoint_id,checkpoint)
+       values ($1,'retro-assignment',1,'retro-run',1,'attempt','[]',false,'retro-checkpoint',$2)`,
+    [projectId, JSON.stringify({ resultDigest, disposition: { labels: marked } })],
+  );
+
+  const request = (name: string, choice: C.AnswerSuggestion["choice"], number = 1, report = resultDigest) => ({
+    commandId: command(name),
+    operationName: "AnswerSuggestion",
+    target: itemId,
+    preconditions: {},
+    payload: { number, resultDigest: report, choice },
+    originalSchemaId: "urn:factory:work:AnswerSuggestion:1",
+    causation: observation.causation,
+    servingBuild: "test",
+  });
+  const first = request("retro-first", "accept");
+  await assert.rejects(async () => session.answerSuggestion(memberContext.value, first, 1), /Owner login required/);
+  assert.equal(
+    (await session.answerSuggestion(ctx, request("retro-missing", "accept", 2), 1)).decline?.code,
+    "invalid_request",
+  );
+  assert.equal(
+    (await session.answerSuggestion(ctx, request("retro-wrong-report", "accept", 1, digest("other")), 1)).decline?.code,
+    "stale_revision",
+  );
+  const applied = await session.answerSuggestion(ctx, first, 1);
+  assert.equal(applied.disposition, "applied");
+  assert.deepEqual(await session.answerSuggestion(ctx, first, 1), applied);
+  assert.equal(
+    (await session.answerSuggestion(ctx, request("retro-second", "decline"), 1)).decline?.code,
+    "stale_revision",
+  );
+  const reports = await readTogether(ctx, (read) => read.retroReports(itemId));
+  assert.deepEqual(
+    reports.map(({ answers }) => answers),
+    [[first.payload]],
+  );
+});
+
 // Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
 test("step-up survives restart and refuses a regressing database clock", async (t) => {
   const { owner, client, context } = await desk(t, "restart");

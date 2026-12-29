@@ -231,6 +231,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
   assert.deepEqual(Object.keys(client).sort(), [
     "acquireLease",
     "answerAsk",
+    "answerSuggestion",
     "askDesk",
     "awaitDisposition",
     "cancelWork",
@@ -292,6 +293,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "listHumanSteps",
     "listInstanceProjects",
     "listLeases",
+    "listSuggestions",
     "listWork",
     "pauseWork",
     "prepareEnrollment",

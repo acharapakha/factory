@@ -1,6 +1,34 @@
-import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import type { AnswerSuggestion, ChangeSummary, ResearchReport, SuggestionList } from "@acharapakha/factory-contracts";
+import { readSuggestions } from "@acharapakha/factory-domain/work";
 import { type ItemTiming, type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { divideTiming, OVER, type TimedItem } from "./timing.ts";
+
+/** Present the suggestions from one verified report in the agent's order. */
+export function retroSuggestions(
+  report: ResearchReport,
+  { resultDigest, labels }: Pick<SuggestionList["suggestions"][number], "resultDigest" | "labels">,
+  answers: readonly AnswerSuggestion[],
+): SuggestionList["suggestions"] {
+  return (readSuggestions(report.body.findings) ?? []).map((suggestion, index) => {
+    const number = index + 1;
+    const choice = answers.find((answer) => answer.number === number)?.choice;
+    const state =
+      choice === "accept"
+        ? suggestion.kind === "setting"
+          ? "done"
+          : "accepted"
+        : choice === "decline"
+          ? "declined"
+          : "open";
+    return {
+      id: `${report.itemId}.${number}`,
+      suggestion: { ...suggestion, happened: [...suggestion.happened] },
+      resultDigest,
+      labels,
+      state,
+    };
+  });
+}
 
 const PAGE = 100;
 const RETURNS = ["sent_back", "automatic_return", "review_return"] as const;
