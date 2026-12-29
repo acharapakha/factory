@@ -5,7 +5,7 @@ import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
-import { attemptPath, isHostProvider, Resources } from "./cleanup.ts";
+import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
 import type { freshStarts } from "./fresh-start.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
@@ -40,7 +40,7 @@ export async function prepare(
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
-  requireHost(projectId === host.projectId && isHostProvider(receipt.provider), "provider_unsupported");
+  requireHost(projectId === host.projectId, "receipt_mismatch");
   account(host.accountKind);
   const binding = await host.readLaunch(structuredClone(receipt));
   requireHost(isDeepStrictEqual(receipt, binding.receipt), "receipt_mismatch");

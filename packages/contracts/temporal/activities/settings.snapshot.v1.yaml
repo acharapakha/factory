@@ -15,4 +15,4 @@ failures:
   - POLICY_STORE_UNAVAILABLE
   - stale_revision
 lifecycle: published
-version: 1.0.0
+version: 1.1.0

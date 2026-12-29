@@ -21,7 +21,6 @@ export const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 export const SCAN_UNAVAILABLE_REASON = "output scanner unavailable";
 
 export type SandboxProfileClass = "sandbox-base";
-export type ProviderKind = "claude" | "codex" | "agy";
 
 /** One skill folder the host staged for the run, and the digest its content must have. */
 export interface SkillMount {
@@ -143,7 +142,7 @@ export interface ResourceLimits {
 export interface SandboxCreateSpec {
   readonly operationId: SafeId;
   readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
-  readonly provider: ProviderKind;
+  readonly provider: SafeId;
   readonly profileClass: SandboxProfileClass;
   /** Pinned `@sha256:` image reference in production, or a tag matching an explicit `local_dev` trust policy. */
   readonly image: string;
@@ -451,7 +450,7 @@ export type ContainerStatus =
 export interface SandboxRuntimeContext {
   readonly kind: "sandbox";
   readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
-  readonly provider: ProviderKind;
+  readonly provider: SafeId;
   readonly profileClass: SandboxProfileClass;
   readonly hasOutputScanner: boolean;
 }
@@ -1873,9 +1872,8 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
     checkEnvMap(spec.env, "env");
   if (baseErr !== null) return baseErr;
 
-  if (spec.provider !== "claude" && spec.provider !== "codex" && spec.provider !== "agy") {
-    return invalidSpec("provider", "must be claude, codex or agy");
-  }
+  const providerErr = checkSafeId(spec.provider, "provider");
+  if (providerErr !== null) return providerErr;
   if (typeof spec.profileClass !== "string" || !SANDBOX_PROFILE_CLASSES.has(spec.profileClass)) {
     return invalidSpec("profileClass", "must be a supported sandbox profile class");
   }
@@ -2062,9 +2060,8 @@ function checkContainerContext(context: unknown, prefix: string): ContainerRunti
     if ((context.scope as ContainerScope).kind !== "sandbox") {
       return invalidSpec(`${prefix}.scope.kind`, "must be sandbox");
     }
-    if (context.provider !== "claude" && context.provider !== "codex" && context.provider !== "agy") {
-      return invalidSpec(`${prefix}.provider`, "must be claude, codex or agy");
-    }
+    const providerErr = checkSafeId(context.provider, `${prefix}.provider`);
+    if (providerErr !== null) return providerErr;
     if (typeof context.profileClass !== "string" || !SANDBOX_PROFILE_CLASSES.has(context.profileClass)) {
       return invalidSpec(`${prefix}.profileClass`, "must be a supported sandbox profile class");
     }

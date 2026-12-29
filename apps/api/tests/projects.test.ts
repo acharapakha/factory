@@ -111,7 +111,10 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   };
   assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
   writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
-  assert.match(command(["setup", file], settings), /Only Claude, Codex and Antigravity/);
+  assert.match(
+    command(["setup", file], settings),
+    /Profile second names a provider that this factory has no connector for. .*Claude, Codex, Antigravity/,
+  );
   writeFileSync(file, second);
   assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
   assert.equal(

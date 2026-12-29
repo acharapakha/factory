@@ -35,6 +35,23 @@ const AGY: Record<CheckCause, string> = {
   check_failed: "The check failed for a reason that is not known here. Start again. If it fails again, report it.",
 };
 
+/** For a provider that has no words of its own here. */
+const OTHER: Record<CheckCause, string> = {
+  not_logged_in: "The provider's program is not logged in, or its login was refused. Log in there, then start again.",
+  plan_limit: "The provider's plan has reached a usage limit. Start again after it resets.",
+  program_unusable:
+    "The provider's program can't be used. Check that it is installed and tells its version, then start again.",
+  no_answer: "The provider didn't answer. Check the network, then start again.",
+  own_tools_on:
+    "This version of the program can still reach this machine by itself. Install a supported version, then start again.",
+  check_failed: CLAUDE.check_failed,
+};
+const TEXTS = new Map<string, Record<CheckCause, string>>([
+  ["claude", CLAUDE],
+  ["codex", CODEX],
+  ["agy", AGY],
+]);
+
 const own = (what: string) =>
   `Antigravity runs ${what} in every session, and no setting stops that. So the factory doesn't start it. Remove them from \`~/.gemini/config\` or the agy profile from the project file, then start again.`;
 /** Causes that only one provider has. */
@@ -77,7 +94,7 @@ export function reportCause(
   cause: CheckCause | undefined,
   error?: unknown,
 ) {
-  const next = provider === "agy" ? AGY : provider === "codex" ? CODEX : CLAUDE;
+  const next = TEXTS.get(provider) ?? OTHER;
   const code = error instanceof RuntimeFault ? error.reason : typeof error === "string" ? error : undefined;
   const found = code ? OWN_CAUSES.get(code) : undefined;
   if (code && found) return report(code, found);

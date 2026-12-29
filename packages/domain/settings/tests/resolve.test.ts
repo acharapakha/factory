@@ -612,7 +612,7 @@ test("a user value equal to the shipped one is attributed to the user", () => {
 });
 
 const BINDINGS = "project.bindings.{role}";
-const profile = (provider: "claude" | "codex" | "agy", modelClass: "coding" | "review" = "coding") => ({
+const profile = (provider: string, modelClass: "coding" | "review" = "coding") => ({
   provider,
   model: "m",
   effort: "high",
@@ -625,6 +625,7 @@ const PROFILES = {
     a1: profile("agy"),
     cr: profile("claude", "review"),
     xr: profile("codex", "review"),
+    n1: profile("newcomer"),
   },
 };
 const OFF = { adapter: "disabled", image: "disabled" };
@@ -723,7 +724,9 @@ test("provider checks read the resolved machine values", () => {
   const lead = (id: string) => project({ [BINDINGS]: { lead: { chain: [id] } } });
   const machine = (values: Readonly<Record<string, unknown>>) => ({ machine: { revision: 1, values } });
   const need = (layers: ResolutionInputs["layers"]) => ({ ...withLayers(layers), requiredRoles: ["lead"] });
-  const promoted = withHost({ promotedProviders: { claude: [HOST_DEFAULTS.providers.claude] } });
+  const { claude } = HOST_DEFAULTS.providers;
+  assert.ok(claude);
+  const promoted = withHost({ promotedProviders: { claude: [claude] } });
 
   assert.equal(bindingError("required role unbound", need({ user })), "EMPTY_ACTIVE_BINDING");
   assert.equal(bindingError("host has it disabled", need({ user, ...lead("a1") })), "EMPTY_ACTIVE_BINDING");
@@ -733,6 +736,8 @@ test("provider checks read the resolved machine values", () => {
   );
   const agy = machine({ "machine.providers.agy": { adapter: "agy", image: "agy:1" } });
   assert.deepEqual(mustResolve(need({ user, ...lead("a1"), ...agy })).values[BINDINGS].lead, { chain: ["a1"] });
+  // A provider that the settings have no switch for is on.
+  assert.deepEqual(mustResolve(need({ user, ...lead("n1") })).values[BINDINGS].lead, { chain: ["n1"] });
   const half = machine({ "machine.providers.codex": { adapter: "disabled", image: "img:1" } });
   mustFail("half-disabled by the machine", withLayers(half), "invalid_host_provider");
   const other = machine({ "machine.providers.claude": { adapter: "claude", image: "other:9" } });
