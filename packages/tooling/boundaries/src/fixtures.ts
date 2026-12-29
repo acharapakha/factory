@@ -18,7 +18,7 @@ import { Worker } from "node:worker_threads";
 import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencyResolver, dependencySource, RULES, type Rule } from "./checks.ts";
 import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
-import { type CheckOutcome, type GateRun, runGate } from "./gate.ts";
+import { type CheckOutcome, type Commands, type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
 import { request } from "./worker.ts";
@@ -209,17 +209,19 @@ export async function runFixture(
   dir: string,
   fixture: Fixture,
   modes: readonly FixtureMode[],
+  commands: Commands = {},
+  temp = tmpdir(),
 ): Promise<FixtureResult[]> {
   const wantIsolated = modes.includes("isolated");
   const wantCombined = modes.includes("combined");
   if (fixture.rule === undefined && !wantIsolated) return [];
   if (!wantIsolated && !wantCombined) return [];
 
-  const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
+  const root = mkdtempSync(join(temp, `boundaries-${fixture.name}-`));
   try {
     materialize(dir, fixture, root);
     if (fixture.rule === undefined) {
-      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      const outcome = (await runGate(root, [fixture.check], commands)).outcomes[0];
       const got =
         outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
       const ok = outcome?.kind === "passed";
@@ -229,7 +231,7 @@ export async function runFixture(
     // Only the two proofs on this immutable copy can share a bundle result.
     let bundle: CheckOutcome | undefined;
     if (wantIsolated) {
-      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      const outcome = (await runGate(root, [fixture.check], commands)).outcomes[0];
       if (fixture.check === "C7") bundle = outcome;
       const ok =
         outcome?.kind === "failed" &&
@@ -241,7 +243,7 @@ export async function runFixture(
     }
     if (wantCombined) {
       const checks = bundle || CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
-      const run = await runGate(root, checks);
+      const run = await runGate(root, checks, commands);
       const outcomes = bundle ? [...run.outcomes, bundle] : run.outcomes;
       const findings = outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
       const state = bundle && bundle.kind !== "passed" ? "failed" : run.state;
@@ -351,7 +353,12 @@ async function runFixturesParallel(
  * its own check alone; other checks may fail it on purpose, so it has no combined run. Every
  * rule has a fixture.
  */
-export async function runFixtures(dir: string, modes: readonly FixtureMode[]): Promise<FixtureResult[]> {
+export async function runFixtures(
+  dir: string,
+  modes: readonly FixtureMode[],
+  commands?: Commands,
+  temp = tmpdir(),
+): Promise<FixtureResult[]> {
   refuseSymlinks(dir);
   try {
     const results: FixtureResult[] = [];
@@ -359,7 +366,7 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     let clean: GateRun;
     try {
       materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
-      clean = await runGate(cleanRoot, CHECKS);
+      clean = await runGate(cleanRoot, CHECKS, commands);
     } finally {
       rmSync(cleanRoot, { recursive: true, force: true });
     }
@@ -377,7 +384,9 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
       .sort()
       .map((name) => readFixture(dir, name));
 
-    results.push(...(await runFixturesParallel(dir, fixtures, modes)));
+    if (commands) {
+      for (const fixture of fixtures) results.push(...(await runFixture(dir, fixture, modes, commands, temp)));
+    } else results.push(...(await runFixturesParallel(dir, fixtures, modes)));
 
     const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
     for (const check of CHECKS) {

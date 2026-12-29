@@ -27,14 +27,11 @@ function loadCatalogue(): Catalogue {
 }
 
 /** The published (expanded) form of every authored schema, by $id. */
-function published(): Published {
-  return new Map(expand(loadSchemas(PACKAGE).schemas).map((s) => [String(s.schema.$id), s.schema]));
-}
-
+const published: Published = new Map(expand(loadSchemas(PACKAGE).schemas).map((s) => [String(s.schema.$id), s.schema]));
 // Why: a declaration whose input or result has no schema cannot be checked at the activity boundary,
 // so a worker could accept or return any value.
 test("every declared input and result resolves to a schema with a generated validator", () => {
-  const schemas = published();
+  const schemas = published;
   const exported: Readonly<Record<string, unknown>> = contracts;
   const { declarations } = loadCatalogue();
   expect(declarations.length > 0, "catalogue must contain Temporal declarations").toBeTruthy();
@@ -54,7 +51,7 @@ test("every declared input and result resolves to a schema with a generated vali
 // Why: an untyped node, an open map or an unpinned generic is a `payload: unknown` by another name; it lets
 // arbitrary data cross the activity boundary.
 test("no declared input or result, through its references, admits an arbitrary value", () => {
-  const schemas = published();
+  const schemas = published;
   const { declarations } = loadCatalogue();
   const ids = new Set(declarations.flatMap((d) => [d.input, ...d.output]));
   expect([...ids].flatMap((id) => closureGaps(schemas, id))).toStrictEqual([]);
@@ -89,7 +86,7 @@ test("the closure check refuses an open map, a typed additionalProperties, an un
 // choose its own actor, project, fence, labels or approvals (the tool catalogue's input-authority rule).
 // Fields the design declares by name (a fence, a project) are the declared inputs and stay allowed.
 test("no declared input admits an authority field through a pattern or an open object", () => {
-  const schemas = published();
+  const schemas = published;
   const { declarations } = loadCatalogue();
   const inputs = new Set(declarations.map((d) => d.input));
   expect([...inputs].flatMap((id) => authorityFields(schemas, id, { byName: false }))).toStrictEqual([]);

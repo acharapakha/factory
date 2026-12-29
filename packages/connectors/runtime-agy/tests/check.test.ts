@@ -1,7 +1,8 @@
 // The check on a stand-in for the program that can ignore any one of its settings.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
@@ -215,7 +216,8 @@ describe("a user's own programs", () => {
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, JSON.stringify(content));
   };
-  const guard = async () => checkUserPrograms(await fake.program(), fake.home, 20_000, AbortSignal.timeout(20_000));
+  const guard = async () =>
+    checkUserPrograms(await fake.program(), fake.home, 20_000, AbortSignal.timeout(20_000), undefined, fake.host);
 
   test("a user without any may start, also with a plugin of skills", async () => {
     await guard();
@@ -247,8 +249,37 @@ describe("a user's own programs", () => {
 
   // Why: the caller removes its folders next, and the other question would still be running in one.
   test("a failed question waits for the other one", async () => {
+    fake.dispose();
+    const pluginList = Promise.withResolvers<void>();
+    fake = install(() => pluginList.promise);
     fake.set({ leaks: ["lockedList"] });
-    await expect(guard()).rejects.toMatchObject(refusal("run_folder_left_behind"));
+    const mcpFailed = Promise.withResolvers<void>();
+    const rm = fs.rm;
+    const cleanup = spyOn(fs, "rm").mockImplementation(async (path, options) => {
+      const locked = fake.launches().some(({ args, cwd }) => args[0] === "mcp" && cwd === path);
+      if (!locked) return rm(path, options);
+      try {
+        await rm(path, { ...options, maxRetries: 0 });
+      } finally {
+        mcpFailed.resolve();
+      }
+    });
+    let settled = false;
+    const checked = guard().finally(() => {
+      settled = true;
+    });
+    const rejected = expect(checked).rejects.toMatchObject(refusal("run_folder_left_behind"));
+    try {
+      await mcpFailed.promise;
+      await new Promise<void>((done) => setImmediate(done));
+      expect(settled).toBe(false);
+      const plugin = fake.launches().find(({ args }) => args[0] === "plugin");
+      expect(plugin && alive(plugin.pid)).toBe(true);
+    } finally {
+      pluginList.resolve();
+      cleanup.mockRestore();
+    }
+    await rejected;
     const asked = fake.launches().filter(({ args }) => args[0] === "mcp" || args[0] === "plugin");
     expect(asked.length).toBe(2);
     expect(asked.filter(({ pid }) => alive(pid))).toStrictEqual([]);

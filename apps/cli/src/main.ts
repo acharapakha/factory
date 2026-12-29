@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
-import { environmentBinding } from "./index.ts";
-import { factoryRegistry } from "./verbs.ts";
+import { main } from "./bindings/start.ts";
 
-process.exitCode = await factoryRegistry(environmentBinding).run(process.argv.slice(2), {
-  input: process.stdin,
-  out: process.stdout,
-  err: process.stderr,
-});
+if (import.meta.main) {
+  process.exitCode = await main(process.argv.slice(2), process.env, {
+    input: process.stdin,
+    out: process.stdout,
+    err: process.stderr,
+  });
+}

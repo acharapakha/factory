@@ -1,14 +1,17 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { operator } from "../../../apps/api/src/bindings/logins.ts";
+import { environmentBinding } from "../../../apps/cli/src/index.ts";
+import { factoryRegistry } from "../../../apps/cli/src/verbs.ts";
+import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
+import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
 import { places, startLogins } from "../factory.ts";
 import { freePorts } from "./free-ports.ts";
-
-const repository = join(import.meta.dirname, "../../..");
 
 test("a start writes the address and a new owner login for the terminal, and prints no login", async () => {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-client-")));
@@ -18,8 +21,26 @@ test("a start writes the address and a new owner login for the terminal, and pri
   const file = join(at.home, "client.json");
   const port = await freePorts(1);
   const lines: string[] = [];
+  const devices = deviceLogins(at.logins, fileSecretStore);
+  const login = async (args: string[]) => {
+    let output = "";
+    await operator(args, {
+      devices,
+      token: "",
+      write: (text) => {
+        output += text;
+      },
+    });
+    return output.trim();
+  };
   const start = async () => {
-    const given = await startLogins(at, { FACTORY_PORT: String(port) }, (line) => lines.push(line));
+    const given = await startLogins(
+      at,
+      { FACTORY_PORT: String(port) },
+      (line) => lines.push(line),
+      true,
+      async (_file, args) => login(args.slice(1)),
+    );
     const written: { url: string; token: string } = JSON.parse(readFileSync(file, "utf8"));
     expect(Object.keys(written)).toStrictEqual(["url", "token"]);
     expect(written.url).toBe(`http://127.0.0.1:${port}`);
@@ -38,13 +59,7 @@ test("a start writes the address and a new owner login for the terminal, and pri
   expect(second.ino).not.toBe(first.ino);
   expect(readdirSync(at.home).sort()).toStrictEqual(["client.json", "logins"]);
 
-  const logins: { device: string; channel?: string; revoked: boolean }[] = JSON.parse(
-    execFileSync(process.execPath, ["apps/api/src/main.ts", "login", "list"], {
-      cwd: repository,
-      env: { FACTORY_LOGIN_ROOT: at.logins },
-      encoding: "utf8",
-    }),
-  );
+  const logins: { device: string; channel?: string; revoked: boolean }[] = JSON.parse(await login(["login", "list"]));
   const terminal = logins.find(({ device }) => device === "factory-terminal");
   expect([terminal?.channel, terminal?.revoked]).toStrictEqual(["api", false]);
 
@@ -61,13 +76,16 @@ test("a start writes the address and a new owner login for the terminal, and pri
   }).listen(port, "127.0.0.1");
   await once(server, "listening");
   onTestFinished(() => server.close());
-  const output = await new Promise<string>((resolve) => {
-    execFile(
-      process.execPath,
-      ["apps/cli/src/main.ts", "status", "item-1"],
-      { cwd: repository, env: { HOME: user }, timeout: 10_000 },
-      (_error, stdout, stderr) => resolve(`${stdout}${stderr}`),
-    );
+  const stream = new PassThrough();
+  let output = "";
+  stream.on("data", (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  const env = { HOME: user };
+  await factoryRegistry(() => environmentBinding(env), { env }).run(["status", "item-1"], {
+    input: new PassThrough(),
+    out: stream,
+    err: stream,
   });
   expect(asked.includes(`Bearer ${second.token}`), output).toBeTruthy();
   for (const { token } of [first, second]) expect(![output, ...lines].join("\n").includes(token)).toBeTruthy();

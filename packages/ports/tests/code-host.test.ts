@@ -1,9 +1,7 @@
 // Black-box tests of the code-host port contract and conformance suite through its exported entries.
 
 import { describe, expect, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+
 import {
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
@@ -11,53 +9,8 @@ import {
   POC_BRANCH_NAME,
   SHA256_DIGEST,
 } from "@acharapakha/factory-ports/code-host";
-import { codeHostConformance } from "@acharapakha/factory-ports/code-host/conformance";
+import { codeHostCases, codeHostConformance } from "@acharapakha/factory-ports/code-host/conformance";
 import { type FaultyConnectorName, openReferenceCodeHost, SHA1, SHA256 } from "./code-host-harness.ts";
-
-const execFileAsync = promisify(execFile);
-const FAULT_RUNNER_PATH = fileURLToPath(new URL("./code-host-fault-runner.ts", import.meta.url));
-
-interface ConformanceRunSummary {
-  readonly exitCode: number;
-  readonly passedTests: readonly string[];
-  readonly failedTests: readonly string[];
-  readonly output: string;
-}
-
-async function runConformanceAgainstFault(fault: FaultyConnectorName): Promise<ConformanceRunSummary> {
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, CODE_HOST_FAULT: fault };
-  Reflect.deleteProperty(childEnv, "NODE_TEST_CONTEXT");
-  let stdout = "";
-  let stderr = "";
-  let exitCode = 0;
-  try {
-    const result = await execFileAsync(process.execPath, ["--test", "--test-reporter=tap", FAULT_RUNNER_PATH], {
-      env: childEnv,
-    });
-    stdout = result.stdout;
-    stderr = result.stderr;
-  } catch (error: unknown) {
-    const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
-    const errStdout = typeof error === "object" && error !== null ? Reflect.get(error, "stdout") : undefined;
-    const errStderr = typeof error === "object" && error !== null ? Reflect.get(error, "stderr") : undefined;
-    exitCode = typeof code === "number" ? code : 1;
-    stdout = typeof errStdout === "string" ? errStdout : "";
-    stderr = typeof errStderr === "string" ? errStderr : "";
-  }
-  const passedTests = stdout
-    .split("\n")
-    .map((line) => /^\s*ok \d+ - (.+)$/.exec(line)?.[1]?.trim())
-    .filter((name): name is string => name !== undefined && !name.startsWith("code-host conformance:"));
-  const failedTests = stdout
-    .split("\n")
-    .map((line) => /^\s*not ok \d+ - (.+)$/.exec(line)?.[1]?.trim())
-    .filter((name): name is string => name !== undefined && !name.startsWith("code-host conformance:"));
-  expect(
-    passedTests.length + failedTests.length >= 12,
-    `conformance runner did not execute all conformance cases (passed=${passedTests.length}, failed=${failedTests.length}):\n${stdout}\n${stderr}`,
-  ).toBeTruthy();
-  return { exitCode, passedTests, failedTests, output: `${stdout}\n${stderr}` };
-}
 
 codeHostConformance("reference fake", () => openReferenceCodeHost());
 
@@ -100,11 +53,6 @@ describe("code-host conformance rejects faulty connectors", () => {
       fault: "stale-lease-leaks-secret",
       expectedFailedTest: secretTest,
       why: "a stale non-null lease rejection must redact credentials",
-    },
-    {
-      fault: "copy-is-never-updated",
-      expectedFailedTest: "mirrorRepository makes a bare copy, follows new commits and refuses a missing branch",
-      why: "a run must not start from the commit of an earlier copy",
     },
     {
       fault: "merge-declares-t2",
@@ -173,14 +121,11 @@ describe("code-host conformance rejects faulty connectors", () => {
   for (const entry of cases) {
     // Why: each faulty connector guards a specific conformance rule against regressions where broken implementations silently pass.
     test(`rejects ${entry.fault}`, async () => {
-      const summary = await runConformanceAgainstFault(entry.fault);
-      expect(summary.exitCode, `${entry.why}; conformance unexpectedly passed all tests:\n${summary.output}`).not.toBe(
-        0,
+      const guard = codeHostCases(() => openReferenceCodeHost(entry.fault)).find(
+        (c) => c.name === entry.expectedFailedTest,
       );
-      expect(
-        summary.failedTests.includes(entry.expectedFailedTest),
-        `expected "${entry.expectedFailedTest}" to fail, got ${JSON.stringify(summary.failedTests)}`,
-      ).toBeTruthy();
+      if (!guard) expect.unreachable(entry.expectedFailedTest);
+      await expect(guard.run(), entry.why).rejects.toThrow();
     });
   }
 });

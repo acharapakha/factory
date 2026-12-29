@@ -1888,7 +1888,7 @@ test("a void between the reservation and the call stops the send", async () => {
   if (approval.state.cause !== "revoked") expect.unreachable();
   // The next assessment of the same change has to know that the owner took it back, and the first one could not.
   const { scope: where, operationKey } = f.proposal;
-  const taken = async (beforeAll) => {
+  const taken = async (beforeAll?: string) => {
     const input = { gateKind: "ship" as const, scope: where, operationKey };
     const read = await f.gateStore.readGate(
       beforeAll === undefined ? input : { ...input, previousApprovalId: beforeAll },
@@ -3361,26 +3361,26 @@ test("the worker returns only current review objections, once per pass and twice
       expect(answer).toStrictEqual({ variant: outcome === "third" ? "exhausted" : "not_needed" });
       if (stored !== null) expect.unreachable();
       expect(nodes).toStrictEqual([]);
-      if (outcome !== "third")
+      if (outcome !== "third") {
         if (scans !== 0) expect.unreachable();
-        else {
-          await ask();
-          const { api, person } = deskCallers(f);
-          const says = async () => {
-            const card = await api.get(person, approvalId);
-            if (!card.ok) expect.unreachable();
-            expect(card.value.consequences.approve).toMatch(/The reviewer still objects\. .* all 2 returns are used/);
-          };
-          await says();
-          // The answer about the last return was lost, so this approval was asked for under the ID in its record.
-          const moved = await asOperator(
-            `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
+      } else {
+        await ask();
+        const { api, person } = deskCallers(f);
+        const says = async () => {
+          const card = await api.get(person, approvalId);
+          if (!card.ok) expect.unreachable();
+          expect(card.value.consequences.approve).toMatch(/The reviewer still objects\. .* all 2 returns are used/);
+        };
+        await says();
+        // The answer about the last return was lost, so this approval was asked for under the ID in its record.
+        const moved = await asOperator(
+          `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
            where kind='review_return' and subject_id=$1 and body->>'number'='2' returning record_id`,
-            [itemId, approvalId],
-          );
-          if (moved.length !== 1) expect.unreachable();
-          await says();
-        }
+          [itemId, approvalId],
+        );
+        if (moved.length !== 1) expect.unreachable();
+        await says();
+      }
       continue;
     }
     const number = outcome === "first" ? 1 : 2;

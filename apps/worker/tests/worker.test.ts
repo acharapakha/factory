@@ -1,86 +1,101 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { startWorker } from "../src/bindings/start.ts";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
 
-function runWorker(env: Readonly<Record<string, string>>): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync(process.execPath, ["src/main.ts"], {
-    cwd: new URL("../", import.meta.url),
+async function runWorker(env: NodeJS.ProcessEnv) {
+  const lines: string[] = [];
+  let started = false;
+  const status = await startWorker(
     env,
-    encoding: "utf8",
-  });
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+    (line) => lines.push(line),
+    async () => {
+      started = true;
+    },
+  );
+  return { status, stderr: lines.join("\n"), started };
+}
+
+async function refused(env: NodeJS.ProcessEnv, reason: RegExp) {
+  const out = await runWorker(env);
+  expect(out.status).toBe(1);
+  expect(out.started).toBe(false);
+  expect(out.stderr).toMatch(reason);
 }
 
 describe("apps/worker process startup", () => {
-  // Why: shared namespace mode is deferred; starting the worker with it must fail closed before connecting.
-  test("refuses shared namespace mode at startup", () => {
-    const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_NAMESPACE_MODE: "shared" });
-    expect(out.status).toBe(1);
-    expect(out.stdout).toBe("");
-    expect(out.stderr).toMatch(/shared.*not supported/i);
+  // Shared namespace mode is deferred and must fail closed before connecting.
+  test("refuses shared namespace mode at startup", async () => {
+    await refused({ FACTORY_PROJECTS: P1, FACTORY_NAMESPACE_MODE: "shared" }, /shared.*not supported/i);
   });
 
-  // Why: the switch that kills a process at a chosen point must never pass unnoticed into a real one.
-  test("refuses the test switch for faults", () => {
+  // The switch that kills a process at a chosen point must never pass into a real one.
+  test("refuses the test switch for faults", async () => {
     for (const NODE_ENV of ["production", "test"]) {
-      const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV });
-      expect(out.status).toBe(1);
-      expect(out.stderr).toMatch(/FACTORY_FAULTS is a test switch/);
+      await refused(
+        { FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV },
+        /FACTORY_FAULTS is a test switch/,
+      );
     }
   });
 
-  // Why: a worker without its one project, or with an invalid project ID, must fail closed before connecting.
-  test("refuses missing, several or invalid projects at startup", () => {
+  test("refuses missing, several or invalid projects at startup", async () => {
     for (const [projects, reason] of [
       ["", /FACTORY_PROJECTS/],
       [`${P1},${P1}`, /exactly one project/],
       ["../escape", /invalid projectId/i],
     ] as const) {
-      const out = runWorker({ FACTORY_PROJECTS: projects });
-      expect(out.status).toBe(1);
-      expect(out.stderr).toMatch(reason);
+      await refused({ FACTORY_PROJECTS: projects }, reason);
     }
   });
 
-  // Why: under another name than the runner's, scheduling would send every run to a machine that never answers.
-  test("refuses to start without the name of its machine", () => {
-    const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" });
-    expect(out.status).toBe(1);
-    expect(out.stderr).toMatch(/Set FACTORY_HOST_ID/);
+  // Under another name than the runner's, scheduling would send runs to a machine that never answers.
+  test("refuses to start without the name of its machine", async () => {
+    await refused(
+      { FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
+      /Set FACTORY_HOST_ID/,
+    );
   });
 
   const own = {
-    ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
-    ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+    FACTORY_PROJECTS: P1,
+    FACTORY_WORKFLOW_BUILD: "build",
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_HOST_ID: "host",
+    FACTORY_DATA_ROOT: "/nowhere",
+    FACTORY_SANDBOX_IMAGE: "image",
     FACTORY_SCANNER: "/nowhere/scanner",
     FACTORY_ACCOUNT_FILE: "/nowhere/account",
   };
 
-  // The reader must know where to find the addresses excluded from a failed check.
-  test("requires an absolute account file before opening the database", () => {
+  test("requires an absolute account file before opening the database", async () => {
     for (const FACTORY_ACCOUNT_FILE of ["", "relative"]) {
-      const out = runWorker({ ...own, FACTORY_ACCOUNT_FILE });
-      expect(out.status).toBe(1);
-      expect(out.stderr).toMatch(/FACTORY_ACCOUNT_FILE/);
+      await refused({ ...own, FACTORY_ACCOUNT_FILE }, /FACTORY_ACCOUNT_FILE/);
     }
   });
 
-  // Why: the worker counts what a program approved. It must not do so for another project's switch or beside a code,
-  // whatever the API was told.
-  test("refuses to let programs approve for another project, or where a code is needed", () => {
+  test("refuses to let programs approve for another project, or where a code is needed", async () => {
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [
+      [{ FACTORY_REVIEW_APPROVAL: other, FACTORY_APPROVAL_CODE: "false" }, /FACTORY_REVIEW_APPROVAL must be false or/],
+      [{ FACTORY_REVIEW_APPROVAL: P1 }, /needs FACTORY_APPROVAL_CODE=false/],
       [{ FACTORY_PASSTHROUGH: "true", FACTORY_APPROVAL_CODE: "false" }, /FACTORY_PASSTHROUGH must be false or/],
       [{ FACTORY_PASSTHROUGH: other, FACTORY_APPROVAL_CODE: "false" }, /FACTORY_PASSTHROUGH must be false or/],
       [{ FACTORY_PASSTHROUGH: P1 }, /needs FACTORY_APPROVAL_CODE=false/],
       [{ FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "true" }, /needs FACTORY_APPROVAL_CODE=false/],
     ] as const) {
-      const out = runWorker({ ...own, ...settings });
-      expect(out.status).toBe(1);
-      expect(out.stderr).toMatch(reason);
+      await refused({ ...own, ...settings }, reason);
     }
-    const allowed = runWorker({ ...own, FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "false" });
-    expect(allowed.stderr).not.toMatch(/FACTORY_PASSTHROUGH/);
+    const allowed = await runWorker({
+      ...own,
+      PGHOST: "local",
+      PGDATABASE: "db",
+      FACTORY_SECRETS_ROOT: "/private",
+      FACTORY_PASSTHROUGH: P1,
+      FACTORY_APPROVAL_CODE: "false",
+    });
+    expect(allowed.status).toBe(0);
+    expect(allowed.started).toBe(true);
+    expect(allowed.stderr).toBe("");
   });
 });

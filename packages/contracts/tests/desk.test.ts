@@ -1,5 +1,5 @@
 // Exercise the desk through its published documents and client.
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv } from "ajv";
@@ -7,6 +7,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { commandKey } from "../src/digest.ts";
 import * as contracts from "../src/index.ts";
 import { ApiError, createClient } from "../src/sdk.ts";
+import { fakeFetch } from "./network.ts";
 
 afterEach(() => {
   mock.restore();
@@ -53,7 +54,7 @@ function decodes(path: string, method: string, status: number, value: unknown) {
 }
 function server(...responses: Response[]) {
   const requests: Request[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+  fakeFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push(new Request(input, init));
     const next = responses.shift();
     if (!next) expect.unreachable("unexpected fetch");
@@ -334,6 +335,7 @@ function attachmentResponse(value: unknown) {
   return Response.json(value, { headers: { "Content-Disposition": "attachment" } });
 }
 
+// Why: The owner must answer the exact question they reviewed.
 test("an owner answers the reviewed question through its pipeline and gets the matching receipt", async () => {
   const payload = fixture("human-desk/AnswerAsk/text");
   const commandId = "cmd-1";
@@ -364,6 +366,7 @@ test("an owner answers the reviewed question through its pipeline and gets the m
   ]);
 });
 
+// Why: The server needs both halves of a step-up proof.
 test("approval decisions may use paired step-up headers and settings verification requires both", () => {
   const instance = read("documents/openapi.instance.v1.json");
   for (const document of [api, instance]) {
@@ -389,6 +392,7 @@ test("approval decisions may use paired step-up headers and settings verificatio
   }
 });
 
+// Why: A failed decision must not expose credentials or reuse them on the next request.
 test("proof is paired, local to the decision and absent from bodies and diagnostics", async () => {
   const commandId = "cmd-1";
   const payload = fixture("security/SubmitApprovalDecision/basic");
@@ -419,25 +423,26 @@ test("proof is paired, local to the decision and absent from bodies and diagnost
     expect(request.headers.get("Factory-Step-Up")).toBe(i === 0 ? stepUp.proof : null);
   }
   const safe = (error: unknown) => !/challenge-fixture|123456/.test(String(error) + JSON.stringify(error));
-  await expect(submit()).rejects.toMatchObject(safe);
+  await expect(submit()).rejects.toSatisfy(safe);
   for (const incomplete of [
     { proof: stepUp.proof },
     { challengeId: stepUp.challengeId },
     { ...stepUp, proof: "123456\r\n" },
   ]) {
     // @ts-expect-error Incomplete pairs must also fail at runtime.
-    await expect(client.submitApprovalDecision("appr-1", body, { stepUp: incomplete })).rejects.toMatchObject(safe);
+    await expect(client.submitApprovalDecision("appr-1", body, { stepUp: incomplete })).rejects.toSatisfy(safe);
   }
   await expect(
     client.submitApprovalDecision("appr-1", { ...body, payload: { ...payload, decision: "deny" } }, call),
   ).rejects.toThrow(/Invalid request/);
   if (requests.length !== 4) expect.unreachable();
-  spyOn(globalThis, "fetch").mockImplementation(() => {
+  fakeFetch(() => {
     throw new Error(stepUp.proof);
   });
-  await expect(submit()).rejects.toMatchObject(safe);
+  await expect(submit()).rejects.toSatisfy(safe);
 });
 
+// Why: Missing scope cannot establish project ownership.
 test("project reads reject unscoped data even without a nested project reference", async () => {
   const unscoped = (name: string) => {
     const { projectId: _project, ...value } = fixture(`human-desk/${name}`);
@@ -458,6 +463,7 @@ test("project reads reject unscoped data even without a nested project reference
   await expect(client.listHumanSteps()).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: Consumers need the declared encoding to interpret downloaded evidence.
 test("evidence requires an attachment with the declared decoded length", async () => {
   const value = fixture("human-desk/DeskEvidence/basic");
   const { client } = server(
@@ -478,6 +484,7 @@ test("evidence may be as large as a stored change", () => {
     expect(contracts.validateDeskEvidence({ ...value, bytes: wrong }), wrong.slice(-6)).toBe(false);
 });
 
+// Why: A stale review must never authorize a different approval.
 test("approval actions bind to the reviewed scope and state", () => {
   const { voidCause: _cause, ...view } = fixture("human-desk/ApprovalView/replacement");
   const action = {
@@ -507,6 +514,7 @@ test("approval actions bind to the reviewed scope and state", () => {
     if (!contracts.checkRules(invalid).length) expect.unreachable(JSON.stringify(invalid.actions));
 });
 
+// Why: A fixture must catch lost scope and approval evidence before publication.
 test("the fixture gate covers conversation scope and approval label retention", () => {
   for (const [file, rule] of [
     ["ConversationPage/other-run", "desk-thread-bound"],
@@ -518,6 +526,7 @@ test("the fixture gate covers conversation scope and approval label retention", 
   }
 });
 
+// Why: Clients need the upload limits and authorization requirements before sending secrets.
 test("the enrollment upload publishes binary bounds and protected header authorization", () => {
   const post = get(api, "paths", `${base}enrollments/{enrollmentId}/secrets/{purpose}`, "post");
   expect(get(post, "security")).toStrictEqual([{ bearer: [], uploadNonce: [] }]);

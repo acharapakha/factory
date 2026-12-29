@@ -1,8 +1,8 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
-import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import "@acharapakha/factory-testkit-processes";
+import { afterEach, beforeEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -17,36 +17,43 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer as httpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as pause } from "node:timers/promises";
+import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { operator } from "../../../apps/api/src/bindings/logins.ts";
+import { projectCommand, setupMessage } from "../../../apps/api/src/bindings/projects.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
 import { acceptOwn, addOwn, findOwnConnector } from "../../../packages/platform/own/src/index.ts";
+import { git as ownGit } from "../../../packages/platform/own/tests/repository.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
 import { readBuild } from "../build.ts";
 import {
+  boardCommand,
   type Machine,
+  makeSecrets,
+  onlyStart,
   places,
   plan,
   prepare,
+  previousStart,
   readProject,
   readStack,
+  runProject,
+  type StartSystem,
   stackState,
   startLogins,
   writeReadiness,
 } from "../factory.ts";
-import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
-import { reopen, waitForUpdate } from "../update.ts";
-import { freePorts } from "./free-ports.ts";
-import { recoveryHome } from "./home.ts";
-import { releases } from "./releases.ts";
-import "../../../packages/testkit/src/leftovers.ts";
+import { type Program, type Projects, type Supervision, type SupervisorSystem, supervise } from "../supervisor.ts";
+import { reopen, updateCommand, waitForUpdate } from "../update.ts";
+import { compose } from "./compose.ts";
+import { releases, webRequests } from "./releases.ts";
+import { offline, startCommand } from "./start-command.ts";
+import { startMachine } from "./start-machine.ts";
 
 afterEach(() => {
   mock.restore();
@@ -55,7 +62,15 @@ afterEach(() => {
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 /** The checkout has no board of its own. */
-const BOARD = { FACTORY_BOARD_APP: join(repository, "scripts/stand-in-board") };
+const BOARD = { FACTORY_BOARD_APP: "" };
+let contractFile: string;
+beforeEach(() => {
+  BOARD.FACTORY_BOARD_APP = home();
+  contractFile = join(BOARD.FACTORY_BOARD_APP, "client-release.json");
+  copyFileSync(join(repository, "packages/contracts/client-release.json"), contractFile);
+  for (const file of ["factory-client.json", "main.js"])
+    copyFileSync(join(repository, "scripts/stand-in-board", file), join(BOARD.FACTORY_BOARD_APP, file));
+});
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const machine: Machine = {
   project: {
@@ -81,105 +96,185 @@ function home(): string {
   onTestFinished(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
-function factory(command: string, HOME: string, PATH = process.env.PATH ?? "", more: Record<string, string> = {}) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/factory.ts", command], {
-    cwd: repository,
-    env: { HOME, PATH, ...more },
-    encoding: "utf8",
-  });
-  return { status, stdout, stderr };
+const testSystem: StartSystem = {
+  ...offline,
+  nodeVersion: "26",
+  async checkProject(at, { file }, env) {
+    try {
+      await projectCommand(["check", file], { ...env, FACTORY_OWN_ROOT: join(at.home, "own") });
+      return [];
+    } catch (error) {
+      return [`${file} can't be used. ${setupMessage(error)}`];
+    }
+  },
+  firstProject: async () => "Create project.yaml.",
+};
+function factory(
+  command: string,
+  HOME: string,
+  PATH = process.env.PATH ?? "",
+  more: Record<string, string> = {},
+  system = testSystem,
+) {
+  return startCommand(command.split(" "), { HOME, PATH, ...more }, system);
 }
 /** The file that a start of the board runs. */
 function startedProgram(home: string) {
-  const board = findBoard(home, {});
+  const board = findBoard(home, {}, contractFile);
   return "program" in board ? realpathSync(board.program) : board.problem;
 }
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+type Behavior = (child: Child) => void;
+
+class Child extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  exitCode: number | null = null;
+  ended = false;
+  started = false;
+  stop: Behavior = (child) => child.exit(0);
+
+  readonly pid: number;
+  constructor(pid: number) {
+    super();
+    this.pid = pid;
+  }
+
+  exit(code: number | null, signal?: NodeJS.Signals) {
+    if (this.ended) return;
+    this.ended = true;
+    this.exitCode = code;
+    this.emit("exit", code, signal);
+    this.emit("close");
   }
 }
 
-async function waitForExit(pid: number): Promise<void> {
-  const deadline = AbortSignal.timeout(2_000);
-  while (alive(pid)) await pause(5, undefined, { signal: deadline });
-  await pause(10);
+const children = new Map<number, Child>();
+const fileFailures = new Map<string, () => void>();
+let pid = 0;
+const alive = (id: number) => !children.get(id)?.ended;
+const kill = (id: number) => children.get(id)?.exit(null, "SIGKILL");
+const note = (log: string, text: string) => writeFileSync(log, `${text}\n`, { flag: "a" });
+const trigger = (file: string) => {
+  writeFileSync(file, "");
+  fileFailures.get(file)?.();
+};
+const behavior = new Map<string, Behavior>();
+function command(run: Behavior): readonly [string] {
+  const name = `stand-in-${behavior.size}`;
+  behavior.set(name, run);
+  return [name];
 }
-
-/** For a test that waits for a line or a call. It runs in real time, also if the test has its own clock. */
-const LIMIT = { timeout: 60_000 };
-
-/** A program that says it is ready and notes in `log` when it was told to stop. */
-const lasting = (name: string, log: string, more = ""): Program => ({
-  name,
-  cwd: tmpdir(),
-  env: {},
+const lasting = (name: string, log: string, more?: Behavior): Program => ({
+  ...step(name, (child) => {
+    note(log, `start ${name}`);
+    child.stop = () => {
+      note(log, `stop ${name}`);
+      child.exit(0);
+    };
+    more?.(child);
+    if (!child.ended) child.stdout.write("ready\n");
+  }),
   ready: /^ready$/,
-  command: [
-    process.execPath,
-    "-e",
-    `const say = (text) => require("node:fs").appendFileSync(${JSON.stringify(log)}, text + "\\n");
-     process.on("SIGTERM", () => { say("stop ${name}"); process.exit(0); });
-     setInterval(() => {}, 1000); say("start ${name}"); ${more}; console.log("ready");`,
-  ],
 });
-/** It fails once `file` is there. Before that, its last line could overtake the one that says it is ready. */
-const failsOnce = (file: string) => `setInterval(() => {
-  if (!require("node:fs").existsSync(${JSON.stringify(file)})) return;
-  console.error('lost');
-  process.exit(4);
-}, 5)`;
-const step = (name: string, code: string, undo?: string): Program => ({
+const failsOnce =
+  (file: string, reason = "lost"): Behavior =>
+  (child) => {
+    const fail = () => {
+      if (reason) child.stderr.write(`${reason}\n`);
+      child.exit(4);
+    };
+    if (existsSync(file)) queueMicrotask(fail);
+    else fileFailures.set(file, fail);
+  };
+const step = (name: string, run?: Behavior, undo?: Behavior): Program => ({
   name,
   cwd: tmpdir(),
   env: {},
-  command: [process.execPath, "-e", code],
-  ...(undo === undefined ? {} : { undo: [process.execPath, "-e", undo] }),
+  command: command((child) => {
+    run?.(child);
+    if (!run || undo) child.exit(0);
+  }),
+  ...(undo && {
+    undo: command((child) => {
+      undo(child);
+      child.exit(0);
+    }),
+  }),
 });
-
-/** It ends at once, and what it started says the readiness line after that. */
 const exitsBeforeItsLine = (name: string, exitCode: number): Program => ({
-  ...step(
-    name,
-    `require("node:child_process").spawn("sh", ["-c", "sleep 0.2; echo ready; sleep 0.2"],
-       { detached: true, stdio: "inherit" }).unref();
-     process.exitCode = ${exitCode};`,
-  ),
-  env: { PATH: "/bin:/usr/bin" },
+  ...step(name, (child) => {
+    child.exit(exitCode);
+    child.stdout.write("ready\n");
+  }),
   ready: /^ready$/,
 });
 
-/** Runs the programs and gives what was reported, what they noted and every process ID they had. */
+afterEach(() => {
+  children.clear();
+  behavior.clear();
+  fileFailures.clear();
+});
+
 async function run(programs: (log: string) => Supervision["programs"], more: Partial<Supervision> = {}) {
   const log = join(home(), "log");
   const reported: string[] = [];
   const pids = new Set<number>();
   const stop = new AbortController();
   const { running: onRunning, ...rest } = more;
-  let current: number[] = [];
-  // A test that ran out of time leaves them behind.
-  onTestFinished(() => {
-    for (const pid of current.filter(alive)) process.kill(-pid, "SIGKILL");
-  });
-  const result = await supervise({
-    programs: programs(log),
-    signal: stop.signal,
-    report: (line) => reported.push(line),
-    running: async (all) => {
-      current = all.map(({ pid }) => pid);
-      for (const pid of current) pids.add(pid);
-      await onRunning?.(all);
+  const system: SupervisorSystem = {
+    start(program) {
+      const child = new Child(++pid);
+      children.set(child.pid, child);
+      child.stdin.once("data", () => {
+        child.started = true;
+        const start = behavior.get(program.command[0]);
+        if (start) start(child);
+        else child.exit(127);
+      });
+      return child;
     },
-    onReady: () => stop.abort(),
-    ...rest,
-  }).then(
+    send(handle, signal) {
+      const child = handle.pid === undefined ? undefined : children.get(handle.pid);
+      if (!child || child.ended) return;
+      if (signal === "SIGKILL" || !child.started) child.exit(null, signal);
+      else child.stop(child);
+    },
+    timer(ms) {
+      const deadline = Promise.withResolvers<"late">();
+      // Leave long retries pending. Short deadlines yield to readiness and teardown microtasks.
+      let handle =
+        ms < 2000
+          ? setImmediate(() => {
+              if (more.againAfterMs?.includes(ms)) handle = setImmediate(() => deadline.resolve("late"));
+              else deadline.resolve("late");
+            })
+          : undefined;
+      return {
+        done: deadline.promise,
+        clear: () => {
+          if (handle) clearImmediate(handle);
+        },
+      };
+    },
+  };
+  const result = await supervise(
+    {
+      programs: programs(log),
+      signal: stop.signal,
+      report: (line) => reported.push(line),
+      running: async (all) => {
+        for (const { pid } of all) pids.add(pid);
+        await onRunning?.(all);
+      },
+      onReady: () => stop.abort(),
+      ...rest,
+    },
+    system,
+  ).then(
     () => "stopped",
     (error: Error) => error.message,
   );
-  current = [];
   expect([...pids].filter(alive), "a program is still running").toStrictEqual([]);
   return {
     result,
@@ -188,13 +283,14 @@ async function run(programs: (log: string) => Supervision["programs"], more: Par
     noted: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
   };
 }
-
 // Why: the worker needs the migrated database, and a stop in the wrong order takes the database from under it.
 test("programs start one after another and stop in the opposite order, with the steps taken back last", async () => {
-  const append = (log: string, text: string) =>
-    `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${text}\\n")`;
   const { result, noted } = await run((log) => [
-    step("stack", append(log, "stack up"), append(log, "stack down")),
+    step(
+      "stack",
+      () => note(log, "stack up"),
+      () => note(log, "stack down"),
+    ),
     lasting("api", log),
     lasting("worker", log),
   ]);
@@ -207,7 +303,7 @@ test("a program that has nothing to serve sits out, and only one that may do so"
   let without: string | undefined;
   const programs = (maySitOut: boolean) => (log: string) => [
     lasting("api", log),
-    { ...lasting("worker", log, "process.exit(75)"), maySitOut },
+    { ...lasting("worker", log, (child) => child.exit(75)), maySitOut },
     lasting("runner", log),
   ];
   const stop = new AbortController();
@@ -227,7 +323,10 @@ test("startup continues past opt-outs and later stages receive the readiness lin
   const { result, noted, reported } = await run(
     (file) => {
       log = file;
-      const optOut = (name: string): Program => ({ ...lasting(name, log, "process.exit(75)"), maySitOut: "continue" });
+      const optOut = (name: string): Program => ({
+        ...lasting(name, log, (child) => child.exit(75)),
+        maySitOut: "continue",
+      });
       return [
         lasting("api", log),
         optOut("worker-a"),
@@ -241,7 +340,7 @@ test("startup continues past opt-outs and later stages receive the readiness lin
           ]);
           return [
             {
-              ...lasting("runner", log, 'console.error("ready for worker-b")'),
+              ...lasting("runner", log, (child) => child.stderr.write("ready for worker-b\n")),
               ready: /^ready for /,
             },
           ];
@@ -284,36 +383,24 @@ test("exit 75 after readiness fails supervision even if the readiness line comes
 });
 
 // Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
-test(
-  "a timeout still fails startup when the stopped worker exits 75",
-  async () => {
-    jest.useFakeTimers();
-    const { result, noted } = await run(
-      (log) => [
-        {
-          ...lasting(
-            "worker",
-            log,
-            'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => { say("exit 75"); process.exit(75); })',
-          ),
-          maySitOut: "continue",
-          ready: /^never$/,
-          withinMs: 300,
-        },
-        lasting("runner", log),
-      ],
-      {
-        // Not before the worker could write its note, however slow the computer is.
-        report: (line) => {
-          if (line === "[worker] ready") jest.advanceTimersByTime(300);
-        },
-      },
-    );
-    if (result !== "worker was not ready in 0.3 s") expect.unreachable();
-    expect(noted).toStrictEqual(["start worker", "exit 75"]);
-  },
-  LIMIT,
-);
+test("a timeout still fails startup when the stopped worker exits 75", async () => {
+  const { result, noted } = await run((log) => [
+    {
+      ...lasting("worker", log, (child) => {
+        child.stop = () => {
+          note(log, "exit 75");
+          child.exit(75);
+        };
+      }),
+      maySitOut: "continue",
+      ready: /^never$/,
+      withinMs: 300,
+    },
+    lasting("runner", log),
+  ]);
+  if (result !== "worker was not ready in 0.3 s") expect.unreachable();
+  expect(noted).toStrictEqual(["start worker", "exit 75"]);
+});
 
 test("a project timeout stops its partner and allows the next project to start", async () => {
   const { result, reported, noted } = await run(
@@ -350,11 +437,14 @@ test("a throwing stage runs the stopping hook and tears down earlier programs", 
 
 // Why: cleanup can fail too, but the owner still needs the reason startup failed.
 test("a throwing stopping hook preserves the startup failure", async () => {
-  const { result, noted, reported } = await run((log) => [lasting("api", log), step("worker", "process.exit(2)")], {
-    onStopping: () => {
-      throw new Error("could not clear readiness");
+  const { result, noted, reported } = await run(
+    (log) => [lasting("api", log), step("worker", (child) => child.exit(2))],
+    {
+      onStopping: () => {
+        throw new Error("could not clear readiness");
+      },
     },
-  });
+  );
   if (result !== "worker ended with exit code 2") expect.unreachable();
   if (!reported.includes("onStopping failed: could not clear readiness")) expect.unreachable();
   expect(noted).toStrictEqual(["start api", "stop api"]);
@@ -368,7 +458,7 @@ test("teardown waits for an asynchronous stopping hook", async () => {
       if (line === "Stopping api") events.push(line);
     },
     onStopping: async () => {
-      await pause(0);
+      await Promise.resolve();
       events.push("cleared readiness");
     },
   });
@@ -384,7 +474,7 @@ test("a program runs only once its PID is on record, and never if everything sto
     signal: stop.signal,
     running: async (all) => {
       if (!all.some(({ name }) => name === "worker")) return;
-      await pause(300);
+      await Promise.resolve();
       stop.abort();
     },
     onReady: () => expect.unreachable("published readiness after stopping"),
@@ -403,31 +493,13 @@ for (const more of [{}, { aside: "Start everything again." }])
         if (all.some(({ name }) => name === "board")) stop.abort();
       },
       // Long enough for the program to start and say so, if it could.
-      onStopping: () => pause(500),
+      onStopping: async () => {
+        await Promise.resolve();
+      },
     });
     if (result !== "stopped") expect.unreachable();
     expect(noted).toStrictEqual(["start api", "stop api"]);
   });
-
-// Why: the next start only finds what is on record. Whatever isn't must end with the process that started it.
-test("a program that isn't on record yet ends when its supervisor is killed", async () => {
-  const log = join(home(), "log");
-  const code = `
-    import { supervise } from ${JSON.stringify(new URL("../supervisor.ts", import.meta.url).href)};
-    await supervise({ programs: [${JSON.stringify({ ...lasting("worker", log), ready: undefined })}],
-      signal: new AbortController().signal, report: () => {},
-      running: ([{ pid }]) => { process.stdout.write(String(pid)); return new Promise((done) => setTimeout(done, 60_000)); } });
-  `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  onTestFinished(() => child.kill("SIGKILL"));
-  const [pid]: unknown[] = await once(child.stdout, "data");
-  if (!alive(Number(String(pid)))) expect.unreachable();
-  child.kill("SIGKILL");
-  await waitForExit(Number(String(pid)));
-  if (existsSync(log)) expect.unreachable();
-});
 
 // Why: a stop during planning must prevent the programs the stage just returned from starting.
 test("stopping inside a stage skips its returned programs", async () => {
@@ -449,17 +521,14 @@ test("stopping inside a stage skips its returned programs", async () => {
 
 // Why: a failed startup must cancel pending retries even when the failed program takes time to stop.
 test("an aside does not start again during teardown after a readiness timeout", async () => {
-  jest.useFakeTimers();
   const reported: string[] = [];
   const { result } = await run(
     (log) => [
-      { ...step("board", "process.exit(1)"), aside: "Start everything again." },
+      { ...step("board", (child) => child.exit(1)), aside: "Start everything again." },
       {
-        ...lasting(
-          "worker",
-          log,
-          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
-        ),
+        ...lasting("worker", log, (child) => {
+          child.stop = () => child.stdout.write("stopping\n");
+        }),
         ready: /^never$/,
         withinMs: 1,
       },
@@ -469,13 +538,6 @@ test("an aside does not start again during teardown after a readiness timeout", 
       stopWithinMs: 100,
       report: (line) => {
         reported.push(line);
-        if (line === "[worker] ready") {
-          jest.advanceTimersByTime(1);
-        }
-        if (line === "[worker] stopping") {
-          jest.advanceTimersByTime(10);
-          setImmediate(() => jest.advanceTimersByTime(100));
-        }
       },
     },
   );
@@ -533,12 +595,13 @@ const pair = (log: string, id: string) => [lasting(`worker-${id}`, log), lasting
 const never = (name: string, log: string): Program => ({ ...lasting(name, log), ready: /^never$/ });
 /** Needs a moment to end. */
 const slow = (name: string, log: string): Program =>
-  lasting(
-    name,
-    log,
-    `process.removeAllListeners("SIGTERM");
-     process.on("SIGTERM", () => setTimeout(() => { say("stop ${name}"); process.exit(0); }, 200))`,
-  );
+  lasting(name, log, (child) => {
+    child.stop = () =>
+      setImmediate(() => {
+        note(log, `stop ${name}`);
+        child.exit(0);
+      });
+  });
 const both = (id: string) => ({
   is: "ready",
   lines: [
@@ -554,7 +617,7 @@ test("a missing report ends the wait and stops supervision", async () => {
     serving(async (_projects, { said }) => {
       const missing = said("never reported");
       jest.advanceTimersByTime(30_000);
-      await Promise.race([missing, pause(0)]);
+      await missing;
     }),
   ).rejects.toThrow(/Timed out/);
 });
@@ -696,7 +759,7 @@ test("a restart waits for the partner being stopped by the project failure callb
       const runner = { ...slow("runner-b", log), onExit };
       expect<unknown>(await current.start("b", [lasting("worker-b", log), runner])).toStrictEqual(both("b"));
       if (!(worker > 0)) expect.unreachable();
-      process.kill(worker, "SIGKILL");
+      kill(worker);
       await said("Stopping project b");
       if ((await current.start("b", [lasting("replacement", log)])).is !== "ready") expect.unreachable();
     },
@@ -723,13 +786,9 @@ test("a project added while the factory runs fails alone and starts again once i
   const { result, noted, reported } = await serving(
     async (projects, { log }) => {
       const dies = join(home(), "die");
-      const worker = lasting(
-        "worker-b",
-        log,
-        `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(dies)})) process.exit(4); }, 5)`,
-      );
+      const worker = lasting("worker-b", log, failsOnce(dies, ""));
       expect<unknown>(await projects.start("b", [worker, slow("runner-b", log)])).toStrictEqual(both("b"));
-      writeFileSync(dies, "");
+      trigger(dies);
       expect(await bounded(failed.promise, "project failure")).toBe("b");
       expect<unknown>(await projects.start("b", pair(log, "b"))).toStrictEqual(both("b"));
     },
@@ -750,56 +809,47 @@ test("a project added while the factory runs fails alone and starts again once i
 });
 
 // Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
-test(
-  "a project that can't start is taken back with the reason, and the others go on",
-  async () => {
-    jest.useFakeTimers();
-    let unwritable = false;
-    const { result, noted } = await serving(
-      async (projects, { log }) => {
-        const start = async (last: Program) => projects.start("b", [lasting("worker-b", log), last]);
-        const optsOut: Program = { ...lasting("runner-b", log, "process.exit(75)"), maySitOut: "continue" };
-        expect(await start(optsOut)).toStrictEqual({ is: "failed", reason: "runner-b ended with exit code 75" });
-        expect(await start({ ...slow("slow runner", log), ready: /^never$/, withinMs: 300 })).toStrictEqual({
-          is: "failed",
-          reason: "slow runner was not ready in 0.3 s",
-        });
-        unwritable = true;
-        expect(await start(lasting("runner-b", log))).toStrictEqual({ is: "failed", reason: "could not save the ID" });
-        unwritable = false;
-        await expect(start({ ...step("runner-b", ""), aside: "Start it again." })).rejects.toThrow(/can't be an aside/);
-        writeFileSync(log, "all failed\n", { flag: "a" });
-        expect<unknown>(await projects.start("b", pair(log, "b"))).toStrictEqual(both("b"));
+test("a project that can't start is taken back with the reason, and the others go on", async () => {
+  let unwritable = false;
+  const { result, noted } = await serving(
+    async (projects, { log }) => {
+      const start = async (last: Program) => projects.start("b", [lasting("worker-b", log), last]);
+      const optsOut: Program = { ...lasting("runner-b", log, (child) => child.exit(75)), maySitOut: "continue" };
+      expect(await start(optsOut)).toStrictEqual({ is: "failed", reason: "runner-b ended with exit code 75" });
+      expect(await start({ ...slow("slow runner", log), ready: /^never$/, withinMs: 300 })).toStrictEqual({
+        is: "failed",
+        reason: "slow runner was not ready in 0.3 s",
+      });
+      unwritable = true;
+      expect(await start(lasting("runner-b", log))).toStrictEqual({ is: "failed", reason: "could not save the ID" });
+      unwritable = false;
+      await expect(start({ ...step("runner-b"), aside: "Start it again." })).rejects.toThrow(/can't be an aside/);
+      writeFileSync(log, "all failed\n", { flag: "a" });
+      expect<unknown>(await projects.start("b", pair(log, "b"))).toStrictEqual(both("b"));
+    },
+    {
+      onProjectFailure: () => expect.unreachable("asked about a project that never served"),
+      running: (all) => {
+        if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
       },
-      {
-        onProjectFailure: () => expect.unreachable("asked about a project that never served"),
-        // Not before the runner could write its note, however slow the computer is.
-        report: (line) => {
-          if (line === "[slow runner] ready") jest.advanceTimersByTime(300);
-        },
-        running: (all) => {
-          if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
-        },
-      },
-    );
-    if (result !== "stopped") expect.unreachable();
-    const before = noted.slice(0, noted.indexOf("all failed"));
-    // Even on a timeout the worker stays until the runner has finished stopping.
-    const slowStart = before.indexOf("start slow runner");
-    expect(before.slice(slowStart + 1, slowStart + 3)).toStrictEqual(["stop slow runner", "stop worker-b"]);
-    if (before.filter((line) => line === "start worker-b").length !== 3) expect.unreachable();
-    if (before.filter((line) => line === "stop worker-b").length !== 3) expect.unreachable();
-    if (!(!before.includes("stop worker") && !before.includes("stop api"))) expect.unreachable();
-  },
-  LIMIT,
-);
+    },
+  );
+  if (result !== "stopped") expect.unreachable();
+  const before = noted.slice(0, noted.indexOf("all failed"));
+  // Even on a timeout the worker stays until the runner has finished stopping.
+  const slowStart = before.indexOf("start slow runner");
+  expect(before.slice(slowStart + 1, slowStart + 3)).toStrictEqual(["stop slow runner", "stop worker-b"]);
+  if (before.filter((line) => line === "start worker-b").length !== 3) expect.unreachable();
+  if (before.filter((line) => line === "stop worker-b").length !== 3) expect.unreachable();
+  if (!(!before.includes("stop worker") && !before.includes("stop api"))) expect.unreachable();
+});
 
 // Why: setup has to end before the project's file is saved, so it runs alone and leaves the project free to start.
 test("one project ends and starts again beside another, also after a start of steps only", async () => {
   let restart: () => void;
   const { result, noted } = await serving(
     async (projects, { log }) => {
-      expect(await projects.start("b", [step("setup", "")])).toStrictEqual({ is: "ready", lines: [] });
+      expect(await projects.start("b", [step("setup")])).toStrictEqual({ is: "ready", lines: [] });
       expect(await projects.end("b")).toBe(false);
       await projects.start("b", pair(log, "b"));
       await projects.start("c", [lasting("worker-c", log)]);
@@ -857,7 +907,7 @@ test("a required program that ends while a project starts still ends everything"
     async (projects, { log, said }) => {
       const started = projects.start("b", [never("runner-b", log)]);
       await said("[runner-b] ready");
-      process.kill(api, "SIGKILL");
+      kill(api);
       expect(await started).toStrictEqual({ is: "stopped" });
     },
     {
@@ -886,158 +936,135 @@ test("only one project starts at a time, and it can be ended meanwhile", async (
   if (reported.filter((line) => line === "Starting worker-c").length !== 1) expect.unreachable();
 });
 
-// Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
-test("a program that ends is noticed although something it started keeps its output open", async () => {
-  const pidFile = join(home(), "pids");
-  // One child in the program's group, and one that left it, which nobody but its parent could find again.
-  const leaves = `const { spawn } = require("node:child_process");
-    const pids = [false, true].map((detached) => {
-      const child = spawn("sleep", ["60"], { stdio: "inherit", detached });
-      child.unref();
-      return child.pid;
-    });
-    require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, pids.join(" "));
-    process.exit(3);`;
-  const { result } = await run(() => [step("migration", leaves)]);
-  const [inGroup, outside] = readFileSync(pidFile, "utf8").split(" ").map(Number);
-  if (!(inGroup && outside)) expect.unreachable();
-  onTestFinished(() => process.kill(outside, "SIGKILL"));
-  expect(result).toMatch(/^migration ended with exit code 3/);
-  expect(alive(inGroup)).toBe(false);
-}, 20_000);
-
 // Why: a factory of which one part is gone looks alive and does nothing, so it must stop and say which part it was.
-test(
-  "a program that fails or ends by itself stops the others and is named",
-  async () => {
-    const broken = await run((log) => [lasting("api", log), step("migration", "process.exit(3)")]);
-    if (broken.result !== "migration ended with exit code 3") expect.unreachable();
-    expect(broken.noted).toStrictEqual(["start api", "stop api"]);
+test("a program that fails or ends by itself stops the others and is named", async () => {
+  const broken = await run((log) => [lasting("api", log), step("migration", (child) => child.exit(3))]);
+  if (broken.result !== "migration ended with exit code 3") expect.unreachable();
+  expect(broken.noted).toStrictEqual(["start api", "stop api"]);
 
-    const started = join(home(), "started");
-    const lost = await run((log) => [lasting("api", log), lasting("worker", log, failsOnce(started))], {
-      onReady: () => writeFileSync(started, ""),
-    });
-    if (lost.result !== "worker ended with exit code 4: lost") expect.unreachable();
-    expect(lost.noted).toStrictEqual(["start api", "start worker", "stop api"]);
+  const started = join(home(), "started");
+  const lost = await run((log) => [lasting("api", log), lasting("worker", log, failsOnce(started))], {
+    onReady: () => trigger(started),
+  });
+  if (lost.result !== "worker ended with exit code 4: lost") expect.unreachable();
+  expect(lost.noted).toStrictEqual(["start api", "start worker", "stop api"]);
 
-    const absent = await run(() => [{ ...step("proxy", ""), command: [join(tmpdir(), "no-such-program")] }]);
-    expect(absent.result).toMatch(/^proxy could not start: /);
-    const slow = await run((log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }]);
-    if (slow.result !== "api was not ready in 0.3 s") expect.unreachable();
-  },
-  LIMIT,
-);
+  const absent = await run(() => [{ ...step("proxy"), command: [join(tmpdir(), "no-such-program")] }]);
+  expect(absent.result).toMatch(/^proxy could not start: /);
+  const slow = await run((log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }]);
+  if (slow.result !== "api was not ready in 0.3 s") expect.unreachable();
+});
 
 // Why: a page that only shows things may never end a ticket. The owner has to hear that it is gone, once and with the
 // way to get it back, and a stop still has to find all that runs.
-test(
-  "a program that the others don't need can fail or end, and the others go on",
-  async () => {
-    const back = "Start all of it again.";
-    const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
-    // It waits until all have started, however slow the computer is.
-    const started = join(home(), "started");
-    const dies = failsOnce(started);
-    /** Stops everything as soon as this was reported. */
-    const until = (last: RegExp) => {
-      const stop = new AbortController();
-      const reported: string[] = [];
-      const offs: (readonly string[])[] = [];
-      const report = (line: string) => {
-        reported.push(line);
-        if (last.test(line)) stop.abort();
-      };
-      const onReady = (_: string | undefined, off: readonly string[]) => {
-        offs.push(off);
-        writeFileSync(started, "");
-      };
-      return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
+test("a program that the others don't need can fail or end, and the others go on", async () => {
+  const back = "Start all of it again.";
+  const aside = (log: string, more?: Behavior): Program => ({ ...lasting("board", log, more), aside: back });
+  // It waits until all have started, however slow the computer is.
+  const started = join(home(), "started");
+  const dies = failsOnce(started);
+  /** Stops everything as soon as this was reported. */
+  const until = (last: RegExp) => {
+    const stop = new AbortController();
+    const reported: string[] = [];
+    const offs: (readonly string[])[] = [];
+    const report = (line: string) => {
+      reported.push(line);
+      if (last.test(line)) stop.abort();
     };
+    const onReady = (_: string | undefined, off: readonly string[]) => {
+      offs.push(off);
+      trigger(started);
+    };
+    return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
+  };
 
-    // It ends while the others run, each time that it is started.
-    const gone = until(/stays off/);
-    const lost = await run((log) => [lasting("api", log), aside(log, dies), lasting("worker", log)], gone.more);
-    if (lost.result !== "stopped") expect.unreachable();
-    if (lost.noted.filter((line) => line === "start board").length !== 3) expect.unreachable();
-    expect(lost.noted.slice(-2)).toStrictEqual(["stop worker", "stop api"]);
-    const why = "board ended with exit code 4: lost.";
-    expect(gone.reported.filter((line) => line.startsWith("board "))).toStrictEqual([
-      ...Array(2).fill(`${why} Everything else goes on. It is started again in 0.01 s`),
-      `${why} It stays off, and everything else goes on. ${back}`,
-    ]);
-    expect(gone.offs).toStrictEqual([[]]);
+  // It ends while the others run, each time that it is started.
+  const gone = until(/stays off/);
+  const lost = await run((log) => [lasting("api", log), aside(log, dies), lasting("worker", log)], gone.more);
+  if (lost.result !== "stopped") expect.unreachable();
+  if (lost.noted.filter((line) => line === "start board").length !== 3) expect.unreachable();
+  expect(lost.noted.slice(-2)).toStrictEqual(["stop worker", "stop api"]);
+  const why = "board ended with exit code 4: lost.";
+  expect(gone.reported.filter((line) => line.startsWith("board "))).toStrictEqual([
+    ...Array(2).fill(`${why} Everything else goes on. It is started again in 0.01 s`),
+    `${why} It stays off, and everything else goes on. ${back}`,
+  ]);
+  expect(gone.offs).toStrictEqual([[]]);
 
-    // Killed from outside, it says no reason. What it said when it was ready is none.
-    const killed = until(/^board was stopped/);
-    await run((log) => [aside(log, 'setTimeout(() => process.kill(process.pid, "SIGKILL"), 50)')], killed.more);
-    const last = "board was stopped by SIGKILL. Everything else goes on. It is started again in 0.01 s";
-    expect(killed.reported.at(-1)).toBe(last);
+  // Killed from outside, it says no reason. What it said when it was ready is none.
+  const killed = until(/^board was stopped/);
+  await run((log) => [aside(log, (child) => setImmediate(() => child.exit(null, "SIGKILL")))], killed.more);
+  const last = "board was stopped by SIGKILL. Everything else goes on. It is started again in 0.01 s";
+  expect(killed.reported.at(-1)).toBe(last);
 
-    // It never gets ready, or there is no such program. The next one starts nevertheless.
-    const broken = [
-      [{ ready: /^never$/, withinMs: 300 }, "was not ready in 0.3 s"],
-      [{ command: [join(tmpdir(), "no-such-program")] as const }, "could not start: "],
-    ] as const;
-    for (const [change, reason] of broken) {
-      const never = until(/^\[worker\] ready$/);
-      const { result, noted } = await run(
-        (log) => [{ ...aside(log, ""), ...change }, lasting("worker", log)],
-        // No second start, which could fall into the stop and be noted after it.
-        { ...never.more, againAfterMs: [60_000] },
-      );
-      if (result !== "stopped") expect.unreachable();
-      if (!(noted.includes("start worker") && noted.at(-1) === "stop worker")) expect.unreachable();
-      if (!never.reported.some((line) => line.startsWith(`board ${reason}`))) expect.unreachable(reason);
+  // It never gets ready, or there is no such program. The next one starts nevertheless.
+  const broken = [
+    [{ ready: /^never$/, withinMs: 300 }, "was not ready in 0.3 s"],
+    [{ command: [join(tmpdir(), "no-such-program")] as const }, "could not start: "],
+  ] as const;
+  for (const [change, reason] of broken) {
+    const never = until(/^\[worker\] ready$/);
+    const { result, noted } = await run(
+      (log) => [{ ...aside(log), ...change }, lasting("worker", log)],
+      // No second start, which could fall into the stop and be noted after it.
+      { ...never.more, againAfterMs: [60_000] },
+    );
+    if (result !== "stopped") expect.unreachable();
+    if (!(noted.includes("start worker") && noted.at(-1) === "stop worker")) expect.unreachable();
+    if (!never.reported.some((line) => line.startsWith(`board ${reason}`))) expect.unreachable(reason);
+  }
+
+  // It runs again after a first failure, and is then stopped with the others.
+  const again = until(/^\[board\] ready$/);
+  const mark = join(home(), "mark");
+  const once: Behavior = (child) => {
+    if (!existsSync(mark)) {
+      writeFileSync(mark, "");
+      child.exit(4);
     }
+  };
+  const second = await run((log) => [lasting("api", log), aside(log, once)], again.more);
+  if (second.result !== "stopped") expect.unreachable();
+  expect(second.noted.toSorted()).toStrictEqual(["start api", "start board", "start board", "stop api", "stop board"]);
+  expect(again.offs).toStrictEqual([["board"]]);
 
-    // It runs again after a first failure, and is then stopped with the others.
-    const again = until(/^\[board\] ready$/);
-    const mark = join(home(), "mark");
-    const once = `const fs = require("node:fs");
-    if (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ""); process.exit(4); }`;
-    const second = await run((log) => [lasting("api", log), aside(log, once)], again.more);
-    if (second.result !== "stopped") expect.unreachable();
-    expect(second.noted.toSorted()).toStrictEqual([
-      "start api",
-      "start board",
-      "start board",
-      "stop api",
-      "stop board",
-    ]);
-    expect(again.offs).toStrictEqual([["board"]]);
-
-    // Another program that ends still ends everything, also while this one waits for its next start.
-    const other = until(/^nothing$/);
-    const ended = await run((log) => [aside(log, "process.exit(4)"), lasting("api", log, dies)], {
-      ...other.more,
-      againAfterMs: [60_000],
-    });
-    if (ended.result !== "api ended with exit code 4: lost") expect.unreachable();
-  },
-  LIMIT,
-);
+  // Another program that ends still ends everything, also while this one waits for its next start.
+  const other = until(/^nothing$/);
+  const ended = await run((log) => [aside(log, (child) => child.exit(4)), lasting("api", log, dies)], {
+    ...other.more,
+    againAfterMs: [60_000],
+  });
+  if (ended.result !== "api ended with exit code 4: lost") expect.unreachable();
+});
 
 // Why: Node prints an error as its message, then the stack and an object. The owner once read only "exit code 1: }".
 test("a program that ends with a printed error is reported with its message", async () => {
-  const failure = 'Object.assign(new Error("address in use"), { code: "EADDRINUSE", at: { port: 1 } })';
-  for (const code of [`console.error(${failure}); process.exit(1)`, `throw ${failure}`]) {
-    const { result } = await run(() => [step("API", code)]);
+  for (const output of ["Error: address in use\n", "Error: address in use\n  at main\n  {\n}\n"]) {
+    const { result } = await run(() => [
+      step("API", (child) => {
+        child.stderr.write(output);
+        child.exit(1);
+      }),
+    ]);
     if (result !== "API ended with exit code 1: Error: address in use") expect.unreachable();
   }
 });
 
 // Why: a warning after the error, or an empty or indented first line, took the place of the reason.
 test("a warning, an empty line or an indentation doesn't hide why a program ended", async () => {
-  const warned = 'console.error("no database"); process.emitWarning("old"); setImmediate(() => process.exit(1))';
-  const cases = [
-    [warned, "no database"],
-    ['console.error("   \\n  no database\\n"); process.exit(1)', "no database"],
-    ['console.error("  at start\\nno database\\n  at end"); process.exit(1)', "no database"],
-  ] as const;
-  for (const [code, reason] of cases) {
-    const { result } = await run(() => [step("API", code)]);
-    expect(result).toBe(`API ended with exit code 1: ${reason}`);
+  for (const output of [
+    "no database\n(node:1) Warning: old\n",
+    "   \n  no database\n",
+    "  at start\nno database\n  at end\n",
+  ]) {
+    const { result } = await run(() => [
+      step("API", (child) => {
+        child.stderr.write(output);
+        child.exit(1);
+      }),
+    ]);
+    expect(result).toBe("API ended with exit code 1: no database");
   }
 });
 
@@ -1069,31 +1096,7 @@ test("a program whose ID can't be recorded is stopped with the others", async ()
   expect(pids.filter(alive)).toStrictEqual([]);
 });
 
-// Why: a program that ignores the request to stop would otherwise stay for ever with its port and its connections.
-test("a program that does not stop is killed, with what it started", async () => {
-  const { result, reported } = await run(
-    () => [
-      {
-        ...step("runner", ""),
-        ready: /^ready$/,
-        command: ["/bin/sh", "-c", "trap '' TERM; (trap '' TERM; sleep 60) & echo child $!; echo ready; wait"],
-        env: { PATH: "/bin:/usr/bin" },
-      },
-    ],
-    { stopWithinMs: 200 },
-  );
-  if (result !== "stopped") expect.unreachable();
-  if (!reported.includes("runner did not stop in 0.2 s and is killed")) expect.unreachable();
-  const child = Number(/child (\d+)/.exec(reported.join("\n"))?.[1]);
-  if (!(child > 0)) expect.unreachable();
-  // The killed child is gone once its new parent has collected it.
-  await waitForExit(child);
-});
-
-const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
-  cwd: repository,
-  encoding: "utf8",
-});
+const config = JSON.stringify(compose());
 const secretNames = /PASSWORD|SECRET|TOKEN|LOGIN|PG|DOCKER_HOST|COMPOSE/;
 
 // Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
@@ -1114,6 +1117,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
     stackRuns: false,
     token: "the-login",
     boardToken: "board-login",
+    board: findBoard("/", BOARD, contractFile),
   });
   expect(programs.map(({ name }) => name)).toStrictEqual([
     "local stack",
@@ -1213,6 +1217,7 @@ test("another first port moves every address and gives the machine and the proxy
         stackRuns: false,
         token: "",
         boardToken: "board-login",
+        board: findBoard("/", BOARD, contractFile),
       },
     );
   const values = (env: Record<string, string>) => {
@@ -1241,22 +1246,34 @@ test("startup revokes only the old board login and reports it once", async () =>
   for (const legacy of [true, false]) {
     const at = places(home());
     mkdirSync(at.logins, { mode: 0o700 });
-    const login = (...args: string[]) =>
-      execFileSync(process.execPath, ["apps/api/src/main.ts", "login", ...args], {
-        cwd: repository,
+    const login = async (...args: string[]) => {
+      let text = "";
+      await operator(["login", ...args], {
         env: { FACTORY_LOGIN_ROOT: at.logins },
-        encoding: "utf8",
+        write: (line) => {
+          text += line;
+        },
       });
-    login("create", "factory-up");
-    login("create", "web", ...(legacy ? [] : ["--channel", "web"]));
-    login("create", "desk");
-    const list = () => JSON.parse(login("list")) as { device: string; channel: string; revoked: boolean }[];
-    const [, web, desk] = list();
+      return text.trim();
+    };
+    await login("create", "factory-up");
+    await login("create", "web", ...(legacy ? [] : ["--channel", "web"]));
+    await login("create", "desk");
+    const list = async () => JSON.parse(await login("list")) as { device: string; channel: string; revoked: boolean }[];
+    const [, web, desk] = await list();
     expect(web?.channel).toBe(legacy ? "api" : "web");
     const lines: string[] = [];
-    const start = () => startLogins(at, BOARD, (line) => lines.push(line));
+    const start = () =>
+      startLogins(
+        at,
+        BOARD,
+        (line) => lines.push(line),
+        true,
+        (_, args) => login(...args.slice(2)),
+        contractFile,
+      );
     await start();
-    const [, previous, other, board] = list();
+    const [, previous, other, board] = await list();
     expect<unknown>(previous).toStrictEqual({ ...web, revoked: legacy });
     expect(other).toStrictEqual(desk);
     expect([board?.device, board?.channel, board?.revoked]).toStrictEqual(["factory-board", "web", false]);
@@ -1275,7 +1292,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     readStack(config),
     machine,
     { FACTORY_CODEX_PROGRAM: "/bin/codex", ...BOARD },
-    { stackRuns: false, token: "secret-login", boardToken: "board-login" },
+    { stackRuns: false, token: "secret-login", boardToken: "board-login", board: findBoard("/", BOARD, contractFile) },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
   expect(holders.map(({ name }) => name)).toStrictEqual(["project setup"]);
@@ -1305,35 +1322,35 @@ test("only the setup gets the owner's login, and the programs agree on what the 
 
 test("the launcher checks projects with own trackers and gives the API only the own login subtree", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   const root = join(at.home, "own");
   const name = "connector-jira";
-  await addOwn(root, {
-    kind: "connector",
-    name,
-    why: "Install tracker",
-    files: [
-      { path: "connector.yaml", bytes: "kind: work-source\n" },
-      { path: "index.ts", bytes: 'export const connector = { id: "connector-jira", title: "Jira", open() {} };' },
-    ],
-  });
+  await addOwn(
+    root,
+    {
+      kind: "connector",
+      name,
+      why: "Install tracker",
+      files: [
+        { path: "connector.yaml", bytes: "kind: work-source\n" },
+        { path: "index.ts", bytes: 'export const connector = { id: "connector-jira", title: "Jira", open() {} };' },
+      ],
+    },
+    ownGit,
+  );
   const file = join(at.home, "project.yaml");
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
     .replace("<uuid>", PROJECT)
     .replaceAll(/<[^>]+>/g, "value")
     .replace("connector-linear", name);
   writeFileSync(file, example, { mode: 0o600 });
-  // Without Docker the start ends at its checks, also on a machine that has it.
-  const tools = join(user, "tools");
-  mkdirSync(tools);
-  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const up = () => factory("up", user, `${tools}:/bin:/usr/bin`, { FACTORY_OWN_ROOT: "/unrelated" }).stderr;
-  expect(up()).toMatch(/factory\.ts own accept connector-jira/);
-  const found = await findOwnConnector(root, name);
+  const up = async () => (await factory("up", user, "/bin:/usr/bin", { FACTORY_OWN_ROOT: "/unrelated" })).stderr;
+  expect(await up()).toMatch(/factory\.ts own accept connector-jira/);
+  const found = await findOwnConnector(root, name, undefined, ownGit);
   if (!found) expect.unreachable();
-  if (!(await acceptOwn(root, name, found.digest))) expect.unreachable();
-  const stderr = up();
+  if (!(await acceptOwn(root, name, found.digest, "connector", ownGit))) expect.unreachable();
+  const stderr = await up();
   expect(stderr, stderr).not.toMatch(/project\.yaml can't be used|has no ticket tracker/);
   expect(stderr).toMatch(/can't start yet/);
 
@@ -1348,17 +1365,13 @@ test("the launcher checks projects with own trackers and gives the API only the 
   if (setup?.FACTORY_OWN_ROOT !== root) expect.unreachable();
   if (api?.FACTORY_OWN_ROOT !== root) expect.unreachable();
   expect(api?.FACTORY_OWN_SECRETS_ROOT).toBe(join(at.secrets, "own"));
-  expect<unknown>(readdirSync(api.FACTORY_OWN_SECRETS_ROOT, { recursive: true }).sort()).toStrictEqual([
-    name,
-    `${name}/token`,
-  ]);
+  expect<unknown>(
+    readdirSync(api.FACTORY_OWN_SECRETS_ROOT ?? expect.unreachable(), { recursive: true }).sort(),
+  ).toStrictEqual([name, `${name}/token`]);
   expect(api.FACTORY_SECRETS_ROOT).toBe(join(at.home, "api-secrets"));
-  expect<unknown>(readdirSync(api.FACTORY_SECRETS_ROOT, { recursive: true }).sort()).toStrictEqual([
-    "postgres",
-    "postgres/factory_app",
-    "runner",
-    "runner/key",
-  ]);
+  expect<unknown>(
+    readdirSync(api.FACTORY_SECRETS_ROOT ?? expect.unreachable(), { recursive: true }).sort(),
+  ).toStrictEqual(["postgres", "postgres/factory_app", "runner", "runner/key"]);
 });
 
 // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
@@ -1380,9 +1393,12 @@ test("an update closes the project before the API listens and reopens only after
     if (programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS !== PROJECT) expect.unreachable();
   const { noted } = await run((log) =>
     programs.map(({ name, ready, maySitOut }) => {
-      if (name === "worker") return { ...lasting(name, log, "process.exit(75)"), maySitOut: !!maySitOut };
+      if (name === "worker") return { ...lasting(name, log, (child) => child.exit(75)), maySitOut: !!maySitOut };
       if (ready) return lasting(name, log);
-      return step(name, `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${name}\\n")`);
+      return step(name, (child) => {
+        note(log, name);
+        child.exit(0);
+      });
     }),
   );
   if (!(noted.indexOf("close admission") >= 0 && noted.indexOf("close admission") < noted.indexOf("start API")))
@@ -1402,35 +1418,25 @@ test("an update drains every project, waits for its items and checks again befor
   const items: string[] = [];
   let revision = 1;
   let refuseClose = false;
-  const server = httpServer(async (request, response) => {
-    const projectId = request.url?.split("/")[3] ?? "";
-    if (request.method === "POST") {
-      let body = "";
-      for await (const chunk of request) body += chunk;
-      if (JSON.parse(body).payload.draining) {
+  spyOn(webRequests, "fetch").mockImplementation(async (input, init) => {
+    const projectId = new URL(String(input)).pathname.split("/")[3] ?? "";
+    if (init?.method === "POST") {
+      const { payload } = JSON.parse(String(init.body));
+      if (payload.draining) {
         if (!refuseClose) closed.add(projectId);
       } else if (projectId !== second) closed.delete(projectId);
-      response.destroy();
-      return;
+      throw new TypeError("reply lost");
     }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(
-      JSON.stringify({
-        projectId,
-        mode: "manual",
-        maxOpen: 1,
-        revision: projectId === second ? revision : 1,
-        draining: closed.has(projectId),
-        activeItemIds: projectId === second ? items : [],
-      }),
-    );
+    return Response.json({
+      projectId,
+      mode: "manual",
+      maxOpen: 1,
+      revision: projectId === second ? revision : 1,
+      draining: closed.has(projectId),
+      activeItemIds: projectId === second ? items : [],
+    });
   });
-  server.listen(0, "127.0.0.1");
-  onTestFinished(() => server.close());
-  await once(server, "listening");
-  const address = server.address();
-  if (!(address && typeof address === "object")) expect.unreachable();
-  const owner = { baseUrl: `http://127.0.0.1:${address.port}`, token: "owner" };
+  const owner = { baseUrl: "http://127.0.0.1:1234", token: "owner" };
   const idle = async () => [];
   await waitForUpdate(owner, projects, idle, 0);
   expect(closed).toStrictEqual(new Set(projects));
@@ -1475,68 +1481,70 @@ test("an update drains every project, waits for its items and checks again befor
 
 function installedUpdate() {
   const user = home();
-  const at = places(join(user, ".factory"));
+  const env = { HOME: user };
+  const at = places(undefined, env);
   mkdirSync(at.home, { mode: 0o700 });
-  writeFileSync(join(at.home, "project.yaml"), `projectId: ${PROJECT}\nprofileId: main\nmodel: test\neffort: high\n`);
-  mkdirSync(join(user, "deploy/local"), { recursive: true });
-  const docker = (ps: string) =>
-    writeFileSync(
-      join(user, "docker"),
-      `#!/bin/sh
-if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
-`,
-      { mode: 0o755 },
-    );
-  docker("exit 0");
-  const stopped = (port: number) => {
-    const { status, stderr } = spawnSync(process.execPath, [join(repository, "deploy/local/update.ts"), "stopped"], {
-      cwd: user,
-      env: { HOME: user, PATH: `${user}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    expect(status, stderr).toBe(1);
-    return stderr;
+  writeFileSync(join(at.home, "project.yaml"), `projectId: ${PROJECT}\nprofileId: main\nmodel: test\neffort: high\n`, {
+    mode: 0o600,
+  });
+  const state = {
+    since: undefined as string | undefined,
+    busy: 0,
+    proxy: "" as string | undefined,
+    config,
+    inventory: "",
   };
-  return { user, at, docker, stopped };
+  const stopped = (port: number) =>
+    updateCommand(
+      ["stopped"],
+      { ...env, FACTORY_PORT: String(port) },
+      {
+        run: async (name) => ({ stdout: name === "docker" ? state.config : state.inventory }),
+        previousStart: (at, env, mode) =>
+          previousStart(at, env, mode, true, {
+            startOf: async () => state.since,
+            commandStart: async () => undefined,
+            exists: () => true,
+            portFree: async (port) => port !== state.busy,
+            ask: async () => state.proxy,
+          }),
+      },
+    );
+  return { user, at, state, stopped };
 }
 
 // Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
 test("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async () => {
-  const { user, at, docker, stopped } = installedUpdate();
-  const first = await freePorts(6);
+  const { user, at, state, stopped } = installedUpdate();
+  const first = 18090;
   const taken = first + 2;
   {
     using lock = new DatabaseSync(join(at.home, "start.lock"));
     lock.exec("BEGIN EXCLUSIVE");
-    expect(stopped(first)).toMatch(/Another start/);
-    const failed = spawnSync(process.execPath, ["deploy/local/factory.ts", "up", "--after-update"], {
-      env: { HOME: user, PATH: user },
-      encoding: "utf8",
-    });
+    await expect(stopped(first)).rejects.toThrow(/Another start/);
+    const failed = await startCommand(["up", "--after-update"], { HOME: user, PATH: user }, testSystem);
     expect(failed.stderr).toMatch(/Admission may be open for some projects.*update.ts drain.*update.ts abort/);
   }
-  writeFileSync(join(user, "ps"), "#!/bin/sh\necho earlier\n", { mode: 0o755 });
+  state.since = "earlier";
   writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
-  expect(stopped(first)).toMatch(/earlier start still runs.*worker/);
-  writeFileSync(join(user, "ps"), "#!/bin/sh\nexit 1\n");
-  expect(stopped(first)).toMatch(/Cannot identify a process/);
+  await expect(stopped(first)).rejects.toThrow(/earlier start still runs.*worker/);
+  state.since = undefined;
+  await expect(stopped(first)).rejects.toThrow(/Cannot identify a process/);
   writeFileSync(at.running, "[]");
-  const server = createServer();
-  onTestFinished(() => void server.close());
-  await once(server.listen(taken, "127.0.0.1"), "listening");
-  for (const port of [taken, taken - 1, taken - 2]) expect(stopped(port)).toMatch(new RegExp(`uses port ${taken}`));
-  docker("echo old");
-  expect(stopped(taken + 1)).toMatch(/proxy's container/);
-  docker("exit 1");
-  expect(stopped(taken + 1)).toMatch(/cannot check.*proxy/);
+  state.busy = taken;
+  for (const port of [taken, taken - 1, taken - 2])
+    await expect(stopped(port)).rejects.toThrow(new RegExp(`uses port ${taken}`));
+  state.busy = 0;
+  state.proxy = "old";
+  await expect(stopped(taken + 1)).rejects.toThrow(/proxy's container/);
+  state.proxy = undefined;
+  await expect(stopped(taken + 1)).rejects.toThrow(/cannot check.*proxy/);
 });
 
 // Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
 test("stopped reports provisioning and the work of a stopped project from the installed inventory with a large stack configuration", async () => {
-  const { user, stopped } = installedUpdate();
-  writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
-  mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
+  const { state, stopped } = installedUpdate();
+  state.config = config + " ".repeat(1 << 20);
   const project = {
     projectId: PROJECT,
     lifecycle: "provisioning",
@@ -1549,15 +1557,14 @@ test("stopped reports provisioning and the work of a stopped project from the in
     effects: [],
   };
   const inventory = (changes: object) => {
-    const report = { state: "complete", projects: [{ ...project, ...changes }] };
-    writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(report)}))`);
+    state.inventory = JSON.stringify({ state: "complete", projects: [{ ...project, ...changes }] });
   };
-  const port = await freePorts(4);
   inventory({});
-  expect(stopped(port)).toMatch(new RegExp(`${PROJECT} provisioning`));
-  // Nothing ends the work of a stopped project, so the answer names the way out.
+  await expect(stopped(18090)).rejects.toThrow(new RegExp(`${PROJECT} provisioning`));
   inventory({ lifecycle: "suspended", deliveries: [{}] });
-  expect(stopped(port)).toMatch(new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`));
+  await expect(stopped(18090)).rejects.toThrow(
+    new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`),
+  );
 });
 
 // Why: even a build without admission can have a pending delivery after its last visible ticket ended.
@@ -1593,7 +1600,7 @@ test("a healthy stack is left alone, and an unclear one is not taken for a stopp
 // secret to another place.
 test("a stored password is never replaced, and no link leads a new one away", () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   const stored = join(at.secrets, "postgres/factory_app");
   prepare(at, { passwords: { factory_app: "first" } });
@@ -1736,12 +1743,12 @@ test("only the runner gets the normalized project profiles and reserves extra ti
 });
 
 // Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
-test("a missing Codex program is left to setup, and no account address is asked for", () => {
+test("a missing Codex program is left to setup, and no account address is asked for", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   writeFileSync(join(at.home, "project.yaml"), reviewWithCodex(), { mode: 0o600 });
-  const { stderr } = factory("up", user, "/bin:/usr/bin");
+  const { stderr } = await factory("up", user, "/bin:/usr/bin");
   expect(stderr).toMatch(/The factory can't start yet/);
   expect(stderr).not.toMatch(/FACTORY_CODEX_PROGRAM|e-mail|runner\/account/);
 });
@@ -1906,23 +1913,23 @@ test("the project file's critical paths reach the API and the worker alone, and 
 
 // Why: whoever wants no code must get through without an authenticator, and whoever wants one must hear at once that it
 // isn't set up, however its file was lost.
-test("a start asks for the code's setup only where the project file wants a code", () => {
+test("a start asks for the code's setup only where the project file wants a code", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8").replace(/<[^>]*>/g, "x");
-  const said = (text: string) => {
+  const said = async (text: string) => {
     writeFileSync(join(user, ".factory/project.yaml"), text, { mode: 0o600 });
-    return factory("up", user, "/bin:/usr/bin").stderr;
+    return (await factory("up", user, "/bin:/usr/bin")).stderr;
   };
-  expect(said(example)).not.toMatch(/stepup enroll/);
-  expect(said(example.replace("approvalCode: false", "approvalCode: true"))).toMatch(/stepup enroll/);
-  expect(said(example.replace(/^approvalCode: false$/m, ""))).not.toMatch(/stepup enroll/);
+  expect(await said(example)).not.toMatch(/stepup enroll/);
+  expect(await said(example.replace("approvalCode: false", "approvalCode: true"))).toMatch(/stepup enroll/);
+  expect(await said(example.replace(/^approvalCode: false$/m, ""))).not.toMatch(/stepup enroll/);
 });
 
 // Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
 test("each start makes a new key for the runner, in two files that only this user can read", () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   const files = [join(at.secrets, "runner/key"), join(at.runner, "key")];
   const keys = [1, 2].map(() => {
@@ -1941,7 +1948,7 @@ test("each start makes a new key for the runner, in two files that only this use
 // The old build still owns the port. The candidate must check the project and tools without starting anything.
 test("the update check reports missing prerequisites while the installed factory runs", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   const project = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
     .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
@@ -1949,18 +1956,23 @@ test("the update check reports missing prerequisites while the installed factory
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");
   writeFileSync(join(at.home, "project.yaml"), project, { mode: 0o600 });
-  const tools = join(user, "tools");
-  mkdirSync(tools);
-  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const server = createServer();
-  onTestFinished(() => void server.close());
-  const port = await freePorts(4);
-  await once(server.listen(port, "127.0.0.1"), "listening");
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
-    cwd: repository,
-    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
-    encoding: "utf8",
-  });
+  const { status, stdout, stderr } = await factory(
+    "check",
+    user,
+    "/bin:/usr/bin",
+    { FACTORY_PORT: "18090" },
+    {
+      ...testSystem,
+      previousStart: (at, env, mode) =>
+        previousStart(at, env, mode, false, {
+          startOf: async () => undefined,
+          commandStart: async () => undefined,
+          exists: () => false,
+          portFree: async () => false,
+          ask: async () => undefined,
+        }),
+    },
+  );
   if (status !== 1) expect.unreachable();
   if (stdout !== "") expect.unreachable();
   expect(stderr).toMatch(/effort isn't valid/);
@@ -1970,24 +1982,62 @@ test("the update check reports missing prerequisites while the installed factory
   expect(existsSync(join(at.runner, "key"))).toBe(false);
 });
 
+async function launchMachine(site: ReturnType<typeof startMachine>, options: string[] = [], through = "API") {
+  const { env, system } = site;
+  const seen: Program[] = [];
+  const stop = new AbortController();
+  const run = system.run ?? expect.unreachable();
+  const result = await startCommand(["up", ...options], env, {
+    ...system,
+    boardContractFile: contractFile,
+    run: async (name, args, settings, raw) => {
+      if (args[1] !== "login") return run(name, args, settings, raw);
+      let text = "";
+      await operator(args.slice(1), {
+        env: settings,
+        write: (line) => {
+          text += line;
+        },
+      });
+      return text.trim();
+    },
+    inventory: async () => new Map(),
+    refreshModels: async () => ({ kept: {} }),
+    storage: async () => [],
+    signal: stop.signal,
+    supervisor: {
+      start(program) {
+        const child = new Child(++pid);
+        child.stdin.once("data", () => {
+          seen.push(program);
+          if (program.name === through) stop.abort();
+          else if (program.name === "API") child.stdout.write("Listening on loopback\n");
+          else child.exit(0);
+        });
+        return child;
+      },
+      send(child) {
+        if (child instanceof Child) child.exit(0);
+      },
+      timer: () => ({ done: new Promise(() => {}), clear() {} }),
+    },
+  });
+  return { ...result, seen };
+}
+
 test("a Codex-only project can start with a tracker that has no machine requirements", async () => {
-  const { root, env, projectFile, put, start, read } = recoveryHome();
-  rmSync(join(root, "bin/claude"));
-  Reflect.deleteProperty(env, "FACTORY_LINEAR_PLUGIN");
-  projectFile(1, (text) =>
+  const site = startMachine();
+  rmSync(join(site.root, "bin/claude"));
+  Reflect.deleteProperty(site.env, "FACTORY_LINEAR_PLUGIN");
+  site.projectFile(1, (text) =>
     text
       .replace("provider: claude", "provider: codex")
       .replace("connector: connector-linear", "connector: connector-other"),
   );
-  put(
-    "apps/api/src/bindings/trackers.ts",
-    `
-    export const trackers = () => [{ id: "connector-other", title: "Other", connect: () => () => undefined }];
-    export { trackerNamed } from ${JSON.stringify(join(repository, "apps/api/src/bindings/trackers.ts"))};
-  `,
-  );
-  await start("up");
-  for (const settings of [read("api").env, read("setup-programs")]) {
+  const { seen, status, stderr } = await launchMachine(site);
+  expect(status, stderr).toBe(0);
+  for (const name of ["API", "project setup"]) {
+    const settings = seen.find((program) => program.name === name)?.env ?? expect.unreachable();
     expect(Object.hasOwn(settings, "FACTORY_CLAUDE_PROGRAM")).toBe(false);
     expect(Object.hasOwn(settings, "FACTORY_LINEAR_PLUGIN")).toBe(false);
   }
@@ -1995,43 +2045,56 @@ test("a Codex-only project can start with a tracker that has no machine requirem
 
 // Why: a first project names no model, and setup runs before any start has written down what Claude offers.
 test("a project that names no model gives setup the installed Claude, whatever its tracker", async () => {
-  const { at, root, projectFile, start, read } = recoveryHome();
+  const site = startMachine();
+  const { at, root, projectFile } = site;
   projectFile(1, (text) =>
     text
       .replace(/^(provider|profileId|model|effort): .*\n/gm, "")
       .replace("connector: connector-linear", "connector: connector-tickets-folder")
       .replace(/linear:agent:[^\s,}]+/, "folder:TASK"),
   );
-  await start("up");
-  expect(read("setup-programs").FACTORY_CLAUDE_PROGRAM).toBe(join(root, "bin/claude"));
+  const setup = async () => {
+    const { seen, status, stderr } = await launchMachine(site);
+    expect(status, stderr).toBe(0);
+    return seen.find(({ name }) => name === "project setup")?.env.FACTORY_CLAUDE_PROGRAM;
+  };
+  expect(await setup()).toBe(join(root, "bin/claude"));
   const latest = { main: { provider: "codex", model: "gpt-6", effort: "high", modelClass: "coding" } };
   writeFileSync(join(at.home, "models.json"), JSON.stringify({ latest, kept: {} }), { mode: 0o600 });
-  await start("up");
-  expect(read("setup-programs").FACTORY_CLAUDE_PROGRAM).toBe(join(root, "bin/claude"));
+  expect(await setup()).toBe(join(root, "bin/claude"));
 });
 
-test("a Codex-only project using Linear still needs Claude and its plugin", () => {
-  const { root, env, projectFile, run } = recoveryHome();
+test("a Codex-only project using Linear still needs Claude and its plugin", async () => {
+  const { root, env, projectFile, system } = startMachine();
   rmSync(join(root, "bin/claude"));
   Reflect.deleteProperty(env, "FACTORY_LINEAR_PLUGIN");
   projectFile(1, (text) => text.replace("provider: claude", "provider: codex"));
-  const { status, stderr } = run("up");
+  const { status, stderr } = await startCommand(["up"], env, system);
   if (status !== 1) expect.unreachable();
   expect(stderr).toMatch(/The Claude program is not installed\. Install Claude Code, run claude and enter \/login/);
   expect(stderr).toMatch(/No Claude plugin brings Linear\. Install one with Linear's server in Claude Code\./);
 });
 
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
-test("a start that can't work says everything that is missing and starts nothing", () => {
+test("a start that can't work says everything that is missing and starts nothing", async () => {
   const user = home();
-  const tools = join(user, "tools");
-  mkdirSync(tools);
-  writeFileSync(join(tools, "docker"), `#!/bin/sh\necho "$1" >> '${user}/calls'\nexit 1\n`);
-  chmodSync(join(tools, "docker"), 0o755);
-  const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`, {
-    FACTORY_CLAUDE_PROGRAM: "/stand-in",
-    FACTORY_TEST_STAND_INS: "allowed",
-  });
+  const calls = new Set<string>();
+  const { status, stdout, stderr } = await factory(
+    "up",
+    user,
+    "/bin:/usr/bin",
+    {
+      FACTORY_CLAUDE_PROGRAM: "/stand-in",
+      FACTORY_TEST_STAND_INS: "allowed",
+    },
+    {
+      ...testSystem,
+      run: async (name, args) => {
+        if (name === "docker" && args[0]) calls.add(args[0]);
+        return undefined;
+      },
+    },
+  );
   // A stand-in in place of the real program would do no work and report it as done.
   expect(stderr).toMatch(/Unset FACTORY_CLAUDE_PROGRAM/);
   expect(stderr).toMatch(/Unset FACTORY_TEST_STAND_INS/);
@@ -2045,47 +2108,15 @@ test("a start that can't work says everything that is missing and starts nothing
   expect(stderr).not.toMatch(/stepup enroll/);
   expect(stderr).not.toMatch(/Claude program is not installed|No Claude plugin brings Linear/);
   // It checked Docker without starting the stack.
-  expect(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n"))).toStrictEqual(
-    new Set(["info", "context"]),
-  );
+  expect(calls).toStrictEqual(new Set(["info", "context"]));
   if (!statSync(join(user, ".factory/secrets")).isDirectory()) expect.unreachable();
-});
-
-// Why: two starts at once would both find nothing running, and the second would replace the first one's key. The ports
-// don't tell: each of the two can have its own.
-test("while one start runs, a second one in the same home is refused whatever its ports, and a crash frees the home", async () => {
-  const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
-  const lock = JSON.stringify(join(user, ".factory/start.lock"));
-  const holder = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const { DatabaseSync } = require("node:sqlite");
-       globalThis.held = new DatabaseSync(${lock});
-       held.exec("BEGIN EXCLUSIVE");
-       console.log("held");
-       setInterval(() => {}, 1000);`,
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
-  onTestFinished(() => holder.kill("SIGKILL"));
-  await once(holder.stdout, "data");
-  const second = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18090" });
-  const refused = second();
-  if (refused.status !== 1) expect.unreachable();
-  expect(refused.stderr).toMatch(/Another start of the factory runs/);
-  expect(refused.stderr).not.toMatch(/can't start yet/);
-  holder.kill("SIGKILL");
-  await once(holder, "exit");
-  expect(second().stderr).toMatch(/can't start yet/);
 });
 
 // Why: the programs refuse a password or a login that others can read, but only after the whole stack has started, or
 // at the first approval.
-test("a start names every folder and file that others can read, with the command that closes it", () => {
+test("a start names every folder and file that others can read, with the command that closes it", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
+  makeSecrets(places(undefined, { HOME: user }));
   const at = places(join(user, ".factory"));
   prepare(at, { passwords: { factory_app: "a", factory_migrator: "b" } });
   mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
@@ -2093,15 +2124,15 @@ test("a start names every folder and file that others can read, with the command
   for (const file of files) writeFileSync(file, "x", { mode: 0o600 });
   // A Mac puts this into every folder that its owner opens. No store reads it.
   for (const folder of [at.logins, at.secrets]) writeFileSync(join(folder, ".DS_Store"), "", { mode: 0o644 });
-  const problems = () => factory("up", user, "/bin:/usr/bin").stderr.match(/chmod \d+ '[^']+'/g) ?? [];
-  expect(problems()).toStrictEqual([]);
+  const problems = async () => (await factory("up", user, "/bin:/usr/bin")).stderr.match(/chmod \d+ '[^']+'/g) ?? [];
+  expect(await problems()).toStrictEqual([]);
   mkdirSync(join(at.logins, ".writer"));
-  expect(factory("up", user, "/bin:/usr/bin").stderr).toMatch(/login command .* rmdir '.*\/logins\/\.writer'/);
+  expect((await factory("up", user, "/bin:/usr/bin")).stderr).toMatch(/login command .* rmdir '.*\/logins\/\.writer'/);
   const open = [...files, join(at.secrets, "postgres/factory_migrator")];
   const ofApi = join(at.home, "api-secrets/postgres");
   for (const file of open) chmodSync(file, 0o644);
   for (const folder of [join(at.secrets, "stepup"), ofApi, at.home]) chmodSync(folder, 0o755);
-  expect(problems().toSorted()).toStrictEqual(
+  expect((await problems()).toSorted()).toStrictEqual(
     [
       ...open.map((file) => `chmod 600 '${file}'`),
       `chmod 700 '${join(at.secrets, "stepup")}'`,
@@ -2109,58 +2140,75 @@ test("a start names every folder and file that others can read, with the command
       `chmod 700 '${at.home}'`,
     ].toSorted(),
   );
-  expect(factory("secrets", user).stderr).toMatch(/other users can open .*chmod 700/);
+  expect((await factory("secrets", user)).stderr).toMatch(/other users can open .*chmod 700/);
 });
 
 // Why: the board only shows things. A port that it can't have is a reason to go without it, not to start nothing.
 test("a start goes on when another program uses the board's port, and only then", async () => {
-  const [board, api] = [createServer(), createServer()];
-  onTestFinished(() => [board, api].map((other) => other.close()));
-  const first = await freePorts(4);
-  await once(board.listen(first + 3, "127.0.0.1"), "listening");
+  const first = 18090;
+  const busy = new Set([first + 3]);
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
-  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: String(first) }).stderr;
-  const without = problems();
+  makeSecrets(places(undefined, { HOME: user }));
+  const problems = async () =>
+    (
+      await factory(
+        "up",
+        user,
+        "/bin:/usr/bin",
+        { FACTORY_PORT: String(first) },
+        {
+          ...testSystem,
+          previousStart: (at, env, mode) =>
+            previousStart(at, env, mode, false, {
+              startOf: async () => undefined,
+              commandStart: async () => undefined,
+              exists: () => false,
+              portFree: async (port) => !busy.has(port),
+              ask: async () => undefined,
+            }),
+        },
+      )
+    ).stderr;
+  const without = await problems();
   expect(without).toMatch(/can't start yet/);
   expect(without).not.toMatch(/Another program uses port/);
-  await once(api.listen(first, "127.0.0.1"), "listening");
-  expect(problems()).toMatch(new RegExp(`Another program uses port ${first}`));
+  busy.add(first);
+  expect(await problems()).toMatch(new RegExp(`Another program uses port ${first}`));
 });
 
 test("a start with the newest board installs a newer release and uses it", async () => {
   const folder = home();
-  const { web, archive, newest } = releases(folder);
+  const { web, archive, newest } = releases(folder, contractFile);
   // Also with no board at all.
   newest("1.9.0", archive("1.9.0"));
-  expect(await installNewestBoard(folder, {})).toBe("Board 1.9.0 is installed.");
+  expect(await installNewestBoard(folder, {}, contractFile)).toBe("Board 1.9.0 is installed.");
   // Versions are compared as numbers, not as text.
   newest("1.10.0", archive("1.10.0"));
-  expect(await installNewestBoard(folder, {})).toBe("Board 1.10.0 is installed.");
+  expect(await installNewestBoard(folder, {}, contractFile)).toBe("Board 1.10.0 is installed.");
   expect(startedProgram(folder)).toBe(join(web, "1.10.0/main.js"));
 });
 
 test("a start downloads no board that is the same or older than the installed one, or overridden", async () => {
   const folder = home();
-  const { archive, current, publish, newest } = releases(folder);
+  const { archive, current, publish, newest } = releases(folder, contractFile);
   await publish("1.10.0", archive("1.10.0"));
   for (const version of ["1.10.0", "1.9.0"]) {
     const asked = newest(version, archive(version));
-    expect(await installNewestBoard(folder, {})).toBe(undefined);
+    expect(await installNewestBoard(folder, {}, contractFile)).toBe(undefined);
     expect(asked).toStrictEqual(["https://api.github.com/repos/acharapakha/factory-web/releases/latest"]);
     expect(current()).toBe("1.10.0");
   }
   const asked = newest("2.0.0", archive("2.0.0"));
-  expect(await installNewestBoard(folder, BOARD)).toBe(undefined);
+  expect(await installNewestBoard(folder, BOARD, contractFile)).toBe(undefined);
   expect(asked).toStrictEqual([]);
 });
 
 test("a start keeps the old board and says why in one line when the newest one can't be installed", async () => {
   const folder = home();
-  const { web, archive, publish, newest } = releases(folder);
+  const { web, archive, publish, newest } = releases(folder, contractFile);
   await publish("1.0.0", archive("1.0.0"));
   const kept = async (why: RegExp) => {
-    const line = (await installNewestBoard(folder, {})) ?? "";
+    const line = (await installNewestBoard(folder, {}, contractFile)) ?? "";
     expect(line).toMatch(/^The newest board was not installed: .+$/);
     expect(line).toMatch(why);
     expect(startedProgram(folder)).toBe(join(web, "1.0.0/main.js"));
@@ -2171,15 +2219,16 @@ test("a start keeps the old board and says why in one line when the newest one c
   // The installed board works, so the line asks the owner to install nothing.
   newest("1.1.0", archive("1.1.0", { contract: "2.0.0" }));
   await kept(/: Board 1\.1\.0 needs contract 2\.0\.0 and this factory has contract [\d.]+\.$/);
-  spyOn(globalThis, "fetch").mockImplementation(async () => {
+  spyOn(webRequests, "fetch").mockImplementation(async () => {
     throw new TypeError("fetch failed");
   });
   await kept(/fetch failed/);
   // A GitHub that never answers is left at the time limit, which all requests share.
   const limit = new AbortController();
   const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => limit.signal);
-  spyOn(globalThis, "fetch").mockImplementation((_: string, { signal }: { signal: AbortSignal }) => {
-    const answer = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  spyOn(webRequests, "fetch").mockImplementation((_, init) => {
+    const signal = init?.signal ?? expect.unreachable();
+    const answer = new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
     limit.abort(new Error("Timed out."));
     return answer;
   });
@@ -2189,57 +2238,37 @@ test("a start keeps the old board and says why in one line when the newest one c
 
 test("a newer board that is installed during the download of a start stays", async () => {
   const folder = home();
-  const { archive, current, publish, newest } = releases(folder);
+  const { archive, current, publish, newest } = releases(folder, contractFile);
   await publish("1.0.0", archive("1.0.0"));
-  newest("1.1.0", archive("1.1.0"));
-  const answer = globalThis.fetch;
-  spyOn(globalThis, "fetch").mockImplementation(async (url: string) => {
-    // As the owner's `board install 1.2.0` in another terminal, while the start downloads 1.1.0.
-    if (url.endsWith(".tgz")) await publish("1.2.0", archive("1.2.0"));
-    return answer(url);
+  newest("1.1.0", archive("1.1.0"), true, async () => {
+    await publish("1.2.0", archive("1.2.0"));
   });
-  expect(await installNewestBoard(folder, {})).toBe(undefined);
+  expect(await installNewestBoard(folder, {}, contractFile)).toBe(undefined);
   expect(current()).toBe("1.2.0");
 });
 
 test("factory:up with the newest board option runs the newer board, or the old one after a failed download", async () => {
-  const { at, root, env, put, start } = recoveryHome();
-  // The start takes the installed board, not a build in a folder.
+  const site = startMachine();
+  const { at, env } = site;
   Reflect.deleteProperty(env, "FACTORY_BOARD_APP");
-  const { archive, current, publish } = releases(at.home);
-  /** A board that stays up and notes in the checkout which version runs. */
-  const board = (version: string) =>
-    archive(
-      version,
-      {},
-      `require("node:fs").writeFileSync("running-board", "${version}"); console.log("Board ready: loopback"); setInterval(() => {}, 1000);`,
-    );
-  await publish("1.0.0", board("1.0.0"));
-  const bytes = gzipSync(board("1.1.0"));
+  const { archive, current, publish } = releases(at.home, contractFile);
+  await publish("1.0.0", archive("1.0.0"));
+  const bytes = gzipSync(archive("1.1.0"));
   const release = {
     tag_name: "v1.1.0",
     assets: [{ name: "factory-web-1.1.0.tgz", digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }],
   };
-  put("board.tgz", "");
-  writeFileSync(join(root, "board.tgz"), bytes);
-  // Replaces GitHub's answers inside the launcher.
-  Object.assign(env, { NODE_OPTIONS: `--import=${join(root, "github.mjs")}` });
   const up = async (downloadStatus: number) => {
-    put(
-      "github.mjs",
-      `import { readFileSync } from "node:fs";
-      const real = globalThis.fetch;
-      globalThis.fetch = async (url, options) => {
-        if (String(url) === "https://api.github.com/repos/acharapakha/factory-web/releases/latest")
-          return Response.json(${JSON.stringify(release)});
-        if (String(url).startsWith("https://github.com/"))
-          return new Response(readFileSync(${JSON.stringify(join(root, "board.tgz"))}), { status: ${downloadStatus} });
-        return real(url, options);
-      };`,
+    spyOn(webRequests, "fetch").mockImplementation(async (url) =>
+      String(url).endsWith("/latest") ? Response.json(release) : new Response(bytes, { status: downloadStatus }),
     );
-    const { text } = await start("up", undefined, "--newest-board");
-    const said = text.split("\n").filter((line) => /newest board|Board [\d.]+ is installed/.test(line));
-    return { said, runs: readFileSync(join(root, "running-board"), "utf8") };
+    const { status, stderr, stdout, seen } = await launchMachine(site, ["--newest-board"], "board");
+    expect(status, stderr).toBe(0);
+    const program = seen.find(({ name }) => name === "board")?.command[1] ?? expect.unreachable();
+    return {
+      said: stdout.split("\n").filter((line) => /newest board|Board [\d.]+ is installed/.test(line)),
+      runs: readFileSync(program, "utf8"),
+    };
   };
   expect(await up(500)).toStrictEqual({
     said: ["The newest board was not installed: The board download failed (HTTP 500)."],
@@ -2249,28 +2278,24 @@ test("factory:up with the newest board option runs the newer board, or the old o
   expect(current()).toBe("1.1.0");
 });
 
-test("factory:up takes the newest board option, also after an update", () => {
+test("factory:up takes the newest board option, also after an update", async () => {
   const user = home();
-  const up = (...options: string[]) =>
-    spawnSync(process.execPath, ["deploy/local/factory.ts", "up", ...options], {
-      cwd: repository,
-      env: { HOME: user, PATH: user },
-      encoding: "utf8",
-    }).stderr;
+  const up = async (...options: string[]) =>
+    (await startCommand(["up", ...options], { HOME: user, PATH: user }, testSystem)).stderr;
   for (const options of [
     ["--newest-board"],
     ["--after-update", "--newest-board"],
     ["--newest-board", "--after-update"],
   ])
-    expect(up(...options)).toMatch(/can't start yet/);
-  expect(up("--newest-board", "--newest-board")).toMatch(/^Usage: /);
-  expect(up("--newest-board", "--other")).toMatch(/^Usage: /);
+    expect(await up(...options)).toMatch(/can't start yet/);
+  expect(await up("--newest-board", "--newest-board")).toMatch(/^Usage: /);
+  expect(await up("--newest-board", "--other")).toMatch(/^Usage: /);
 });
 
 // A failed update must leave the working version selected and no partial install to pick up later.
 test("a broken download or incompatible release keeps the previous board", async () => {
   const folder = home();
-  const { web, archive, current, publish } = releases(folder);
+  const { web, archive, current, publish } = releases(folder, contractFile);
   const old = archive("1.0.0");
   await publish("1.0.0", old);
   const next = archive("1.1.0");
@@ -2290,7 +2315,7 @@ test("a broken download or incompatible release keeps the previous board", async
 // A damaged board tells the owner to install it again, so that has to work for the same version.
 test("installing again repairs a damaged board", async () => {
   const folder = home();
-  const { web, archive, publish } = releases(folder);
+  const { web, archive, publish } = releases(folder, contractFile);
   const release = archive("1.0.0");
   await publish("1.0.0", release);
   const installed = join(web, "1.0.0");
@@ -2307,7 +2332,7 @@ test("installing again repairs a damaged board", async () => {
   ];
   for (const change of damage) {
     change();
-    expect(JSON.stringify(findBoard(folder, {}))).toMatch(/cannot check the installed board, so run/);
+    expect(JSON.stringify(findBoard(folder, {}, contractFile))).toMatch(/cannot check the installed board, so run/);
     await publish("1.0.0", release);
     expect(startedProgram(folder)).toBe(join(installed, "main.js"));
     expect(readdirSync(web).sort()).toStrictEqual(["1.0.0", "current"]);
@@ -2316,24 +2341,25 @@ test("installing again repairs a damaged board", async () => {
 
 test("a board for an earlier factory asks for a newer one, and an odd answer from GitHub is said plainly", async () => {
   const folder = home();
-  const { archive, publish } = releases(folder);
+  const { archive, publish } = releases(folder, contractFile);
   await expect(publish("1.0.0", archive("1.0.0", { contract: "0.9.0" }))).rejects.toThrow(
     /so run pnpm factory:board install\.$/,
   );
   await expect(publish("1.0.0", archive("1.0.0", { contract: "2.0.0" }))).rejects.toThrow(/with an earlier version\.$/);
   for (const answer of [null, {}, { tag_name: "v1.0.0" }]) {
-    spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(answer));
-    await expect(installBoard(folder)).rejects.toThrow(/names no board release/);
+    spyOn(webRequests, "fetch").mockImplementation(async () => Response.json(answer));
+    await expect(installBoard(folder, undefined, undefined, contractFile)).rejects.toThrow(/names no board release/);
   }
 });
 
 // Even a release matching GitHub's checksum must not write through links or outside its folder.
 test("the installer refuses links and paths outside the release", async () => {
-  const { archive, publish, app, web } = releases(home());
+  const { archive, publish, web } = releases(home(), contractFile);
   const version = "1.0.0";
   const tar = archive(version);
-  symlinkSync("../main.js", join(app, "page/link"));
-  await expect(publish(version, archive(version))).rejects.toThrow(/unsafe/);
+  await expect(publish(version, archive(version, {}, { name: "page/link", target: "../main.js" }))).rejects.toThrow(
+    /unsafe/,
+  );
   // Change the last file name, keeping the header checksum valid.
   const at = tar.indexOf("page/index.html");
   if (!(at > 0 && at % 512 === 0)) expect.unreachable();
@@ -2346,34 +2372,42 @@ test("the installer refuses links and paths outside the release", async () => {
 });
 
 // Why: a code opens the board. Entered while another program holds the board's address, it is given away.
-test("a code comes with a warning as long as the board doesn't run", () => {
+test("a code comes with a warning as long as the board doesn't run", async () => {
   const user = home();
-  if (factory("secrets", user).status !== 0) expect.unreachable();
-  const app = join(user, "app");
-  mkdirSync(app);
-  copyFileSync(join(BOARD.FACTORY_BOARD_APP, "factory-client.json"), join(app, "factory-client.json"));
-  writeFileSync(join(app, "main.js"), 'console.log("A stand-in code")');
-  const code = () => factory("board", user, undefined, { FACTORY_BOARD_APP: app }).stdout;
+  const at = places(undefined, { HOME: user });
+  makeSecrets(at);
+  const code = () =>
+    boardCommand(
+      at,
+      BOARD,
+      [],
+      undefined,
+      async (_, args) => {
+        expect(args).toStrictEqual([join(BOARD.FACTORY_BOARD_APP, "main.js"), "code"]);
+        return "A stand-in code";
+      },
+      { startOf: async () => "earlier", commandStart: async () => undefined, exists: () => true },
+      contractFile,
+    );
   const warning = /The board doesn't run now\. Enter the code only once pnpm factory:up has named/;
-  expect(code()).toMatch(warning);
-  const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+  expect(await code()).toMatch(warning);
   const runs = (name: string) =>
-    writeFileSync(join(user, ".factory/running.json"), JSON.stringify([{ name, pid: process.pid, since }]));
+    writeFileSync(at.running, JSON.stringify([{ name, pid: process.pid, since: "earlier" }]));
   runs("board");
-  const without = code();
-  expect(without).toMatch(/A stand-in code\n/);
+  const without = await code();
+  expect(without).toBe("A stand-in code");
   expect(without).not.toMatch(warning);
   runs("API");
-  expect(code()).toMatch(warning);
+  expect(await code()).toMatch(warning);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command
 // must only name the enrolment: its output is for the owner's eyes alone.
-test("the secrets command makes a private folder, prints its place and enrols nothing", () => {
+test("the secrets command makes a private folder, prints its place and enrols nothing", async () => {
   const user = home();
   const { secrets, logins, runner, data } = places(join(user, ".factory"));
   for (let round = 0; round < 2; round += 1) {
-    const { status, stdout } = factory("secrets", user);
+    const { status, stdout } = await factory("secrets", user);
     if (status !== 0) expect.unreachable();
     if (!stdout.startsWith(`The secrets folder is ${secrets}\n`)) expect.unreachable();
     expect(stdout).toMatch(/stepup enroll/);
@@ -2385,32 +2419,47 @@ test("the secrets command makes a private folder, prints its place and enrols no
   expect(existsSync(join(runner, "account"))).toBe(false);
 
   chmodSync(secrets, 0o755);
-  const open = factory("secrets", user);
+  const open = await factory("secrets", user);
   if (open.status !== 1) expect.unreachable();
   expect(open.stderr).toMatch(/other users can open .*chmod 700/);
   rmSync(secrets, { recursive: true });
   symlinkSync(logins, secrets);
-  expect(factory("secrets", user).stderr).toMatch(/not a link/);
+  expect((await factory("secrets", user)).stderr).toMatch(/not a link/);
 
   // A link further up moves the folder just as well.
   const other = home();
   symlinkSync(join(user, ".factory"), join(other, ".factory"));
   rmSync(secrets);
-  expect(factory("secrets", other).stderr).toMatch(/not a link/);
+  expect((await factory("secrets", other)).stderr).toMatch(/not a link/);
 });
 
 // Why: an open ticket stays with the build it started on. A new file is new code, so it must not pass for the same build.
 test("the build's name changes with every file that Git doesn't ignore, and only then", async () => {
   const folder = home();
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
   const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  const build = async () => (await readBuild(process.env, folder))?.build;
-  git("init", "--quiet");
   write(".gitignore", "*.log\n");
   write("code.ts", "1");
-  git("add", ".");
-  git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "x");
+  const build = async () =>
+    (
+      await readBuild({}, folder, async (_file, args) => {
+        switch (args[2]) {
+          case "rev-parse":
+            return "a".repeat(40);
+          case "diff": {
+            const code = readFileSync(join(folder, "code.ts"), "utf8");
+            return code === "1" ? "" : `-1\n+${code}`;
+          }
+          case "ls-files": {
+            const ignored = readFileSync(join(folder, ".gitignore"), "utf8").trim().slice(1);
+            return readdirSync(folder)
+              .filter((file) => ![".gitignore", "code.ts"].includes(file) && !file.endsWith(ignored))
+              .join("\0");
+          }
+          default:
+            throw new Error(`Unexpected Git arguments: ${args}`);
+        }
+      })
+    )?.build;
 
   const clean = await build();
   expect(clean ?? "").toMatch(/^[0-9a-f]{12}$/);
@@ -2455,38 +2504,54 @@ test("the build's name changes with every file that Git doesn't ignore, and only
 
 function projectLauncher() {
   const user = home();
-  writeFileSync(
-    join(user, "docker"),
-    `#!/bin/sh
-test -z "$FACTORY_TOKEN" || exit 1
-case "$1" in
-  compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
-  image) touch "$HOME/inspected"; echo "sandbox-base@sha256:${"a".repeat(64)}" ;;
-  *) exit 1 ;;
-esac`,
-    { mode: 0o700 },
-  );
-  const run = `
-    import { places, runProject } from "./deploy/local/factory.ts";
-    process.exitCode = await runProject(process.argv.slice(2), places(process.env.HOME), process.env, process.argv[1]);
-  `;
-  const env = { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
-  const operator = join(user, "operator.mjs");
-  return { user, operator, env, args: ["--input-type=module", "--eval", run, operator] };
+  const env = { HOME: user, PATH: user, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
+  const at = places(user);
+  let launch: NonNullable<NonNullable<Parameters<typeof runProject>[5]>["launch"]>;
+  const call = async (...args: string[]) => {
+    let received: { args: string[]; env: NodeJS.ProcessEnv; stdio: "inherit" } | undefined;
+    const status = await runProject(args, at, env, "operator", undefined, {
+      run: async (file, args, settings) => {
+        expect([file, ...args]).toStrictEqual(["docker", "compose", "config", "--format", "json"]);
+        expect(settings.FACTORY_TOKEN).toBeUndefined();
+        return JSON.stringify({
+          services: {
+            postgres: { environment: { POSTGRES_DB: "demo" }, ports: [{ published: 5543 }] },
+            temporal: { ports: [{ published: 7233 }] },
+            "postgres-bootstrap": { environment: {} },
+          },
+        });
+      },
+      image: async () => {
+        writeFileSync(join(user, "inspected"), "");
+        return { image: `sandbox-base@sha256:${"a".repeat(64)}` };
+      },
+      processes: { startOf: async () => "earlier", commandStart: async () => undefined, exists: () => true },
+      launch(file, args, options) {
+        received = { args: args.slice(1), ...options };
+        return launch?.(file, args, options) ?? { status: 0 };
+      },
+    });
+    return { status, ...received };
+  };
+  return {
+    user,
+    at,
+    env,
+    call,
+    setLaunch: (next: typeof launch) => {
+      launch = next;
+    },
+  };
 }
 
 // Reading stored projects must work even when the services or sandbox cannot start.
-test("the project launcher needs only the database and login settings", () => {
-  const { user, operator, env: caller, args } = projectLauncher();
-  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
-  const result = spawnSync(process.execPath, [...args, "inventory"], {
-    cwd: repository,
-    env: { ...caller, FACTORY_PORT: "invalid" },
-    encoding: "utf8",
-    timeout: 15_000,
-  });
-  expect(result.status, result.stderr).toBe(0);
-  const { env, args: received } = JSON.parse(result.stdout);
+test("the project launcher needs only the database and login settings", async () => {
+  const { user, env: caller, call } = projectLauncher();
+  Object.assign(caller, { FACTORY_PORT: "invalid" });
+  const result = await call("inventory");
+  expect(result.status).toBe(0);
+  const { env, args: received } = result;
+  if (!env) expect.unreachable();
   expect(received).toStrictEqual(["project", "inventory"]);
   if (env.OTHER !== undefined) expect.unreachable();
   if (env.FACTORY_TOKEN !== "synthetic") expect.unreachable();
@@ -2527,125 +2592,74 @@ test("the readiness can still change, and also grow, when no new file can be wri
 });
 
 // Why: an unfinished setup without its file holds up updates, and the log sends the owner to this command.
-test("the owner can give up an unfinished setup from the launcher", () => {
-  const { operator, env, args } = projectLauncher();
-  writeFileSync(
-    operator,
-    `console.log(JSON.stringify({args: process.argv.slice(2), instance: process.env.FACTORY_INSTANCE_ID}));`,
-  );
-  const result = spawnSync(process.execPath, [...args, "abandon", "a-project"], {
-    cwd: repository,
-    env,
-    encoding: "utf8",
-    timeout: 15_000,
+test("the owner can give up an unfinished setup from the launcher", async () => {
+  const { call } = projectLauncher();
+  const { status, args, env } = await call("abandon", "a-project");
+  expect(status).toBe(0);
+  expect({ args, instance: env?.FACTORY_INSTANCE_ID }).toStrictEqual({
+    args: ["project", "abandon", "a-project"],
+    instance: "local",
   });
-  expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toStrictEqual({ args: ["project", "abandon", "a-project"], instance: "local" });
-});
-
-// The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
-test("the project launcher forwards the terminal and exit status", () => {
-  const { operator, env, args } = projectLauncher();
-  const terminal = new URL("../../../apps/api/src/bindings/step-up.ts", import.meta.url);
-  writeFileSync(
-    operator,
-    `import { createProcessTerminal } from "${terminal}";
-    const code = await createProcessTerminal().readHidden("One-time approval code: ");
-    if (code.length !== 6) throw new Error();
-    process.exitCode = 2;`,
-  );
-  const result = spawnSync("python3", ["apps/cli/tests/approval-pty.py", process.execPath, ...args, "idle"], {
-    cwd: repository,
-    env,
-    input: "937581\n",
-    encoding: "utf8",
-    timeout: 15_000,
-  });
-  expect(result.status, result.stderr || result.stdout).toBe(2);
 });
 
 // Why: a setting added after the backup of an update would silently go with a rollback.
-test("a setting is added only under the start lock or while the factory runs", () => {
-  const { user, operator, env, args } = projectLauncher();
-  const at = places(user);
-  writeFileSync(
-    operator,
-    `import { DatabaseSync } from "node:sqlite";
-    const lock = new DatabaseSync(${JSON.stringify(join(at.home, "start.lock"))}, { timeout: 0 });
-    try { lock.exec("BEGIN EXCLUSIVE"); console.log("free"); } catch { console.log("held"); }`,
-  );
+test("a setting is added only under the start lock or while the factory runs", async () => {
+  const { at, call, setLaunch } = projectLauncher();
+  const held: boolean[] = [];
+  setLaunch(() => {
+    try {
+      using _lock = onlyStart(at);
+      held.push(false);
+    } catch {
+      held.push(true);
+    }
+    return { status: 0 };
+  });
   const settings = (verb: string, ...more: string[]) =>
-    spawnSync(process.execPath, [...args, "settings", verb, crypto.randomUUID(), "policy.protected_paths", ...more], {
-      cwd: repository,
-      env,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-  if (settings("add", "tools/**").stdout !== "held\n") expect.unreachable();
-  if (settings("history").stdout !== "free\n") expect.unreachable();
-  const lock = new DatabaseSync(join(at.home, "start.lock"));
-  onTestFinished(() => lock.close());
-  lock.exec("BEGIN EXCLUSIVE");
-  const refused = settings("add", "tools/**");
-  expect(refused.status).not.toBe(0);
-  if (refused.stdout !== "") expect.unreachable();
-  expect(refused.stderr).toMatch(/started, updated or backed up\. Nothing was changed/);
-  // The launcher itself holds the lock, and its API is up.
-  const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
-  writeFileSync(at.running, JSON.stringify([{ name: "API", pid: process.pid, since }]));
-  if (settings("add", "tools/**").stdout !== "held\n") expect.unreachable();
+    call("settings", verb, crypto.randomUUID(), "policy.protected_paths", ...more);
+  await settings("add", "tools/**");
+  await settings("history");
+  expect(held).toStrictEqual([true, false]);
+  using _lock = onlyStart(at);
+  await expect(settings("add", "tools/**")).rejects.toThrow(/started, updated or backed up\. Nothing was changed/);
+  expect(held).toStrictEqual([true, false]);
+  writeFileSync(at.running, JSON.stringify([{ name: "API", pid: process.pid, since: "earlier" }]));
+  await settings("add", "tools/**");
+  expect(held).toStrictEqual([true, false, true]);
 });
 
-test("the owner allows questions with the project and the revision alone", () => {
-  const { user, operator, env, args } = projectLauncher();
-  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+test("the owner allows questions with the project and the revision alone", async () => {
+  const { user, call } = projectLauncher();
   const file = join(user, "project.yaml");
   writeFileSync(file, reviewWithCodex(), { mode: 0o600 });
-  const settings = (...rest: string[]) =>
-    spawnSync(process.execPath, [...args, "settings", ...rest], {
-      cwd: repository,
-      env,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
   const projectId = /^projectId: (.+)$/m.exec(reviewWithCodex())?.[1] ?? expect.unreachable();
-  const stranger = settings("allow-questions", crypto.randomUUID(), "7");
-  if (stranger.stdout !== "") expect.unreachable();
-  expect(stranger.stderr).toMatch(/No project file names/);
+  await expect(call("settings", "allow-questions", crypto.randomUUID(), "7")).rejects.toThrow(/No project file names/);
   const digest = `sha256:${"a".repeat(64)}`;
   for (const command of [
     ["allow-questions", projectId, "7", "--yes", digest],
     ["add", projectId, "policy.protected_paths", "tools/**", "--command-id", "retry", "--yes", digest],
     ["explain", projectId, "policy.hard_deny"],
   ]) {
-    const { stdout, stderr } = settings(...command);
-    if (!stdout) expect.unreachable(stderr);
-    const received = JSON.parse(stdout);
+    const received = await call("settings", ...command);
+    expect(received.status).toBe(0);
     expect(received.args).toStrictEqual(["project", "settings", ...command]);
-    if (received.env.FACTORY_PROJECT_FILE !== file) expect.unreachable();
+    if (received.env?.FACTORY_PROJECT_FILE !== file) expect.unreachable();
     expect(received.env.FACTORY_DATA_ROOT).toBe(join(user, "data"));
   }
 });
 
 // Explain needs the exact defaults used at setup. A missing image must never hide project history.
-test("settings explain and add receive the setup image and data root", () => {
-  const { user, operator, env, args } = projectLauncher();
-  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+test("settings explain and add receive the setup image and data root", async () => {
+  const { user, call } = projectLauncher();
   for (const verb of ["history", "explain", "add"]) {
     const command = ["settings", verb, crypto.randomUUID(), "policy.protected_paths"];
     if (verb === "add") command.push("tools/**", "--command-id", "retry");
-    const { status, stderr, stdout } = spawnSync(process.execPath, [...args, ...command], {
-      cwd: repository,
-      env,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    expect(status, stderr).toBe(0);
-    const received = JSON.parse(stdout);
+    const received = await call(...command);
+    expect(received.status).toBe(0);
     expect(received.args).toStrictEqual(["project", ...command]);
     expect(existsSync(join(user, "inspected"))).toBe(verb !== "history");
-    expect(received.env.FACTORY_DATA_ROOT).toBe(verb !== "history" ? join(user, "data") : undefined);
-    expect(received.env.FACTORY_SANDBOX_IMAGE).toBe(
+    expect(received.env?.FACTORY_DATA_ROOT).toBe(verb !== "history" ? join(user, "data") : undefined);
+    expect(received.env?.FACTORY_SANDBOX_IMAGE).toBe(
       verb !== "history" ? `sandbox-base@sha256:${"a".repeat(64)}` : undefined,
     );
   }

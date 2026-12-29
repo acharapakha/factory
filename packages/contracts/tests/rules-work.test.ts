@@ -41,9 +41,12 @@ const PER_ITEM = 6;
 
 const LENGTH = 20_000;
 
+const reviewedPlan = fixtureValue("publication/ReviewedPlan/without-grant.json");
+const feature = fixtureValue("work/WorkDefinition/feature.json");
+
 test("a fact payload uses the caller's step counter once", () => {
   const value = {
-    ...fixtureValue("publication/ReviewedPlan/without-grant.json"),
+    ...reviewedPlan,
     edges: [{ edgeId: "edge-1", fromNodeId: "node-a", toNodeId: "node-b", kind: "blocks" }],
   };
   const fact = {
@@ -62,23 +65,23 @@ test("a fact payload uses the caller's step counter once", () => {
 // Why: a recursive cycle search overflows the stack on a long plan; a long chain must pass and the same chain
 // closed into a loop must be one plan-graph finding, in steps linear in the plan.
 test("a 20,000-node plan chain passes, and closing it into a loop is one plan-graph finding", () => {
-  const plan = fixtureValue("publication/ReviewedPlan/without-grant.json");
-  const [node] = Array.isArray(plan.nodes) ? plan.nodes : [];
+  const [node] = Array.isArray(reviewedPlan.nodes) ? reviewedPlan.nodes : [];
   if (!isRecord(node)) expect.unreachable();
-  const nodes = Array.from({ length: LENGTH }, (_, i) => ({ ...node, nodeId: `n-${i}` }));
-  const edges = Array.from({ length: LENGTH - 1 }, (_, i) => ({
-    edgeId: `e-${i}`,
-    fromNodeId: `n-${i}`,
-    toNodeId: `n-${i + 1}`,
-    kind: "blocks",
-  }));
-  const chain = metered({ ...plan, nodes, edges });
+  const nodes = [{ ...node, nodeId: "n-0" }];
+  const edges = [];
+  let previous = "n-0";
+  for (let i = 1; i < LENGTH; i += 1) {
+    const nodeId = `n-${i}`;
+    nodes.push({ ...node, nodeId });
+    edges.push({ edgeId: `e-${i - 1}`, fromNodeId: previous, toNodeId: nodeId, kind: "blocks" });
+    previous = nodeId;
+  }
+  const plan = { ...reviewedPlan, nodes, edges };
+  const chain = metered(plan);
   expect(chain.found).toStrictEqual([]);
   if (!(chain.steps <= PER_ITEM * (nodes.length + edges.length))) expect.unreachable(`${chain.steps} steps`);
-  const loop = [...edges, { edgeId: "e-back", fromNodeId: `n-${LENGTH - 1}`, toNodeId: "n-0", kind: "blocks" }];
-  expect(checkRules({ ...plan, nodes, edges: loop }).map((v) => [v.rule, v.what])).toStrictEqual([
-    ["plan-graph", "the plan graph has a cycle"],
-  ]);
+  edges.push({ edgeId: "e-back", fromNodeId: previous, toNodeId: "n-0", kind: "blocks" });
+  expect(checkRules(plan).map((v) => [v.rule, v.what])).toStrictEqual([["plan-graph", "the plan graph has a cycle"]]);
 });
 
 interface Edge {
@@ -106,13 +109,12 @@ const deliver = (edgeId: string, from: string): Edge => ({
 });
 
 /** The feature pack with its graph replaced: a human checkpoint in every listed stage, no spawns. */
-function pack(stages: readonly string[], edges: readonly Edge[], checkpointStages: readonly string[]): object {
+function pack(stages: readonly string[], checkpointStages: readonly string[]) {
   const humanCheckpoints = checkpointStages.map((stageId) => ({ checkpointId: `c-${stageId}`, stageId }));
   return {
-    ...fixtureValue("work/WorkDefinition/feature.json"),
+    ...feature,
     initialStage: stages[0],
     stages: stages.map((stageId) => ({ stageId })),
-    edges,
     requiredOutputs: [],
     humanCheckpoints,
     completionPredicates: humanCheckpoints.map((c) => ({ variant: "checkpoint_passed", checkpointId: c.checkpointId })),
@@ -122,10 +124,10 @@ function pack(stages: readonly string[], edges: readonly Edge[], checkpointStage
 }
 
 /** Checks a pack with a meter and holds the steps to the linear budget. */
-function checkPack(stages: readonly string[], edges: readonly Edge[], checkpointStages: readonly string[]) {
-  const { found, steps } = metered(pack(stages, edges, checkpointStages));
-  if (!(steps <= PER_ITEM * (stages.length + edges.length)))
-    expect.unreachable(`${steps} steps for ${stages.length + edges.length}`);
+function checkPack(graph: ReturnType<typeof pack>, edges: readonly Edge[]) {
+  const { found, steps } = metered({ ...graph, edges });
+  const size = graph.stages.length + edges.length;
+  if (!(steps <= PER_ITEM * size)) expect.unreachable(`${steps} steps for ${size}`);
   return tally(found);
 }
 
@@ -135,8 +137,9 @@ const capped = (n: number): [number, number] => [RULE_REPORT_CAP, n - RULE_REPOR
 test("an 8,000-stage chain with a checkpoint in every stage passes, and a shortcut bypasses each inner stage", () => {
   const stages = Array.from({ length: 8_000 }, (_, i) => `s-${i}`);
   const edges = [...stages.slice(1).map((s, i) => toStage(`e-${i}`, `s-${i}`, s)), deliver("done", "s-7999")];
-  expect(checkPack(stages, edges, stages)).toStrictEqual({});
-  expect(checkPack(stages, [...edges, toStage("skip", "s-0", "s-7999")], stages)).toStrictEqual({
+  const graph = pack(stages, stages);
+  expect(checkPack(graph, edges)).toStrictEqual({});
+  expect(checkPack(graph, [...edges, toStage("skip", "s-0", "s-7999")])).toStrictEqual({
     "work-path-guarded": capped(7_998),
   });
 });
@@ -150,7 +153,7 @@ test("an 8,000-stage chain with every stage looping back to the second stays lin
     ...stages.slice(2).map((s) => toStage(`back-${s}`, s, "s-1")),
     deliver("done", "s-7999"),
   ];
-  expect(checkPack(stages, edges, stages)).toStrictEqual({});
+  expect(checkPack(pack(stages, stages), edges)).toStrictEqual({});
 });
 
 // Why: a hub with many branches, each with its own checkpoint and its own delivery, bypasses every branch's
@@ -158,7 +161,7 @@ test("an 8,000-stage chain with every stage looping back to the second stays lin
 test("a 5,000-branch star pack reports every bypassed branch", () => {
   const branches = Array.from({ length: 5_000 }, (_, i) => `b-${i}`);
   const edges = branches.flatMap((b) => [toStage(`to-${b}`, "hub", b), deliver(`done-${b}`, b)]);
-  expect(checkPack(["hub", ...branches], edges, branches)).toStrictEqual({ "work-path-guarded": capped(5_000) });
+  expect(checkPack(pack(["hub", ...branches], branches), edges)).toStrictEqual({ "work-path-guarded": capped(5_000) });
 });
 
 // Why: each capped edge's onCap chain must be resolved once, not walked again from every edge.
@@ -171,13 +174,14 @@ test("a 10,000-edge onCap chain that ends uncapped passes, and closing it into a
       ...(i < n - 1 ? { cap: 1, onCap: `e-${i + 1}` } : {}),
     }),
   );
-  expect(checkPack(["s"], chain, [])).toStrictEqual({});
+  const graph = pack(["s"], []);
+  expect(checkPack(graph, chain)).toStrictEqual({});
   const loop = [...chain.slice(0, -1), { ...deliver(`e-${n - 1}`, "s"), cap: 1, onCap: "e-0" }];
-  expect(checkPack(["s"], [...loop, deliver("out", "s")], [])).toStrictEqual({ "work-edges": capped(n) });
+  expect(checkPack(graph, [...loop, deliver("out", "s")])).toStrictEqual({ "work-edges": capped(n) });
 });
 
 // Why: one finding per unreachable stage; a list that long must neither overflow push() nor flood the report.
 test("150,000 unreachable stages give a capped work-graph report", () => {
   const stages = ["s-0", ...Array.from({ length: 150_000 }, (_, i) => `x-${i}`)];
-  expect(checkPack(stages, [deliver("done", "s-0")], [])).toStrictEqual({ "work-graph": capped(150_000) });
+  expect(checkPack(pack(stages, []), [deliver("done", "s-0")])).toStrictEqual({ "work-graph": capped(150_000) });
 });

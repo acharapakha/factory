@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
-import { connectProject, inspectTemporal, runWorkers } from "../src/index.ts";
+import { connectProject, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
 
 afterEach(() => {
   jest.useRealTimers();
@@ -45,21 +45,36 @@ async function server(status?: string) {
   return { address: `127.0.0.1:${(http.address() as AddressInfo).port}`, asked, first: first.promise };
 }
 
-async function project(address: string) {
-  const { serveBuild, close } = await connectProject(address, projectId);
+function timeout(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
+async function project(address: string, clock?: Parameters<typeof connectProject>[2]) {
+  const { serveBuild, close } = await connectProject(address, projectId, clock);
   onTestFinished(close);
   return serveBuild;
 }
 
 // Why: Temporal can take the call and not answer while its own parts look for each other. The owner then saw nothing.
 test("a server that never takes the build ends the start at its limit, and the reason says what to do", async () => {
-  const { address, asked } = await server();
-  const serveBuild = await project(address);
-  const began = performance.now();
-  const start = serveBuild("build", new AbortController().signal, 1_000);
-  await expect(start).rejects.toThrow(/Temporal isn't ready.* after 1 s.*pnpm stack:logs temporal.*pnpm stack:down/);
-  const took = performance.now() - began;
-  expect(took > 900, `ended after ${took} ms`).toBeTruthy();
+  const { address, asked, first } = await server();
+  const serveBuild = await project(address, { timeout, retry: async () => {} });
+  jest.useFakeTimers();
+  let ended = false;
+  const start = serveBuild("build", new AbortController().signal, 1_000).finally(() => {
+    ended = true;
+  });
+  const result = expect(start).rejects.toThrow(
+    /Temporal isn't ready.* after 1 s.*pnpm stack:logs temporal.*pnpm stack:down/,
+  );
+  await first;
+  jest.advanceTimersByTime(999);
+  await new Promise(setImmediate);
+  expect(ended).toBe(false);
+  jest.advanceTimersByTime(1);
+  await result;
   expect(asked.length).toBe(1);
 }, 10_000);
 
@@ -67,11 +82,20 @@ test("a server that never takes the build ends the start at its limit, and the r
 // closed meanwhile, that retry ends the process with an error of its own.
 test("the limit also ends the wait between two tries", async () => {
   const { address, asked } = await server(BUSY);
-  const serveBuild = await project(address);
-  const began = performance.now();
-  await expect(serveBuild("build", new AbortController().signal, 300)).rejects.toThrow(/Temporal isn't ready/);
-  const took = performance.now() - began;
-  expect(took < 1_000, `ended after ${took} ms`).toBeTruthy();
+  const waiting = Promise.withResolvers<void>();
+  const serveBuild = await project(address, {
+    timeout,
+    retry: (signal) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+        waiting.resolve();
+      }),
+  });
+  jest.useFakeTimers();
+  const result = expect(serveBuild("build", new AbortController().signal, 300)).rejects.toThrow(/Temporal isn't ready/);
+  await waiting.promise;
+  jest.advanceTimersByTime(300);
+  await result;
   expect(asked.length).toBe(1);
 }, 10_000);
 

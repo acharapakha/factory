@@ -32,7 +32,7 @@ test("a turn retries folder removal once for concurrent closes", async () => {
       const folder = await createRunFolder(root, {});
       keep(folder);
       chmodSync(parent, 0o500);
-      return { command: { path: "/usr/bin/true", args: [], env: {}, cwd: folder.cwd }, program: null };
+      throw new HostProblem("fatal", "prepare_failed");
     },
     format: () => "",
     async *read(reading) {
@@ -58,4 +58,16 @@ test("a turn retries folder removal once for concurrent closes", async () => {
   mkdirSync(root);
   await handle.close();
   expect(existsSync(root)).toBeTruthy();
+});
+
+// A shared parent allows a different user to replace the run folder and read the token.
+test("a writable parent and a preexisting run folder are refused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "turn-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const turn = join(root, "turn");
+  chmodSync(root, 0o777);
+  await expect(createRunFolder(turn, {})).rejects.toMatchObject({ reason: "run_folder_unusable" });
+  chmodSync(root, 0o700);
+  mkdirSync(turn);
+  await expect(createRunFolder(turn, {})).rejects.toMatchObject({ reason: "run_folder_unusable" });
 });

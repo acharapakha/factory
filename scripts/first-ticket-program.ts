@@ -13,7 +13,7 @@ import type { TrackerEntry } from "../apps/api/src/bindings/trackers.ts";
 import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
 import { OtherBuild, serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
-import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { diskCodeHost } from "../apps/worker/tests/stand-ins/real-code-host.ts";
 import { places, up } from "../deploy/local/factory.ts";
 import { findGitHubRepository } from "../packages/connectors/github/src/index.ts";
 import { findLinearTeam } from "../packages/connectors/linear-agent/src/index.ts";

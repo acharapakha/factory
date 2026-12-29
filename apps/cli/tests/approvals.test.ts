@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { setup } from "./terminal-fixture.ts";
+import { readFileSync } from "node:fs";
+import { setup } from "./scenario.ts";
 
 test("a view-only label warns and the title stands quoted below the request", async () => {
   const { run } = await setup("untrusted-title");
@@ -84,18 +84,14 @@ test("approving publication leaves the merge for later and rejecting a merge lea
 
 // Why: a command in a message is copied into a terminal. It must run from the repository's folder and name the project.
 test("reject says what happens now, and its command works as printed", async () => {
-  const { run, baseUrl, stateDir } = await setup();
+  const { run } = await setup();
   const { stdout } = await run("reject", "appr-1", "Fix the retry", "--project", "proj-1");
   expect(stdout).toMatch(/Rejected\. Nothing of this change is pushed or merged/);
   const command = /: (node .*)\n$/.exec(stdout)?.[1] ?? "";
   expect(command).toMatch(/ --project proj-1 status item-1$/);
-  const [, ...args] = command.split(" ");
-  const status = spawnSync(process.execPath, args, {
-    cwd: new URL("../../../", import.meta.url),
-    env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
-    encoding: "utf8",
-    timeout: 5000,
-  });
+  const [runner, program, ...args] = command.split(" ");
+  expect([runner, program]).toStrictEqual(["node", "apps/cli/src/main.ts"]);
+  const status = await run(...args);
   expect(status.stdout, status.stderr).toMatch(/^Item: item-1$/m);
 });
 
@@ -282,7 +278,7 @@ test("send-back is offered, sent once with the owner's words, and refused where 
 });
 
 // Snapshot what the executable actually displays, including control characters in an approval title.
-snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
+const snapshots = readFileSync(new URL("./approvals.test.ts.snapshot", import.meta.url), "utf8");
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {
   test(`approval card reads ${state}`, async () => {
     const { run, observed } = await setup(state);
@@ -290,7 +286,10 @@ for (const state of ["empty", "pending", "voided", "approved", "revoked", "start
     expect(result.status).toBe(state === "pending" ? 2 : 1);
     expect((await observed()).writes).toStrictEqual([]);
     expect(result.stderr.includes("\x1b")).toBe(false);
-    t.assert.snapshot(result.stderr);
+    const heading = `exports[\`approval card reads ${state} 1\`] = \`\n`;
+    const expected = snapshots.split(heading)[1]?.split("\n`;")[0];
+    if (expected === undefined) expect.unreachable(`Missing snapshot for ${state}`);
+    expect(result.stderr).toBe(expected.replaceAll("\\\\", "\\"));
   });
 }
 

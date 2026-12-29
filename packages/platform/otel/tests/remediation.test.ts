@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildTelemetryRemediationRecord as record } from "../src/index.ts";
+import { buildTelemetryRemediationRecord as record } from "@acharapakha/factory-platform/otel";
 
 const detectedAt = "2026-01-30T00:00:00.000Z";
 const traceIds = ["a".repeat(32)];

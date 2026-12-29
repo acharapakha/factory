@@ -1,8 +1,11 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { renameSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { imageProgram, sandboxImage } from "../images.ts";
+import { startCommand } from "./start-command.ts";
+import { startMachine } from "./start-machine.ts";
 
 afterEach(() => {
   mock.restore();
@@ -116,8 +119,33 @@ test("a look only inspects and says how to get the missing image", async () => {
 
 // A look must stay able to list everything that is missing, also when Docker hangs or isn't there.
 test("a program that hangs or can't start has failed, and says so", async () => {
-  const run = imageProgram({ PATH: "/bin:/usr/bin" });
-  const hanging = await run("sleep", ["60"], 200);
+  const child = Object.assign(new EventEmitter(), { pid: 123, stdout: new PassThrough(), stderr: new PassThrough() });
+  const run = imageProgram(
+    {},
+    {
+      start(file) {
+        if (file === "no-such-program")
+          queueMicrotask(() => {
+            child.emit("error", new Error("ENOENT"));
+            child.emit("close", null);
+          });
+        return child;
+      },
+      kill(pid, signal) {
+        expect([pid, signal]).toStrictEqual([-123, "SIGKILL"]);
+        child.emit("close", null, signal);
+      },
+    },
+  );
+  jest.useFakeTimers();
+  let hanging: Awaited<ReturnType<typeof run>>;
+  try {
+    const pending = run("sleep", ["60"], 200);
+    jest.advanceTimersByTime(200);
+    hanging = await pending;
+  } finally {
+    jest.useRealTimers();
+  }
   if (hanging.ok !== false) expect.unreachable();
   expect(hanging.output).toMatch(/Timed out after 0\.2 seconds/);
   // A silent Docker may have the image. A build would put another one in its place.
@@ -131,81 +159,57 @@ test("a program that hangs or can't start has failed, and says so", async () => 
 
 // Only a start that can go ahead should make the owner wait for a build.
 test("up builds once when only the image is missing and skips it without a project", async () => {
-  const bin = mkdtempSync(join(tmpdir(), "image-tools-"));
-  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
-  // The disposable checkout reads Compose settings when its module loads.
-  const config = {
-    services: {
-      postgres: { environment: { POSTGRES_DB: "test" }, ports: [{ published: "5432" }] },
-      temporal: { ports: [{ published: "7233" }] },
-      "postgres-bootstrap": { environment: {} },
-    },
-    volumes: { "postgres-data": { name: "test" } },
+  const { at, root, env: base, system, calls, setRunning } = startMachine();
+  const env = { ...base, FACTORY_SANDBOX_IMAGE: undefined, DOCKER_CONTEXT: "test", FACTORY_TOKEN: "private" };
+  let built = false;
+  let fail = false;
+  let changesStack = false;
+  system.image = (settings) => async (file, args) => {
+    expect(settings.DOCKER_CONTEXT).toBe("test");
+    expect(settings.FACTORY_TOKEN).toBeUndefined();
+    if (args[0] === "image") {
+      calls.push("image inspect");
+      return built ? success(published) : absent;
+    }
+    expect([file, ...args]).toStrictEqual(["images/build.sh", "sandbox-base"]);
+    calls.push("buildx build");
+    if (fail) return failed("out of space");
+    built = true;
+    if (changesStack) setRunning('{"Service":"postgres","Health":"starting"}');
+    return success("");
   };
-  writeFileSync(join(bin, "docker"), `#!/bin/sh\necho '${JSON.stringify(config)}'\n`, { mode: 0o700 });
-  const path = process.env.PATH;
-  process.env.PATH = bin;
-  const { recoveryHome, repository, IMAGE } = await import("./home.ts").finally(() => {
-    process.env.PATH = path;
-  });
-  const { at, root, env, run, put } = recoveryHome();
-  Reflect.deleteProperty(env, "FACTORY_SANDBOX_IMAGE");
-  Object.assign(env, { DOCKER_CONTEXT: "test", FACTORY_TOKEN: "private" });
-  mkdirSync(join(root, "images"));
-  copyFileSync(join(repository, "images/build.sh"), join(root, "images/build.sh"));
-  put(
-    "bin/docker",
-    `#!/bin/sh
-echo "$*" >> "$HOME/checkout/calls"
-case "$1" in
-  image|buildx) test "$DOCKER_CONTEXT" = test && test -z "$FACTORY_TOKEN" || exit 1 ;;
-esac
-case "$1 $2" in
-  "compose config") cat "$HOME/checkout/config" ;;
-  "compose ps") if test -f "$HOME/built" && test -f "$HOME/checkout/other-stack"; then cat "$HOME/checkout/other-stack"; fi ;;
-  "context inspect") echo unix:///socket ;;
-  "image inspect") test -f "$HOME/built" || exit 1; echo "${IMAGE}" ;;
-  "buildx build")
-    test "$PWD" = "$HOME/checkout/images" || exit 1
-    if test -f "$HOME/checkout/fail-build"; then echo "out of space" >&2; exit 1; fi
-    touch "$HOME/built" ;;
-esac
-`,
-  );
-  put("apps/api/src/main.ts", 'if (process.argv[2] === "login") process.exit(1);');
+  const run = (...args: string[]) => startCommand(args, env, system);
   const project = join(at.home, "project.yaml");
-  renameSync(project, join(root, "project"));
-  put("calls", "");
-  const calls = () => readFileSync(join(root, "calls"), "utf8");
-  const missing = run("up");
-  if (missing.status !== 1) expect.unreachable();
+  const saved = join(root, "project");
+  renameSync(project, saved);
+  const missing = await run("up");
+  expect(missing.status).toBe(1);
   expect(missing.stderr).toMatch(/project\.yaml/);
   expect(missing.stderr).not.toMatch(/sandbox-base/);
-  expect(calls()).not.toMatch(/buildx|pull/);
+  expect(calls.join("\n")).not.toMatch(/buildx|pull/);
 
-  renameSync(join(root, "project"), project);
-  expect(run("resume").stderr).toMatch(/There is no image sandbox-base:local/);
-  expect(calls()).not.toMatch(/buildx|pull/);
+  renameSync(saved, project);
+  expect((await run("resume")).stderr).toMatch(/There is no image sandbox-base:local/);
+  expect(calls.join("\n")).not.toMatch(/buildx|pull/);
 
-  put("fail-build", "");
-  const update = run("up", "--after-update");
-  if (update.status !== 1) expect.unreachable();
+  fail = true;
+  const update = await run("up", "--after-update");
+  expect(update.status).toBe(1);
   expect(update.stderr).toMatch(/out of space/);
-  if (calls().match(/^buildx build/gm)?.length !== 1) expect.unreachable();
+  expect(calls.filter((call) => call === "buildx build")).toHaveLength(1);
 
-  rmSync(join(root, "fail-build"));
-  put("calls", "");
-  const start = run("up");
+  fail = false;
+  calls.length = 0;
+  const start = await run("up");
   expect(start.stdout).toMatch(/Building .*few minutes/);
   expect(start.stderr).toMatch(/No login can be made/);
-  expect(calls().match(/^(image inspect|buildx build|pull)/gm)).toStrictEqual([
+  expect(calls.filter((call) => /^(image inspect|buildx build|pull)/.test(call))).toStrictEqual([
     "image inspect",
     "buildx build",
     "image inspect",
   ]);
 
-  // Somebody starts the stack during the build. Taking it for this start's own would stop it at the end.
-  rmSync(join(root, "../built"));
-  put("other-stack", '{"Service":"postgres","Health":"starting"}');
-  expect(run("up").stderr).toMatch(/stack changed while the sandbox image was prepared/);
+  built = false;
+  changesStack = true;
+  expect((await run("up")).stderr).toMatch(/stack changed while the sandbox image was prepared/);
 });

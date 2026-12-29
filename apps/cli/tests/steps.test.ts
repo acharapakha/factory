@@ -1,14 +1,8 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
-import { createServer, type ServerResponse } from "node:http";
-import { json } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
+import { expect, test } from "bun:test";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi, type Reply, type Wire } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-const PROJECT = "proj-1" as View["projectId"];
+const PROJECT = "proj-1";
 const STEP = "hs-1";
 const VERSION = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const DIGEST = `sha256:${"a".repeat(64)}` as const;
@@ -22,7 +16,7 @@ const STEP_PATH = `${PROJECT_PATH}/human-steps/${STEP}`;
 const SCHEMA = "urn:factory:human-desk:HumanReportRequest:1";
 
 type Client = ReturnType<typeof createClient>;
-type Step = Awaited<ReturnType<Client["getHumanStepDetails"]>>;
+type Step = Wire<Awaited<ReturnType<Client["getHumanStepDetails"]>>>;
 type View = Step["view"];
 type Check = NonNullable<View["lastObservation"]>;
 type Report = Parameters<Client["humanReport"]>[1];
@@ -43,7 +37,7 @@ const GUIDE: NonNullable<View["instructions"]> = {
   agentReason: "Opening a pull request failed because GitHub read access was denied.",
 };
 
-const waiter = { assignmentId: "asgn-1", itemId: "item-1" } as View["waiters"]["items"][number];
+const waiter = { assignmentId: "asgn-1", itemId: "item-1" };
 const base: View = {
   stepId: STEP,
   projectId: PROJECT,
@@ -70,11 +64,11 @@ function unmet(code: Extract<Check, { variant: "unmet" }>["diagnosis"][number]["
   return { ...evidence, variant: "unmet", digest: DIGEST, diagnosis: [{ code }] };
 }
 
-function sendJson(res: ServerResponse, body: unknown, status = 200) {
+function sendJson(res: Reply, body: unknown, status = 200) {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-function sendProblem(res: ServerResponse, code: string, status: number) {
+function sendProblem(res: Reply, code: string, status: number) {
   const type = `urn:factory:problem:${code}`;
   const problem = { type, title: code, status, code, retryable: false, correlationId: "corr-1" };
   res.writeHead(status, { "content-type": "application/problem+json" }).end(JSON.stringify(problem));
@@ -83,14 +77,14 @@ function sendProblem(res: ServerResponse, code: string, status: number) {
 async function fixture(view: View = base, canReport = true) {
   const details: Step = { revision: "7", view };
   const { stepId, projectId, state, recipe, createdAt } = view;
-  const list: Awaited<ReturnType<Client["listHumanSteps"]>> = {
+  const list: Wire<Awaited<ReturnType<Client["listHumanSteps"]>>> = {
     projectId,
     items: [{ stepId, projectId, state, recipe, createdAt, goal: GUIDE.goal, waitingCount: 1 }],
   };
   const operations = ["ListHumanSteps", "GetHumanStep", "GetHumanStepDetails", "GetWorkStatus", "GetCommand"];
   if (canReport) operations.push("HumanReport");
   const posted: Report[] = [];
-  const server = createServer(async (req, res) => {
+  const baseUrl = fakeApi(async (req, res) => {
     const path = req.url;
     if (path === "/versions") return sendJson(res, VERSION);
     if (path === "/v1/capabilities")
@@ -106,7 +100,7 @@ async function fixture(view: View = base, canReport = true) {
         tasks: { variant: "unknown" },
         openSteers: { variant: "unknown" },
         spend: { variant: "unknown" },
-      } satisfies Awaited<ReturnType<Client["getWorkStatus"]>>);
+      } satisfies Wire<Awaited<ReturnType<Client["getWorkStatus"]>>>);
     if (path === `${PROJECT_PATH}/human-steps` || path === `${PROJECT_PATH}/human-steps?itemId=item-1`)
       return sendJson(res, list);
     if (path === `${STEP_PATH}/details`) return sendJson(res, details);
@@ -116,7 +110,7 @@ async function fixture(view: View = base, canReport = true) {
     }
     if (path === `${STEP_PATH}?cursor=10`) return sendJson(res, base);
     if (req.method === "POST" && path === `${STEP_PATH}/reports`) {
-      const body = (await json(req)) as Report;
+      const body: Report = JSON.parse(Buffer.concat(await req.toArray()).toString());
       posted.push(body);
       if (body.expectedRevision !== details.revision) return sendProblem(res, "stale_revision", 409);
       const receipt = {
@@ -145,23 +139,14 @@ async function fixture(view: View = base, canReport = true) {
     }
     return sendProblem(res, "access_denied", 404);
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  const host = server.address();
-  if (!(host && typeof host === "object")) expect.unreachable();
-  const env = await factoryEnvironment(`http://127.0.0.1:${host.port}`);
-  const run = (args: string[], status = 0) =>
-    new Promise<string>((resolve, reject) => {
-      execFile(process.execPath, [MAIN, ...args], { env, timeout: 10_000 }, (error, stdout, stderr) => {
-        if ((error?.code ?? 0) !== status || (status ? stdout : stderr))
-          return reject(error ?? new Error(stdout + stderr));
-        resolve(status ? stderr : stdout);
-      });
-    });
+
+  const env = await factoryEnvironment(baseUrl);
+  const run = async (args: string[], status = 0) => {
+    const result = await cli(env, args);
+    expect(result.status, result.stdout + result.stderr).toBe(status);
+    expect(status ? result.stdout : result.stderr).toBe("");
+    return status ? result.stderr : result.stdout;
+  };
   const show = (...args: string[]) => run(["steps", "show", STEP, ...args]);
   return { run, show, list, details, posted };
 }

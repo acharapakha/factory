@@ -41,7 +41,6 @@ import {
 } from "@acharapakha/factory-ports/container-runtime";
 import {
   type ConformanceCommands,
-  type ConformanceFaults,
   type ConformanceRuntime,
   containerRuntimeConformance,
   type ExpectedMount,
@@ -1260,7 +1259,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     return mounts;
   };
 
-  return {
+  const fixture: ConformanceRuntime = {
     runtime,
     sandboxImage: SANDBOX_IMAGE,
     sandboxProfileClass: "sandbox-base",
@@ -1279,39 +1278,38 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       unmanagedIds.add(id);
       return id;
     },
-    waitForResourceLogReady: faults.omitWaitForResourceLogReady
-      ? (undefined as unknown as ConformanceRuntime["waitForResourceLogReady"])
-      : async (containerId: ContainerId, marker: string) => {
-          const rec = containers.get(containerId);
-          if (rec === undefined || rec.logLines.join("").includes(marker)) return;
-          await new Promise<void>((resolve) => {
-            const list = logReadyWaiters.get(containerId) ?? [];
-            list.push({ marker, resolve });
-            logReadyWaiters.set(containerId, list);
-          });
-        },
-    faults: faults.omitFaultsHook
-      ? (undefined as unknown as ConformanceFaults)
-      : {
-          failNextCreateWithUnknownOutcome: () => {
-            failNextCreateUnknown = "not_committed";
-          },
-          failNextCreateAfterCommitWithUnknownOutcome: () => {
-            failNextCreateUnknown = "committed";
-          },
-          failNextStopWithUnconfirmedTermination: () => {
-            failNextStopUnconfirmed = true;
-          },
-          injectNextReadbackMismatch: () => {
-            injectNextReadbackMismatch = true;
-          },
-        },
+    waitForResourceLogReady: async (containerId: ContainerId, marker: string) => {
+      const rec = containers.get(containerId);
+      if (rec === undefined || rec.logLines.join("").includes(marker)) return;
+      await new Promise<void>((resolve) => {
+        const list = logReadyWaiters.get(containerId) ?? [];
+        list.push({ marker, resolve });
+        logReadyWaiters.set(containerId, list);
+      });
+    },
+    faults: {
+      failNextCreateWithUnknownOutcome: () => {
+        failNextCreateUnknown = "not_committed";
+      },
+      failNextCreateAfterCommitWithUnknownOutcome: () => {
+        failNextCreateUnknown = "committed";
+      },
+      failNextStopWithUnconfirmedTermination: () => {
+        failNextStopUnconfirmed = true;
+      },
+      injectNextReadbackMismatch: () => {
+        injectNextReadbackMismatch = true;
+      },
+    },
     dispose: async () => {
       containers.clear();
       networks.clear();
       unmanagedIds.clear();
     },
   };
+  if (faults.omitWaitForResourceLogReady) Reflect.deleteProperty(fixture, "waitForResourceLogReady");
+  if (faults.omitFaultsHook) Reflect.deleteProperty(fixture, "faults");
+  return fixture;
 }
 
 // 1. Register the full suite against the conforming reference stub and valid connector variants.

@@ -380,7 +380,8 @@ test("a second attempt is told where its earlier change is, and to keep the owne
   const { attempt, assemble, files } = await setup({ start });
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
-  expect(content?.workspace).toStrictEqual({ ...workspace, start });
+  if (!content) expect.unreachable();
+  expect(content.workspace).toStrictEqual({ ...workspace, start });
   expect(content.rules).toMatch(/The workspace already holds your earlier change to this ticket/);
   expect(content.rules).toMatch(new RegExp(`git diff ${workspace.baseRevision} HEAD`));
   expect(content.rules).toMatch(/Don't quote it or speak of it in a commit message/);

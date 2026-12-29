@@ -14,6 +14,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import {
+  createSessionHost,
+  type Pins,
+  type SessionHostOptions,
+  type Values,
+} from "@acharapakha/factory-features/session/activities/host";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import {
   RuntimeFault,
@@ -21,7 +27,7 @@ import {
   type SessionSpec,
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { createSessionHost, type Pins, type SessionHostOptions, type Values } from "../src/activities/host/index.ts";
+import { runGit } from "./git.ts";
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
 export const email = "private@example.invalid";
@@ -301,6 +307,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     binding: async (request) =>
       state.bound && JSON.stringify(state.bound) === JSON.stringify(request) ? "bound" : "unbound",
     output: () => ({
+      runGit,
       store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
       scanner: { scan: async () => ok([]) },
       rotated: () => [Buffer.from("previous-bearer")],
@@ -354,7 +361,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     if (probe) if ((await check()).outcome !== "isolated") expect.unreachable();
     async function ready() {
       const result = await calls["session.provision.v1"](receipt);
-      expect(result.variant, JSON.stringify(result)).toBe("ready");
+      if (result.variant !== "ready") expect.unreachable(JSON.stringify(result));
       state.bound = {
         projectId: receipt.projectId,
         fence: result.fence,

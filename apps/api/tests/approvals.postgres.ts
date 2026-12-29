@@ -59,6 +59,9 @@ import { inboxPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
+// Taken once: a second service in this file must not wrap the first one's stand-in.
+const send = globalThis.fetch;
+
 afterEach(() => {
   mock.restore();
 });
@@ -309,14 +312,13 @@ async function open({
   const [listening]: unknown[] = await Promise.race([once(child, "message"), closed]);
   if (!(typeof listening === "string")) expect.unreachable(output.join(""));
   const baseUrl: string = listening;
-  const send = globalThis.fetch;
-  const request: typeof fetch = async (input, init) => {
+  const request = async (...[input, init]: Parameters<typeof fetch>) => {
     seen.push(input instanceof Request ? input.url : String(input));
     const response = await send(input, init);
     seen.push(JSON.stringify([...response.headers]), await response.clone().text());
     return response;
   };
-  spyOn(globalThis, "fetch").mockImplementation(request);
+  spyOn(globalThis, "fetch").mockImplementation(Object.assign(request, { preconnect: send.preconnect }));
   const as = (token: string, projectId: string = p1) => createClient({ baseUrl, token, projectId });
 
   const service = await db.resolveScope(gate, p1);

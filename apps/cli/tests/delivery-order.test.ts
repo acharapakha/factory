@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { setup } from "./terminal-fixture.ts";
+import { setup } from "./scenario.ts";
 
 // The project can have several finished changes. Keep the server's order, even when IDs sort differently.
 test("status shows the project's delivery turn and queue on one line", async () => {

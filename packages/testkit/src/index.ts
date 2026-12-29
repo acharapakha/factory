@@ -14,7 +14,7 @@ export {
 export { aRelease } from "./builders/release.ts";
 export { resolveTestSettings } from "./builders/settings.ts";
 export { FakeClientAuth } from "./client-auth.ts";
-export { type StartFaultsOptions, startFaults } from "./faults.ts";
+export { faultStarter, type StartFaultsOptions, startFaults } from "./faults.ts";
 
 import {
   checkpointMutations,

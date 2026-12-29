@@ -1,10 +1,10 @@
 // What must hold even when the agent, Linear or the caller does something else than expected.
 
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gateCommand, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import type {
   WorkSource,
   WorkSourceContentLabels,
@@ -13,7 +13,6 @@ import type {
   WorkSourceRenderPayload,
   WorkSourceResult,
 } from "@acharapakha/factory-ports/work-source";
-import { linearAgentWorkSource } from "../src/index.ts";
 import { agentOptions, FakeLinear, type Json, TEAM, WRITE_TOOLS } from "./fake-agent.ts";
 
 const TEAM_2 = "7ea00000-0000-4000-8000-000000000002";
@@ -109,21 +108,25 @@ describe("the gate in front of every call", () => {
     const [sent] = fake.commands;
     if (!(sent !== undefined)) expect.unreachable();
     const settings = JSON.parse(sent.args[sent.args.indexOf("--settings") + 1] ?? "");
-    const { command, args } = settings.hooks.PreToolUse[0].hooks[0];
-    const [script, name, digest] = args;
+    const hook = settings.hooks.PreToolUse[0].hooks[0] as { command: string; args: string[] };
+    expect(hook.command).toBe(process.execPath);
+    const [script, name, digest] = hook.args;
+    expect(script).toEndWith("/src/gate.ts");
+    if (!name || !digest) expect.unreachable();
     const given = JSON.parse(sent.input.split("\n")[1] ?? "");
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     const once = join(dir, "called");
-    const status = (input: string) => spawnSync(command, [script, name, digest, once], { input }).status;
+    const status = (input: string) =>
+      gateCommand([name, digest, once], { read: async () => input, print: () => {}, error: () => {} });
     const call = (tool_name: string, tool_input: unknown) => JSON.stringify({ tool_name, tool_input });
     try {
-      expect(status("no JSON")).toBe(2);
-      expect(status(call(`${name}s`, given))).toBe(2);
-      expect(status(call(name, { ...given, more: 1 }))).toBe(2);
-      expect(status(call("ToolSearch", { query: "x" }))).toBe(0);
+      expect(await status("no JSON")).toBe(2);
+      expect(await status(call(`${name}s`, given))).toBe(2);
+      expect(await status(call(name, { ...given, more: 1 }))).toBe(2);
+      expect(await status(call("ToolSearch", { query: "x" }))).toBe(0);
       expect(existsSync(once)).toBe(false);
-      expect(status(call(name, Object.fromEntries(Object.entries(given).toReversed())))).toBe(0);
-      expect(status(call(name, given))).toBe(2);
+      expect(await status(call(name, Object.fromEntries(Object.entries(given).toReversed())))).toBe(0);
+      expect(await status(call(name, given))).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

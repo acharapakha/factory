@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import type { AcceptedRevision, Labels } from "@acharapakha/factory-contracts";
+import { type Labels, type MainVerificationRequest, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { startRepair } from "@acharapakha/factory-features/intake/activities";
+import { readTicket } from "@acharapakha/factory-features/intake/api";
 import { namedCommands } from "@acharapakha/factory-features/session/activities";
 import { withheld } from "@acharapakha/factory-platform-db";
 import { repairObjectiveLabels } from "@acharapakha/factory-platform-db/live-run";
-
-interface Objective {
-  text: string;
-  labels: Labels;
-}
+import { repairFailure } from "../src/bindings/check-log.ts";
+import { ids, intake } from "./fixtures.ts";
+import { stored } from "./shipping-fixture.ts";
 
 const failed = {
   appId: 1,
@@ -20,17 +19,17 @@ const failed = {
   checkRunId: 5,
   suiteId: 6,
   name: "unit",
-  conclusion: "failure",
+  conclusion: "failure" as const,
 };
 const earlier = { ...failed, attempt: 1, jobId: 7, checkRunId: 8 };
-const passed = { ...earlier, runId: 9, suiteId: 10, jobId: 11, checkRunId: 12, conclusion: "success" };
+const passed = { ...earlier, runId: 9, suiteId: 10, jobId: 11, checkRunId: 12, conclusion: "success" as const };
 
-const authorship = (objectKind: string, sourceObjectId: string) => ({
+const authorship = (objectKind: "issue" | "comment", sourceObjectId: string) => ({
   connectorInstanceId: "tracker",
   objectKind,
   sourceObjectId,
   sourceRevision: "1.5",
-  verdict: "unattributed",
+  verdict: "unattributed" as const,
 });
 // The real reader quotes comments and sources as arrays.
 const issue = {
@@ -39,8 +38,12 @@ const issue = {
   teamId: "team",
   title: 'A "quoted" title \\',
   description: "- [ ] `pnpm test`",
-  state: { id: "todo", teamId: "team", name: "Todo", category: "unstarted" },
+  state: { id: "todo", teamId: "team", name: "Todo", category: "unstarted" as const },
   archived: false,
+  labelIds: [],
+  priority: 0,
+  createdAtMs: 1,
+  updatedAtMs: 1,
   sourceRevision: "1.5",
   authorship: authorship("issue", "issue"),
   comments: [
@@ -49,21 +52,15 @@ const issue = {
       issueId: "issue",
       body: '"], see [x](https://example.org) @reader',
       createdAtMs: 1,
+      updatedAtMs: 1,
+      editedAtMs: null,
       sourceRevision: "1.5",
       authorship: authorship("comment", "comment"),
     },
   ],
   relations: [],
 };
-const data = { failed, earlier, passed, issue };
-
-test("the scanned repair finding must explain this merge against its first parent", () => {
-  const check = `
-  import assert from "node:assert/strict";
-  import { startRepair } from "@acharapakha/factory-features/intake/activities";
-  import { readTicket } from "@acharapakha/factory-features/intake/api";
-  import { repairFailure } from "./src/bindings/check-log.ts";
-  const { failed, earlier, passed, issue } = JSON.parse(process.argv[1]);
+test("the scanned repair finding must explain this merge against its first parent", async () => {
   const repo = { owner: "org", name: "repo" };
   const repository = { place: { repo }, connectorInstanceId: "host", baseRef: "main" };
   const headSha = "a".repeat(40);
@@ -71,104 +68,120 @@ test("the scanned repair finding must explain this merge against its first paren
   const target = { system: "host", object: "org/repo:refs/heads/main", revision: headSha };
   const checks = {
     headSha,
-    overall: "failed",
-    entries: [{ ...failed, kind: "check_run", status: "completed" }],
+    overall: "failed" as const,
+    entries: [{ ...failed, kind: "check_run" as const, status: "completed" as const }],
   };
+  const unknown = { status: "unknown", reason: "upstream_error" } as const;
   let repeated = true;
-  let visibility = "public";
+  let withheldLog = false;
+  let visibility: "public" | "private" | "unknown" | "unreadable" = "public";
   let publicAtLog = true;
-  const reads = [];
+  const reads: string[] = [];
   const extract = "firstFragment @writer lastFragment";
-  const host = {
+  const host: Parameters<typeof repairFailure>[0]["host"] = {
     async liveFacts(input) {
       reads.push("visibility");
-      assert.deepEqual(input.repo, repo);
+      expect(input.repo).toEqual(repo);
       if (visibility === "unreadable") throw new Error("unreadable");
-      const repo_visibility = visibility === "unknown" ? { status: "unknown" } : { status: "known", visibility };
-      return { ok: true, value: { repo_visibility } };
+      const repo_visibility =
+        visibility === "unknown"
+          ? unknown
+          : { status: "known" as const, visibility, ownerType: "User" as const, defaultBranch: "main" };
+      return {
+        ok: true,
+        value: {
+          checkedAtMs: 1,
+          repo_visibility,
+          ref_state: unknown,
+          base_ref: unknown,
+          branch_protection: unknown,
+          checks_on_head: unknown,
+          pr_state: unknown,
+          headIncludesBase: unknown,
+        },
+      };
     },
     async firstParent(place, sha) {
-      assert.deepEqual([place, sha], [repo, headSha]);
+      expect([place, sha]).toEqual([repo, headSha]);
       return baseSha;
     },
     async getChecks(place, sha) {
-      assert.deepEqual([place, sha], [repo, headSha]);
+      expect([place, sha]).toEqual([repo, headSha]);
       return { ok: true, value: checks };
     },
     async readCheckEvidence(input, observe) {
       reads.push("log");
-      assert.deepEqual(input, { repo, headSha, baseSha, checks, preferNewFailure: true });
+      expect(input).toEqual({ repo, headSha, baseSha, checks, preferNewFailure: true });
+      if (withheldLog) return { kind: "unavailable", reason: "log_withheld" };
       observe?.(repeated ? [failed, earlier] : [failed], [passed]);
-      return { kind: "available", failed, passed, extract, stepNumber: 2, publicVisibility: publicAtLog };
+      return {
+        kind: "available",
+        failed,
+        passed,
+        extract,
+        stepNumber: 2,
+        ...(publicAtLog && { publicVisibility: true }),
+      };
     },
   };
   const read = () => repairFailure({ host, repository }, target);
-  const projectId = "project";
+  const projectId = ids.projectId;
   const ticket = await readTicket(
-    {
-      getIssue: async () => ({ ok: true, value: issue }),
-    },
-    { projectId: "50000000-0000-4000-8000-000000000001", connectorInstanceId: "tracker", allowedTeamIds: ["team"] },
+    { getIssue: async () => ({ ok: true, value: issue }) },
+    { projectId, connectorInstanceId: "tracker", allowedTeamIds: ["team"] },
     "issue",
   );
-  assert.ok(ticket.ok, ticket.error);
-  const [first, second] = ticket.value.objective.text.split("\\n");
-  const fields = { ...JSON.parse(second), repair: "from ticket" };
-  const text = first + "\\n" + JSON.stringify(fields);
-  const labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] };
-  const original = { ticket: { objective: { text, labels } }, record: { sourceObject: { connectorInstanceId: "tracker" } } };
-  const source = { original, target, start: { stagePlans: {} } };
-  const cases = [];
-  const request = { projectId, itemId: "original" };
+  if (!ticket.ok) return expect.unreachable(JSON.stringify(ticket.error));
+  const [firstLine, secondLine] = ticket.value.objective.text.split("\n");
+  const fields: Record<string, unknown> = { ...JSON.parse(secondLine ?? ""), repair: "from ticket" };
+  const text = `${firstLine}\n${JSON.stringify(fields)}`;
+  const labels: Labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] };
+  const itemId = "original";
+  const repair = "repair-key";
+  if (!validateItemId(itemId) || !validateItemId(repair)) return expect.unreachable();
+  const repairItemId = repair;
+  const request: MainVerificationRequest = { projectId, itemId, traversalId: "ship", revisionRef: "accepted" };
+  async function objectiveFor(finding: Awaited<ReturnType<typeof read>>, labels: Labels) {
+    const source = {
+      original: {
+        ...stored,
+        record: { ...intake, sourceObject: { ...intake.sourceObject, connectorInstanceId: "tracker" } },
+        ticket: { ...stored.ticket, objective: { text, labels } },
+      },
+      target,
+      start: { stagePlans: {} },
+    };
+    let objective: { text: string; labels: Labels } | undefined;
+    const result = await startRepair({ projectId }, request, async () => finding, {
+      readRepairSource: async () => source,
+      submitRepair: async (_, __, job, build) => {
+        expect(job).toBe(failed.jobId);
+        objective = build(source, "key").ticket.objective;
+        return { variant: "started", repairItemId };
+      },
+    });
+    expect(result).toEqual({ variant: "started", repairItemId });
+    if (!objective) return expect.unreachable();
+    return objective;
+  }
+  const checkSource = digest(["check", target]);
+  expect(namedCommands(text)).toStrictEqual(["pnpm test"]);
   for (const [first, second] of [
-    ["public", true], ["private", false], ["private", true],
-    ["unknown", true], ["unreadable", true], ["public", false],
-  ]) {
+    ["public", true],
+    ["private", false],
+    ["private", true],
+    ["unknown", true],
+    ["unreadable", true],
+    ["public", false],
+  ] as const) {
     visibility = first;
     publicAtLog = second;
     const finding = await read();
-    assert.deepEqual(reads.splice(0), ["visibility", "log"]);
-    const store = {
-      readRepairSource: async () => source,
-      submitRepair: async (_, input, job, build) => build(source, "key").ticket.objective,
-    };
-    const start = () => startRepair({ projectId }, request, async () => finding, store);
-    const objective = await start();
-    original.ticket.objective.labels = { ...labels, sensitive: true, sSources: ["issue"] };
-    const sensitive = await start();
-    cases.push({ first, second, finding, objective, sensitive });
-    original.ticket.objective.labels = labels;
-  }
-  repeated = false;
-  assert.equal(await read(), "evidence_changed");
-  host.readCheckEvidence = async () => ({ kind: "unavailable", reason: "log_withheld" });
-  assert.equal(await read(), null);
-  console.log(JSON.stringify({ cases, target, extract, text, fields, labels }));
- `;
-  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", check, JSON.stringify(data)], {
-    cwd: new URL("../", import.meta.url),
-    encoding: "utf8",
-  });
-  const {
-    cases,
-    target,
-    extract,
-    text,
-    fields,
-    labels,
-  }: {
-    cases: { first: string; second: boolean; finding: unknown; objective: Objective; sensitive: Objective }[];
-    target: AcceptedRevision["target"];
-    extract: string;
-    text: string;
-    fields: Record<string, unknown>;
-    labels: Labels;
-  } = JSON.parse(result);
-  const checkSource = digest(["check", target]);
-  expect(namedCommands(text)).toStrictEqual(["pnpm test"]);
-  for (const { first, second, finding, objective, sensitive } of cases) {
+    expect(reads.splice(0)).toEqual(["visibility", "log"]);
+    const objective = await objectiveFor(finding, labels);
+    const sensitive = await objectiveFor(finding, { ...labels, sensitive: true, sSources: ["issue"] });
     const show = first === "public" && second;
-    expect(finding).toStrictEqual({
+    expect<unknown>(finding).toStrictEqual({
       jobId: 4,
       name: "unit",
       check: "unit",
@@ -190,4 +203,8 @@ test("the scanned repair finding must explain this merge against its first paren
     expect(sensitive.labels.sSources).toStrictEqual(["issue"]);
     expect(withheld({ checks: [] }, sensitive.labels)).toBe(true);
   }
+  repeated = false;
+  expect(await read()).toBe("evidence_changed");
+  withheldLog = true;
+  expect(await read()).toBeNull();
 });

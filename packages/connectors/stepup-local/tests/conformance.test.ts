@@ -1,20 +1,25 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { bindings } from "./defects.ts";
 
 // Why: a passing reference connector alone cannot tell us whether the suite catches a broken one.
-test("the conformance suite rejects each defective connector", () => {
-  const file = fileURLToPath(new URL("./defects.ts", import.meta.url));
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  // CI gives each job its part of the tests here. A part of this one file can be empty.
-  delete env.NODE_OPTIONS;
-  const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, encoding: "utf8" });
-  expect(/^ok \d+ - step-up conformance: control$/m.test(result.stdout), "control binding failed").toBeTruthy();
-  const rejected = Array.from(
-    result.stdout.matchAll(/^not ok \d+ - step-up conformance: (.+)$/gm),
-    (match) => match[1],
-  );
+test("the conformance suite rejects each defective connector", async () => {
+  const control = bindings.find(({ label }) => label === "control");
+  if (!control) expect.unreachable("missing control binding");
+  for (const { run } of control.cases) await run();
+
+  const rejected: string[] = [];
+  for (const { label, cases } of bindings) {
+    if (label === "control") continue;
+    let failed = false;
+    for (const { run } of cases) {
+      try {
+        await run();
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) rejected.push(label);
+  }
   expect(rejected).toStrictEqual([
     "per challenge",
     "late issue",
@@ -29,5 +34,4 @@ test("the conformance suite rejects each defective connector", () => {
     "stdout",
     "stderr",
   ]);
-  expect(result.status).toBe(1);
 });

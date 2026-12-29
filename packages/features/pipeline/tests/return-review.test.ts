@@ -66,13 +66,13 @@ describe("a review before approval", () => {
         if (end.item.tag !== "closed") expect.unreachable();
         expect(end.edgeCounters.ship_second_look).toBe(old ? undefined : 1);
         if (old) await lab.replayWithDefinition(item, entry.definition);
-        if (outcome === "object")
+        if (outcome === "object") {
           if (!end.continuedRuns) expect.unreachable();
-          else {
-            const starts = await item.runStarts();
-            expect(starts.length).toBe(old ? 3 : 4);
-            if (!old) expect(starts[3]?.traversalId).toBe(`trv_second_look_${starts[1]?.traversalId}`);
-          }
+        } else {
+          const starts = await item.runStarts();
+          expect(starts.length).toBe(old ? 3 : 4);
+          if (!old) expect(starts[3]?.traversalId).toBe(`trv_second_look_${starts[1]?.traversalId}`);
+        }
         if (item.inputs("gate.returnReview.v1").length !== 1) expect.unreachable();
         if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
       });

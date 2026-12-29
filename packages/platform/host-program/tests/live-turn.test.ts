@@ -28,7 +28,7 @@ for (const [route, mark] of [
       server: { close: async () => void closed.push("server") },
       baits,
       first: "",
-      signal: AbortSignal.timeout(10_000),
+      signal: new AbortController().signal,
     });
     expect(completed).toBe(true);
     expect([...exposed]).toStrictEqual([route]);

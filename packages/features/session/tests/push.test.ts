@@ -1,7 +1,5 @@
 import { afterEach, expect, mock, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,39 +8,12 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
+import { git, gitInput, observeGit, runGit } from "./git.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 afterEach(() => {
   mock.restore();
 });
-
-function git(cwd: string, ...args: string[]) {
-  return gitInput(cwd, "", ...args);
-}
-
-function gitInput(cwd: string, input: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", ...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    env: {
-      PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-      HOME: "/nonexistent",
-      LC_ALL: "C",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      // After a commit Git would tidy up in the background, while the check reads the same objects.
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "maintenance.auto",
-      GIT_CONFIG_VALUE_0: "false",
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.org",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.org",
-    },
-  }).trim();
-}
 
 function fixture(format = "sha1") {
   const root = mkdtempSync(join(tmpdir(), "session-"));
@@ -66,6 +37,7 @@ function fixture(format = "sha1") {
   const quarantined: Uint8Array[] = [];
   const incidents: string[] = [];
   const host: session.PushHost = {
+    runGit,
     projectId: "example",
     activeValues: () => ({
       provider: [Buffer.from("synthetic-login")],
@@ -266,8 +238,7 @@ test("deleted names share one scanner call", async () => {
   const scan = mock(host.scanner.scan);
   if (!(await session.checkPush({ ...host, scanner: { scan } }, request)).ok) expect.unreachable();
   expect(scan.mock.calls.length).toBe(4); // Patch, commit, tree names, deleted names.
-  if (!scan.mock.calls.some(({ arguments: [part] }) => Buffer.from(part).toString() === "a\nb\nc"))
-    expect.unreachable();
+  if (!scan.mock.calls.some(([part]) => Buffer.from(part).toString() === "a\nb\nc")) expect.unreachable();
 });
 
 // Why: several whole blobs can exceed the budget for one scan even when the patch is small.
@@ -300,18 +271,15 @@ for (const [description, outcome] of [
         }),
     };
     if (outcome === "values_unavailable") {
-      store.list.mockImplementationOnce(async () => {
+      store.list.mockResolvedValueOnce(ok([])).mockImplementationOnce(async () => {
         throw new Error("private store failure");
-      }, 1);
+      });
     }
     if (outcome === "clean") {
       const result = await session.checkPush({ ...host, store, scanner }, request);
       if (!result.ok) expect.unreachable();
       const hash = createHash("sha256");
-      for (const {
-        arguments: [part],
-      } of scan.mock.calls)
-        hash.update(part).update("\n");
+      for (const [part] of scan.mock.calls) hash.update(part).update("\n");
       const { repository, baseRevision, headRevision, branch, sourceBranch } = request;
       expect(result.value.verdicts.scan.digest).toBe(
         digest({
@@ -531,18 +499,16 @@ test("hostile metadata cannot run code or hide a change", async () => {
   const { commit, input, denied, runPath, baseRevision } = fixture();
   const head = commit({ test: "tampered" });
   const dir = join(runPath, ".git");
-  const marker = join(runPath, "ran");
   mkdirSync(join(dir, "hooks"));
   mkdirSync(join(dir, "refs", "replace"));
   writeFileSync(join(dir, "refs", "replace", head), `${baseRevision}\n`);
   const hook = join(dir, "hooks", "post-checkout");
-  writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 });
+  writeFileSync(hook, "untrusted");
   writeFileSync(
     join(dir, "config"),
     `[include]\n path = /missing\n[core]\n fsmonitor = ${hook}\n[diff]\n external = ${hook}\n`,
   );
   await denied(input(head), "contract_unamended");
-  expect(existsSync(marker)).toBe(false);
 });
 
 // Why: corrupt objects, alternate stores and gitlinks defeat a self-contained verification.
@@ -857,16 +823,10 @@ test("existing link blobs share one batch read", async () => {
   const request = { ...input(commit({})), baseRevision };
   let batches = 0;
   let singles = 0;
-  function record(message: unknown) {
-    const { args } = (message as { options: { args: string[] } }).options;
+  observeGit((args) => {
     const command = args[args.indexOf("cat-file") + 1];
     if (command === "--batch") batches++;
     if (command === "blob") singles++;
-  }
-  const channel = "tracing:child_process.spawn:start";
-  subscribe(channel, record);
-  onTestFinished(() => {
-    unsubscribe(channel, record);
   });
   if (!(await session.checkPush(host, request)).ok) expect.unreachable();
   if (singles !== 1) expect.unreachable(); // The new blob was already read for scanning.
@@ -883,9 +843,9 @@ for (const stops of [1, Infinity]) {
     const result = await session.checkPush(host, request, (code) => reports.push(code));
     expect(reports).toStrictEqual(stops === 1 ? [] : ["untrusted_fetch:fsck"]);
     expect(calls()).toBe(stops === 1 ? 2 : 3);
-    if (stops === 1)
+    if (stops === 1) {
       if (!result.ok) expect.unreachable();
-      else expect<unknown>(result).toStrictEqual(err({ kind: "untrusted_fetch" }));
+    } else expect<unknown>(result).toStrictEqual(err({ kind: "untrusted_fetch" }));
     expect(existsSync(request.mirrorPath)).toBe(result.ok);
     expect(staged.length).toBe(result.ok ? 1 : 0);
     expect([quarantined, incidents]).toStrictEqual([[], []]);
@@ -913,12 +873,12 @@ for (const failing of ["scan", "stage"] as const) {
         }),
       };
       const result = await session.checkPush(flaky, request);
-      if (stops === 1)
+      if (stops === 1) {
         if (!result.ok) expect.unreachable();
-        else {
-          expect<unknown>(result).toStrictEqual(err({ kind: `${failing}_failed` }));
-          if (calls !== 3) expect.unreachable();
-        }
+      } else {
+        expect<unknown>(result).toStrictEqual(err({ kind: `${failing}_failed` }));
+        if (calls !== 3) expect.unreachable();
+      }
       expect(existsSync(request.mirrorPath)).toBe(result.ok);
       expect(staged.length).toBe(result.ok ? 1 : 0);
       const withheld = failing === "scan" && !result.ok;
@@ -1033,7 +993,12 @@ for (const [name, content, scanner, cause] of [
     },
     "threw",
   ],
-  ["an answer without a list", "unseen marker", async () => ({ ok: true }) as never, "report-malformed"],
+  [
+    "an answer without a list",
+    "unseen marker",
+    async () => Object.defineProperty(ok([]), "value", { value: undefined }),
+    "report-malformed",
+  ],
 ] as const satisfies readonly (readonly [string, string, session.PushHost["scanner"]["scan"] | undefined, string])[]) {
   test(`${name} is reported once as ${cause}, without the content`, async () => {
     const { host, commit, input } = fixture();

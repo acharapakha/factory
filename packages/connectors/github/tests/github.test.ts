@@ -496,6 +496,7 @@ test("a shared App mint starts even when the reader expires before it runs", asy
 });
 
 test("the check reader's deadline leaves shared App minting and revocation independent", async () => {
+  jest.useFakeTimers();
   for (const badGrant of [false, true]) {
     const key = Promise.withResolvers<{ reveal(): Uint8Array; revealText(): string }>();
     const started = Promise.withResolvers<void>();
@@ -519,6 +520,7 @@ test("the check reader's deadline leaves shared App minting and revocation indep
       });
       await started.promise;
       const sharing = host.checkAccess(repo, "read");
+      jest.advanceTimersByTime(80);
       expect(await reading).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
       key.resolve({ reveal: () => Buffer.from(pem), revealText: () => pem });
       const result = await sharing;
@@ -533,6 +535,7 @@ test("the check reader's deadline leaves shared App minting and revocation indep
 });
 
 test("revokes an App token rejected by an access proof that ends after the deadline", async () => {
+  jest.useFakeTimers();
   const proof = delayed();
   const { host, calls } = open([grant(), proof], {
     timeoutMs: 50,
@@ -546,10 +549,11 @@ test("revokes an App token rejected by an access proof that ends after the deadl
       baseSha: "b".repeat(40),
       checks: { headSha: sha, overall: "failed", entries: [] },
     });
-    await Promise.race([proof.started.promise, reading]);
+    await proof.started.promise;
+    jest.advanceTimersByTime(200);
     expect(await reading).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
     proof.pending.resolve(new Response(null, { status: 401 }));
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await jest.advanceTimersByTimeAsync(0);
     expect(calls.map((call) => call.method)).toStrictEqual(["POST", "GET", "DELETE"]);
   } finally {
     proof.pending.resolve(new Response(null, { status: 401 }));

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setup } from "./terminal-fixture.ts";
+import { setup } from "./scenario.ts";
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.
 test("start says that a ticket is already at work and why one was refused", async () => {
@@ -17,6 +17,7 @@ test("start says that a ticket is already at work and why one was refused", asyn
 
 const shown = `sha256:${"b".repeat(64)}`;
 
+// Why: Consent applies only to the full ticket shown at the prompt.
 test("start quotes the full ticket and only yes sends the shown revision", async () => {
   const { terminal, observed } = await setup();
   const no = await terminal("Yes", "start", "DEMO-1");
@@ -32,6 +33,7 @@ test("start quotes the full ticket and only yes sends the shown revision", async
   ]);
 });
 
+// Why: A failed preview must never authorize an unguarded start.
 test("a failed preview cannot turn into an unchecked start", async () => {
   const { terminal, observed } = await setup("tracker-down");
   const result = await terminal("yes", "start", "DEMO-1");
@@ -46,6 +48,7 @@ test("a failed preview cannot turn into an unchecked start", async () => {
   expect((await observed()).writes).toStrictEqual([]);
 });
 
+// Why: An older server cannot enforce a supplied ticket digest.
 test("a server without GetTicket may start only without --seen", async () => {
   const { terminal, run, observed } = await setup("before-preview");
   const refused = await run("start", "DEMO-1", "--seen", shown);
@@ -57,6 +60,7 @@ test("a server without GetTicket may start only without --seen", async () => {
   ]);
 });
 
+// Why: The caller must review the new text before resubmitting a stale digest.
 test("a stale --seen shows the new text without sending the new digest", async () => {
   const { run, observed } = await setup("changed-ticket");
   const earlier = `sha256:${"a".repeat(64)}`;
@@ -69,6 +73,7 @@ test("a stale --seen shows the new text without sending the new digest", async (
   ]);
 });
 
+// Why: A changed revision requires fresh consent and a fresh command ID.
 test("a changed ticket needs another yes under a new command ID", async () => {
   const { terminal, observed } = await setup("changed-ticket");
   const result = await terminal("yes\nyes", "start", "DEMO-1");
@@ -81,6 +86,7 @@ test("a changed ticket needs another yes under a new command ID", async () => {
   ]);
 });
 
+// Why: A caller's explicit command ID cannot be rebound automatically.
 test("a changed ticket with an explicit command ID is shown without a second prompt", async () => {
   const { terminal, observed } = await setup("changed-ticket");
   const result = await terminal("yes\nyes", "start", "DEMO-1", "--command-id", "fixed");
@@ -91,6 +97,7 @@ test("a changed ticket with an explicit command ID is shown without a second pro
   if ((await observed()).writes.length !== 1) expect.unreachable();
 });
 
+// Why: A lost reply needs an exact retry without storing the ticket text.
 test("a lost start gives the complete retry command and binds its ID to the digest", async () => {
   const { terminal, run, observed } = await setup("lost-start");
   const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "retry"];
@@ -103,6 +110,7 @@ test("a lost start gives the complete retry command and binds its ID to the dige
   if ((await observed()).writes.length !== 1) expect.unreachable();
 });
 
+// Why: A damaged record must never supply arguments for a retry command.
 test("a stored start with an unexpected argument is refused", async () => {
   const { run, stateDir } = await setup();
   if ((await run("start", "DEMO-1", "--seen", shown, "--command-id", "stored")).status !== 0) expect.unreachable();
@@ -120,6 +128,7 @@ test("a stored start with an unexpected argument is refused", async () => {
   expect(result.stderr).toMatch(/receipt_store_unavailable/);
 });
 
+// Why: Repeating a start must recover the same item.
 test("start submits the ticket reference and recovers the item receipt", async () => {
   const { run, terminal, observed } = await setup();
   const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1"];
@@ -140,6 +149,7 @@ test("start submits the ticket reference and recovers the item receipt", async (
   ]);
 });
 
+// Why: A pending intake still needs a command ID for recovery.
 test("start returns the command ID while intake is pending", async () => {
   const { run, observed } = await setup("intake-pending");
   const result = await run("start", "DEMO-1", "--json");
@@ -152,6 +162,7 @@ test("start returns the command ID while intake is pending", async () => {
   ]);
 });
 
+// Why: A missing operation must leave no local intent.
 test("unbound operations fail before dispatch or recording an intent", async () => {
   const { run, observed, stateDir } = await setup("unbound");
   const status = await run("status", "item-1");

@@ -58,7 +58,7 @@ test("inputs_unbound fails closed on malformed or unbound sources and never lead
 
   for (const [expected, facts] of cases) {
     const finding = decisions.assessGate(facts);
-    expect(finding.verdict, `${expected}: assessGate verdict`).toBe("failed");
+    if (finding.verdict !== "failed") expect.unreachable(`${expected}: assessGate verdict`);
     expect(finding.reasonCode, `${expected}: assessGate reasonCode`).toBe("inputs_unbound");
     expect(
       finding.findings.some((f) => f.effect === "asks_owner"),

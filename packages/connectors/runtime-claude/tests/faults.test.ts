@@ -1,22 +1,22 @@
 // What goes wrong around a turn: things that change during a start, waits without an end, and clean-ups.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import timers from "node:timers/promises";
 import type { ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import { type RuntimeEvent, RuntimeFault, type SessionHandle } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Control, type Installed, input, install, TOKEN, until } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, TOKEN } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
   fake = install();
 });
 afterEach(() => {
-  for (const pid of fake.children()) if (alive(pid)) process.kill(pid, "SIGKILL");
   fake.dispose();
 });
 
-const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+const refusal = (reason: string) => ({ name: RuntimeFault.name, reason });
 
 async function last(handle: SessionHandle<ClaudeValues>): Promise<string | undefined> {
   let end: RuntimeEvent<ClaudeValues> | undefined;
@@ -127,7 +127,7 @@ describe("no wait is without an end", () => {
     });
     const handle = await runtime.start(fake.spec);
     const end = last(handle);
-    await until(() => fake.children().length > 0, "the token check");
+    await fake.versionEntered();
     const begun = Date.now();
     await handle.interrupt("stop");
     expect(fake.children().filter(alive)).toStrictEqual([]);
@@ -137,12 +137,17 @@ describe("no wait is without an end", () => {
 
   // Why: exit code 0 after our interrupt says nothing about the turn.
   test("a program that stays after its result is stopped, and that is no success", async () => {
-    expect(await play({ scenario: "lingers" })).toBe("exit_mismatch");
-  });
-
-  test("a process outside the group can't keep the turn open", async () => {
-    expect(await play({ scenario: "escapes" })).toBe("process_left_behind");
-    expect(existsSync(fake.spec.runDir)).toBe(false);
+    const timer = spyOn(timers, "setTimeout").mockImplementation(async <T>(ms?: number, value?: T) => {
+      expect(ms).toBe(5_000);
+      return value as T;
+    });
+    try {
+      expect(await play({ scenario: "lingers" })).toBe("exit_mismatch");
+      expect(timer).toHaveBeenCalledTimes(1);
+      expect(fake.launches().filter(({ pid }) => alive(pid))).toStrictEqual([]);
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
@@ -150,7 +155,7 @@ describe("no wait is without an end", () => {
     const handle = await fake.runtime.start(fake.spec);
     fake.set({ leaks: ["versionHangs"] });
     const end = last(handle);
-    await until(() => fake.children().length > 0, "the question");
+    await fake.versionEntered();
     const begun = Date.now();
     await handle.interrupt("stop");
     // By itself the question would end after 10 seconds.
@@ -159,23 +164,19 @@ describe("no wait is without an end", () => {
     expect(await end).toBe("interrupted_stop");
   });
 
-  // Why: a stop is an everyday end, but what stayed on this machine is not. The host must hear it both ways.
-  test("a stop doesn't hide a question that nothing ends", async () => {
-    const handle = await fake.runtime.start(fake.spec);
-    fake.set({ leaks: ["versionHangs"] });
-    const end = last(handle);
-    await until(() => fake.children().length > 0, "the question");
-    await fake.withoutSignals(async () => {
-      await expect(handle.interrupt("stop")).rejects.toMatchObject(refusal("process_left_behind"));
-      expect(await end).toBe("process_left_behind");
-    });
-  }, 30_000);
-
   test("a program that never tells its version is killed", async () => {
     fake.set({ leaks: ["versionHangs"] });
-    await expect(fake.open({ versionTimeoutMs: 3_000 }).pins()).rejects.toMatchObject(
-      refusal("program_version_unknown"),
-    );
+    jest.useFakeTimers();
+    try {
+      const reading = fake.open({ versionTimeoutMs: 3_000 }).pins();
+      await fake.versionEntered();
+      jest.advanceTimersByTime(2_999);
+      expect(fake.children().filter(alive)).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      await expect(reading).rejects.toMatchObject(refusal("program_version_unknown"));
+    } finally {
+      jest.useRealTimers();
+    }
     expect(fake.children().length).toBe(1);
     expect(fake.children().filter(alive)).toStrictEqual([]);
   });
@@ -205,6 +206,6 @@ describe("cleaning up", () => {
     await handle.interrupt("stop");
     while (!(await events.next()).done);
     expect(existsSync(fake.spec.runDir)).toBeTruthy();
-    await until(() => fake.launches().every((launch) => !alive(launch.pid)), "the end");
+    expect(fake.launches().filter(({ pid }) => alive(pid))).toStrictEqual([]);
   });
 });

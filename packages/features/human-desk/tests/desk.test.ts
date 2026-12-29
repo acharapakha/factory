@@ -603,14 +603,14 @@ test("only a prompt explicitly requesting a steer draft can produce one", () => 
     if (result.tag !== "answered") expect.unreachable();
     if (result.tag !== "answered") expect.unreachable("expected answer");
     const draft = result.result.draft?.body;
-    if (intent === "question")
+    if (intent === "question") {
       if (draft !== undefined) expect.unreachable();
-      else {
-        if (draft?.state !== "drafted") expect.unreachable();
-        expect(draft.target).toStrictEqual({ variant: "run", runId: "run-a" });
-        if (draft.reviewedThrough !== 4) expect.unreachable();
-        if (draft.citationRef !== "citation") expect.unreachable();
-        if (draft.baseRevision !== "revision") expect.unreachable();
-      }
+    } else {
+      if (draft?.state !== "drafted") expect.unreachable();
+      expect(draft.target).toStrictEqual({ variant: "run", runId: runId("run-a") });
+      if (draft.reviewedThrough !== 4) expect.unreachable();
+      if (draft.citationRef !== "citation") expect.unreachable();
+      if (draft.baseRevision !== "revision") expect.unreachable();
+    }
   }
 });

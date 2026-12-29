@@ -30,9 +30,9 @@ function setUp(
 // Why: the scenario run is how a cross-machine flow is proved; it must step each instance as the
 // statechart tool does, accept a rejection the scenario expects, and pass when everything holds.
 test("a scenario whose steps all hold passes and prints its trace", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUp(root, readFileSync(SCENARIO, "utf8"));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status, run.stdout + run.stderr).toBe(0);
     expect(run.stdout).toMatch(
       / {2}run\(run\): idle --admit_requested\[input_available_not_paused=true\]--> admitting\n/,
@@ -47,9 +47,9 @@ test("a scenario whose steps all hold passes and prints its trace", async () => 
 // Why: a step that ends in another state than the scenario expects is a broken flow; the run
 // must fail and say where, or a regression in a machine file passes unnoticed.
 test("a step that ends in an unexpected state fails the run", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUp(root, readFileSync(SCENARIO, "utf8").replace('"expect": "in_turn"', '"expect": "idle"'));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status).toBe(1);
     expect(run.stdout).toMatch(/admitting --turn_reserved--> in_turn {3}!! expected idle/);
     expect(run.stdout).toMatch(/sim scenarios failed .*: scenarios T01\n$/);
@@ -58,9 +58,9 @@ test("a step that ends in an unexpected state fails the run", async () => {
 
 // Why: a misspelt key would otherwise be ignored and the step would silently test less.
 test("a scenario with an unknown key fails before any step runs", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUp(root, readFileSync(SCENARIO, "utf8").replace('"expect": "admitting"', '"expcet": "admitting"'));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status).toBe(1);
     expect(run.stdout).toMatch(/turn\.json: scenario-file: steps\[0\]: unknown key "expcet"/);
   });
@@ -72,9 +72,9 @@ const setUpRows = (root: string, scenario: string): void => setUp(root, scenario
 // Why: effect scenarios derive the final-check events and the invocation rows instead of writing
 // them by hand; if the derivation drifts, a scenario would prove a flow the machines do not have.
 test("a final check fires its derived receipt and a bound call writes and consumes its row", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUpRows(root, rowsScenario());
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status, run.stdout + run.stderr).toBe(0);
     expect(run.stdout).toMatch(
       /# FinalCheck result=allowed → receipt final_check_allowed \(derived\) \[approvalValid from apr=approved, row apr\/push=none\]\n {2}gate\(gate\): open --final_check_allowed--> allowed\n/,
@@ -89,9 +89,9 @@ test("a final check fires its derived receipt and a bound call writes and consum
 // Why: a negative rerun that still passes means the scenario does not depend on the row it claims
 // to; the run must fail rather than report a proof it does not have.
 test("a negative rerun that still passes fails the run", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUpRows(root, rowsScenario().replace('"dropRow": "apr/push"', '"dropRow": "apr/other"'));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status).toBe(1);
     expect(run.stdout).toMatch(/0 failure\(s\) — FAILED: the scenario passes without the row/);
     expect(run.stdout).toMatch(/sim scenarios failed .*: scenarios T02\n$/);
@@ -101,7 +101,7 @@ test("a negative rerun that still passes fails the run", async () => {
 // Why: an expected rejection must be the tool's "does not accept"; any other failure (an unknown
 // event, a bad argument) is a broken step, not the rejection the scenario claims.
 test("a rejection the tool reports for another reason fails the run", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     setUp(
       root,
       readFileSync(SCENARIO, "utf8").replace(
@@ -109,7 +109,7 @@ test("a rejection the tool reports for another reason fails the run", async () =
         '{ "i": "lt", "e": "no_such_event", "reject": true }',
       ),
     );
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "no_such_event"/);
   });
@@ -118,7 +118,7 @@ test("a rejection the tool reports for another reason fails the run", async () =
 // Why: two guarded transitions can share source, event and target; coverage counts each by its
 // transition id, or a scenario seems to cover a guard it never took.
 test("coverage counts transitions that share source, event and target separately", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     const pair = {
       initial: "open",
       states: ["open", "shut"],
@@ -139,7 +139,7 @@ test("coverage counts transitions that share source, event and target separately
     };
     setUp(root, JSON.stringify(scenario), ROWS, []);
     writeFileSync(join(root, "packages/tooling/sim/machines/domain-runs/pair.machine.json"), JSON.stringify(pair));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status, run.stdout).toBe(0);
     expect(run.stdout).toMatch(/\| pair \| 1\/2 \|\n/);
   });
@@ -148,10 +148,10 @@ test("coverage counts transitions that share source, event and target separately
 // Why: only the simulator's own rejection of this event in this state proves the step; a message
 // that merely contains the words (here, in an unknown event's name) is a different failure.
 test("an expected rejection must name the step's state and event", async () => {
-  await withWorkspace((root) => {
+  await withWorkspace(async (root) => {
     const tricky = '{ "i": "lt", "e": "x does not accept y", "reject": true }';
     setUp(root, readFileSync(SCENARIO, "utf8").replace('{ "i": "lt", "e": "commit", "reject": true }', tricky));
-    const run = sim("scenarios", "--root", root);
+    const run = await sim("scenarios", "--root", root);
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "x does not accept y"/);
   });

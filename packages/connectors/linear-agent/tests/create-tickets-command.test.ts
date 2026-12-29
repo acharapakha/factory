@@ -2,19 +2,16 @@
 // that asks for a plan is one that it can read.
 
 import { afterAll, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { linearAgentWorkSource, readTicketList } from "@acharapakha/factory-connectors/linear-agent";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import { type CommandIo, createTicketsCommand, openLinear } from "../scripts/create-tickets.ts";
-import { linearAgentWorkSource, readTicketList } from "../src/index.ts";
 import { agentOptions, FakeLinear, ORG, TEAM } from "./fake-agent.ts";
 
 const CONNECTOR = `linear:agent:${ORG.id}:${ORG.slug}`;
 const OTHER_TEAM = "7ea00000-0000-4000-8000-000000000002";
-const SCRIPT = fileURLToPath(new URL("../scripts/create-tickets.ts", import.meta.url));
 const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../../../contracts/fixtures/valid/work/${name}`, import.meta.url), "utf8")).value;
 
@@ -224,13 +221,18 @@ test("a stop while creating or ordering shows what exists and disposes the sourc
 // Why: showing needs no login and no program, and writing without them must say what is missing.
 test("the program shows a list without the factory's environment", async () => {
   const file = report();
-  const args = [SCRIPT, file, "--connector", CONNECTOR, "--team", TEAM];
-  const shown = spawnSync(process.execPath, args, { env: {}, encoding: "utf8" });
-  expect(shown.status, shown.stderr).toBe(0);
-  expect(shown.stdout).toMatch(/## read: Ticket read/);
+  const args = [file, "--connector", CONNECTOR, "--team", TEAM];
+  async function run(argv: string[]) {
+    const lines: string[] = [];
+    const code = await createTicketsCommand(argv, { env: {}, print: (line) => lines.push(line), open: openLinear });
+    return { code, output: lines.join("\n") };
+  }
+  const shown = await run(args);
+  expect(shown.code).toBe(0);
+  expect(shown.output).toMatch(/## read: Ticket read/);
 
-  const digest = /--seen (\S+)/.exec(shown.stdout)?.[1] ?? "";
-  const written = spawnSync(process.execPath, [...args, "--seen", digest], { env: {}, encoding: "utf8" });
-  expect(written.status, written.stderr).toBe(1);
-  expect(written.stdout).toMatch(/Set FACTORY_CLAUDE_PROGRAM and FACTORY_LINEAR_PLUGIN/);
+  const digest = /--seen (\S+)/.exec(shown.output)?.[1] ?? "";
+  const written = await run([...args, "--seen", digest]);
+  expect(written.code).toBe(1);
+  expect(written.output).toMatch(/Set FACTORY_CLAUDE_PROGRAM and FACTORY_LINEAR_PLUGIN/);
 });

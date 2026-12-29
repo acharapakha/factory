@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const OPERATIONS = ["ListWork", "GetWriterConversation", "GetInbox", "ListHumanSteps"];
@@ -56,7 +50,7 @@ function conversation(itemId: string, asks: boolean) {
 
 async function factory(rows: readonly Row[], operations: readonly string[] = OPERATIONS) {
   let workReads = 0;
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response
@@ -77,20 +71,10 @@ async function factory(rows: readonly Row[], operations: readonly string[] = OPE
     if (pathname === `${PROJECT}/inbox`) return send({ ...fixture("human-desk/DeskPage/basic"), entries: [] });
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, args),
     workReads: () => workReads,
   };
 }
@@ -99,6 +83,7 @@ const entry = (next: string, now: string, command = "node apps/cli/src/main.ts s
   `Stopped EX-1 (item-1): ${now}\n  Next: ${next}\n  See what to do: ${command}\n`;
 const PAUSED_ENTRY = entry("somebody has to let it go on.", "The work is paused.");
 
+// Why: An owner must be able to resume paused work from the waiting list.
 test("a paused item is shown with what has to happen", async () => {
   const { run, workReads } = await factory([PAUSED]);
   expect(await run("waiting")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
@@ -109,6 +94,7 @@ test("a paused item is shown with what has to happen", async () => {
   ]);
 });
 
+// Why: A failed check can require help even while the item is running.
 test("a running item with a failed check is shown", async () => {
   const waitsFor = { kind: "checks", reason: "ci_failed:test" };
   const { run } = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
@@ -116,12 +102,14 @@ test("a running item with a failed check is shown", async () => {
   expect(stdout, stderr).toMatch(/^Stopped EX-1 \(item-1\): A check on the pull request failed: test\.\n {2}Next: /);
 });
 
+// Why: Finished work should not call the owner back.
 test("items that need nobody or are over are not shown", async () => {
   const statuses = ["running", "delivered", "failed", "cancelled"];
   const { run } = await factory(statuses.map((status, index) => ({ itemId: `item-${index}`, status })));
   expect(await run("waiting")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
 });
 
+// Why: One item may need both a reply and a resume.
 test("a paused item with an open question is shown once, under the questions", async () => {
   const { run } = await factory([{ ...PAUSED, asks: true }]);
   const { stdout, stderr } = await run("waiting");
@@ -134,12 +122,14 @@ test("waiting gives the owner the question ID and the answer command", async () 
   expect((await run("waiting")).stdout).toMatch(/ answer item-1 question-1\n$/);
 });
 
+// Why: An item that stops while polling requires attention immediately.
 test("the wait ends at the first look that finds a paused item", async () => {
   const { run, workReads } = await factory([PAUSED]);
   expect(await run("waiting", "--wait", "60")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
   expect(workReads()).toBe(1);
 });
 
+// Why: A missing work list must not conceal other requests.
 test("without ListWork the questions and the stopped work are unknown", async () => {
   const operations = OPERATIONS.filter((operation) => operation !== "ListWork");
   const { run, workReads } = await factory([PAUSED], operations);
@@ -157,6 +147,7 @@ test("without the conversations the stopped work is shown and says that question
   expect(await run("waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
 });
 
+// Why: Commands in a shared installation must preserve the project selection.
 test("the command names the project that was named", async () => {
   const { run } = await factory([PAUSED]);
   const command = "node apps/cli/src/main.ts --project proj-1 status item-1";

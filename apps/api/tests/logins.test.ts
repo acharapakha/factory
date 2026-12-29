@@ -1,77 +1,46 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmdirSync,
-  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-import "@acharapakha/factory-testkit/leftovers";
+import { privateRoot } from "./fixtures/folder.ts";
+import { service } from "./fixtures/http.ts";
+import { runMain } from "./fixtures/main.ts";
 
-const cwd = new URL("../", import.meta.url);
 const ENDED =
   "FACTORY_TOKEN holds no valid login. If you are the owner, run: unset FACTORY_TOKEN. Then make a new login with: login create <device>";
 
-function setup() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "logins-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const env = { FACTORY_LOGIN_ROOT: root, FACTORY_API_PORT: "0" };
-  function command(...args: string[]) {
-    return spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
+function setup(root = privateRoot()) {
+  const env = { FACTORY_LOGIN_ROOT: root };
+  const as = (token: string | undefined, ...args: string[]) => runMain({ ...env, FACTORY_TOKEN: token }, args);
+  const command = (...args: string[]) => as("", "login", ...args);
+  async function run(...args: string[]) {
+    const result = await command(...args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    return result.stdout;
   }
-  function run(...args: string[]) {
-    const { status, stdout, stderr } = command(...args);
-    if (status !== 0) expect.unreachable();
-    if (stderr) expect.unreachable();
-    return stdout;
-  }
-  function create(device: string, ...args: string[]) {
-    const output = run("create", device, ...args);
-    if (!/^[A-Za-z0-9_-]{43}\n$/.test(output)) expect.unreachable();
+  async function create(...args: string[]) {
+    const output = await run("create", ...args);
+    expect(output).toMatch(/^[A-Za-z0-9_-]{43}\n$/);
     return output.trim();
   }
-  return { root, file: join(root, "logins"), env, command, run, create };
+  return { root, env, as, file: join(root, "logins"), command, run, create };
 }
-
-async function serve(env: Record<string, string>) {
-  const child = spawn(process.execPath, ["src/main.ts"], {
-    cwd,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  const lines = createInterface({ input: child.stdout });
-  const { value } = await lines[Symbol.asyncIterator]().next();
-  lines.close();
-  if (!(typeof value === "string" && /^Listening on http:\/\/127\.0\.0\.1:\d+$/.test(value))) expect.unreachable();
-  const base = value.slice("Listening on ".length);
+function serve(env: { FACTORY_LOGIN_ROOT: string }) {
+  const send = service({ clientAuth: deviceLogins(env.FACTORY_LOGIN_ROOT, fileSecretStore).clientAuth }, []);
   return async (token: string) => {
-    const response = await fetch(`${base}/v2/unknown`, { headers: { authorization: `Bearer ${token}` } });
+    const response = await send("/v2/unknown", { headers: { authorization: `Bearer ${token}` } });
     const body = await response.text();
     if (body.includes(token)) expect.unreachable();
     return (JSON.parse(body) as { code: string }).code;
@@ -81,10 +50,10 @@ async function serve(env: Record<string, string>) {
 // The real shell has no protected handlers. Only authenticated callers reach version negotiation.
 test("operator rotation and revocation take effect on the next request, per device", async () => {
   const { env, create, run, file } = setup();
-  const check = await serve(env);
+  const check = serve(env);
   expect(await check("synthetic")).toBe("login_unavailable");
-  const phone = create("phone", "--channel", "ios");
-  const desk = create("desk", "--channel", "api");
+  const phone = await create("phone", "--channel", "ios");
+  const desk = await create("desk", "--channel", "api");
   const persisted = readFileSync(file, "utf8");
   if ((statSync(file).mode & 0o7777) !== 0o600) expect.unreachable();
   for (const token of [phone, desk]) {
@@ -93,14 +62,14 @@ test("operator rotation and revocation take effect on the next request, per devi
     expect(await check(token)).toBe("unsupported_version");
   }
   expect(await check("synthetic")).toBe("unauthenticated");
-  const renewed = create("phone", "--channel", "ios");
+  const renewed = await create("phone", "--channel", "ios");
   if (!(renewed !== phone)) expect.unreachable();
   expect(await check(phone)).toBe("unauthenticated");
   expect(await check(renewed)).toBe("unsupported_version");
-  if (run("revoke", "phone")) expect.unreachable();
+  if (await run("revoke", "phone")) expect.unreachable();
   expect(await check(renewed)).toBe("unauthenticated");
   expect(await check(desk)).toBe("unsupported_version");
-  const list = run("list");
+  const list = await run("list");
   if ([phone, desk, renewed].some((token) => list.includes(token))) expect.unreachable();
   const devices = JSON.parse(list) as { device: string; channel: string; expiresAt: number; revoked: boolean }[];
   expect(
@@ -112,7 +81,7 @@ test("operator rotation and revocation take effect on the next request, per devi
     { device: "phone", channel: "ios", revoked: true },
     { device: "desk", channel: "api", revoked: false },
   ]);
-  const restarted = await serve(env);
+  const restarted = serve(env);
   expect(await restarted(renewed)).toBe("unauthenticated");
   expect(await restarted(desk)).toBe("unsupported_version");
 });
@@ -127,27 +96,27 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
     if (!result.ok) expect.unreachable();
     return result.value;
   }
-  const first = await identity(create("desk", "--channel", "macos"));
-  const other = await identity(create("phone", "--channel", "ios"));
-  const renewed = await identity(create("desk"));
+  const first = await identity(await create("desk", "--channel", "macos"));
+  const other = await identity(await create("phone", "--channel", "ios"));
+  const renewed = await identity(await create("desk"));
   if (!first.verifiedOwnerChannel) expect.unreachable();
   if (first.channel !== "macos") expect.unreachable();
   if (other.channel !== "ios") expect.unreachable();
-  if ((await identity(create("terminal"))).channel !== "api") expect.unreachable();
-  if ((await identity(create("terminal", "--channel", "api"))).channel !== "api") expect.unreachable();
-  if ((await identity(create("board", "--channel", "web"))).channel !== "web") expect.unreachable();
+  if ((await identity(await create("terminal"))).channel !== "api") expect.unreachable();
+  if ((await identity(await create("terminal", "--channel", "api"))).channel !== "api") expect.unreachable();
+  if ((await identity(await create("board", "--channel", "web"))).channel !== "web") expect.unreachable();
   expect(first.actor).toStrictEqual(other.actor);
   expect(first.principalScopeId).toBe(other.principalScopeId);
   expect(first.accountId).toBe(other.accountId);
   expect(first.clientId).not.toBe(other.clientId);
   expect(first.sessionId).not.toBe(renewed.sessionId);
   expect<unknown>({ ...first, sessionId: renewed.sessionId }).toStrictEqual(renewed);
-  const delegated = await identity(create("bot", "--via", "bridge"));
+  const delegated = await identity(await create("bot", "--via", "bridge"));
   if (delegated.verifiedOwnerChannel !== false) expect.unreachable();
   if (delegated.channel !== undefined) expect.unreachable();
   expect(delegated.actor.onBehalfOf).toBe(first.actor.actorId);
   if (delegated.actor.via !== "bridge") expect.unreachable();
-  const token = create("bot");
+  const token = await create("bot");
   const next = await identity(token);
   expect<unknown>({ ...delegated, sessionId: next.sessionId }).toStrictEqual(next);
   const device = (await logins.list()).find((item) => item.device === "bot");
@@ -158,17 +127,10 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
 
 // Why: this login goes to every chat. It must never be mistaken for the owner's, turn into another kind, or make a login.
 test("the owner makes, renews and withdraws a login for chats, and a chat can't", async () => {
-  const { root, env, file, create, command, run } = setup();
-  const desk = create("desk");
-  const as = (token: string | undefined, ...args: string[]) =>
-    spawnSync(process.execPath, ["src/main.ts", ...args], {
-      cwd,
-      env: { ...env, ...(token !== undefined && { FACTORY_TOKEN: token }) },
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
-  const made = (token: string, ...args: string[]) => {
-    const { status, stdout, stderr } = as(token, "login", "create", ...args);
+  const { root, as, file, create, command, run } = setup();
+  const desk = await create("desk");
+  const made = async (token: string, ...args: string[]) => {
+    const { status, stdout, stderr } = await as(token, "login", "create", ...args);
     expect(status, stderr).toBe(0);
     return stdout.trim();
   };
@@ -181,7 +143,7 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
   const owner = await identity(desk);
   if (!(typeof owner !== "string")) expect.unreachable();
 
-  const chat = made(desk, "chats", "--chats");
+  const chat = await made(desk, "chats", "--chats");
   const first = await identity(chat);
   if (!(typeof first !== "string")) expect.unreachable();
   expect(first).toStrictEqual({
@@ -200,30 +162,30 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
       via: "chats",
     },
   });
-  expect(run("list")).toMatch(/"device":"chats",[^}]*"via":"chats","chats":true/);
+  expect(await run("list")).toMatch(/"device":"chats",[^}]*"via":"chats","chats":true/);
 
-  create("bot", "--via", "chats");
+  await create("bot", "--via", "chats");
   let before = readFileSync(file, "utf8");
-  const refuse = (message: string, token: string | undefined, ...args: string[]) => {
-    const { status, stdout, stderr } = as(token, ...args);
+  const refuse = async (message: string, token: string | undefined, ...args: string[]) => {
+    const { status, stdout, stderr } = await as(token, ...args);
     expect([status, stdout, stderr]).toStrictEqual([1, "", `${message}\n`]);
     if (!(readFileSync(file, "utf8") === before)) expect.unreachable();
   };
   const ownerOnly = "Only the owner can do this. Set FACTORY_TOKEN to the owner's own login.";
-  for (const token of [undefined, chat]) refuse(ownerOnly, token, "login", "create", "more", "--chats");
-  refuse(ownerOnly, chat, "login", "create", "terminal");
-  refuse(ownerOnly, chat, "login", "create", "chats");
-  refuse(ownerOnly, chat, "login", "revoke", "desk");
-  refuse(ownerOnly, chat, "stepup", "enroll");
-  refuse("Only the owner's own login can run this command, not a delegated one.", chat, "project", "inventory");
+  for (const token of [undefined, chat]) await refuse(ownerOnly, token, "login", "create", "more", "--chats");
+  await refuse(ownerOnly, chat, "login", "create", "terminal");
+  await refuse(ownerOnly, chat, "login", "create", "chats");
+  await refuse(ownerOnly, chat, "login", "revoke", "desk");
+  await refuse(ownerOnly, chat, "stepup", "enroll");
+  await refuse("Only the owner's own login can run this command, not a delegated one.", chat, "project", "inventory");
   const fixed = "Cannot change --chats on renewal.";
-  refuse(fixed, desk, "login", "create", "desk", "--chats");
-  refuse(fixed, desk, "login", "create", "bot", "--chats");
-  refuse(fixed, desk, "login", "create", "chats", "--via", "chats");
-  if (command("create", "x", "--chats", "extra").stderr !== "Invalid login command.\n") expect.unreachable();
+  await refuse(fixed, desk, "login", "create", "desk", "--chats");
+  await refuse(fixed, desk, "login", "create", "bot", "--chats");
+  await refuse(fixed, desk, "login", "create", "chats", "--via", "chats");
+  if ((await command("create", "x", "--chats", "extra")).stderr !== "Invalid login command.\n") expect.unreachable();
 
   // Renewal keeps what it is. The old credential ends, and so does a withdrawn or expired one.
-  const second = made(desk, "chats");
+  const second = await made(desk, "chats");
   expect(await identity(chat)).toBe("unauthenticated");
   const renewed = await identity(second);
   if (!(typeof renewed !== "string")) expect.unreachable();
@@ -231,7 +193,7 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
   now = Date.now() + 30 * 24 * 60 * 60 * 1000 + 60_000;
   expect(await identity(second)).toBe("unauthenticated");
   now = undefined;
-  if (as(desk, "login", "revoke", "chats").status !== 0) expect.unreachable();
+  if ((await as(desk, "login", "revoke", "chats")).status !== 0) expect.unreachable();
   expect(await identity(second)).toBe("unauthenticated");
   if (typeof (await identity(desk)) !== "object") expect.unreachable();
 
@@ -245,34 +207,28 @@ test("the owner makes, renews and withdraws a login for chats, and a chat can't"
       ["login", "revoke", "desk"],
       ["stepup", "enroll"],
     ])
-      refuse(ENDED, token, ...args);
+      await refuse(ENDED, token, ...args);
 });
 
 // Why: the owner's shell still holds the old token when it runs out, or when the folder is new. They need a way on.
 test("the owner whose token has ended is told to unset it, and then makes a new login", async () => {
-  const { root, env, file, create } = setup();
-  const enter = (FACTORY_TOKEN: string) =>
-    spawnSync(process.execPath, ["src/main.ts", "login", "create", "desk"], {
-      cwd,
-      env: { ...env, FACTORY_TOKEN },
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
-  expect(enter("synthetic").stderr).toBe(`${ENDED}\n`);
+  const { root, as, file, create } = setup();
+  const enter = (token: string) => as(token, "login", "create", "desk");
+  expect((await enter("synthetic")).stderr).toBe(`${ENDED}\n`);
   const past = () => Date.now() - 31 * 24 * 60 * 60 * 1000;
   const expired = (await deviceLogins(root, fileSecretStore, past).create("desk"))();
-  expect(enter(expired).stderr).toBe(`${ENDED}\n`);
-  if (enter("").status !== 0) expect.unreachable();
-  if (enter(create("desk")).status !== 0) expect.unreachable();
+  expect((await enter(expired)).stderr).toBe(`${ENDED}\n`);
+  if ((await enter("")).status !== 0) expect.unreachable();
+  if ((await enter(await create("desk"))).status !== 0) expect.unreachable();
   writeFileSync(file, "{");
-  if (enter(expired).stderr !== "Login store is damaged or missing.\n") expect.unreachable();
+  if ((await enter(expired)).stderr !== "Login store is damaged or missing.\n") expect.unreachable();
 });
 
 // The same unsafe snapshot must fail closed in the running API and local commands.
 test("damage, missing files, loose permissions and links never authenticate or erase the store", async () => {
   const { env, root, file, create, command } = setup();
-  const token = create("desk");
-  const check = await serve(env);
+  const token = await create("desk");
+  const check = serve(env);
   const original = readFileSync(file, "utf8");
   chmodSync(root, 0o755);
   expect(await check(token)).toBe("login_unavailable");
@@ -284,7 +240,7 @@ test("damage, missing files, loose permissions and links never authenticate or e
     writeFileSync(file, damage);
     expect(await check(token)).toBe("login_unavailable");
     expect(await check("synthetic")).toBe("login_unavailable");
-    const result = command("create", "phone");
+    const result = await command("create", "phone");
     if (result.status !== 1) expect.unreachable();
     if (result.stdout) expect.unreachable();
     if (result.stderr !== "Login store is damaged or missing.\n") expect.unreachable();
@@ -299,11 +255,11 @@ test("damage, missing files, loose permissions and links never authenticate or e
 });
 
 // Operator diagnostics must not echo command arguments or file contents.
-test("invalid commands explain the failure without changing the store", () => {
+test("invalid commands explain the failure without changing the store", async () => {
   const { create, command, file } = setup();
-  create("desk");
-  create("phone", "--channel", "ios");
-  create("bot", "--via", "bridge");
+  await create("desk");
+  await create("phone", "--channel", "ios");
+  await create("bot", "--via", "bridge");
   const original = readFileSync(file, "utf8");
   for (const [message, ...args] of [
     ["Invalid login name.", "create", "../escape"],
@@ -319,7 +275,7 @@ test("invalid commands explain the failure without changing the store", () => {
     ["Invalid login channel.", "create", "phone", "--channel", "cli"],
     ["Invalid login command.", "create", "phone", "--channel", "ios", "--via", "relay"],
   ]) {
-    const result = command(...args);
+    const result = await command(...args);
     if (result.status !== 1) expect.unreachable();
     if (result.stdout) expect.unreachable();
     expect(result.stderr).toBe(`${message}\n`);
@@ -328,15 +284,10 @@ test("invalid commands explain the failure without changing the store", () => {
 });
 
 // Each of these needs another step from the operator, so each has its own line.
-test("a wrong login folder and an empty one are named", () => {
+test("a wrong login folder and an empty one are named", async () => {
   const { env, root, create } = setup();
-  const says = (folder: Record<string, string>, message: string, ...args: string[]) => {
-    const result = spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
-      cwd,
-      env: folder,
-      encoding: "utf8",
-      timeout: PROGRAM_LIMIT_MS,
-    });
+  const says = async (folder: Record<string, string>, message: string, ...args: string[]) => {
+    const result = await setup(folder.FACTORY_LOGIN_ROOT ?? "").command(...args);
     if (result.status !== 1) expect.unreachable();
     if (result.stdout !== "") expect.unreachable();
     expect(result.stderr).toBe(`${message}\n`);
@@ -344,25 +295,26 @@ test("a wrong login folder and an empty one are named", () => {
   const unusable = "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.";
   const none = "No login exists yet. Create one with: login create <device>";
   const commands = [["list"], ["create", "desk"], ["revoke", "desk"]];
-  says(env, none, "list");
-  says(env, none, "revoke", "desk");
-  create("desk");
+  await says(env, none, "list");
+  await says(env, none, "revoke", "desk");
+  await create("desk");
   const link = join(root, "link");
   symlinkSync(root, link);
-  for (const args of commands) says({}, unusable, ...args);
-  for (const path of ["relative", join(root, "missing"), link]) says({ FACTORY_LOGIN_ROOT: path }, unusable, "list");
+  for (const args of commands) await says({}, unusable, ...args);
+  for (const path of ["relative", join(root, "missing"), link])
+    await says({ FACTORY_LOGIN_ROOT: path }, unusable, "list");
   chmodSync(root, 0o755);
-  for (const args of commands) says(env, unusable, ...args);
+  for (const args of commands) await says(env, unusable, ...args);
 });
 
 // A crashed command must leave the operator a safe way to cut off the device.
 test("following the lock diagnostic restores revocation", async () => {
   const { root, create, command, env, run } = setup();
-  const token = create("desk");
-  const check = await serve(env);
+  const token = await create("desk");
+  const check = serve(env);
   const lock = join(root, ".writer");
   mkdirSync(lock);
-  const blocked = command("revoke", "desk");
+  const blocked = await command("revoke", "desk");
   if (blocked.status !== 1) expect.unreachable();
   if (blocked.stdout) expect.unreachable();
   if (
@@ -372,6 +324,6 @@ test("following the lock diagnostic restores revocation", async () => {
     expect.unreachable();
   expect(await check(token)).toBe("unsupported_version");
   rmdirSync(lock);
-  if (run("revoke", "desk")) expect.unreachable();
+  if (await run("revoke", "desk")) expect.unreachable();
   expect(await check(token)).toBe("unauthenticated");
 });

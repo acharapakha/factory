@@ -1,9 +1,9 @@
 // The attach-view conformance suite. A connector's test file calls `attachViewConformance` with a
 // factory that builds the connector around the suite's synthetic authority and supplies real
 // terminals (PTYs); every case goes through the port and the terminal's screen, nothing else.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { closeSync, openSync } from "node:fs";
 import {
   type AttachView,
@@ -56,8 +56,6 @@ const SETTLE_MS = 400;
 /** A value that must never show: unique and easy to search for. */
 const CANARY = "conformance-canary-4d2b8e";
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 function value<T>(result: AttachViewResult<T>): T {
   if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
@@ -74,7 +72,7 @@ async function screenUntil(terminal: ConformanceTerminal, ready: (screen: string
   let screen = await terminal.screen();
   while (!ready(screen)) {
     if (Date.now() > deadline) expect.unreachable(`the terminal never showed ${what}; it shows:\n${screen}`);
-    await sleep(50);
+    await jest.advanceTimersByTimeAsync(50);
     screen = await terminal.screen();
   }
   return screen;
@@ -82,15 +80,8 @@ async function screenUntil(terminal: ConformanceTerminal, ready: (screen: string
 
 /** How `ended` settles within the wait, or `pending`. */
 async function endOf(ended: Promise<ViewerEnd>, ms = WAIT_MS): Promise<ViewerEnd | "pending"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Promise<"pending">((resolve) => {
-    timer = setTimeout(() => resolve("pending"), ms);
-  });
-  try {
-    return await Promise.race([ended, pending]);
-  } finally {
-    clearTimeout(timer);
-  }
+  await jest.advanceTimersByTimeAsync(ms);
+  return Promise.race([ended, Promise.resolve("pending" as const)]);
 }
 
 /** Registers the suite under `label`. `open` builds a fresh connector around the given authority for each case. */
@@ -99,6 +90,12 @@ export function attachViewConformance(
   open: (authority: ViewAuthority<SyntheticTarget, SyntheticGrant>) => Promise<ConformanceView>,
 ): void {
   describe(`attach-view conformance: ${label}`, () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
     let cleanups: (() => Promise<void>)[] = [];
     afterEach(async () => {
       for (const cleanup of cleanups.reverse()) await cleanup();
@@ -200,7 +197,7 @@ export function attachViewConformance(
       const refused = [{ id: "never-granted", run: "run-a" }, revoked, grant("run-b"), unreachable];
       for (const attempt of refused)
         expect(failure(await view.open(handle, attempt, watching.terminal))).toStrictEqual({ kind: "denied" });
-      await sleep(SETTLE_MS);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
       const screen = await watching.screen();
       expect(
         !screen.includes(CANARY) && !screen.includes(VIEW_LOADING_LABEL),
@@ -249,7 +246,7 @@ export function attachViewConformance(
       for (const keys of hostile) await watching.type(keys);
       value(view.append(handle, { phase: "after-keys" }));
       await screenUntil(watching, (screen) => screen.includes("after-keys"), "the later row");
-      await sleep(SETTLE_MS);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
       const screen = await watching.screen();
       expect(!screen.includes(CANARY), `typed keys showed up:\n${screen}`).toBeTruthy();
       expect(screen.includes("before-keys"), `typed keys changed the view:\n${screen}`).toBeTruthy();
@@ -326,7 +323,7 @@ export function attachViewConformance(
 
       value(await view.open(first, access, watching.terminal));
       await screenUntil(watching, (screen) => screen.includes("only-run-a"), "its own row");
-      await sleep(SETTLE_MS);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
       expect(!(await watching.screen()).includes("only-run-b"), "a viewer showed another run's row").toBeTruthy();
     });
 

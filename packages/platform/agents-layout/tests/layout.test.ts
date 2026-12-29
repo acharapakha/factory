@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { type Options, type Rule, verifyAgentsLayout } from "../src/index.ts";
+import { type Options, type Rule, verifyAgentsLayout } from "@acharapakha/factory-platform/agents-layout";
 import { emptyTree, skillMd, type Tree, validTree } from "./support/tree.ts";
 
 const REPO: Options = { scope: "repo", requireClaudeLinks: true };

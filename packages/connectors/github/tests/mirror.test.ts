@@ -1,5 +1,5 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile, execFileSync } from "node:child_process";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import {
   appendFileSync,
   existsSync,
@@ -10,54 +10,73 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type GitExec, githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { type GitExec, gitExecutor, githubCodeHost } from "@acharapakha/factory-connectors/github";
 
 const repo = { owner: "octo", name: "widget" };
 const url = "https://github.com/octo/widget.git";
 const login = "gho_synthetic_canary";
 const secrets = [login, Buffer.from(`x-access-token:${login}`).toString("base64")];
-const env = {
-  PATH: "/usr/bin:/bin:/opt/homebrew/bin",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "Tester",
-  GIT_AUTHOR_EMAIL: "test@example.com",
-  GIT_COMMITTER_NAME: "Tester",
-  GIT_COMMITTER_EMAIL: "test@example.com",
-};
 
-/** A local repository answers for GitHub. Real Git runs, and a stand-in answers for the gh program. */
 function setup(format = "sha1") {
   const root = mkdtempSync(join(tmpdir(), "github-mirror-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const upstream = join(root, "upstream");
-  const git = (...args: string[]) => execFileSync("git", ["-C", upstream, ...args], { env, encoding: "utf8" }).trim();
   mkdirSync(upstream);
-  git("init", "--quiet", "--template=", "--initial-branch=main", `--object-format=${format}`);
-  const commit = (message: string, ...args: string[]) => {
-    git("commit", "--quiet", "--allow-empty", "-m", message, ...args);
-    return git("rev-parse", "HEAD");
+  let next = 0;
+  let revision = "";
+  const commit = (_message: string, ..._args: string[]) => {
+    revision = (++next).toString(16).padStart(format === "sha1" ? 40 : 64, "0");
+    return revision;
   };
+  const branch = "refs/heads/main";
+  const config = (path: string, key: string, value: string) =>
+    appendFileSync(join(path, "config"), `${key}\n${value}\0`);
   const seen: Parameters<GitExec>[0][] = [];
   const hooks: { config?: GitExec; fetched?: (() => Promise<unknown>) | undefined } = {};
-  const gitExec: GitExec = (command) =>
-    new Promise((resolve) => {
-      seen.push(command);
-      if (hooks.config && command.args.includes("config")) return resolve(hooks.config(command));
-      const args = ["-c", `url.${upstream}.insteadOf=${url}`, ...command.args];
-      const options = { cwd: command.cwd, env: { ...command.env, GIT_ALLOW_PROTOCOL: "file" } };
-      execFile("git", args, options, async (error, stdout) => {
-        const { fetched } = hooks;
-        if (fetched && args.includes("fetch")) {
-          hooks.fetched = undefined;
-          await fetched();
-        }
-        resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout });
-      });
-    });
+  const gitExec: GitExec = async (command) => {
+    const { args } = command;
+    seen.push(command);
+    const repoPath = args.find((arg) => arg.startsWith("--git-dir="))?.slice("--git-dir=".length);
+    const at = (ref: string) => join(repoPath ?? "", ref);
+    const setRef = (ref: string, value: string) => {
+      mkdirSync(dirname(at(ref)), { recursive: true });
+      writeFileSync(at(ref), `${value}\n`);
+    };
+    const last = args.at(-1) ?? "";
+    let stdout = "";
+    if (args.includes("clone")) {
+      expect(args).toEqual(expect.arrayContaining(["--bare", "--no-tags", "--single-branch", "--branch", "main", url]));
+      if (!existsSync(upstream)) return { code: 128, stdout };
+      config(last, "remote.origin.url", url);
+    } else if (args.includes("config")) {
+      if (hooks.config) return hooks.config(command);
+      stdout = readFileSync(at("config"), "utf8");
+    } else if (args.includes("fetch")) {
+      if (!existsSync(upstream)) return { code: 128, stdout };
+      const [source, target] = last.split(":");
+      expect(source).toBe(`+${branch}`);
+      if (!target) expect.unreachable();
+      setRef(target, revision);
+      const fetched = hooks.fetched;
+      hooks.fetched = undefined;
+      await fetched?.();
+    } else if (args.includes("rev-parse")) {
+      expect(last).toEndWith("^{commit}");
+      stdout = readFileSync(at(last.slice(0, -"^{commit}".length)), "utf8");
+    } else if (args.includes("update-ref")) {
+      if (args.includes("-d")) rmSync(at(last), { force: true });
+      else {
+        expect(args.at(-2)).toBe(branch);
+        setRef(branch, last);
+      }
+    } else expect.unreachable(args.join(" "));
+    return { code: 0, stdout };
+  };
   const options: Parameters<typeof githubCodeHost>[0] = {
     gh: { hostname: "github.com", account: "octo", allowedRepos: [repo], exec: async () => `${login}\n` },
     transport: async (request) =>
@@ -71,11 +90,9 @@ function setup(format = "sha1") {
           }),
   };
   const host = githubCodeHost({ ...options, gitExec });
-  /** Runs Git itself, so it must never get as far as the network. */
-  const real = githubCodeHost(options);
-  onTestFinished(() => Promise.all([host.dispose(), real.dispose()]));
+  onTestFinished(host.dispose);
   const path = join(root, "data", "sources", "widget");
-  return { root, upstream, git, commit, seen, hooks, host, real, path, mirror: { repo, branch: "main", path } };
+  return { upstream, config, commit, seen, hooks, host, path, mirror: { repo, branch: "main", path } };
 }
 
 const files = (path: string) =>
@@ -86,20 +103,19 @@ const files = (path: string) =>
 // Why: runs start from this copy, so it must follow the remote branch in both object formats, also after a rewrite.
 for (const format of ["sha1", "sha256"])
   test(`makes and updates a bare ${format} copy of one branch`, async () => {
-    const { commit, git, host, mirror, path } = setup(format);
+    const { commit, host, mirror, path } = setup(format);
     const first = commit("one");
-    git("branch", "other");
-    git("tag", "v1");
     expect(await host.mirrorRepository(mirror)).toStrictEqual({ ok: true, value: { revision: first } });
-    const refs = () => execFileSync("git", ["--git-dir", path, "show-ref"], { env, encoding: "utf8" });
-    expect(refs()).toBe(`${first} refs/heads/main\n`);
+    const refs = () => readFileSync(join(path, "refs/heads/main"), "utf8");
+    expect(readdirSync(join(path, "refs/heads"))).toStrictEqual(["main"]);
+    expect(refs()).toBe(`${first}\n`);
     expect(statSync(path).mode & 0o077).toBe(0);
     expect(readdirSync(join(path, ".."))).toStrictEqual(["widget"]);
     const second = commit("two");
     expect(await host.mirrorRepository(mirror)).toStrictEqual({ ok: true, value: { revision: second } });
     const rewritten = commit("rewritten", "--amend");
     expect(await host.mirrorRepository(mirror)).toStrictEqual({ ok: true, value: { revision: rewritten } });
-    expect(refs()).toBe(`${rewritten} refs/heads/main\n`);
+    expect(refs()).toBe(`${rewritten}\n`);
   });
 
 // Why: an outage must stop the start. The last known commit would look like the current one.
@@ -129,19 +145,16 @@ test("a second update at the same time doesn't change what the first one reports
   };
   expect(await host.mirrorRepository(mirror)).toStrictEqual({ ok: true, value: { revision: first } });
   expect(second).not.toBe("");
-  const refs = execFileSync("git", ["--git-dir", path, "for-each-ref", "--format=%(refname)"], {
-    env,
-    encoding: "utf8",
-  });
-  expect(refs).toBe("refs/heads/main\n");
+  expect(files(join(path, "refs"))).toStrictEqual([join(path, "refs/heads/main")]);
 });
 
 // Why: a folder of another repository or a stranger's folder must never be overwritten or served as this one.
 test("refuses a folder that holds something else and a repository outside the login's list", async () => {
-  const { commit, host, mirror, path, seen } = setup();
+  const { commit, host, mirror, path, seen, config } = setup();
   commit("one");
   expect((await host.mirrorRepository(mirror)).ok).toBeTruthy();
-  execFileSync("git", ["--git-dir", path, "config", "remote.origin.url", "https://github.com/octo/other.git"], { env });
+  writeFileSync(join(path, "config"), "");
+  config(path, "remote.origin.url", "https://github.com/octo/other.git");
   const taken = await host.mirrorRepository(mirror);
   expect(!taken.ok && taken.error.kind === "precondition_failed").toBeTruthy();
   // Git fetches from the first of two addresses and reports the last one, and a rewrite hides the real address.
@@ -152,7 +165,7 @@ test("refuses a folder that holds something else and a repository outside the lo
   ] as const) {
     rmSync(path, { recursive: true });
     expect((await host.mirrorRepository(mirror)).ok).toBeTruthy();
-    execFileSync("git", ["--git-dir", path, "config", "--add", key, value], { env });
+    config(path, key, value);
     const changed = await host.mirrorRepository(mirror);
     expect(!changed.ok && changed.error.kind === "precondition_failed", key).toBeTruthy();
   }
@@ -189,25 +202,42 @@ test("the login reaches neither an argument, nor the copy, nor a local step", as
 
 // Why: an interrupted read cannot establish that the copy belongs to a different repository.
 test("a config timeout makes the copy unavailable, a foreign address refuses it", async () => {
-  const { commit, host, mirror, path, hooks } = setup();
+  const { commit, host, mirror, path, hooks, config } = setup();
   commit("one");
   expect((await host.mirrorRepository(mirror)).ok).toBeTruthy();
   hooks.config = async () => ({ code: null, timedOut: true, stdout: "" });
   const stopped = await host.mirrorRepository(mirror);
   expect(!stopped.ok && stopped.error.kind === "unavailable").toBeTruthy();
   delete hooks.config;
-  execFileSync("git", ["--git-dir", path, "config", "remote.origin.url", "https://github.com/octo/other.git"], { env });
+  writeFileSync(join(path, "config"), "");
+  config(path, "remote.origin.url", "https://github.com/octo/other.git");
   const foreign = await host.mirrorRepository(mirror);
   expect(!foreign.ok && foreign.error.kind === "precondition_failed").toBeTruthy();
 });
 
 // Why: a configuration too long to read is never a plain copy. Taken for an interruption, it would be tried for hours.
 test("a copy with an overlong configuration is refused", async () => {
-  const { commit, host, real, mirror, path } = setup();
+  const { commit, host, mirror, path, config, hooks } = setup();
   commit("one");
   expect((await host.mirrorRepository(mirror)).ok).toBeTruthy();
   // Every key is one that a plain copy may have, so only the length can refuse it.
-  appendFileSync(join(path, "config"), `[remote "origin"]\n${"\ttagOpt = --no-tags\n".repeat(3_000)}`);
-  const refused = await real.mirrorRepository(mirror);
+  for (let index = 0; index < 3_000; index++) config(path, "remote.origin.tagopt", "--no-tags");
+  const kill = spyOn(process, "kill").mockReturnValue(true);
+  onTestFinished(() => {
+    kill.mockRestore();
+  });
+  hooks.config = gitExecutor((_file, args) => {
+    expect(args).toContain("--list");
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { pid: 100, stdin: null, stdout });
+    queueMicrotask(() => {
+      stdout.end(readFileSync(join(path, "config")));
+      child.emit("exit", null);
+      child.emit("close", null);
+    });
+    return child;
+  });
+  const refused = await host.mirrorRepository(mirror);
   expect(!refused.ok && refused.error.kind === "precondition_failed").toBeTruthy();
+  expect(kill).toHaveBeenCalledWith(-100, "SIGKILL");
 });

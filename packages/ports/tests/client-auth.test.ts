@@ -1,26 +1,23 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { authCases } from "./fixtures/client-auth.ts";
 
-function runConformance(fault: string) {
-  const fixture = fileURLToPath(new URL("./fixtures/client-auth.ts", import.meta.url));
-  const env = { ...process.env, CLIENT_AUTH_FAULT: fault };
-  Reflect.deleteProperty(env, "NODE_TEST_CONTEXT");
-  const child = spawnSync(process.execPath, ["--test", "--test-reporter=tap", fixture], {
-    encoding: "utf8",
-    env,
-  });
-  if (child.error) throw child.error;
-  return child;
+async function runConformance(fault: string) {
+  const cases: { name: string; failure?: string }[] = [];
+  for (const { name, run } of authCases(fault)) {
+    try {
+      await run();
+      cases.push({ name });
+    } catch (error) {
+      cases.push({ name, failure: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return cases;
 }
 
-test("client auth conformance accepts a valid binding", () => {
-  const child = runConformance("");
-  expect(child.status).toBe(0);
-  expect(
-    child.stdout.includes("one login expires at the boundary"),
-    "expected the conformance suite to run",
-  ).toBeTruthy();
+test("client auth conformance accepts a valid binding", async () => {
+  const cases = await runConformance("");
+  expect(cases.filter(({ failure }) => failure !== undefined)).toEqual([]);
+  expect(cases.some(({ name }) => name === "one login expires at the boundary")).toBe(true);
 });
 
 for (const [fault, ...diagnostics] of [
@@ -38,7 +35,7 @@ for (const [fault, ...diagnostics] of [
   [
     "broken clock",
     ...["negative infinity", "positive infinity", "NaN", "a throw"].map(
-      (name) => new RegExp(`not ok \\d+ - client auth reports an unavailable clock on ${name}`),
+      (name) => new RegExp(`client auth reports an unavailable clock on ${name}`),
     ),
   ],
   ["delegated owner", "delegated caller returned as the verified owner"],
@@ -49,10 +46,10 @@ for (const [fault, ...diagnostics] of [
   ["stderr", "disclosed a bearer token in output"],
   ["base64", "disclosed a bearer token in output"],
 ] as const) {
-  test(`client auth conformance catches ${fault}`, () => {
-    const child = runConformance(fault);
-    expect(child.status).toBe(1);
-    const output = child.stdout + child.stderr;
+  test(`client auth conformance catches ${fault}`, async () => {
+    const failures = (await runConformance(fault)).filter(({ failure }) => failure !== undefined);
+    expect(failures.length).toBeGreaterThan(0);
+    const output = failures.map(({ name, failure }) => `${name}: ${failure}`).join("\n");
     for (const diagnostic of diagnostics) {
       expect(
         typeof diagnostic === "string" ? output.includes(diagnostic) : diagnostic.test(output),

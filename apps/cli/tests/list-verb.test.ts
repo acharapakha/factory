@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 
@@ -62,7 +56,7 @@ async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost
   const page = workPage(rows);
   let inboxReads = 0;
   const cursors: (string | null)[] = [];
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -83,21 +77,11 @@ async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
     page,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "list", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["list", ...args]),
     inboxReads: () => inboxReads,
     cursors,
   };
@@ -153,6 +137,7 @@ test("an empty list says whether there are no tickets or only no older ones", as
   expect(inboxReads()).toBe(0);
 });
 
+// Why: Each open ticket needs its own next action.
 test("list with several open tickets reads the inbox once and shows its approvals", async () => {
   const { run, inboxReads } = await listOf([...ENDED, OPEN, ["item-2", "running"]], "answers");
   const { status, stdout, stderr } = await run();
@@ -165,6 +150,7 @@ test("list with several open tickets reads the inbox once and shows its approval
   expect(inboxReads()).toBe(1);
 });
 
+// Why: A failed inbox read must not imply that nobody needs to act.
 test("a connection lost at the inbox still fails a list with an open ticket", async () => {
   const { run, inboxReads } = await listOf([...ENDED, OPEN]);
   const { status, stdout, stderr } = await run("--json");

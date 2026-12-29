@@ -100,6 +100,7 @@ function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) 
   return { file, read, repository, login };
 }
 
+// Failures inherited from the target branch should not be blamed on the merge.
 test("merge evidence prefers new failures against the first parent and leaves the extract behind", async () => {
   const failed = { ...entry, workflowId: 3, runId: 1, attempt: 1, jobId: 31 };
   const passed = { ...failed, runId: 2, jobId: 32, suiteId: 12, checkRunId: 22, conclusion: "success" };
@@ -123,6 +124,7 @@ test("merge evidence prefers new failures against the first parent and leaves th
   expect(await readMainEvidence(host, repo, checks)).toBe(null);
 });
 
+// A visibility change between reads must prevent disclosure.
 test("both readings must prove a check public, and even a public log is untrusted", async () => {
   const { read, repository } = fixture();
   for (const [visibility, atRefusal, sensitive] of [
@@ -145,12 +147,14 @@ test("both readings must prove a check public, and even a public log is untruste
   }
 });
 
+// Even a credential outside the excerpt makes the log unsafe to share.
 test("exact matches include the active login and every provider, even outside the quoted tail", async () => {
   const { read } = fixture();
   for (const value of ["synthetic-login", "PRIMARY@EXAMPLE.ORG", Buffer.from("Second@Example.org").toString("base64")])
     expect<unknown>(await read(`${value}\n${"line\n".repeat(201)}`)).toStrictEqual(withheld);
 });
 
+// Without a known login the scanner cannot exclude its value.
 test("an unreadable GitHub login gives no evidence", async () => {
   const { login, read } = fixture();
   login.value = "";
@@ -166,6 +170,7 @@ test("each reading uses the addresses known at that moment and goes on without a
   if ((await read()).kind !== "available") expect.unreachable();
 });
 
+// Unverified output must stay private when a scan cannot finish.
 test("a finding, failed scan or exception withholds the whole extract", async () => {
   const raw = "bad\u001b[0m output\n##[error]failed";
   let reject = "";

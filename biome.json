@@ -31,5 +31,35 @@
       "preset": "recommended",
       "suspicious": { "noExplicitAny": "error" }
     }
-  }
+  },
+  "assist": { "includes": ["**", "!**/generated", "!packages/tooling/boundaries/fixtures/**/tree"] },
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts", "!images/test/**", "!packages/testkit-processes/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "node:child_process": "Tests start no process: call the public function and pass a stand-in",
+                  "child_process": "Tests start no process: call the public function and pass a stand-in",
+                  "node:worker_threads": "Tests start no process: call the public function and pass a stand-in",
+                  "worker_threads": "Tests start no process: call the public function and pass a stand-in",
+                  "node:cluster": "Tests start no process: call the public function and pass a stand-in",
+                  "cluster": "Tests start no process: call the public function and pass a stand-in",
+                  "node:test": "Use bun:test",
+                  "node:assert": "Use bun:test",
+                  "node:assert/strict": "Use bun:test",
+                  "assert": "Use bun:test",
+                  "assert/strict": "Use bun:test"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

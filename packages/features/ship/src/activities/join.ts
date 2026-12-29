@@ -131,7 +131,13 @@ export async function joinsOf(read: Pick<Reads, "shipRecords">, itemId: string):
  * A move at merge needs the broker to close this head's own operation and prove its push anew.
  */
 export async function beforeJoin(
-  read: Reads,
+  read: Parameters<typeof lastJoin>[0] & {
+    changeSummary(
+      item: string,
+      head: string,
+    ): Promise<Pick<ChangeSummary, "repository" | "headRevision" | "baseRevision"> | null | undefined>;
+    effect(key: { operationKey: string }): Promise<{ operationId: string; state: string } | null | undefined>;
+  },
   input: BaseJoinRequest,
 ): Promise<{ number: number; carried?: PushedChange } | null> {
   const last = await lastJoin(read, input);

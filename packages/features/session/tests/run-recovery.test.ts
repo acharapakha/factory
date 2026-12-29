@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { setTimeout } from "node:timers/promises";
 import type { JournalRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import {
@@ -293,7 +292,7 @@ for (const broken of [false, true])
     f.fakes["session.prepareCommit.v1"] = async () => {
       throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_not_found", /no file/));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("journal_not_found", /no file/));
     expect(fenced).toStrictEqual(["new_attempt", "stop"]);
     if (!f.releases.length) expect.unreachable();
   });
@@ -367,7 +366,7 @@ for (const [reason, message, told] of [
         ...{ phase: "lost", loss },
       } as const;
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith(reason, message));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith(reason, message));
     await assertNoSummary(f);
     if (f.executions.length !== 1) expect.unreachable();
     expect(states(f).at(-1)).toBe("failed");
@@ -392,7 +391,7 @@ test("a protected value first found during close leaves no summary", async () =>
   f.hooks.transition = async (i) => {
     if (i.toState === "stopped") await command(f, "resume");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("protected_value_shown", /protected value/));
   if (asked.length !== 2) expect.unreachable();
   expect(states(f).at(-1)).toBe("completed");
   await assertNoSummary(f);
@@ -449,7 +448,11 @@ test("a slow quota write for an unread stopped turn cannot exhaust the closing f
   f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
     if (turn.outcome === "outage") {
       attempts.push([...fences]);
-      if (f.reports.push(turn) === 1) throw delayed();
+      if (f.reports.push(turn) === 1) {
+        // Rebuild the closed fence while the first write still has no reply.
+        await lab.env.replay(lab.handle(f).workflowId);
+        throw delayed();
+      }
     }
     return { variant: "accepted", revision: 1 };
   };
@@ -458,7 +461,7 @@ test("a slow quota write for an unread stopped turn cannot exhaust the closing f
     if (++observations === 1) throw delayed();
     return { variant: "accepted", revision: 2 };
   };
-  const { result, histories } = await lab.run({ ...f, replayEachTask: true });
+  const { result, histories } = await lab.run(f);
   if (result.variant !== "completed") expect.unreachable();
   const closed = ["new_attempt", "stop", "new_attempt", "stop"];
   expect(attempts).toStrictEqual([closed, closed]);
@@ -533,7 +536,7 @@ for (const outcome of ["limit", "success"] as const)
       seen.push([...fences]);
       return { variant: "accepted", revision: f.reports.push(turn) };
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("unknown_frame", /not known/));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("unknown_frame", /not known/));
     expect(seen).toStrictEqual([["new_attempt", "stop"]]);
     if (f.reports[0]?.outcome !== outcome) expect.unreachable();
     expect(readings).toBe(outcome === "limit" ? 1 : 0);
@@ -558,9 +561,9 @@ for (const [journal, safe] of [
         f.hooks.transition = async (i) => {
           if (i.toState === "stopped") await giveUp(f);
         };
-      if (safe)
+      if (safe) {
         if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
-        else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+      } else await expect(lab.run(f)).rejects.toSatisfy(endedWith("run_end_unproven", /isn't shown/));
       expect(asked).toStrictEqual(["while control answers for it"]);
       expect(fences.at(-1)).toBe("stop");
       if (f.executions.length !== 1) expect.unreachable();
@@ -570,7 +573,7 @@ for (const kind of ["stop", "cancel"] as const)
   test(`a ${kind} in a turn that showed a protected value ends the run with that reason`, async () => {
     const f = fixture();
     const asked = cutOff(f, "shown", () => command(f, kind));
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("protected_value_shown", /protected value/));
     if (asked.length !== 1) expect.unreachable();
     if (f.executions.length !== 1) expect.unreachable();
   });
@@ -590,7 +593,7 @@ for (const [name, handed] of [
       if (++calls === 1 && !handed) await giveUp(f);
       throw new Error("no connection");
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
     const { startTime, closeTime } = await lab.handle(f).describe();
     if (!closeTime) expect.unreachable();
     const minutes = (closeTime.getTime() - startTime.getTime()) / 60_000;
@@ -609,7 +612,7 @@ test("a run whose lost turn can never be given up ends within minutes", async ()
   f.fakes["session.abandonTurn.v1"] = async () => {
     throw new Error("no connection");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
   const { startTime, closeTime } = await lab.handle(f).describe();
   if (!(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000)) expect.unreachable();
   expect(fences.at(-1)).toBe("stop");
@@ -701,7 +704,7 @@ test("a shown value stays the reason when its turn can't be recorded and its jou
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("protected_value_shown", /protected value/));
 });
 
 // Why: a run goes on in a new history after some turns, and must not forget there that one of them left no journal.
@@ -718,7 +721,7 @@ for (const known of [true, false])
       f.executions.push(i);
       if (f.executions.length === last) {
         await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
-        await Promise.race([asked.promise, setTimeout(5_000, undefined, { ref: false })]);
+        await asked.promise;
         throw new CancelledFailure("cut off");
       }
       if (known || f.executions.length === 2) return completion(i, "continue");
@@ -740,9 +743,9 @@ for (const known of [true, false])
       const turn = { projectId, runId, logicalTurn, fence: cut.fence, batchId: cut.batchId };
       return { variant: "found", ...turn, journalId, digest, phase: "lost", loss };
     };
-    if (known)
+    if (known) {
       if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
-      else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+    } else await expect(lab.run(f)).rejects.toSatisfy(endedWith("run_end_unproven", /isn't shown/));
     if (f.executions.length !== last) expect.unreachable();
   });
 
@@ -768,7 +771,7 @@ for (const first of ["was lost", "was stopped"] as const)
       if (f.executions.length > 1) return completion(i, f.executions.length === 3 ? "result" : "continue");
       if (first === "was stopped") {
         await send("stop");
-        await Promise.race([asked.promise, setTimeout(5_000, undefined, { ref: false })]);
+        await asked.promise;
         throw new CancelledFailure("cut off");
       }
       const lost = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
@@ -781,9 +784,9 @@ for (const first of ["was lost", "was stopped"] as const)
     f.hooks.transition = async (i) => {
       if (i.toState === "stopped") await send("resume");
     };
-    if (first === "was lost")
+    if (first === "was lost") {
       if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
-      else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+    } else await expect(lab.run(f)).rejects.toSatisfy(endedWith("run_end_unproven", /isn't shown/));
     if (f.executions.length !== 3) expect.unreachable();
   });
 
@@ -848,7 +851,7 @@ test("persistent cleanup failure blocks a queued resume", async () => {
   f.fakes["session.teardown.v1"] = async () => {
     throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("cleanup_failed", /cleanup/, true));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("cleanup_failed", /cleanup/, true));
   if (f.releases.some((r) => r.reason === "interrupted")) expect.unreachable();
   if (f.executions.length !== 1) expect.unreachable();
   const history = await lab.handle(f).fetchHistory();
@@ -944,7 +947,7 @@ test("exhausts recovery after five minutes when the journal host disappears", as
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_unread", /last turn/, true));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("journal_unread", /last turn/, true));
   if (f.abandonments[0]?.event !== "failover_fresh_session") expect.unreachable();
   if (f.abandonments[0]?.notLaunched !== undefined) expect.unreachable();
   expect(states(f).at(-1)).toBe("failed");
@@ -994,7 +997,7 @@ for (const when of ["during a journal read", "between journal reads"])
       if (++reads === 1) {
         if (when === "during a journal read") {
           await command(f, "stop");
-          await Promise.race([retry.promise, setTimeout(3000, undefined, { ref: false })]);
+          await retry.promise;
         }
         throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
       }
@@ -1007,12 +1010,10 @@ for (const when of ["during a journal read", "between journal reads"])
     const { result, histories } = await lab.run(f, async () => {
       if (when !== "between journal reads") return;
       // Time skipping is locked until this callback returns. Stop only once the retry timer is in history.
-      for (let i = 0; i < 200; i++) {
-        const { events } = await lab.handle(f).fetchHistory();
-        if (events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 5))
-          return command(f, "stop");
-        await setTimeout(10);
-      }
+      await lab.env.idle();
+      const { events } = await lab.handle(f).fetchHistory();
+      if (events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 5))
+        return command(f, "stop");
       expect.unreachable("No journal retry timer");
     });
     if (result.variant !== "completed") expect.unreachable();
@@ -1052,7 +1053,8 @@ test("a stage cancel interrupts a pending journal retry without claiming a safe 
   f.fakes["session.readJournal.v1"] = async () => {
     if (++reads === 2) {
       await giveUp(f);
-      interrupted = await Promise.race([cancelled.promise.then(() => true), setTimeout(3000, false, { ref: false })]);
+      await cancelled.promise;
+      interrupted = true;
     }
     throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
   };
@@ -1072,7 +1074,7 @@ test("a permanent journal refusal ends recovery at once", async () => {
     reads++;
     throw ApplicationFailure.nonRetryable("changed", "journal_scope");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_scope", /changed/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("journal_scope", /changed/));
   if (reads !== 1) expect.unreachable();
   if (f.executions.length !== 1) expect.unreachable();
 });

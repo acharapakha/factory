@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "@temporalio/testing": "^1.28.0",
     "yaml": "2.9.1"
   }

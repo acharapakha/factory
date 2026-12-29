@@ -340,7 +340,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     // What a failed cleanup left belongs to its own run and doesn't stop the test. A cleanup that still runs does.
     while ([...occupied].filter((run) => !run.pending || run.queued).length >= maxSessions) {
       if (signal?.aborted || Date.now() >= until) return;
-      await pause(500);
+      await (options.pause ?? pause)(500);
     }
     if (signal?.aborted) return;
     reproducing = Promise.withResolvers();

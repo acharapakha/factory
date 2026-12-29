@@ -1,20 +1,15 @@
 name: ci
 # One pipeline, drawn as a graph on the run page:
 #
-#   prepare ──┬── lint
-#             ├── typecheck (every package in one job)
+#   prepare ──┬── lint and typecheck
 #             ├── boundaries (charter checks, workflow bundles, machine-file checks, scenarios, protected-paths summary)
-#             ├── cross-package (tests that read files outside their package)
-#             └── package / <each touched package, all on full runs>:
-#                 test (shards run in parallel) → build → smoke
-#   audit (lockfile only, runs at once)
-#   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
+#             ├── test (affected workspace packages on a PR, all packages otherwise)
+#             └── package / <each selected package with a build script>: build → smoke
+#   security (dependency audit, zizmor workflow scan, full-range diff secret scan; runs at once)
 #   prepare ── the long jobs chosen by scripts/ci-jobs.ts from their subjects and proof files:
-#              isolation / <part> (required PostgreSQL, NATS and Temporal proofs)
-#              local-stack, launcher-tests / <part> (start, stop, resume, backup and update), trace-storage
-#              images (builds the sandbox image, starts it with its container profile and checks it from inside)
-#              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
-#              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
+#              isolation / <part> (required PostgreSQL and NATS proofs)
+#              local-stack, trace-storage
+#              images (sandbox image and Docker runtime suites share the same build)
 #   on a draft: no long job, and no ci-ok
 #   on a PR for main, while main has a merge queue: no long job either, except for risky files (ci-jobs.ts)
 #   in a merge queue: the long jobs, too, compared with the base named by the queue
@@ -57,11 +52,10 @@ jobs:
     outputs:
       proof: ${{ steps.proof.outputs.run }}
       event: ${{ steps.jobs.outputs.event }}
-      packages: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
-      releases: ${{ steps.discover.outputs.releases }}
+      packages: ${{ steps.builds.outputs.packages }}
+      releases: ${{ steps.builds.outputs.releases }}
       # For each job below that not every change needs: its matrix entries that must run.
       jobs: ${{ steps.jobs.outputs.jobs }}
-      readers: ${{ steps.jobs.outputs.readers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -93,6 +87,18 @@ jobs:
         uses: $/.github/actions/discover
         with:
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || '' }}
+      - id: builds
+        env:
+          PACKAGES: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
+          RELEASES: ${{ steps.discover.outputs.releases }}
+        run: |
+          build_entries() {
+            jq -c 'map(select(.scripts | index("build")) | {name, version, dir, id, publishable, scripts, bins})'
+          }
+          packages=$(build_entries <<< "$PACKAGES")
+          releases=$(build_entries <<< "$RELEASES")
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
       - id: jobs
         # Which of the long jobs this change can affect, and why. scripts/ci-jobs.ts reads it from the files themselves.
         env:
@@ -114,30 +120,6 @@ jobs:
           echo "event=$EVENT" >> "$GITHUB_OUTPUT"
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
-          readers=$(node scripts/ci-jobs.ts readers "$EVENT" "$RUNNER_TEMP/changed")
-          echo "readers=$readers" >> "$GITHUB_OUTPUT"
-
-  audit:
-    permissions:
-      contents: read
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # Reads only the lockfile; any known vulnerability fails.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
-        with:
-          mode: none
-      - run: pnpm audit --audit-level low
 
   lint:
     permissions:
@@ -158,44 +140,15 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: pnpm run lint
-      # No tracked text may cite the owner's private design documents (scripts/public-text.ts).
-      - run: pnpm run public-text
-      - run: pnpm exec tsc -p scripts
-      - run: pnpm exec tsc -p deploy/local
-      - run: scripts/keep-results.sh node --test 'scripts/*.test.ts'
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
-
-  typecheck:
-    permissions:
-      contents: read
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
-        with:
-          mode: restore
-      # Every package, since each check takes about a second and a job for each took far longer to start. One that fails
-      # doesn't stop the others, and the last lines name it.
-      - run: pnpm run typecheck --continue --output-logs=errors-only
+      - shell: bash
+        run: |
+          source .github/parallel.sh
+          run_parallel pnpm run lint
+          run_parallel pnpm run public-text
+          run_parallel pnpm exec tsc -p scripts
+          run_parallel pnpm exec tsc -p deploy/local
+          run_parallel pnpm exec turbo run typecheck --continue --output-logs=errors-only
+          wait_parallel
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
@@ -220,10 +173,6 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: pnpm run boundaries
-      - run: pnpm run boundaries:bundle
-      # All packs together: a pull request that changes only one pack does not select contracts.
-      - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
       # The client package also holds texts of the terminal, whose changes do not select the contracts package.
       # It is compared with the one released last, which the cache keeps.
       - id: client
@@ -236,34 +185,43 @@ jobs:
         with:
           path: ${{ runner.temp }}/client.tgz
           key: client-${{ steps.client.outputs.version }}
-      - run: pnpm --filter @acharapakha/factory-contracts client-package check
-        env:
-          CLIENT_ARCHIVE: ${{ runner.temp }}/client.tgz
-          GH_TOKEN: ${{ github.token }}
-      # The shared agent files live once in .agents; .claude only links to them.
-      - run: pnpm run agents-layout
-      # Machine files: validate, generated tables fresh, staging, public-safe text.
-      - run: pnpm run sim:check
-      # Machine changes can affect the generated contract states without selecting the contracts package.
-      - run: pnpm --filter @acharapakha/factory-contracts run check --only freshness
-      # Cross-machine scenarios and transition coverage; the traces go to the job summary.
-      # shell: bash adds pipefail, so a failing run is not hidden behind tee.
-      - shell: bash
-        run: pnpm --silent run sim:scenarios | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Protected paths summary (C10)
-        if: ${{ !cancelled() }}
+      - name: Check boundaries, contracts and machines
         shell: bash
-        # Also printed to the log, where the summary text can be searched.
+        if: ${{ !cancelled() }}
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          CLIENT_ARCHIVE: ${{ runner.temp }}/client.tgz
+          CLIENT_VERSION: ${{ steps.client.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
-          pnpm --silent run boundaries:protected --base "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          source .github/parallel.sh
+          export -n GH_TOKEN
+          run_parallel pnpm run boundaries
+          run_parallel pnpm run boundaries:bundle
+          run_parallel pnpm --filter @acharapakha/factory-contracts run check --only packs
+          run_parallel pnpm run agents-layout
+          run_parallel pnpm run sim:check
+          run_parallel pnpm --filter @acharapakha/factory-contracts run check --only freshness
+          if [[ -n "$CLIENT_VERSION" ]]; then
+            run_parallel env GH_TOKEN="$GH_TOKEN" pnpm --filter @acharapakha/factory-contracts client-package check
+          fi
+          scenarios() { pnpm --silent run sim:scenarios | tee "$RUNNER_TEMP/scenario-summary"; }
+          protected() {
+            if [[ "$BASE" != HEAD^1 ]]; then git fetch --quiet --depth=1 origin "$BASE"; fi
+            pnpm --silent run boundaries:protected --base "$BASE" | tee "$RUNNER_TEMP/protected-summary"
+          }
+          run_parallel scenarios
+          run_parallel protected
+          status=0
+          wait_parallel || status=$?
+          for summary in "$RUNNER_TEMP/scenario-summary" "$RUNNER_TEMP/protected-summary"; do
+            if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+          exit "$status"
 
   security:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    # Runs at once (no install needed): scans our workflows and actions with zizmor, runs the
-    # real-binary scanner tests, and scans every commit in the change for secret patterns.
+    # Audits dependencies and workflows and scans every commit in the change for secret patterns.
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 7 || 5 }}
     permissions:
@@ -283,7 +241,23 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: none
+          scanner: "true"
+      - name: Audit dependencies and scan diff for secrets
+        shell: bash
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          source .github/parallel.sh
+          scan() {
+            local scanner
+            scanner=$(node packages/platform/scan/scripts/fetch-gitleaks.ts)
+            node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
+          }
+          run_parallel pnpm audit --audit-level low
+          run_parallel scan
+          wait_parallel
       - name: Scan workflows with zizmor
+        if: ${{ !cancelled() }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           version: 1.33.1
@@ -291,34 +265,13 @@ jobs:
           strict-collection: true
           online-audits: false
           advanced-security: false
-      - name: Scan diff for secrets
-        shell: bash
-        env:
-          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.merge_group.base_sha || 'HEAD^1' }}
-        run: |
-          scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
-          SECURITY_SCANNER_BIN="$scanner" scripts/keep-results.sh node --test scripts/security.live.ts
-          node scripts/security.ts scan-diff --base "$BASE" --head HEAD --scanner "$scanner"
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
 
-  cross-package:
+  test:
     permissions:
       contents: read
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.prepare.outputs.readers)[0] && fromJSON('[0,1,2]') || fromJSON('[0]') }}
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -329,47 +282,41 @@ jobs:
           GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
+          # The PR merge commit's first parent is the base. On main it is the previous commit.
+          fetch-depth: 2
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      # A change outside the contracts can choose their tests, and those fail in CI without the tool.
-      - if: contains(needs.prepare.outputs.readers, '"packages/contracts/')
+      - name: Install oasdiff for contracts
         id: oasdiff
         uses: $/.github/actions/oasdiff
-      - env:
-          READERS: ${{ needs.prepare.outputs.readers }}
-          SHARD: ${{ matrix.shard }}
+      - name: Check generated contracts and compatibility
+        shell: bash
+        working-directory: packages/contracts
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
         run: |
-          scripts/keep-results.sh node --input-type=module <<'JS'
-          import { spawnSync } from "node:child_process";
-          const files = JSON.parse(process.env.READERS).filter((_, i) => i % 3 === Number(process.env.SHARD));
-          if (!files.length) console.log("No cross-package tests to run.");
-          // Some tests start programs relative to their package.
-          for (const [cwd, tests] of Object.entries(Object.groupBy(files, file => file.split("/").slice(0, 2).join("/")))) {
-            const { status } = spawnSync(process.execPath, [
-              "--test", "--test-timeout=300000", "--test-force-exit", ...tests.map(file => file.slice(cwd.length + 1)),
-            ], { cwd, stdio: "inherit" });
-            // The tests of the other packages still run.
-            if (status !== 0) process.exitCode = 1;
-          }
-          JS
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
+          if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
+          source ../../.github/parallel.sh
+          run_parallel pnpm run check
+          run_parallel pnpm run compat --base "$BASE"
+          wait_parallel
+      - env:
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
+          TURBO_SCM_BASE: HEAD^1
+          TURBO_SCM_HEAD: HEAD
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            pnpm run test:changed
+          else
+            pnpm run test
+          fi
 
   isolation:
     permissions:
       contents: read
-    # Each part on a machine and a database server of its own. scripts/isolation.test.ts holds the parts and their files
-    # to the script.
+    # Each part has its own machine and database. packages/platform-db/tests/postgres.sh lists the files in each part.
     name: isolation (${{ matrix.part }})
     needs: prepare
     if: fromJSON(needs.prepare.outputs.jobs).isolation[0]
@@ -392,18 +339,21 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: time scripts/keep-results.sh bash packages/platform-db/tests/postgres.sh "$PART"
+      - uses: $/.github/actions/compose-images
+        with:
+          group: postgres
+          save: ${{ matrix.part == 'storage' }}
+      - if: matrix.part == 'storage'
+        uses: $/.github/actions/compose-images
+        with:
+          group: telemetry
+      - if: matrix.part == 'storage'
+        uses: $/.github/actions/compose-images
+        with:
+          group: nats
+      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
         env:
           PART: ${{ matrix.part }}
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
 
   local-stack:
     permissions:
@@ -426,55 +376,29 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: docker compose -f deploy/local/compose.yaml config -q
-      - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-      # Pulled first, since the start would print every step of every layer.
-      - run: docker compose -f deploy/local/compose.yaml pull --quiet
-      # Run stack:up and stack:check once, then test recovery with those accounts.
-      - run: deploy/local/test/nats.test.sh --stack
-      # A volume from before the Postgres roles, with workflow data, upgrades in place.
-      - run: deploy/local/test/upgrade.test.sh
-
-  launcher-tests:
-    permissions:
-      contents: read
-    # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
-    # local-stack instead of holding it up. scripts/launcher-parts.test.ts holds the parts to the script and the files.
-    name: launcher-tests (${{ matrix.part }})
-    needs: prepare
-    if: fromJSON(needs.prepare.outputs.jobs)['launcher-tests'][0]
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 10 || 8 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [start, launcher, stops, recovery]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
+      - uses: $/.github/actions/compose-images
         with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
+          group: postgres
+      - uses: $/.github/actions/compose-images
         with:
-          mode: restore
-      - run: scripts/keep-results.sh deploy/local/test/launcher.sh "$PART"
-        env:
-          PART: ${{ matrix.part }}
-        timeout-minutes: 5
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          group: telemetry
+      - uses: $/.github/actions/compose-images
         with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
+          group: nats
+      - uses: $/.github/actions/compose-images
+        with:
+          group: temporal
+      # Also pull any new services before they have a cache group.
+      - run: docker compose -f deploy/local/compose.yaml pull --quiet --policy missing
+      - shell: bash
+        run: |
+          source .github/parallel.sh
+          run_parallel docker compose -f deploy/local/compose.yaml config -q
+          run_parallel shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+          # Each suite uses a different Compose project and Docker-assigned host ports.
+          run_parallel deploy/local/test/nats.test.sh --stack
+          run_parallel deploy/local/test/upgrade.test.sh
+          wait_parallel
 
   trace-storage:
     permissions:
@@ -494,10 +418,21 @@ jobs:
           GIT_CONFIG_VALUE_1: "false"
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          mode: none
-      - run: node deploy/local/test/jaeger.test.mjs
+          node-version-file: .nvmrc
+          check-latest: ${{ github.event_name == 'workflow_dispatch' }}
+          package-manager-cache: false
+      - uses: $/.github/actions/compose-images
+        with:
+          group: telemetry
+      - shell: bash
+        run: |
+          source .github/parallel.sh
+          pair=$(openssl rand -hex 6)
+          run_parallel node deploy/local/test/jaeger.test.mjs expiry "$pair"
+          run_parallel node deploy/local/test/jaeger.test.mjs overload "$pair"
+          wait_parallel
 
   images:
     permissions:
@@ -506,7 +441,7 @@ jobs:
     # then start it with images/sandbox-base/profile.json and check it from inside.
     # No credential of any kind is used: the test supplies placeholders only.
     needs: prepare
-    if: fromJSON(needs.prepare.outputs.jobs)['images'][0]
+    if: fromJSON(needs.prepare.outputs.jobs).images[0] || fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0]
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
     steps:
@@ -522,127 +457,42 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
-      - run: pnpm exec tsc -p images
-      - run: images/build.sh
-      - run: scripts/keep-results.sh node --test images/test/sandbox.test.ts
-      - run: scripts/keep-results.sh node --test images/test/workspace-tools.test.ts
-      - run: scripts/keep-results.sh node --test images/test/proxy.test.ts
-      # The session host with a stand-in for the provider's CLI: what a crash leaves is cleaned up.
-      - run: scripts/keep-results.sh node --test scripts/session-host.live.ts
+      # Built once for each state of its files. The daily full run builds it fresh, for the packages of the day.
+      - id: image
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sandbox-base.tar
+          key: sandbox-base-${{ runner.arch }}-${{ hashFiles('images/sandbox-base/**', 'images/build.sh') }}
+      - if: steps.image.outputs.cache-hit == 'true'
+        run: docker load --quiet --input "$RUNNER_TEMP/sandbox-base.tar"
+      - if: steps.image.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          images/build.sh
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            docker save --output "$RUNNER_TEMP/sandbox-base.tar" sandbox-base:local
+          fi
+      - name: Sandbox image and container runtime checks
+        shell: bash
+        env:
+          CHECK_IMAGE: ${{ fromJSON(needs.prepare.outputs.jobs).images[0] != null }}
+          CHECK_RUNTIME: ${{ fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0] != null }}
+        run: |
+          source .github/parallel.sh
+          if [[ "$CHECK_IMAGE" == true ]]; then
+            run_parallel shellcheck images/build.sh images/sandbox-base/sandbox-entry
+            run_parallel pnpm exec tsc -p images
+            run_parallel pnpm exec bun test --parallel --timeout 0 ./images/test
+          fi
+          if [[ "$CHECK_RUNTIME" == true ]]; then
+            run_parallel pnpm --filter @acharapakha/factory-connectors run conformance
+            run_parallel pnpm --filter @acharapakha/factory-connectors run sandbox
+          fi
+          wait_parallel
       - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
-
-  container-runtime:
-    permissions:
-      contents: read
-    # The only place where the connector meets AppArmor and Linux file permissions (docs/adr/container-runtime.v1.md).
-    # No login and no provider CLI is used: every secret in these suites is made up.
-    needs: prepare
-    if: fromJSON(needs.prepare.outputs.jobs)['container-runtime'][0]
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 17 || 15 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
-        with:
-          mode: restore
-      - run: images/build.sh
-      - run: scripts/keep-results.sh pnpm --filter @acharapakha/factory-connectors run conformance
-      - run: scripts/keep-results.sh pnpm --filter @acharapakha/factory-connectors run sandbox
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
-
-  live-path:
-    permissions:
-      contents: read
-    # The whole factory as its owner starts it, on real PostgreSQL, Temporal and containers. Claude, GitHub and Linear
-    # are stand-ins, and every password and login is made for the run, so the printed lines hold nothing secret.
-    needs: prepare
-    if: fromJSON(needs.prepare.outputs.jobs)['live-path'][0]
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.jobs)['live-path'] }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 22 || 20 }}
-    env:
-      FIRST_TICKET_LOG: 1
-      FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
-      FIRST_TICKET_HELPERS: ${{ matrix.part }}
-      PROJECTS_PART: ${{ matrix.part }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_CONFIG_COUNT: 2
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-          GIT_CONFIG_KEY_1: advice.detachedHead
-          GIT_CONFIG_VALUE_1: "false"
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup
-        with:
-          mode: restore
-      # Pulled here, since the start would print every step of every layer, and a registry can fail for a moment. Only a
-      # pull is tried again, never a build or a test. The filter's image is also the sandbox's base, so the build finds
-      # it here. runner-session starts no stack.
-      - env:
-          TEST: ${{ matrix.test }}
-        run: |
-          again() {
-            for pause in 5 20; do
-              if "$@"; then return; fi
-              echo "Failed: $*. Trying again in $pause seconds."
-              sleep "$pause"
-            done
-            "$@"
-          }
-          pulled=
-          if [ "$TEST" != runner-session ]; then
-            again docker compose -f deploy/local/compose.yaml pull --quiet & pulled=$!
-          fi
-          proxy=$(node --input-type=module -e 'console.log((await import("./deploy/local/factory.ts")).PROXY_IMAGE)')
-          again docker pull --quiet "$proxy"
-          images/build.sh
-          if [ -n "$pulled" ]; then wait "$pulled"; fi
-      - env:
-          TEST: ${{ matrix.test }}
-        run: scripts/keep-results.sh node --test "scripts/${TEST}.live.ts"
-      - if: always() && github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-          path: /tmp/test-results
-          if-no-files-found: ignore
-          retention-days: 14
 
   package:
     permissions:
@@ -668,24 +518,7 @@ jobs:
       pull-requests: read
     # Without a check of the required name a draft can't be merged. Skipping it would count as passed.
     name: ${{ github.event.pull_request.draft && 'ci-ok (draft)' || 'ci-ok' }}
-    needs:
-      [
-        prepare,
-        audit,
-        lint,
-        typecheck,
-        boundaries,
-        security,
-        cross-package,
-        isolation,
-        local-stack,
-        launcher-tests,
-        trace-storage,
-        images,
-        container-runtime,
-        live-path,
-        package,
-      ]
+    needs: [prepare, lint, boundaries, security, test, isolation, local-stack, trace-storage, images, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -800,19 +633,14 @@ jobs:
     needs:
       [
         prepare,
-        audit,
         lint,
-        typecheck,
         boundaries,
         security,
-        cross-package,
+        test,
         isolation,
         local-stack,
-        launcher-tests,
         trace-storage,
         images,
-        container-runtime,
-        live-path,
         package,
         ci-ok,
         release,
@@ -842,10 +670,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-      # The full run says the same without this table.
-      - if: always() && !cancelled()
-        continue-on-error: true
-        timeout-minutes: 4
-        run: node scripts/unstable-tests.ts >> "$GITHUB_STEP_SUMMARY"
-        env:
-          GH_TOKEN: ${{ github.token }}

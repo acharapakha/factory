@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,8 +14,34 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Answer, standInFor } from "@acharapakha/factory-testkit-processes";
 import { readBuild } from "../deploy/local/build.ts";
 import { stageRelease } from "./stage-release.ts";
+
+interface Entry {
+  mode: string;
+  contents: string;
+}
+
+function tree(checkout: string, paths: Iterable<string>): Map<string, Entry> {
+  return new Map(
+    Array.from(paths, (path) => {
+      const file = join(checkout, path);
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink()) return [path, { mode: "120000", contents: readlinkSync(file) }];
+      return [path, { mode: stat.mode & 0o100 ? "100755" : "100644", contents: readFileSync(file, "utf8") }];
+    }),
+  );
+}
+
+function changed(before: ReadonlyMap<string, Entry>, after: ReadonlyMap<string, Entry>): string[] {
+  return [...after]
+    .filter(([path, entry]) => {
+      const previous = before.get(path);
+      return previous?.contents !== entry.contents || previous.mode !== entry.mode;
+    })
+    .map(([path]) => path);
+}
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "stage-release-"));
@@ -24,24 +50,55 @@ function fixture() {
   const release = join(root, "release");
   mkdirSync(checkout);
   mkdirSync(release);
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: checkout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  git("init");
-  git("config", "user.name", "Release Test");
-  git("config", "user.email", "release@example.test");
-  git("config", "commit.gpgsign", "false");
   writeFileSync(join(checkout, "tracked.txt"), "committed\n");
-  git("add", "tracked.txt");
-  git("commit", "-m", "Add tracked file");
-  writeFileSync(join(checkout, ".git", "info", "exclude"), ".env\n");
   writeFileSync(join(checkout, ".env"), "LOCAL_ONLY=example\n");
   writeFileSync(join(checkout, "untracked.txt"), "untracked\n");
-  return { checkout, release, git };
+
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  let index = tree(checkout, ["tracked.txt"]);
+  let committed = index;
+  const stage = (...paths: string[]) => {
+    index = tree(checkout, paths);
+  };
+  const save = () => {
+    committed = index;
+  };
+  const unstaged = () => changed(index, tree(checkout, index.keys()));
+  const staged = () => changed(committed, index);
+  standInFor({
+    git({ args, cwd }): Answer {
+      expect(cwd).toBe(checkout);
+      const blobs = [...committed].sort(([left], [right]) => (left < right ? -1 : Number(left !== right)));
+      const [prefix, command, option, argument, revision] = args;
+      if (prefix === "--no-replace-objects") {
+        if (command === "rev-parse" && option === "--verify" && argument === "HEAD") {
+          return { stdout: `${commit}\n` };
+        }
+        if (command === "status" && option === "--porcelain" && argument === "--untracked-files=no") {
+          const inIndex = new Set(staged());
+          const onDisk = new Set(unstaged());
+          return {
+            stdout: [...new Set([...inIndex, ...onDisk])]
+              .map((path) => `${inIndex.has(path) ? "M" : " "}${onDisk.has(path) ? "M" : " "} ${path}\n`)
+              .join(""),
+          };
+        }
+        if (command === "ls-tree" && option === "-rz" && argument === "--full-tree" && revision === commit) {
+          return { stdout: blobs.map(([path, { mode }], index) => `${mode} blob ${index}\t${path}\0`).join("") };
+        }
+        if (command === "cat-file" && option === "blob") {
+          const blob = blobs[Number(argument)]?.[1];
+          if (blob) return { stdout: blob.contents };
+        }
+      }
+      throw new Error(`Unexpected git arguments: ${args.join(" ")}`);
+    },
+  });
+  return { checkout, release, commit, stage, save, unstaged, staged };
 }
 
 test("stages the commit and records the installed release", async () => {
-  const { checkout, release, git } = fixture();
-  const commit = git("rev-parse", "HEAD");
+  const { checkout, release, commit } = fixture();
 
   stageRelease(release, {
     checkout,
@@ -59,13 +116,13 @@ test("stages the commit and records the installed release", async () => {
 });
 
 test("exports committed files verbatim despite archive and conversion attributes", () => {
-  const { checkout, release, git } = fixture();
+  const { checkout, release, stage, save } = fixture();
   writeFileSync(join(checkout, ".gitattributes"), "tracked.txt export-subst eol=crlf\n.gitattributes export-ignore\n");
   writeFileSync(join(checkout, "tracked.txt"), "$Format:%H$\n");
   chmodSync(join(checkout, "tracked.txt"), 0o755);
   symlinkSync("tracked.txt", join(checkout, "tracked-link"));
-  git("add", ".gitattributes", "tracked.txt", "tracked-link");
-  git("commit", "-m", "Set archive attributes");
+  stage(".gitattributes", "tracked.txt", "tracked-link");
+  save();
 
   stageRelease(release, { checkout, install: () => {} });
 
@@ -87,13 +144,13 @@ test("refuses a destination with content", () => {
 });
 
 test("refuses both unstaged and staged changes", () => {
-  const { checkout, release, git } = fixture();
+  const { checkout, release, stage, staged, unstaged } = fixture();
   const options = { checkout, install: () => expect.unreachable("installed") };
   writeFileSync(join(checkout, "tracked.txt"), "changed\n");
   expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
-  git("add", "tracked.txt");
-  expect(git("diff", "--name-only")).toBe("");
-  expect(git("diff", "--cached", "--name-only")).toBe("tracked.txt");
+  stage("tracked.txt");
+  expect(unstaged()).toEqual([]);
+  expect(staged()).toEqual(["tracked.txt"]);
   expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
   expect(readdirSync(release)).toStrictEqual([]);
 });

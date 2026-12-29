@@ -4,13 +4,14 @@ import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
+import { claudeProvider, createClaudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 
 function install() {
   const root = mkdtempSync(join(tmpdir(), "claude-models-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const says = (name: string, text: string) => writeFileSync(join(root, name), text);
+  const answers = new Map<string, string>();
+  const says = (name: string, text: string) => answers.set(name, text);
   const model = (family: string, name: string, more = "") =>
     says(
       `model ${family}`,
@@ -22,14 +23,21 @@ function install() {
   model("opus", "Opus 5.6");
   model("haiku", "Haiku 5.5");
   says("answer", "answer");
-  const script = `#!/bin/sh\ncd '${root}'\nif [ "$1" = auth ]; then cat login; elif [ "$2" = --model ]; then cat >/dev/null; cat answer; else cat "\${2#/}"; fi\n`;
-  writeFileSync(join(root, "claude"), script, { mode: 0o700 });
+  writeFileSync(join(root, "claude"), "stand-in", { mode: 0o700 });
+  const connector = createClaudeProvider({
+    launch: async () => expect.unreachable("no session starts"),
+    runBriefly: async ({ args }) => answers.get(args[1]?.slice(1) ?? ""),
+    runBounded: async ({ args }) => {
+      const stdout = answers.get(args[0] === "auth" ? "login" : "answer");
+      return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
+    },
+  });
   return {
-    connector: claudeProvider,
+    connector,
     env: { PATH: root },
     model,
     says,
-    failQuestion: () => rmSync(join(root, "answer")),
+    failQuestion: () => answers.delete("answer"),
     signOut: () => {
       says("login", '{"loggedIn":false}');
       says("usage", "");
@@ -41,9 +49,9 @@ providerConformance("claude", install);
 
 // Why: usage credits cost money beyond the plan, and nobody agreed to that.
 test("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async () => {
-  const { env, model } = install();
+  const { connector, env, model } = install();
   const names = async () =>
-    (await claudeProvider.models(claudeProvider.find(env) ?? "", new AbortController().signal)).map((entry) => [
+    (await connector.models(connector.find(env) ?? "", new AbortController().signal)).map((entry) => [
       entry.model,
       entry.beyondPlan,
     ]);
@@ -58,11 +66,11 @@ test("a model is named by the version that the program tells, and marked when th
 
 // Why: a key bills each token beyond the plan.
 test("a login without a plan joins no pool", async () => {
-  const { env, says } = install();
+  const { connector, env, says } = install();
   says("login", '{"loggedIn":true,"email":"someone@example.com"}');
-  await expect(
-    claudeProvider.models(claudeProvider.find(env) ?? "", new AbortController().signal),
-  ).rejects.toMatchObject({ reason: "login_missing" });
+  await expect(connector.models(connector.find(env) ?? "", new AbortController().signal)).rejects.toMatchObject({
+    reason: "login_missing",
+  });
 });
 
 test("the connector publishes the checked list prices for its models", () => {

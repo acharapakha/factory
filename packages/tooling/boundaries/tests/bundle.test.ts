@@ -1,10 +1,19 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { channel } from "node:diagnostics_channel";
+import { EventEmitter } from "node:events";
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
-import { type BundleResult, FIXTURES_DIR, linkWorkspace, matchResults, runGate } from "../src/index.ts";
+import {
+  type BundleRequest,
+  type BundleResult,
+  createBundleSender,
+  FIXTURES_DIR,
+  linkWorkspace,
+  matchResults,
+  runGate,
+} from "@acharapakha/factory-tooling/boundaries";
+
+import { commands } from "./gate.ts";
 
 const zones = ["packages/features/a", "packages/features/b"] as const;
 const requested = zones.map((zone) => ({ zone, entry: `/w/${zone}/src/workflows/index.ts` }));
@@ -34,19 +43,30 @@ test("C7 starts a fresh worker after an idle exit", async () => {
   cpSync(join(FIXTURES_DIR, "clean"), root, { recursive: true });
   linkWorkspace(root);
 
-  const workers: Worker[] = [];
-  const starts = channel("worker_threads");
-  function record(event: unknown): void {
-    if (event && typeof event === "object" && "worker" in event && event.worker instanceof Worker)
-      workers.push(event.worker);
+  class FakeWorker extends EventEmitter {
+    ref() {}
+    unref() {}
+    async terminate() {
+      this.emit("exit", 0);
+      return 0;
+    }
+    postMessage(request: BundleRequest) {
+      void commands.bundle?.(request).then((results) => this.emit("message", { results }));
+    }
   }
-  starts.subscribe(record);
-  onTestFinished(() => starts.unsubscribe(record));
-  if ((await runGate(root, ["C7"])).state !== "passed") expect.unreachable();
+  const workers: FakeWorker[] = [];
+  const sender = createBundleSender(() => {
+    const worker = new FakeWorker();
+    workers.push(worker);
+    return worker;
+  });
+  onTestFinished(() => sender.close());
+  const firstRun = await runGate(root, ["C7"], { bundle: sender.send });
+  expect(firstRun.state, JSON.stringify(firstRun.outcomes)).toBe("passed");
   const first = workers[0];
   if (!first) expect.unreachable();
   await first.terminate();
-  const next = await runGate(root, ["C7"]);
+  const next = await runGate(root, ["C7"], { bundle: sender.send });
   expect(next.state, JSON.stringify(next.outcomes)).toBe("passed");
   if (workers.length !== 2) expect.unreachable();
 });
@@ -63,11 +83,11 @@ test("C7 reads a large generated file to its end", async () => {
   const code = "a(b, c);\n".repeat(60_000);
 
   writeFileSync(file, code);
-  const large = await runGate(root, ["C7"]);
+  const large = await runGate(root, ["C7"], commands);
   expect(large.state, JSON.stringify(large.outcomes)).toBe("passed");
 
   writeFileSync(file, `${code}options["ignore" + "Modules"] = [];\n`);
-  const hidden = await runGate(root, ["C7"]);
+  const hidden = await runGate(root, ["C7"], commands);
   if (hidden.state !== "failed") expect.unreachable();
   expect(JSON.stringify(hidden.outcomes)).toMatch(/generated\.js.*names the bundler's ignoreModules/);
 });
@@ -96,10 +116,8 @@ test("C7 keeps scanning when incomplete candidate lists exceed the value or leng
     ],
   };
   for (const [name, lines] of Object.entries(cases)) {
-    await (async () => {
-      writeFileSync(file, lines.join("\n"));
-      const run = await runGate(root, ["C7"]);
-      expect(run.state, JSON.stringify(run.outcomes)).toBe("passed");
-    })();
+    writeFileSync(file, lines.join("\n"));
+    const run = await runGate(root, ["C7"], commands);
+    expect(run.state, `${name}: ${JSON.stringify(run.outcomes)}`).toBe("passed");
   }
 });

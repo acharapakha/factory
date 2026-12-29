@@ -527,6 +527,7 @@ test("transcript-expiry requires expiredAt when and only when transcript status 
   expect(contracts.checkRules(availableWithExpiry).map((v) => v.rule)).toStrictEqual(["transcript-expiry"]);
 });
 
+// Why: Embedding a payload in a fact must never bypass its own validation rules.
 test("a fact enforces root rules of its registered payload schema even inside another fact", () => {
   const fact = {
     variant: "fact",

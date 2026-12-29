@@ -4,7 +4,6 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import {
   createTickets,
   linearAgentWorkSource,
@@ -12,7 +11,8 @@ import {
   type OrderTicketsResult,
   orderTickets,
   readTicketList,
-} from "../src/index.ts";
+} from "@acharapakha/factory-connectors/linear-agent";
+import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const BLOCKED_BY = { read: [], write: ["read"], show: ["read", "write"] };

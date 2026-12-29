@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -32,6 +32,7 @@ import {
 } from "../src/index.ts";
 
 afterEach(() => {
+  jest.useRealTimers();
   mock.restore();
 });
 
@@ -41,7 +42,15 @@ async function session(
   respond: (sql: string, params: readonly unknown[]) => unknown[],
   onCommand: (command: string) => void = () => {},
 ) {
-  spyOn(Pool.prototype, "connect").mockImplementation(async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -536,24 +545,28 @@ const targets: RelayTargets = {
 test("relay timeout aborts wake, check and dispatch and prevents a late resend", async () => {
   let row = wake;
   const ctx = await session((sql) => (sql.includes("with due") ? [row] : [{}]));
+  jest.useFakeTimers();
   const seen: AbortSignal[] = [];
   let sends = 0;
   const late = Promise.withResolvers<void>();
   const slow: RelayTargets = {
     async check(_, limit) {
       seen.push(limit.signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
       return "absent";
     },
     async dispatch(_, limit) {
       sends++;
       seen.push(limit.signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
       return "delivered";
     },
     inspect: targets.inspect,
     async publishWake(_topic, _event, signal) {
       seen.push(signal);
+      jest.advanceTimersByTime(20);
       await late.promise;
     },
   };
@@ -567,7 +580,7 @@ test("relay timeout aborts wake, check and dispatch and prevents a late resend",
   } finally {
     late.resolve();
   }
-  await new Promise((resolve) => setImmediate(resolve));
+  await late.promise;
   if (seen.length !== 3) expect.unreachable();
   if (sends !== 1) expect.unreachable();
 });
@@ -709,23 +722,23 @@ test("idle pollers resume dispatch while wakes wait and drain on abort", async (
   });
   const reports: string[] = [];
   const busFor = () => ({ projectId, publishWake: () => release.promise });
-  const timer = setTimeout(() => {
-    stop.abort();
-    release.resolve();
-  }, 2500);
-  try {
-    await pollRelay(ctx, { ...targets, busFor }, stop.signal, (result) => {
+  jest.useFakeTimers();
+  const polling = pollRelay(
+    ctx,
+    { ...targets, busFor },
+    stop.signal,
+    (result) => {
       reports.push(result.state);
       stop.abort();
       release.resolve();
-    });
-    if (wakes !== 2) expect.unreachable();
-    expect(reports).toStrictEqual(["delivered", "published", "published"]);
-  } finally {
-    clearTimeout(timer);
-    release.resolve();
-  }
-}, 4000);
+    },
+    async () => {},
+  );
+  await jest.advanceTimersByTimeAsync(1000);
+  await polling;
+  expect(wakes).toBe(2);
+  expect(reports).toStrictEqual(["delivered", "published", "published"]);
+});
 
 // A known refusal must not share the code of an exhausted transport failure.
 test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async () => {

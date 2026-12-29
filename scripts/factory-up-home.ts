@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { seedRepository } from "../apps/worker/tests/stand-ins/real-code-host.ts";
 import "../packages/testkit/src/leftovers.ts";
 import { ACCOUNT, emptyHome, inRepository, installClaude, ownerSteps, repository } from "./first-ticket-machine.ts";
 

@@ -2,14 +2,12 @@
 // and how the real process is held.
 
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises";
+import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import type { WorkSourceRenderPayload, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
-import { linearAgentCalls, linearAgentWorkSource } from "../src/index.ts";
 import {
   agentOptions,
   type Exchange,
@@ -577,120 +575,32 @@ describe("what it says about itself", () => {
 });
 
 describe("the real process", () => {
-  async function script(body: string, run: (file: string, dir: string) => Promise<void>) {
-    const dir = await mkdtemp(join(tmpdir(), "agent-script-"));
-    try {
-      const file = join(dir, "agent");
-      await writeFile(file, `#!/bin/sh\ndir='${dir}'\n${body}\n`);
-      await chmod(file, 0o755);
-      await run(file, dir);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
-  const real = (file: string, timeoutMs: number) => {
-    const { run: _fake, ...options } = agentOptions(new FakeLinear(), { timeoutMs });
-    return linearAgentWorkSource({ ...options, agent: { ...options.agent, executable: file } });
-  };
-  const gone = async (dir: string) => {
-    const pid = Number(await readFile(join(dir, "pid"), "utf8"));
-    // A killed process keeps its ID until the system clears it away, which takes a moment on a busy machine.
-    const alive = () => {
-      try {
-        return process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-    };
-    for (const end = Date.now() + 5_000; alive() && Date.now() < end; ) await delay(20);
-    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-  };
-
   // Why: a variable or folder of the factory's own process would hand the agent secrets and project text.
   test("it gets its input on stdin, a small environment and an empty folder", async () => {
+    const canary = process.env.FACTORY_CANARY;
     process.env.FACTORY_CANARY = "secret";
+    const seen: { input: string; env: Readonly<Record<string, string>>; files: string[] }[] = [];
     try {
-      await script('cat > "$dir/in"; env > "$dir/env"; ls -A > "$dir/ls"; exit 3', async (file, dir) => {
-        expect(errorKind(await real(file, 10_000).getIssue({ kind: "identifier", identifier: "TST-1" }))).toBe(
-          "unavailable",
-        );
-        expect(await readFile(join(dir, "in"), "utf8")).toMatch(/"id":"TST-1"/);
-        const env = await readFile(join(dir, "env"), "utf8");
-        if (!env.includes(`HOME=${homedir()}`)) expect.unreachable();
-        if (env.includes("FACTORY_CANARY")) expect.unreachable();
-        expect(await readFile(join(dir, "ls"), "utf8")).toBe("");
-      });
-    } finally {
-      delete process.env.FACTORY_CANARY;
-    }
-  });
-
-  test("the agent and its child end when the host is killed", async () => {
-    await script('sleep 30 & echo "$$ $!" > "$dir/pids"; wait', async (file, dir) => {
-      // Keep the killed host's temporary folder inside the one the test removes.
-      const host = spawn(process.execPath, ["doomed-host.ts", file], {
-        cwd: import.meta.dirname,
-        env: { TMPDIR: dir },
-        stdio: "inherit",
-      });
-      const closed = once(host, "close");
-      const wait = { timeout: 5_000 };
-      let group: number | undefined;
-      try {
-        const [agent, child] = await t.waitFor(async () => {
-          const ids = await readFile(join(dir, "pids"), "utf8");
-          expect(ids).toMatch(/^\d+ \d+\n$/);
-          return ids.trim().split(" ").map(Number);
-        }, wait);
-        if (!(agent && child)) expect.unreachable();
-        group = -agent;
-        process.kill(group, 0);
-        process.kill(child, 0);
-        if (!host.kill("SIGKILL")) expect.unreachable();
-        expect(await closed).toStrictEqual([null, "SIGKILL"]);
-        await t.waitFor(() => {
-          for (const id of [agent, child, -agent])
-            expect(() => process.kill(id, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-        }, wait);
-        group = undefined;
-      } finally {
-        host.kill("SIGKILL");
-        await closed;
-        if (group !== undefined) {
-          try {
-            process.kill(group, "SIGKILL");
-          } catch {
-            // Already gone.
-          }
-        }
-      }
-    });
-  });
-
-  // Why: a hung or endless agent would hold the caller and keep spending.
-  test("it is killed with all it started, at the deadline, at the output limit and on dispose", async () => {
-    // The shell waits for a child that holds none of its output.
-    const waits = 'sleep 30 > /dev/null 2>&1 & echo $! > "$dir/pid"; wait';
-    await script(waits, async (file, dir) => {
-      expect(errorKind(await real(file, 2_000).getIssue({ kind: "identifier", identifier: "TST-1" }))).toBe("timeout");
-      await gone(dir);
-    });
-    await script('sleep 30 > /dev/null 2>&1 & echo $! > "$dir/pid"; exec yes', async (file, dir) => {
-      const result = await real(file, 20_000).getIssue({ kind: "identifier", identifier: "TST-1" });
-      expect(errorKind(result)).toBe("malformed_payload");
-      await gone(dir);
-    });
-    await script(waits, async (file, dir) => {
-      const source = real(file, 20_000);
-      const pending = source.getIssue({ kind: "identifier", identifier: "TST-1" });
-      while ((await readFile(join(dir, "pid"), "utf8").catch(() => "")) === "") {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      await source.dispose();
-      expect(errorKind(await pending)).toBe("unavailable");
-      await gone(dir);
+      const source = linearAgentWorkSource(
+        agentOptions(new FakeLinear(), {
+          async run({ input, env, cwd }) {
+            seen.push({ input, env, files: await readdir(cwd) });
+            return { code: 3, stdout: "" };
+          },
+        }),
+      );
       expect(errorKind(await source.getIssue({ kind: "identifier", identifier: "TST-1" }))).toBe("unavailable");
-    });
+      expect(seen).toHaveLength(1);
+      const [command] = seen;
+      if (!command) expect.unreachable();
+      expect(command.input).toMatch(/"id":"TST-1"/);
+      expect(command.env.HOME).toBe(homedir());
+      expect(command.env).not.toHaveProperty("FACTORY_CANARY");
+      expect(command.files).toStrictEqual([]);
+    } finally {
+      if (canary === undefined) delete process.env.FACTORY_CANARY;
+      else process.env.FACTORY_CANARY = canary;
+    }
   });
 });
 

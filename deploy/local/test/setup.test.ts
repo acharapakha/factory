@@ -1,7 +1,6 @@
 // The first project of a new machine: what is found, what is asked and what is written.
 
 import { expect, onTestFinished, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -21,6 +20,7 @@ import { CONNECTORS, type Connector, githubEntry } from "../connectors.ts";
 import { places } from "../factory.ts";
 import { readProjects } from "../projects.ts";
 import { findSetUp, firstProject, hasProject, startTickets } from "../setup.ts";
+import { startCommand } from "./start-command.ts";
 
 const worker = (name: string, ready = true): Connector => ({
   id: name,
@@ -83,7 +83,13 @@ test("with one of each nothing is asked, and the written file is one that a star
   for (const name of ["Claude", "Codex", "Antigravity"]) {
     const { user, at } = home();
     expect(hasProject(at)).toBe(false);
-    expect(await firstProject(at, { HOME: user }, user, [worker(name), code("octo/widget"), folder])).toBe(undefined);
+    expect(
+      await firstProject(at, { HOME: user }, user, [worker(name), code("octo/widget"), folder], {
+        run: async () => undefined,
+        terminal: false,
+        say: () => {},
+      }),
+    ).toBe(undefined);
     expect(hasProject(at)).toBe(true);
     const file = join(at.home, "project.yaml");
     if ((statSync(file).mode & 0o777) !== 0o600) expect.unreachable();
@@ -124,10 +130,18 @@ test("automatic starts pass FACTORY_HOME to the terminal and keep HOME", async (
   const at = places(join(user, "trial"));
   mkdirSync(at.home);
   for (const file of ["project.yaml", ".starts-tickets"]) writeFileSync(join(at.home, file), "projectId: test\n");
-  mkdirSync(join(user, "apps/cli/src"), { recursive: true });
-  const cli = join(user, "apps/cli/src/main.ts");
-  writeFileSync(cli, 'if (process.env.FACTORY_HOME !== process.env.HOME + "/trial") process.exit(1);');
-  expect(await startTickets(at, { HOME: user, FACTORY_HOME: at.home }, user)).toBe(undefined);
+  let called = false;
+  expect(
+    await startTickets(at, { HOME: user, FACTORY_HOME: at.home }, user, async (file, args, env) => {
+      called = true;
+      expect(file).toBe(process.execPath);
+      expect(args[0]).toBe(join(user, "apps/cli/src/main.ts"));
+      expect(env.HOME).toBe(user);
+      expect(env.FACTORY_HOME).toBe(join(user, "trial"));
+      return "";
+    }),
+  ).toBeUndefined();
+  expect(called).toBe(true);
 });
 
 test("only a real choice is asked, by name", async () => {
@@ -195,14 +209,11 @@ test("what is missing is said in the connector's own words, all at once", async 
 });
 
 // Why: an agent starts the factory without a terminal and must get an answer that it can read.
-test("up on a machine without any program writes no file and gives what is missing as JSON too", () => {
+test("up on a machine without any program writes no file and gives what is missing as JSON too", async () => {
   const { user, at } = home();
   for (const path of [at.secrets, at.logins, at.runner]) mkdirSync(path, { mode: 0o700 });
   chmodSync(at.data, 0o700);
-  const up = spawnSync(process.execPath, ["deploy/local/factory.ts", "up"], {
-    env: { HOME: user, PATH: user },
-    encoding: "utf8",
-  });
+  const up = await startCommand(["up"], { HOME: user, PATH: user });
   if (up.status !== 1) expect.unreachable();
   const answer =
     up.stdout.split("\n").find((line) => line.startsWith("{")) ?? expect.unreachable(up.stdout + up.stderr);

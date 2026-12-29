@@ -94,7 +94,7 @@ for (const causeRef of ["helper_time_over", "unfinishable"]) {
       if (input.reason === "wait") return release(input);
       throw ApplicationFailure.nonRetryable("slot still held", "invalid_request");
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /./));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("run_end_unproven", /./));
   });
 }
 
@@ -138,7 +138,7 @@ for (const role of ["writer", "helper", "recovered writer"])
       if (input.reason === "wait") return release(input);
       return { variant: "stale_generation", currentGeneration: 2 };
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /./));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("run_end_unproven", /./));
   });
 
 // Why: ordinary runs must keep their recovery path on out_of_scope losses so recorded histories stay compatible,

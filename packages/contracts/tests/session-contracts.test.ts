@@ -22,6 +22,7 @@ function call(name: ActivityName, output: unknown) {
   return implementActivity(name, handler).run as (input: unknown) => Promise<unknown>;
 }
 
+// Why: An external payload can change after the launch decision.
 test("content fetched outside history must match the launch and the exact presentation", () => {
   const receipt = fixture("session/AssemblyReceipt/basic");
   const launch = fixture("session/LaunchContent/clone");
@@ -44,6 +45,7 @@ test("content fetched outside history must match the launch and the exact presen
   expect(verifyTurnContent({ ...execution, deliveryIds: [] }, content)).toBe(undefined);
 });
 
+// Why: A review must not approve a different change.
 test("a reviewer's answer counts only for its own change and if it doesn't contradict itself", () => {
   const launch = fixture("session/LaunchContent/review");
   const approve = fixture("session/ReviewAnswer/approve");
@@ -72,6 +74,7 @@ test("a reviewer's answer counts only for its own change and if it doesn't contr
   expect(verifyReviewAnswer(work, approve)).toBe(undefined);
 });
 
+// Why: An uncommitted request cannot establish approval identity.
 test("only a committed approval request identifies the approval the run awaits", () => {
   const committed = fixture("session/CommittedTurn/approval");
   const id = "urn:factory:session:CommittedTurn:1";
@@ -82,6 +85,7 @@ test("only a committed approval request identifies the approval the run awaits",
     expect.unreachable();
 });
 
+// Why: A void decision must explain why approval no longer applies.
 test("run approval signals require a cause exactly for a void", () => {
   const resolution = { projectId: "proj-1", assignmentId: "asg-1", runId: "run-1", approvalId: "approval-1" };
   const signal = "session.approvalResolved.v1";
@@ -248,6 +252,7 @@ for (const [name, input, result, change] of [
     { logicalTurn: { ...turn, logicalTurnSeq: 8 } },
   ],
 ] as const) {
+  // Why: A reply for another request must never advance this session.
   test(`${name} rejects mismatched ${Object.keys(change).join()}`, async () => {
     expect(await call(name, result)(input)).toStrictEqual(result);
     await expect(call(name, { ...result, ...change })(input)).rejects.toMatchObject({ code: "contract_violation" });
@@ -305,6 +310,7 @@ test("recovery prepares the published command under the replacement fence", asyn
   expect(await call("session.prepareCommit.v1", command)(input)).toStrictEqual(command);
 });
 
+// Why: A revision without its manifest cannot pin a selection.
 test("reselection gets the manifest and its revision together from runtime resolution", async () => {
   const scope = fixture("releases/ResolutionScope/session");
   const refs = {
@@ -327,6 +333,7 @@ test("reselection gets the manifest and its revision together from runtime resol
   if (!validateContract("urn:factory:session:AssemblyRequest:1", { ...request, ...selection }).ok) expect.unreachable();
 });
 
+// Why: The fence is the authority for attempt identity.
 test("assembly gets the run and attempt only from the fence", async () => {
   const run = call("session.recordAssembly.v1", receipt);
   expect(await run(request)).toStrictEqual(receipt);
@@ -357,6 +364,7 @@ function retryKey(name: ActivityName, input: Record<string, unknown>) {
   }
 }
 
+// Why: Resuming must not silently replace pending work.
 test("native resume after a limit or loss keeps the batch and starts a distinct invocation", async () => {
   const first = fixture("session/TurnExecution/basic");
   const limit = fixture("session/TurnExecutionResult/limit-hit");
@@ -393,6 +401,7 @@ test("native resume after a limit or loss keeps the batch and starts a distinct 
   await expect(call(run, limit)(resumed)).rejects.toMatchObject({ code: "contract_violation" });
 });
 
+// Why: An empty turn must not consume the next attempt's fence.
 test("an empty abandoned turn leaves the prepared fence available to a fresh request", async () => {
   const reserve = "session.reserveTurn.v1";
   const bind = "messaging.bindBatch.v1";
@@ -423,6 +432,7 @@ test("an empty abandoned turn leaves the prepared fence available to a fresh req
   });
 });
 
+// Why: Trimming history must not reassign the objective.
 test("stripped objectives reach execution on their original batch with exactly the presented mail", async () => {
   for (const [binding, disposition, deliveryIds] of [
     ["objective-only", fixture("messaging/PresentationDisposition/objective-only"), []],
@@ -446,6 +456,7 @@ test("stripped objectives reach execution on their original batch with exactly t
   }
 });
 
+// Why: An incomplete restriction must never broaden account access.
 test("a partial profile never becomes a wider choice", async () => {
   const request = fixture("scheduling/ProfileChoiceRequest/base");
   const choose = call("scheduling.chooseProfile.v1", fixture("scheduling/ProfileChoice/base"));
@@ -458,6 +469,7 @@ test("a partial profile never becomes a wider choice", async () => {
   }
 });
 
+// Why: A selected account must support the requested configuration now.
 test("selection keeps an exact pair and uses only a ready account for a role", async () => {
   const name = "scheduling.chooseProfile.v1";
   const request = fixture("scheduling/ProfileChoiceRequest/base");
@@ -474,6 +486,7 @@ test("selection keeps an exact pair and uses only a ready account for a role", a
     await expect(call(name, { ...chosen, ...change })(role)).rejects.toMatchObject({ code: "contract_violation" });
 });
 
+// Why: One exhausted binding must not produce conflicting retry schedules.
 test("an exhausted binding gives one retry time for the whole chain", async () => {
   const request = fixture("scheduling/ProfileChoiceRequest/role");
   const result = fixture("scheduling/ProfileChoice/exhausted");
@@ -484,6 +497,7 @@ test("an exhausted binding gives one retry time for the whole chain", async () =
   });
 });
 
+// Why: Polling for quota must not reserve a worker.
 test("exhausted admission routes a quota poll without a slot or an active attempt", async () => {
   const name = "scheduling.admit.v1";
   const request = fixture("scheduling/AdmissionRequest/basic");
@@ -502,6 +516,7 @@ test("exhausted admission routes a quota poll without a slot or an active attemp
   expect(await call("usage.observe.v1", recorded)(observation)).toStrictEqual(recorded);
 });
 
+// Why: A terminated run still needs a way to redirect its pending messages.
 test("a dead run can find pending deliveries to redirect without a reservation", async () => {
   const scan = { variant: "dead_run", projectId: "proj-1", runId: "run-1" };
   const pending = { pendingDeliveryIds: ["dl-1"], wakeupsReissued: 0, abandonedStagedRequests: [] };
@@ -516,6 +531,7 @@ test("a dead run can find pending deliveries to redirect without a reservation",
   expect(await call("messaging.redirect.v1", held)(redirect)).toStrictEqual(held);
 });
 
+// Why: A well-formed record for another turn is not evidence for this one.
 test("readJournal rejects unrelated evidence even when the run matches", async () => {
   const input = fixture("session/JournalRequest/basic");
   const { projectId, runId, journalId, digest } = fixture("session/JournalRef/found");
@@ -525,6 +541,7 @@ test("readJournal rejects unrelated evidence even when the run matches", async (
   await expect(call("session.readJournal.v1", disguised)(input)).rejects.toMatchObject({ code: "contract_violation" });
 });
 
+// Why: An absence claim is meaningful only for the requested turn.
 test("a missing journal must name the requested turn", async () => {
   const input = fixture("session/JournalRequest/basic");
   const missing = { variant: "missing", projectId: input.projectId, runId: input.runId };
@@ -535,6 +552,7 @@ test("a missing journal must name the requested turn", async () => {
   await expect(call("session.readJournal.v1", other)(input)).rejects.toMatchObject({ code: "contract_violation" });
 });
 
+// Why: A delegated run cannot serve as its own parent.
 test("delegation selectors bind to a distinct parent run and valid helper paths", () => {
   const start = fixture("session/RunStart/role");
   const helper = { variant: "helper", parentRunId: "parent-run", partIndex: 0 } as const;

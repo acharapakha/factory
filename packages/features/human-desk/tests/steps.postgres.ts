@@ -258,7 +258,7 @@ test("the child resumes its wait on another worker and closes once after a chang
     const timeout = setTimeout(() => ready.reject(new Error("No step progress")), 30_000);
     await ready.promise.finally(() => clearTimeout(timeout));
     // Finish the activity and arm the timer before handing over the queue.
-    await waiting.handle.query("__stack_trace");
+    await waiting.handle.query("__temporal_workflow_metadata");
     return waiting;
   });
   const { stepId, assignmentId, handle } = waiting;

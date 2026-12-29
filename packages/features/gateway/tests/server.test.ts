@@ -31,7 +31,7 @@ test("the MCP client lists and calls every tool with validated, scanned results"
   });
   const list = await client.listTools();
   expect(list.tools.map((t) => t.name)).toStrictEqual(names);
-  expect(discoveries.mock.calls.map((c) => c.arguments)).toStrictEqual([[run().fence]]);
+  expect(discoveries.mock.calls).toStrictEqual([[run().fence]]);
   for (const [name, args] of [
     ["get_work_context", { itemId: "item", depth: "summary" }],
     ["pipeline_read", {}],
@@ -102,8 +102,8 @@ test("checkpoint scans each short step and returns no agent text", async () => {
   const next = Array<string>(6).fill(now);
   expect((await call({ now, next })).structuredContent).toStrictEqual({ disposition: "recorded" });
   for (const [args, code] of [
-    [{ now: now + "x" }, "invalid_request"],
-    [{ now, next: [now + "x"] }, "invalid_request"],
+    [{ now: `${now}x` }, "invalid_request"],
+    [{ now, next: [`${now}x`] }, "invalid_request"],
     [{ now, next: [...next, now] }, "invalid_request"],
     [{ now, runId: "other" }, "invalid_request"],
     [{ now: token }, "quarantined"],

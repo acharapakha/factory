@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { setup } from "./terminal-fixture.ts";
+import { setup } from "./scenario.ts";
 
 const counted = {
   tokens: "100000",
@@ -66,6 +66,7 @@ test("status shows the last warning and both costs without changing the JSON rea
   expect(stdout).toMatch(/USD.*2026-02-01/);
 });
 
+// Why: Month selection must exclude undated amounts from the selected total.
 test("spend selects the server's UTC subtotals and excludes other starts and their warnings", async () => {
   const { run } = await setup("closed", costs);
   expect(JSON.parse((await run("spend", "--json")).stdout)).toStrictEqual(costs);
@@ -88,6 +89,7 @@ test("spend selects the server's UTC subtotals and excludes other starts and the
   expect((await run("spend", "--month", "2026-13")).status).toBe(2);
 });
 
+// Why: Missing usage and pending estimates must not be counted as zero.
 test("spend distinguishes pending, missing, undated and unpriced usage from zero", async () => {
   const gap = { ...earlier, reports: 0, tokens: null, pricedUsd: null, missingAttempts: 2, pendingAttempts: 1 };
   const unknown = { ...earlier, pricedUsd: null, unpricedAttempts: 1, legacyTurnsWithoutReports: 3 };
@@ -136,6 +138,7 @@ test("spend distinguishes pending, missing, undated and unpriced usage from zero
   expect(status).not.toMatch(/Whole ticket|\$/);
 });
 
+// Why: A decimal limit must not be rounded to an integer.
 test("status and spend accept decimal token limits and show a single token in the singular", async () => {
   const single = { ...first, limit: { ...first.limit, amount: "01" } };
   const decimal = { ...restart, limit: { unit: "tokens", amount: "200000.0", hard: true } };
@@ -149,6 +152,7 @@ test("status and spend accept decimal token limits and show a single token in th
   expect(status.stdout).toMatch(/hard limit 200000\.0 tokens/);
 });
 
+// Why: Reaching a warning threshold does not necessarily stop work.
 test("spend distinguishes a reached soft limit from a warning without thresholds", async () => {
   const reached = { ...first, state: "reached", crossed: [1] };
   const warning = { ...restart, state: "warning", crossed: [] };
@@ -170,6 +174,7 @@ test("spend shows an unknown unit and state plainly and says how many entries ar
   expect((await run("spend", "--month", "2026-02")).stdout).toMatch(/3 older entries not listed/);
 });
 
+// Why: An unavailable cost endpoint must not look like free usage.
 test("an older factory explains the missing report and a refusal leaves status readable", async () => {
   const { run } = await setup("closed");
   const refused = await run("spend");

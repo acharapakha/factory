@@ -251,7 +251,7 @@ test("only the owner can drain and reopen admission, and a replay cannot close i
   expect(await owner.getCommand("close")).toStrictEqual(receipt);
   await expect(change(owner, "close", false)).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
   const admission = await member.getAdmission();
-  expect(admission.activeItemIds.toSorted()).toStrictEqual(ids.toSorted());
+  expect<readonly string[]>(admission.activeItemIds.toSorted()).toStrictEqual(ids.toSorted());
   const policy = { projectId, mode: "manual", maxOpen: 30, activeItemIds: admission.activeItemIds };
   expect<unknown>(admission).toStrictEqual({ ...policy, draining: true, revision: 2 });
   expect((await start("later")).decline?.recovery).toStrictEqual({ variant: "ref", recoveryRef: "admission_draining" });
@@ -757,12 +757,12 @@ test("a ticket is started as long as its item can do something, whatever the tra
   const statesFor = async (who: typeof member) =>
     (await who.getTicketQueue()).answer?.list.tickets.map(({ key, state }) => `${key} ${state}`);
   /** EX-2 is never started, so whatever happens to EX-1 leaves it as it is. */
-  const expect = async (state: string, about?: string) =>
+  const expectState = async (state: string, about?: string) =>
     expect(await statesFor(member), about).toStrictEqual([`EX-1 ${state}`, "EX-2 unstarted"]);
-  await expect("unstarted");
+  await expectState("unstarted");
   const { itemId, become } = await open("one", "EX-1");
   // The tracker's answer is still the one from before the start.
-  await expect("started");
+  await expectState("started");
   expect(await statesFor(other.member)).toStrictEqual(["EX-1 unstarted", "EX-2 unstarted"]);
   for (const [status, shown] of [
     ["running", "started"],
@@ -773,7 +773,7 @@ test("a ticket is started as long as its item can do something, whatever the tra
     ["closed", "unstarted"],
   ] as const) {
     await become(status);
-    await expect(shown, status);
+    await expectState(shown, status);
   }
   // A tracker rename leaves the original key on the intake.
   await become("running");
@@ -781,7 +781,7 @@ test("a ticket is started as long as its item can do something, whatever the tra
     `update public.intakes set ticket=jsonb_set(ticket,'{identifier}','"OLD-1"') where project_id=$1 and item_id=$2`,
     [projectId, itemId],
   );
-  await expect("started", "a renamed ticket stays in progress");
+  await expectState("started", "a renamed ticket stays in progress");
   // Another tracker can have a ticket with the same source ID.
   await asOwner(
     `update public.intakes set connector_id='tracker:other',
@@ -789,7 +789,7 @@ test("a ticket is started as long as its item can do something, whatever the tra
      where project_id=$1 and item_id=$2`,
     [projectId, itemId],
   );
-  await expect("unstarted");
+  await expectState("unstarted");
 });
 
 // The active route forgets the first visits after a return. Their stage names and times must survive.

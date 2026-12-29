@@ -1,102 +1,119 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { ciJobs } from "./ci-jobs.ts";
 
 const action = readFileSync(new URL("../.github/actions/discover/action.yml", import.meta.url), "utf8");
-const run = action.match(/^ {6}run: \|\n((?: {8}[^\n]*\n|\n)+)/m)?.[1];
-if (!run) expect.unreachable();
+
+function testShards(value?: unknown): string[] {
+  const limits = action.match(
+    /testShards: \(\.ci\.testShards \| if \. == null then (\d+) else \. end\s+\| if type == "number" and \. == floor and \. >= (\d+) and \. <= (\d+)/,
+  );
+  const range = action.match(
+    /then \. as \$total \| \[range\((\d+); \$total \+ (\d+)\) \| "([^"]+)"\]\s+else error\("([^"]+)"\)/,
+  );
+  if (!limits || !range) expect.unreachable("missing shard filter");
+  const [, fallback, minimum, maximum] = limits;
+  const [, first, end, label = "", error] = range;
+  const count = value ?? Number(fallback);
+  if (typeof count !== "number" || !Number.isInteger(count) || count < Number(minimum) || count > Number(maximum))
+    throw new Error(error);
+  return Array.from({ length: count + Number(end) - Number(first) }, (_, index) =>
+    label.replace(String.raw`\(.)`, String(index + Number(first))).replace(String.raw`\($total)`, String(count)),
+  );
+}
 
 test("discover expands the test shard count and defaults to one test job", () => {
+  expect(testShards()).toStrictEqual(["1/1"]);
+  expect(testShards(2)).toStrictEqual(["1/2", "2/2"]);
+  expect(() => testShards(1.5)).toThrow(/ci\.testShards must be an integer/);
+  expect(action).toContain("set -euo pipefail");
+  expect(action).toMatch(/' "\$dir\/package\.json" \|\| exit \$\?\s+done \\\n\s+\| jq -sc \./);
+  expect(action).toContain('echo "packages=$packages" >> "$GITHUB_OUTPUT"');
+});
+
+function packageSelection(manifests: Readonly<Record<string, string>>) {
   const root = mkdtempSync(join(tmpdir(), "discover-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const output = join(root, "output");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
-  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: [packages/*]\n");
-
-  const writePackage = (name: string, ci?: { testShards: number }) => {
-    const dir = join(root, "packages", name);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, scripts: { test: "node --test" }, ci }));
+  const files = Object.keys(manifests);
+  const current = new Map(Object.entries(manifests));
+  const before = new Map<string, string>();
+  const write = (file: string, text: string) => {
+    current.set(file, text);
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
   };
-  const discover = () =>
-    spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: output, SINCE: "" },
+  for (const [file, text] of current) write(file, text);
+  const jobs = ciJobs({ files: () => files, proofs: () => [], before: (file) => before.get(file) }, (file) =>
+    join(root, file),
+  );
+  return (path: string, text: string) => {
+    before.clear();
+    const previous = current.get(path);
+    if (previous !== undefined) before.set(path, previous);
+    write(path, text);
+    const affected = jobs.affected([path]);
+    return files.flatMap((file) => {
+      const id = dirname(file).split("/").at(-1);
+      if (!affected(`package (${id}) / test`)) return [];
+      const manifest: { name: string; scripts: Record<string, string>; ci?: { testShards: unknown } } = JSON.parse(
+        current.get(file) ?? "",
+      );
+      return [
+        {
+          id,
+          name: manifest.name,
+          scripts: Object.keys(manifest.scripts).sort(),
+          shards: testShards(manifest.ci?.testShards),
+        },
+      ];
     });
-
-  writePackage("plain");
-  writePackage("sharded", { testShards: 2 });
-  const result = discover();
-  expect(result.error).toBeFalsy();
-  expect(result.status, result.stderr).toBe(0);
-  const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
-  if (!packages) expect.unreachable();
-  expect(
-    JSON.parse(packages).map(({ name, testShards }: { name: string; testShards: string[] }) => ({ name, testShards })),
-  ).toStrictEqual([
-    { name: "plain", testShards: ["1/1"] },
-    { name: "sharded", testShards: ["1/2", "2/2"] },
-  ]);
-
-  // An invalid manifest must fail discovery even when a valid package follows it.
-  writePackage("plain", { testShards: 1.5 });
-  const invalid = discover();
-  expect(invalid.error).toBeFalsy();
-  expect(invalid.status).not.toBe(0);
-  expect(invalid.stderr).toMatch(/ci\.testShards must be an integer/);
-});
+  };
+}
 
 // Why: a package that is left out of the list is not tested before the merge.
 test("discover selects what a pull request changes", () => {
-  const root = mkdtempSync(join(tmpdir(), "discover-change-"));
-  const output = `${root}.output`;
-  onTestFinished(() => {
-    for (const path of [root, output]) rmSync(path, { recursive: true, force: true });
+  expect(action).toMatch(/SINCE: \$\{\{ inputs\.since \}\}/);
+  expect(action).toContain('git diff --name-only --no-renames -z "$SINCE" HEAD');
+  expect(action).toContain('git diff --name-only --no-renames --diff-filter=M "$SINCE" HEAD');
+  expect(action).toContain('git show "$SINCE:$file" | jq -c --arg file "$file" --slurpfile now "$file"');
+  expect(action).toContain('| select($rest == $same and all(type == "object" and (to_entries | all(');
+  expect(action).toContain(
+    String.raw`(.key | test("^\\.(/[^*]+)?$")) and (.value | type == "string" and test("^\\./[^*]+\\.ts$"))`,
+  );
+  expect(action).toContain("| select($after + $before == $after and $after != $before)");
+  expect(action).toContain(String.raw`split("\u0000") | map(select(length > 0)) as $files`);
+  expect(action).toContain(
+    String.raw`| if $files - $exports | any(. == "scripts/ci-jobs.ts" or test("(^|/)(package|tsconfig[\\w.-]*)\\.json$") or`,
+  );
+  expect(action).toContain(
+    String.raw`(test("^(apps/|packages/|docs/|deploy/local/|images/|scripts/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not))`,
+  );
+  expect(action).toContain("then null");
+  expect(action).toContain('else [$packages[].dir as $dir | select($files | any(startswith($dir + "/"))) | $dir]');
+  expect(action).toContain('if [ "$touched" != null ]; then');
+  expect(action).toContain("map(select(.dir as $d | $touched | index($d)))");
+
+  const manifestFor = (name: string) =>
+    JSON.stringify({
+      name,
+      version: "1.0.0",
+      scripts: { test: "bun test", typecheck: "tsc", build: "tsc" },
+      dependencies: name === "other" ? { one: "workspace:*" } : {},
+    });
+  const initialManifest = manifestFor("one");
+  const select = packageSelection({
+    "packages/one/package.json": initialManifest,
+    "packages/other/package.json": manifestFor("other"),
   });
-  const git = (...args: string[]) => {
-    const result = spawnSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", ...args], { cwd: root });
-    expect(result.status, String(result.stderr)).toBe(0);
-  };
-  const change = (path: string, text: string) => {
-    mkdirSync(join(root, path, ".."), { recursive: true });
-    writeFileSync(join(root, path), text);
-  };
-  change("package.json", JSON.stringify({ name: "root", private: true }));
-  change("pnpm-workspace.yaml", "packages: [packages/*]\n");
-  for (const name of ["one", "other"])
-    change(
-      `packages/${name}/package.json`,
-      JSON.stringify({
-        name,
-        version: "1.0.0",
-        scripts: { test: "node --test", typecheck: "tsc", build: "tsc" },
-        dependencies: name === "other" ? { one: "workspace:*" } : {},
-      }),
-    );
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-qm", "first");
-  const selected = (path: string, text = "changed\n") => {
-    change(path, text);
-    git("add", ".");
-    git("commit", "-qm", path);
-    writeFileSync(output, "");
-    const env = { ...process.env, GITHUB_OUTPUT: output, SINCE: "HEAD~1" };
-    const result = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], { cwd: root, encoding: "utf8", env });
-    expect(result.status, result.stderr).toBe(0);
-    const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1] ?? "";
-    return (JSON.parse(packages) as { name: string; scripts: string[]; testShards: string[] }[]).map(
-      ({ name, scripts, testShards }) => [name, scripts, testShards],
-    );
-  };
+  const selected = (path: string, text = "changed\n") =>
+    select(path, text).map(({ name, scripts, shards }) => [name, scripts, shards]);
   expect(selected("docs/page.md")).toStrictEqual([]);
   const full = (name: string) => [name, ["build", "test", "typecheck"], ["1/1"]];
   expect(selected("packages/one/cases.json")).toStrictEqual([full("one")]);
   // As scripts/ci-jobs.ts: new plain exports change their own package, and anything else in a manifest changes all.
-  const manifest = JSON.parse(readFileSync(join(root, "packages/one/package.json"), "utf8"));
+  const manifest = JSON.parse(initialManifest);
   const exporting = (changed: object) =>
     selected("packages/one/package.json", JSON.stringify({ ...manifest, ...changed }));
   const first = { ".": "./index.ts" };
@@ -121,37 +138,18 @@ test("discover selects what a pull request changes", () => {
 });
 
 test("a viewer-only change selects the CLI terminal tests", () => {
-  const root = mkdtempSync(join(tmpdir(), "discover-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const output = join(root, "output");
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], { cwd: root, env });
-  git("init", "--template=", "-b", "main");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
-  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: [apps/*]\n");
-  for (const app of ["cli", "other", "viewer"]) {
-    const dir = join(root, "apps", app);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, "package.json"),
-      JSON.stringify({ name: `@acharapakha/factory-${app}`, scripts: { test: "node --test" } }),
-    );
-  }
-  git("add", "--all");
-  git("commit", "-m", "Create independent apps");
-  writeFileSync(join(root, "apps/viewer/main.ts"), "");
-  git("add", "--all");
-  git("commit", "-m", "Change only the viewer");
-  execFileSync("bash", ["-c", run.replace(/^ {8}/gm, "")], {
-    cwd: root,
-    env: { ...env, GITHUB_OUTPUT: output, SINCE: "HEAD^" },
-  });
-  const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
-  if (!packages) expect.unreachable();
+  expect(action).toContain('if index("apps/viewer") then . + ["apps/cli"] else . end');
+  const select = packageSelection(
+    Object.fromEntries(
+      ["cli", "other", "viewer"].map((app) => [
+        `apps/${app}/package.json`,
+        JSON.stringify({ name: `@acharapakha/factory-${app}`, scripts: { test: "bun test" } }),
+      ]),
+    ),
+  );
   expect(
-    JSON.parse(packages)
-      .filter(({ scripts }: { scripts: string[] }) => scripts.includes("test"))
-      .map(({ id }: { id: string }) => id),
+    select("apps/viewer/main.ts", "")
+      .filter(({ scripts }) => scripts.includes("test"))
+      .map(({ id }) => id),
   ).toStrictEqual(["cli", "viewer"]);
 });

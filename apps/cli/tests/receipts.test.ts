@@ -1,13 +1,10 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { type ChildProcess, execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import { chmod, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compiled } from "./terminal-fixture.ts";
+import { api, cli, type Reply, runRegistry } from "./cli-fixture.ts";
+import { receiptRegistry } from "./receipt-harness.ts";
 
-const APP = join(import.meta.dirname, "..");
 const SCHEMA = "urn:factory:human-desk:DiscardDraft:1";
 const VERSION = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -17,11 +14,11 @@ const REVISION = "revision-canary";
 const TOKEN = "test-token-canary";
 const RENEWED = "renewed-token-canary";
 
-function json(res: ServerResponse, body: unknown, status = 200) {
+function json(res: Reply, body: unknown, status = 200) {
   res.writeHead(status, { "content-type": "application/json", Deprecation: CANARY }).end(JSON.stringify(body));
 }
 
-function problem(res: ServerResponse, code: string, status: number) {
+function problem(res: Reply, code: string, status: number) {
   res.writeHead(status, { "content-type": "application/problem+json" }).end(
     JSON.stringify({
       type: `urn:factory:problem:${code}`,
@@ -35,7 +32,30 @@ function problem(res: ServerResponse, code: string, status: number) {
   );
 }
 
-async function fixture(options: { stateDir?: string } = {}) {
+const limits = { requestMs: 1_000, dispositionMs: 250 };
+
+function manualDeadlines() {
+  const timers = new Map<number, AbortController>();
+  const realTimeout = AbortSignal.timeout;
+  const mock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== limits.requestMs && ms !== limits.dispositionMs) return realTimeout(ms);
+    const timer = new AbortController();
+    timers.set(ms, timer);
+    return timer.signal;
+  });
+  onTestFinished(() => {
+    mock.mockRestore();
+  });
+  return (ms: number, signal: AbortSignal): never => {
+    const timer = timers.get(ms);
+    if (!timer) throw new Error(`Missing deadline for ${ms} ms`);
+    timer.abort(new DOMException("It took too long", "TimeoutError"));
+    signal.throwIfAborted();
+    throw new Error("The deadline did not reach the request");
+  };
+}
+
+async function fixture(options: { stateDir?: string; expire?: ReturnType<typeof manualDeadlines> } = {}) {
   const stateDir = options.stateDir ?? (await mkdtemp(join(tmpdir(), "factory-cli-")));
   // A shared folder belongs to the fixture that made it.
   if (options.stateDir === undefined) onTestFinished(() => rm(stateDir, { recursive: true, force: true }));
@@ -47,10 +67,9 @@ async function fixture(options: { stateDir?: string } = {}) {
   let versions = VERSION;
   let mode = "applied";
   let token = TOKEN;
-  let program: ChildProcess | undefined;
   /** The running program knows that its command isn't done yet. */
   let toldPending = false;
-  const server = createServer(async (req, res) => {
+  const baseUrl = api(async (req, res) => {
     const path = req.url ?? "";
     paths.push(path);
     if (path === "/versions") {
@@ -84,12 +103,12 @@ async function fixture(options: { stateDir?: string } = {}) {
       if (old !== undefined && old !== body) return problem(res, "IDEMPOTENCY_CONFLICT", 409);
       // A hung request need not have reached intake. A dropped response can follow a commit.
       // Only now the time of the program's request is over.
-      if (mode === "timeout") return void program?.stdin?.write("request");
+      if (mode === "timeout" && options.expire) options.expire(limits.requestMs, req.signal);
       if (old === undefined) commands.set(commandId, body);
     } else if (mode === "revoked" || !commands.has(commandId)) {
       return problem(res, "access_denied", 404);
-    } else if (mode === "pending" && toldPending) {
-      return void program?.stdin?.write("disposition");
+    } else if (mode === "pending" && toldPending && options.expire) {
+      options.expire(limits.dispositionMs, req.signal);
     }
     if (mode === "lost") return res.destroy();
     const disposition = mode === "pending" || mode === "revoked" ? "accepted" : mode === "declined" ? mode : "applied";
@@ -126,33 +145,13 @@ async function fixture(options: { stateDir?: string } = {}) {
       req.method === "POST" ? 202 : 200,
     );
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!(address && typeof address !== "string")) expect.unreachable();
-  const run = (args: string[], executable: string, bearer = token, apiUrl?: string) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      toldPending = false;
-      program = execFile(
-        process.execPath,
-        [executable, ...args],
-        {
-          cwd: APP,
-          timeout: 10_000,
-          env: {
-            ...compiled,
-            FACTORY_API_URL: apiUrl ?? `http://127.0.0.1:${address.port}`,
-            FACTORY_TOKEN: bearer,
-            FACTORY_STATE_DIR: stateDir,
-          },
-        },
-        (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-    });
+  const run = (args: string[], entry: "cli" | "receipt", bearer = token, apiUrl?: string) => {
+    toldPending = false;
+    const env = { FACTORY_API_URL: apiUrl ?? baseUrl, FACTORY_TOKEN: bearer, FACTORY_STATE_DIR: stateDir };
+    return entry === "cli"
+      ? cli(env, args)
+      : runRegistry(receiptRegistry(env, options.expire ? limits : undefined), args);
+  };
   return {
     posted,
     run,
@@ -175,9 +174,9 @@ async function fixture(options: { stateDir?: string } = {}) {
       token = RENEWED;
     },
     send: (id: string, revision = REVISION, flags = ["--json"], apiUrl?: string) =>
-      run(["send", id, revision, ...flags], "tests/receipt-harness.ts", token, apiUrl),
+      run(["send", id, revision, ...flags], "receipt", token, apiUrl),
     lookup: (id: string, flags = ["--json"], bearer = token, apiUrl?: string) =>
-      run(["command", id, ...flags], "src/main.ts", bearer, apiUrl),
+      run(["command", id, ...flags], "cli", bearer, apiUrl),
   };
 }
 
@@ -186,7 +185,7 @@ test("a lost step report can repeat the exact command without reading a newer st
   f.setOperations(["HumanReport", "GetCommand", "GetHumanStepDetails"]);
   f.setMode("lost");
   const args = ["steps", "report", "step-1", "done", "--revision", "2"];
-  const lost = await f.run(args, "src/main.ts");
+  const lost = await f.run(args, "cli");
   expect(lost.status, lost.stderr).toBe(3);
   const first = f.posted[0];
   if (!first) expect.unreachable();
@@ -194,7 +193,7 @@ test("a lost step report can repeat the exact command without reading a newer st
   if (expectedRevision !== "2") expect.unreachable();
   const repeat = [...args, "--command-id", commandId];
   if (!lost.stdout.includes(`--project proj-1 ${repeat.join(" ")}`)) expect.unreachable(lost.stdout);
-  await f.run(repeat, "src/main.ts");
+  await f.run(repeat, "cli");
   expect(f.posted.map((p) => p.body)).toStrictEqual([first.body, first.body]);
 });
 
@@ -279,7 +278,7 @@ test("a lost reply leaves a private record, recoverable by ID or by replaying th
 });
 
 test("submission and disposition timeouts preserve the ID and use the same content on retry", async () => {
-  const f = await fixture();
+  const f = await fixture({ expire: manualDeadlines() });
   f.setMode("timeout");
   const uncertain = await f.send("cmd-timeout");
   expect(uncertain.status, uncertain.stderr).toBe(3);
@@ -294,7 +293,7 @@ test("submission and disposition timeouts preserve the ID and use the same conte
     expect.unreachable();
   expect(f.posted[0]).toStrictEqual(f.posted[1]);
   if (!f.paths.includes(`${PROJECT}/commands/cmd-timeout`)) expect.unreachable();
-  const lookup = (...flags: string[]) => f.run(["command", "cmd-timeout", ...flags], "tests/receipt-harness.ts");
+  const lookup = (...flags: string[]) => f.run(["command", "cmd-timeout", ...flags], "receipt");
   f.paths.length = 0;
   const found = await lookup("--json");
   expect(found.status, found.stderr).toBe(3);

@@ -1,3 +1,4 @@
+export { type EngineRun, runEngine } from "./engine.ts";
 export {
   ENCODINGS,
   type Encoding,

@@ -1001,6 +1001,7 @@ test("the initial and final checks retain their diagnosis, absence or outage thr
   }
 });
 
+// Why: Reusing an identity must not silently overwrite an earlier human decision.
 test("human desk activities declare conflicts for reuse of an identity outside its scope", () => {
   for (const method of ["openStep", "observeStep", "notifyStep", "recordReport", "recordStep", "withdrawWaiter"]) {
     const file = join(PACKAGE, "temporal", "activities", `humanDesk.${method}.v1.yaml`);

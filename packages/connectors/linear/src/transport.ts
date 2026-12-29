@@ -27,7 +27,7 @@ export interface LinearTransport {
 
 /** Creates the production Linear transport pinned to hardcoded Linear HTTPS endpoints with redirect="error". */
 export function createFetchLinearTransport(
-  options: { readonly fetch?: typeof globalThis.fetch } = {},
+  options: { readonly fetch?: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = {},
 ): LinearTransport {
   const fetchFn = options.fetch ?? globalThis.fetch;
   return {

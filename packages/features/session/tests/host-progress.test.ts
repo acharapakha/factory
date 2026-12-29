@@ -1,12 +1,10 @@
 import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { openTurn } from "@acharapakha/factory-platform/host-program";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
+import { git, workspaceCommand } from "./git.ts";
 import {
   callTool,
   email,
@@ -270,39 +268,22 @@ test("silence interrupts once despite a broken terminal and the next reader hear
   if (f.steps.includes("resume")) expect.unreachable();
 }, 5000);
 
+// An interruption reported by the runtime must preserve the original stall reason.
 test("a real turn interrupted for silence reports the stall", async () => {
   const f = watching();
-  const { createRuntime } = f.options;
-  const handle = openTurn({
-    prepare: async () => ({
-      command: { path: "/bin/sh", args: ["-c", "echo ready; exec /bin/sleep 30"], env: {}, cwd: f.root },
-      program: null,
-    }),
-    format: () => "",
-    async *read(reading) {
-      for await (const _ of reading.running.output) {
-        reading.started();
-        yield f.start;
-        f.advance(10 * minute);
-        f.advance(2 * minute);
-      }
-      return { type: "turn.completed", stopReason: "end" } as const;
-    },
-  });
-  f.options.createRuntime = (options) => ({
-    ...createRuntime(options),
-    start: async () => ({
-      ...handle,
-      interrupt: (reason) => {
-        f.steps.push("interrupt");
-        return handle.interrupt(reason);
-      },
-    }),
-  });
+  const interrupted = Promise.withResolvers<void>();
+  f.state.interrupted = interrupted.resolve;
+  f.state.turn = async function* () {
+    yield f.start;
+    f.advance(10 * minute);
+    f.advance(2 * minute);
+    await interrupted.promise;
+    throw new Error("interrupted");
+  };
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_silent");
-}, 10000);
+});
 
 for (const end of ["completed", "limit", "stop"] as const)
   test(`a simultaneous ${end} takes precedence over silence`, async () => {
@@ -370,14 +351,6 @@ test("only identical failing workspace commands count towards an interruption", 
 function repository(f: Watching, mode: string) {
   const source = join(f.root, "source");
   mkdirSync(source);
-  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-  function git(cwd: string, ...args: string[]) {
-    return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-    }).trim();
-  }
   git(source, "init", "-q", "--template=");
   writeFileSync(join(source, "file"), "base\n");
   writeFileSync(join(source, ".gitignore"), "ignored\n");
@@ -404,12 +377,7 @@ function repository(f: Watching, mode: string) {
     // Git can stop halfway, for example when the disk is full.
     if (mode === "apply failed" && args[0] === "apply") writeFileSync(join(f.workspace, "new"), "half");
     const input = mode === "apply failed" && args[0] === "apply" ? Buffer.from("invalid patch") : command.stdin;
-    const { stdout, stderr, status } = spawnSync(program, args, {
-      cwd: f.workspace,
-      env,
-      input,
-      maxBuffer: 10 * 1024 * 1024,
-    });
+    const { stdout, stderr, status } = workspaceCommand(f.workspace, program, args, input);
     return ok({
       id: "exec",
       stdout: (async function* () {
@@ -457,7 +425,7 @@ for (const mode of [
         // The second scan handles what the first one found in the kept work. The time limit passes meanwhile.
         if (taking && ++scans === 2) {
           limit.abort();
-          await setTimeout(20);
+          await Promise.resolve();
         }
         return sink.store.list();
       };
@@ -481,6 +449,7 @@ for (const mode of [
       const exec = f.options.containers.exec;
       f.options.containers.exec = async () => {
         f.options.containers.exec = exec;
+        queueMicrotask(() => f.advance(51));
         return new Promise<never>(() => {});
       };
     }
@@ -612,7 +581,10 @@ for (const reason of ["stopped", "deadline"] as const)
     const host = await f.open();
     await host.ready();
     silence(f);
-    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 15500 }, { logger: temporalLog });
+    const activity = new MockActivityEnvironment(
+      { startToCloseTimeoutMs: 12 * minute + 15500 },
+      { logger: temporalLog },
+    );
     const taking = Promise.withResolvers<void>();
     f.options.containers.exec = async () => {
       taking.resolve();
@@ -621,6 +593,7 @@ for (const reason of ["stopped", "deadline"] as const)
     const pending = activity.run(host.run, execution);
     await taking.promise;
     const teardown = reason === "stopped" ? host.end() : undefined;
+    if (!teardown) f.advance(600);
     await expect(pending).rejects.toMatchObject(
       teardown
         ? { message: "stopped" }

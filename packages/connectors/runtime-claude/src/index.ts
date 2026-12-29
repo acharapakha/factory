@@ -21,7 +21,10 @@ import {
   faultsOf,
   findProgram,
   HostProblem,
+  type launch,
   receiveToken,
+  type runBounded,
+  type runBriefly,
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
@@ -111,13 +114,19 @@ export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
   sessionRef(nativeSessionId: string): ClaudeSessionRef;
 }
 
-export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
+export interface ClaudeHost {
+  readonly launch: typeof launch;
+  readonly runBounded: typeof runBounded;
+  readonly runBriefly: typeof runBriefly;
+}
+
+export function claudeRuntime(options: ClaudeRuntimeOptions, host?: ClaudeHost): ClaudeRuntime {
   const settings = faults.outward(() => fixSettings(options.profile, options.tools));
   const { profile, tools } = settings;
   const account = String(options.providerAccountRef ?? "host-login");
   if (!validateId(account)) throw new RuntimeFault("fatal", "account_invalid");
   const { runToken, versionTimeoutMs = 10_000 } = options;
-  const readProgram = programReader(options.program, versionTimeoutMs);
+  const readProgram = programReader(options.program, versionTimeoutMs, host?.runBriefly);
   const started = new Map<string, ClaudeSessionRef>();
 
   const pinsOf = ({ version, digest }: Program): ClaudePins => ({
@@ -163,22 +172,25 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     checkUrls(urls);
     const program = expected ?? (await readProgram());
     return faults.handle(
-      openSession({
-        native,
-        profile,
-        tools: own,
-        account,
-        runDir: spec.runDir,
-        program,
-        readProgram,
-        content: async (signal) => ({
-          rules: spec.prompt,
-          urls,
-          token: await faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
-        }),
-        onStarted: (program) => started.set(native.id, refOf(native.id, spec, program)),
-        forget: () => started.delete(native.id),
-      }),
+      openSession(
+        {
+          native,
+          profile,
+          tools: own,
+          account,
+          runDir: spec.runDir,
+          program,
+          readProgram,
+          content: async (signal) => ({
+            rules: spec.prompt,
+            urls,
+            token: await faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
+          }),
+          onStarted: (program) => started.set(native.id, refOf(native.id, spec, program)),
+          forget: () => started.delete(native.id),
+        },
+        host?.launch,
+      ),
     );
   };
 
@@ -196,7 +208,9 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
       }
     },
     pollQuota: (account) =>
-      faults.outward(async () => readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS)),
+      faults.outward(async () =>
+        readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS, undefined, host?.runBriefly),
+      ),
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
     resume: (ref, spec) =>
       faults.outward(async () => {
@@ -218,20 +232,26 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   };
 }
 
-export const claudeProvider: ProviderConnector<typeof claudeRuntime> & { readonly prices: typeof claudePriceList } = {
-  id: "claude",
-  title: "Claude",
-  prices: claudePriceList,
-  trace: {
-    providerName: "anthropic",
-    models: ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"],
-  },
-  fragmentedText: true,
-  install: "Run npm install -g @anthropic-ai/claude-code.",
-  signIn: "Run claude and enter /login.",
-  find: (env) => findProgram("claude", env),
-  models: readModels,
-  ask: askClaude,
-  quota: (path, signal) => faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal)),
-  open: claudeRuntime,
-};
+export function createClaudeProvider(
+  host?: ClaudeHost,
+): ProviderConnector<typeof claudeRuntime> & { readonly prices: typeof claudePriceList } {
+  return {
+    id: "claude",
+    title: "Claude",
+    prices: claudePriceList,
+    trace: {
+      providerName: "anthropic",
+      models: ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"],
+    },
+    fragmentedText: true,
+    install: "Run npm install -g @anthropic-ai/claude-code.",
+    signIn: "Run claude and enter /login.",
+    find: (env) => findProgram("claude", env),
+    models: (path, signal) => readModels(path, signal, host),
+    ask: (path, question, timeout, signal) => askClaude(path, question, timeout, signal, host?.runBounded),
+    quota: (path, signal) =>
+      faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal, host?.runBriefly)),
+    open: (options) => claudeRuntime(options, host),
+  };
+}
+export const claudeProvider = createClaudeProvider();

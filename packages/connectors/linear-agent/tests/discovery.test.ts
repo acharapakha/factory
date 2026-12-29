@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { listLinearTeams } from "../src/index.ts";
+import { listLinearTeams } from "@acharapakha/factory-connectors/linear-agent";
 import { agentOptions, FakeLinear, type Json, ORG, TEAM } from "./fake-agent.ts";
 
 const docs = { id: TEAM, key: "DOC", name: "Team Docs" };

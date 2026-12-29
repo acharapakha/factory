@@ -1,6 +1,6 @@
 import { expect, onTestFinished, test } from "bun:test";
+import { extractTraceContext, injectTraceContext } from "@acharapakha/factory-platform/otel";
 import { context, propagation, trace } from "@opentelemetry/api";
-import { extractTraceContext, injectTraceContext } from "../src/index.ts";
 import { start } from "./support/telemetry.ts";
 
 const id = "a".repeat(32);

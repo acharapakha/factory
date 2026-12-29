@@ -1,7 +1,8 @@
+import "@acharapakha/factory-testkit-processes";
 import { expect, onTestFinished, test } from "bun:test";
 import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
+
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { install, MODEL } from "./fake.ts";
 
@@ -36,7 +37,7 @@ function installed() {
     frame,
   });
   return {
-    connector: codexProvider,
+    connector: fake.connector,
     env: { PATH: join(fake.root, "bin") },
     fake,
     failQuestion: () => fake.set({ scenario: "failed_exit" }),
@@ -47,8 +48,8 @@ function installed() {
 providerConformance("codex", installed);
 
 test("each family gives its first model that the program shows", async () => {
-  const { env } = installed();
-  const models = await codexProvider.models(codexProvider.find(env) ?? "", new AbortController().signal);
+  const { connector, env } = installed();
+  const models = await connector.models(connector.find(env) ?? "", new AbortController().signal);
   expect(models.map(({ model, tier }) => [model, tier])).toStrictEqual([
     ["gpt-6-astra", "deep"],
     ["gpt-6-sol", "strong"],
@@ -58,19 +59,19 @@ test("each family gives its first model that the program shows", async () => {
 
 // Why: a key bills each token beyond the plan.
 test("a login with an API key joins no pool", async () => {
-  const { env, fake } = installed();
+  const { connector, env, fake } = installed();
   fake.set({ account: { type: "apiKey" } });
-  await expect(codexProvider.models(codexProvider.find(env) ?? "", new AbortController().signal)).rejects.toMatchObject(
-    { reason: "login_missing" },
-  );
+  await expect(connector.models(connector.find(env) ?? "", new AbortController().signal)).rejects.toMatchObject({
+    reason: "login_missing",
+  });
 });
 
 // Why: discovery starts a program that the owner never named, so nobody else may be able to change it.
 test("a program that others can write to is never started", async () => {
-  const { env, fake } = installed();
-  const program = codexProvider.find(env) ?? "";
+  const { connector, env, fake } = installed();
+  const program = connector.find(env) ?? "";
   chmodSync(program, 0o777);
-  await expect(codexProvider.models(program, new AbortController().signal)).rejects.toMatchObject({
+  await expect(connector.models(program, new AbortController().signal)).rejects.toMatchObject({
     reason: "program_path_invalid",
   });
   if (fake.allLaunches().length !== 0) expect.unreachable();
@@ -78,9 +79,9 @@ test("a program that others can write to is never started", async () => {
 
 // Why: the question contains ticket text and runs with no tools or run identity.
 test("a question uses an ephemeral closed catalogue and sends text on stdin", async () => {
-  const { env, fake } = installed();
+  const { connector, env, fake } = installed();
   const question = { rules: "Private rules", text: "Private ticket text" };
-  expect(await codexProvider.ask?.(codexProvider.find(env) ?? "", question, 10_000, new AbortController().signal)).toBe(
+  expect(await connector.ask?.(connector.find(env) ?? "", question, 10_000, new AbortController().signal)).toBe(
     "answer",
   );
   const [launch] = fake.launches();

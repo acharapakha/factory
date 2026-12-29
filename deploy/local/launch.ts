@@ -116,6 +116,7 @@ export function launch(
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
   },
+  database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
@@ -157,7 +158,7 @@ export function launch(
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
   };
   const setup: ProgramStage = async () => {
-    states = await inventory(rehearse(jobs.inventory));
+    states = await database.inventory(rehearse(jobs.inventory));
     findArchived();
     for (const [id, { lifecycle }] of states)
       if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
@@ -200,7 +201,7 @@ export function launch(
       const completed = selected.filter((p) => !satOut.includes(name("project setup", p)));
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
-      states = await inventory(rehearse(jobs.inventory));
+      states = await database.inventory(rehearse(jobs.inventory));
       for (const { projectId, label } of selected) {
         const installed = states.get(projectId)?.places ?? 2;
         if (installed !== places)
@@ -212,7 +213,7 @@ export function launch(
       await binding.save(selected);
     } else {
       try {
-        states = await directory(jobs.migration.env);
+        states = await database.directory(jobs.migration.env);
       } catch (error) {
         // The recovery check already found the database unreadable, and the API still answers the owner.
         if (!recoveryOnly) throw error;

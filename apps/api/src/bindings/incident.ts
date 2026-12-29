@@ -8,8 +8,26 @@ import { question, type Register } from "./incident-case.ts";
 import { ownerLogin } from "./project-operator.ts";
 import { createProcessTerminal, loadStepUpCredentials } from "./step-up.ts";
 
+async function incidentStore(env: NodeJS.ProcessEnv) {
+  const { db, close } = await openDatabase(await databaseLogin(env), 1);
+  return {
+    close,
+    async access(caller: Awaited<ReturnType<typeof ownerLogin>>, projectId: string) {
+      const context = await openForOwner(db, caller, projectId);
+      return context && stepUpStore(context);
+    },
+  };
+}
+
 // Issue and answer in one terminal. No externally supplied challenge, shipping approval or reusable proof.
-export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv) {
+export async function incidentCommand(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  {
+    terminal: provided,
+    open = incidentStore,
+  }: { terminal?: ReturnType<typeof createProcessTerminal>; open?: typeof incidentStore } = {},
+) {
   const ask = () => {
     const register: Register = JSON.parse(readFileSync(env.FACTORY_INCIDENT_REGISTER ?? "", "utf8"));
     const target = question(register, args);
@@ -19,18 +37,17 @@ export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv) {
   const { current, scope, description } = ask();
   const { projectId, detectionId, entryIds } = current;
   const owner = await ownerLogin(env);
-  const terminal = createProcessTerminal();
+  const terminal = provided ?? createProcessTerminal();
   const code = env.FACTORY_APPROVAL_CODE !== "false";
   if (!terminal.isTTY || (owner.channel !== "api" && owner.channel !== "cli")) throw new Error();
-  const { db, close } = await openDatabase(await databaseLogin(env), 1);
+  const { access, close } = await open(env);
   try {
     const authorize = async (caller: typeof owner) => {
-      const instance = await openForOwner(db, caller, "_instance");
-      if (caller.sessionId !== owner.sessionId || !instance || !(await openForOwner(db, caller, projectId)))
-        throw new Error();
+      const instance = await access(caller, "_instance");
+      if (caller.sessionId !== owner.sessionId || !instance || !(await access(caller, projectId))) throw new Error();
       return instance;
     };
-    const clock = stepUpStore(await authorize(owner));
+    const clock = await authorize(owner);
     // The ledger requires a verified step-up even for the empty set.
     const step = code
       ? localStepUp({

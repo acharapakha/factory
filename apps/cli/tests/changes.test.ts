@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { setup } from "./terminal-fixture.ts";
+import { PassThrough } from "node:stream";
+import { createRegistry, environmentBinding } from "../src/index.ts";
+import { runRegistry } from "./cli-fixture.ts";
+import { setup } from "./scenario.ts";
 
 // Why: the owner decides on what this prints. No sign of a change may move the cursor, turn text around or hide a line.
 test("diff writes out every sign that could change what the owner sees", async () => {
@@ -59,15 +60,9 @@ test("diff shows nothing of a change that can't be read, was cut or is another o
 // Why: this is the largest change that the check before the push lets through.
 test("diff prints the largest change whole, and a pager may stop reading", async () => {
   const { baseUrl, stateDir } = await setup("diff-large");
-  const program = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-  const read = (command: string) =>
-    spawnSync("/bin/sh", ["-c", command, process.execPath, program], {
-      env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
-      encoding: "utf8",
-      timeout: 20_000,
-      maxBuffer: 40 * 1_048_576,
-    });
-  const whole = read('"$0" "$1" diff appr-1');
+  const env = { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" };
+  const registry = createRegistry(env, { binding: () => environmentBinding(env) });
+  const whole = await runRegistry(registry, ["diff", "appr-1"]);
   expect(whole.status, whole.stderr).toBe(0);
   const change = `+${"x".repeat(98)}\n`.repeat(83_887).slice(0, 8 * 1_048_576 - 1);
   const [, body = "", after] = whole.stdout.split("\n\n");
@@ -75,25 +70,32 @@ test("diff prints the largest change whole, and a pager may stop reading", async
   if (!(body === change)) expect.unreachable(`${body.length} of ${change.length} characters`);
   expect(after ?? "").toMatch(/^End of the change: 8388607 bytes/);
 
-  const cut = (args: string) => read(`{ "$0" "$1" ${args}; echo "exit $?" >&2; } | head -c 9`);
-  const paged = cut("diff appr-1");
-  expect([paged.stdout, paged.stderr]).toStrictEqual(["Change of", "exit 0\n"]);
+  async function cut(...args: string[]) {
+    let output = "";
+    const pager = new PassThrough({
+      write(chunk, _encoding, done) {
+        output += String(chunk).slice(0, 9);
+        this.emit("error", Object.assign(new Error("Pager closed"), { code: "EPIPE" }));
+        done();
+      },
+    });
+    const run = await runRegistry(registry, ["diff", "appr-1", ...args], undefined, undefined, pager);
+    return { ...run, stdout: output };
+  }
+  const paged = await cut();
+  expect([paged.stdout, paged.status]).toStrictEqual(["Change of", 0]);
   // Whoever reads JSON is a program. It must not take a part for the whole.
-  expect(cut("diff appr-1 --json").stderr).toMatch(/exit 1\n$/);
+  expect((await cut("--json")).status).toBe(1);
 });
 
 // Why: the owner finds the change through the card. On a server without this read the command would only fail.
 test("the card and the status name the command that shows the change, and it works as printed", async () => {
-  const { run, baseUrl, stateDir } = await setup("diff-binary");
+  const { run } = await setup("diff-binary");
   const card = (await run("approve", "appr-1", "--project", "proj-1")).stderr;
   const command = /^Read the exact change with: (node .*)\nDigest: /m.exec(card)?.[1] ?? "";
-  const [, ...args] = command.split(" ");
-  const shown = spawnSync(process.execPath, args, {
-    cwd: new URL("../../../", import.meta.url),
-    env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
-    encoding: "utf8",
-    timeout: 5000,
-  });
+  const [runner, program, ...args] = command.split(" ");
+  expect([runner, program]).toStrictEqual(["node", "apps/cli/src/main.ts"]);
+  const shown = await run(...args);
   expect(shown.stdout, shown.stderr).toMatch(/^\+shown$/m);
   const status = (await run("status", "item-1", "--project", "proj-1")).stdout;
   if (!status.includes(`\n  Read the exact change: ${command}\n  See and approve: `)) expect.unreachable(status);

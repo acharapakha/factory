@@ -1,5 +1,5 @@
-// What the owner says about a change whose target branch moves or whose runtime is revoked. In a process of its own for
-// the reason that ship-stage.test.ts gives.
+// What the owner says about a change whose target branch moves or whose runtime is revoked.
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";

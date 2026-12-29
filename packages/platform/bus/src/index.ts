@@ -19,8 +19,19 @@ export interface BusConfig {
 }
 export type Bus = Awaited<ReturnType<typeof connectBus>>;
 
+type Connection = Awaited<ReturnType<typeof connect>>;
+type Broker = Pick<Connection, "isClosed" | "publish" | "flush" | "drain" | "close" | "closed" | "reconnect"> & {
+  info?: object | undefined;
+  status(): AsyncIterable<{ type: string }>;
+  subscribe(
+    ...args: Parameters<Connection["subscribe"]>
+  ): Pick<ReturnType<Connection["subscribe"]>, "unsubscribe" | "drain">;
+};
 /** Opens the bus of one project. The credential signs the topics it may use. */
-export async function connectBus({ servers, credentials, identity }: BusConfig) {
+export async function connectBus(
+  { servers, credentials, identity }: BusConfig,
+  open: (options: Parameters<typeof connect>[0]) => Promise<Broker> = connect,
+) {
   const { projectId, account, user } = identity;
   const creds = new TextEncoder().encode(credentials.revealText());
   const { uc, aid } = await parseCreds(creds).catch(() => {
@@ -28,7 +39,7 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
   });
   if (uc.sub !== user || aid !== account) throw new Error("Unexpected bus identity");
 
-  const nc = await connect({ servers, authenticator: credsAuthenticator(creds), maxReconnectAttempts: -1 });
+  const nc = await open({ servers, authenticator: credsAuthenticator(creds), maxReconnectAttempts: -1 });
   const status = nc.status();
   const closed = nc.closed().then(() => {});
   // The client abandons unanswered work when it closes. A plain race against `closed` would keep a
@@ -159,3 +170,5 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
     },
   };
 }
+
+export { createAccount, issueCredentials, pushAccount, rotateAccount } from "./provision.ts";

@@ -1,5 +1,4 @@
-// The ship stage of WorkItemWorkflow, from its plan to the recorded merge. In a file and so a process of its own: the
-// SDK keeps memory for every worker, and one process has not enough for all tests of the workflow.
+// The ship stage of WorkItemWorkflow, from its plan to the recorded merge.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";

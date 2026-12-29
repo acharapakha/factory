@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 
@@ -60,7 +54,7 @@ const WORK = workPage([
 /** The real command against a service whose list of work answers or fails. */
 async function queueAt(work: "answers" | "fails" = "answers") {
   const limits: (string | null)[] = [];
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -82,21 +76,11 @@ async function queueAt(work: "answers" | "fails" = "answers") {
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
     limits,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "queue", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["queue", ...args]),
   };
 }
 
@@ -134,6 +118,7 @@ test("queue says which tickets had a try that ended", async () => {
   ]);
 });
 
+// Why: The previous attempt might belong to another project with the same ticket key.
 test("the command for an earlier try names the project the caller named", async () => {
   const { run } = await queueAt();
   const { stdout } = await run("--project", "proj-1");

@@ -1,46 +1,35 @@
-// The MCP tool catalogue: the tools check through the contracts CLI on broken copies of the package.
+// The MCP tool catalogue: the tools check on modified catalogues.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkRules, validateToolInput } from "@acharapakha/factory-contracts";
 import catalogue from "../documents/mcp-catalogue.v1.json" with { type: "json" };
 import ask from "../fixtures/invalid/tools/PipelineAskInput/nx-human-deadline.json" with { type: "json" };
 import send from "../fixtures/invalid/tools/PipelineSendInput/nx-mismatched-body.json" with { type: "json" };
-import { copyInputs, documentFindings } from "./document-fixture.ts";
+import { toolsCheck } from "../scripts/tools.ts";
+import { copyInputs, documentFindings, inputs } from "./document-fixture.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const TOOLS = join("mcp", "tools.yaml");
 const CATALOGUE = join("documents", "mcp-catalogue.v1.json");
 
-function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 /** The rule and file of each finding of `check --only <check>` on `root`. */
-function findings(root: string, check = "tools"): { readonly code: number | null; readonly found: readonly string[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", check, "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  if (!(isRecord(parsed) && Array.isArray(parsed.findings))) expect.unreachable(r.stdout + r.stderr);
-  return {
-    code: r.status,
-    found: parsed.findings.map((f: unknown) => (isRecord(f) ? `${String(f.rule)} ${String(f.file)}` : "")),
-  };
+function findings(root: string, edited = false): { readonly code: number | null; readonly found: readonly string[] } {
+  const findings = toolsCheck(root, edited ? undefined : inputs);
+  return { code: findings.length ? 1 : 0, found: findings.map((f) => `${f.rule} ${f.file}`) };
 }
 
 /** Runs `check --only tools` on a copy whose tools.yaml has `from` replaced by `to`. */
 function withTools(from: string, to: string, edit?: (dir: string) => void): ReturnType<typeof findings> {
-  const dir = copyInputs("mcp");
+  const dir = copyInputs("mcp", { editSchemas: !!edit });
   try {
     edit?.(dir);
     const text = readFileSync(join(dir, TOOLS), "utf8");
     if (!text.includes(from)) expect.unreachable(`tools.yaml holds ${from}`);
     writeFileSync(join(dir, TOOLS), text.replace(from, to));
-    return findings(dir);
+    return findings(dir, !!edit);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -193,6 +182,7 @@ test("serving a tool whose input holds an authority field fails the tools check"
   expect(r.found).toStrictEqual(["input-authority mcp/tools.yaml"]);
 });
 
+// Why: Renaming a tool must never extend the command payload exemption.
 test("only own_tool's command data is exempt from the authority check", () => {
   const shape = join("schemas", "tools", "OwnToolInput.schema.yaml");
   const tool = "  - name: own_tool\n";

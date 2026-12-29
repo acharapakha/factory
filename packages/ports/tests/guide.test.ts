@@ -1,23 +1,20 @@
 // The guide's example is a connector that the check passes, from a folder outside the repository, as a user has it.
 
 import { afterAll, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "../guide/work-source/conformance.ts";
+import { check } from "./fixtures/check-connector.ts";
 
 const temporary = mkdtempSync(join(tmpdir(), "guide-"));
 const folder = join(temporary, "connector-example");
 afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
-test("the example work-source connector passes the check", () => {
+test("the example work-source connector passes the check", async () => {
   cpSync(join(import.meta.dirname, "../guide/work-source"), folder, { recursive: true });
-  // Without the test runner's variable, the script's own report is plain text, as in a shell.
-  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-  const script = join(import.meta.dirname, "../scripts/check-connector.ts");
-  const run = spawnSync(process.execPath, [script, "work-source", folder], { encoding: "utf8", env });
-  expect(run.status, run.stdout + run.stderr).toBe(0);
+  const run = await check("work-source", folder);
+  expect(run.status, run.output).toBe(0);
 });
 
 const NO_SECRETS = {

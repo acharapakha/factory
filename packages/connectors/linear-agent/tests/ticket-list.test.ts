@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { describeTicket, previewTicketList, readTicketList, type Ticket } from "../src/index.ts";
+import {
+  describeTicket,
+  previewTicketList,
+  readTicketList,
+  type Ticket,
+} from "@acharapakha/factory-connectors/linear-agent";
 
 const ticket = (key: string, change: Partial<Ticket> = {}): Ticket => ({
   key,

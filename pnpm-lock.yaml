@@ -188,6 +188,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:packages/testkit-processes
       '@biomejs/biome':
         specifier: ^2.6.12
         version: 2.6.12
@@ -240,6 +243,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -253,6 +259,9 @@ importers:
         specifier: 2.6.0
         version: 2.6.0
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       '@modelcontextprotocol/client':
         specifier: 2.6.0
         version: 2.6.0
@@ -297,6 +306,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
 
   apps/viewer:
     dependencies:
@@ -334,6 +346,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../../packages/testkit-processes
       '@temporalio/testing':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
@@ -359,6 +374,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
@@ -372,6 +390,9 @@ importers:
         specifier: 5.1.0
         version: 5.1.0
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@asyncapi/specs':
         specifier: 6.11.1
         version: 6.11.1
@@ -384,6 +405,9 @@ importers:
       '@readme/openapi-schemas':
         specifier: 5.0.0
         version: 5.0.0
+      '@typescript/typescript-wasip1-wasm':
+        specifier: 7.1.2
+        version: 7.1.2
       acorn:
         specifier: 8.19.2
         version: 8.19.2
@@ -396,6 +420,9 @@ importers:
       openapi-fetch:
         specifier: 0.17.0
         version: 0.17.0
+      prettier:
+        specifier: 3.10.3
+        version: 3.10.3
       rolldown:
         specifier: 1.6.0
         version: 1.6.0
@@ -445,6 +472,9 @@ importers:
       '@acharapakha/factory-testkit':
         specifier: workspace:*
         version: link:../testkit
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@modelcontextprotocol/client':
         specifier: 2.6.0
         version: 2.6.0
@@ -520,6 +550,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
       '@temporalio/workflow':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
@@ -565,6 +598,24 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+    devDependencies:
+      '@acharapakha/factory-testkit-processes':
+        specifier: workspace:*
+        version: link:../testkit-processes
+      '@temporalio/activity':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      '@temporalio/client':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      '@temporalio/workflow':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
+  packages/testkit-processes: {}
 
   packages/tooling:
     dependencies:
@@ -599,6 +650,9 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
     devDependencies:
+      '@typescript/typescript-wasip1-wasm':
+        specifier: 7.1.2
+        version: 7.1.2
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -1460,6 +1514,9 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [sunos]
+
+  '@typescript/typescript-wasip1-wasm@7.1.2':
+    resolution: {integrity: sha512-FtNhzKDjYLAqHqgNfJhHuCwZCEyvJPBJMBkP+DsYc6O9dOU1NNj6iiqSAPp3bef9cCU63y5ePGb2np4FBI22pg==}
 
   '@typescript/typescript-win32-arm64@7.1.2':
     resolution: {integrity: sha512-rX04yghyJ/j+MHeTZ4tF+UEGxJd5ou3vN8/MhEP1HyiGwxDx+di6AWv7jfQppBW5L31d9eIraIgkI64SDwYiFA==}
@@ -2964,6 +3021,8 @@ snapshots:
 
   '@typescript/typescript-sunos-x64@7.1.2':
     optional: true
+
+  '@typescript/typescript-wasip1-wasm@7.1.2': {}
 
   '@typescript/typescript-win32-arm64@7.1.2':
     optional: true

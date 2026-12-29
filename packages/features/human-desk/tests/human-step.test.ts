@@ -78,7 +78,7 @@ test("a new judgment must be consecutive and match the proposal before proceedin
       if (event === "instructions") await send(report, desk.store(claim(1)));
       if (checking && event === "check 2") await send(report, desk.store(claim(2)));
     };
-    await expect(run(desk)).rejects.toMatchObject(failsWith("contract_violation"));
+    await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
     expect(desk.records).toStrictEqual([]);
   }
 });
@@ -312,25 +312,25 @@ test("an owner decline during an activity drains a judged report before cancella
 
 test("a caller cannot inject continuation state to bypass opening the step", async () => {
   const desk = new Desk(met);
-  await expect(run(desk, "control", [START, { tag: "done" }])).rejects.toMatchObject(failsWith("invalid_request"));
+  await expect(run(desk, "control", [START, { tag: "done" }])).rejects.toSatisfy(failsWith("invalid_request"));
   expect(desk.events).toStrictEqual([]);
 });
 
 test("a met observation for another step cannot be used to close this one", async () => {
   const desk = new Desk({ ...met, stepId: "other" });
-  await expect(run(desk)).rejects.toMatchObject(failsWith("contract_violation"));
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
   expect(desk.events).toStrictEqual(["open", "check 1"]);
 });
 
 test("a receipt for another step cannot authorize an outcome notice or return", async () => {
   const desk = new Desk(met);
   desk.recordedStep = "other";
-  await expect(run(desk)).rejects.toMatchObject(failsWith("contract_violation"));
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
   expect(desk.events).toStrictEqual(["open", "check 1", "record"]);
 });
 
 test("an identifier rejected by the handover domain cannot reach an instruction notice", async () => {
   const desk = new Desk({ ...unmet, diagnosis: [{ code: "missing_permission", target: "https://example.org" }] }, met);
-  await expect(run(desk)).rejects.toMatchObject(failsWith("contract_violation"));
+  await expect(run(desk)).rejects.toSatisfy(failsWith("contract_violation"));
   expect(desk.events).toStrictEqual(["open", "check 1"]);
 });

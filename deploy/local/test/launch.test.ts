@@ -1,52 +1,31 @@
 import { expect, test } from "bun:test";
-import { IMAGE, id, PROJECT, recoveryHome } from "./home.ts";
-
-// The launcher needs the ports and logins even when all the programs are stand-ins.
-const service = { image: IMAGE, healthcheck: {}, networks: { test: {} } };
-const ports = (port: number) => [{ host_ip: "127.0.0.1", published: String(port), target: port, protocol: "tcp" }];
-const config = JSON.stringify({
-  name: "test",
-  networks: { test: { name: "test" } },
-  volumes: { "postgres-data": { name: "test-data" } },
-  services: {
-    postgres: { ...service, ports: ports(5432), environment: { POSTGRES_DB: "test" } },
-    temporal: { ...service, ports: ports(7233) },
-    "temporal-ui": service,
-    nats: service,
-    jaeger: service,
-    "trace-gate": service,
-    "postgres-bootstrap": {
-      image: IMAGE,
-      environment: { FACTORY_MIGRATOR_PASSWORD: "test-migrator", FACTORY_APP_PASSWORD: "test-app" },
-    },
-  },
-});
+import { readLocal } from "../factory.ts";
+import { id, PROJECT, recoveryHome } from "./home.ts";
+import { runLaunch } from "./launch-machine.ts";
 
 test("every project may use all places, and runners use the installed ones on start and resume", async () => {
-  const { start, projectFile, put, putJson, snapshot, read } = recoveryHome(config);
-  projectFile(2);
-  const installed = (first: number, second: number) => ({
-    state: "complete",
-    projects: [...snapshot({ places: first }).projects, ...snapshot({ projectId: id(2), places: second }).projects],
-  });
-  putJson("installed", installed(3, 6));
-  put(
-    "apps/runner/src/main.ts",
-    `
-    import { writeFileSync } from "node:fs";
-    const { FACTORY_PROJECTS: id, FACTORY_AGENT_PLACES: places, FACTORY_HOST_ID: host } = process.env;
-    writeFileSync("runner-" + id, JSON.stringify(places ?? null));
-    console.log("Runner ready for " + id + " on host " + host);
-    setInterval(() => {}, 1000);`,
-  );
-  const { text } = await start("up");
-  expect(text).toMatch(/Room for 6 agents, limited by memory/);
-  expect(text).toMatch(/factory keeps 3 agents until a start without open tickets/);
-  const counts = (name: string) => [PROJECT, id(2)].map((project) => read(`${name}-${project}`));
-  expect(counts("places")).toStrictEqual(["6", "6"]);
-  expect(counts("runner")).toStrictEqual(["3", "6"]);
-  put("mounted", "");
-  putJson("inventory", installed(4, 3));
-  expect((await start("resume")).calls).not.toMatch(/project setup/);
-  expect(counts("runner")).toStrictEqual(["4", "3"]);
+  const fixture = recoveryHome();
+  fixture.projectFile(2);
+  const { projects } = await readLocal(fixture.at, fixture.env);
+  const installed = (first: number, second: number) =>
+    new Map([
+      [PROJECT, { lifecycle: "active" as const, places: first }],
+      [id(2), { lifecycle: "active" as const, places: second }],
+    ]);
+  const start = await runLaunch(fixture, projects, { installed: installed(3, 6) });
+  expect(start.failure).toBeUndefined();
+  expect(start.ready).toBe(true);
+  expect(start.text).toMatch(/Room for 6 agents, limited by memory/);
+  expect(start.text).toMatch(/keeps 3 agents until a start without open tickets/);
+  const counts = (run: typeof start, name: string) =>
+    [PROJECT, id(2)].map(
+      (project) => run.calls.find((program) => program.name === `${name} ${project}`)?.env?.FACTORY_AGENT_PLACES,
+    );
+  expect(counts(start, "project setup")).toStrictEqual(["6", "6"]);
+  expect(counts(start, "runner")).toStrictEqual(["3", "6"]);
+  const resumed = await runLaunch(fixture, projects, { resume: true, installed: installed(4, 3) });
+  expect(resumed.failure).toBeUndefined();
+  expect(resumed.ready).toBe(true);
+  expect(resumed.calls.map(({ name }) => name).join("\n")).not.toMatch(/project setup/);
+  expect(counts(resumed, "runner")).toStrictEqual(["4", "3"]);
 });

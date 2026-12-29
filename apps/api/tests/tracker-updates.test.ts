@@ -1,11 +1,8 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-import "@acharapakha/factory-testkit/leftovers";
+import { trackerScenario } from "./stand-ins/tracker.ts";
 
 async function events(mode: string, messages?: string[]) {
   const plugin = mkdtempSync(join(tmpdir(), "tracker-"));
@@ -13,23 +10,9 @@ async function events(mode: string, messages?: string[]) {
   mkdirSync(join(plugin, ".claude-plugin"));
   writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
-  const child = spawn(
-    process.execPath,
-    ["--experimental-test-module-mocks", "--import", "./tests/stand-ins/tracker.ts", "src/main.ts"],
-    {
-      cwd: new URL("../", import.meta.url),
-      env: { MODE: mode, FACTORY_LINEAR_PLUGIN: plugin },
-      timeout: PROGRAM_LIMIT_MS,
-      killSignal: "SIGKILL",
-    },
-  );
-  const closed = once(child, "close");
-  if (mode === "off") child.stdout.once("data", () => child.kill("SIGTERM"));
-  const output = child.stdout.setEncoding("utf8").toArray();
-  const errors = child.stderr.setEncoding("utf8").toArray();
-  expect(await closed, (await errors).join("")).toStrictEqual([0, null]);
+  const { events, errors } = await trackerScenario(mode, plugin);
   if (mode !== "retry" && mode !== "on") {
-    const lines = (await errors)
+    const lines = errors
       .join("")
       .split("\n")
       .filter((line) => /Tracker status|Cannot check tracker/.test(line));
@@ -39,10 +22,7 @@ async function events(mode: string, messages?: string[]) {
       ),
     ).toStrictEqual(messages ?? []);
   }
-  return (await output)
-    .join("")
-    .split("\n")
-    .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : []));
+  return events;
 }
 
 test("without a launch setting recovery leaves tracker updates alone", async () => {

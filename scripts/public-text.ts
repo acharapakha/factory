@@ -162,8 +162,7 @@ function markedBinary(file: string): boolean {
 }
 
 /** Each hit in the tracked files, relative to the repo root in `cwd`. */
-function check(): string[] {
-  const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+export function check(files: readonly string[], binary: typeof markedBinary = markedBinary): string[] {
   return files.flatMap((file, index) => {
     const inName = scanPrivate(file);
     // A name that holds a private one is not printed either: its place in `git ls-files` finds it.
@@ -177,7 +176,7 @@ function check(): string[] {
     hits.push(...found.map((f) => `${shown}:${f.line}: ${f.kind}`));
     if (!stat.isFile()) return hits;
     if (bytes.includes(0)) {
-      if (!markedBinary(file)) hits.push(`${shown}: binary: has a NUL byte but .gitattributes does not mark it binary`);
+      if (!binary(file)) hits.push(`${shown}: binary: has a NUL byte but .gitattributes does not mark it binary`);
       return hits;
     }
     // What a rule matched can be part of a private name on the same line.
@@ -187,16 +186,27 @@ function check(): string[] {
   });
 }
 
-if (import.meta.main) {
-  const hits = check();
+export function publicText(
+  files: readonly string[],
+  binary = markedBinary,
+  write = console.log,
+  error = console.error,
+) {
+  const hits = check(files, binary);
   if (hits.length > 0) {
-    console.log(hits.join("\n"));
-    console.error(
+    write(hits.join("\n"));
+    error(
       `public-text: ${hits.length} finding${hits.length === 1 ? "" : "s"}. ` +
         "Rewrite a reference to a private document as a plain description of what it means (a public standard may keep its section); " +
         "replace a home folder or <pid>@<host> with a stand-in such as /home/agent or worker; " +
         "mark a real binary file binary in .gitattributes.",
     );
-    process.exitCode = 1;
+    return 1;
   }
+  return 0;
+}
+if (import.meta.main) {
+  process.exitCode = publicText(
+    execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean),
+  );
 }

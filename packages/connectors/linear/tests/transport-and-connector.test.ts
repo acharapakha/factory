@@ -2,7 +2,7 @@
 // GraphQL partial-error classification, rate-limit guard, capabilities, effectDeclarations,
 // health, and zero secret canary leakage. Uses stub transports only, never the network.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, onTestFinished, test } from "bun:test";
 import { inspect } from "node:util";
 import * as connectorModule from "@acharapakha/factory-connectors/linear";
 import {
@@ -100,7 +100,7 @@ describe("createFetchLinearTransport", () => {
   // Why: production transport must post only to hardcoded Linear URLs with redirect="error" so credentials cannot be redirected.
   test("posts to fixed Linear URLs with redirect=error and rejects 3xx responses", async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
-    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+    const fakeFetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       calls.push({ url, init });
       return new Response(JSON.stringify({ ok: true }), {
@@ -124,7 +124,7 @@ describe("createFetchLinearTransport", () => {
     if (calls[1]?.url !== LINEAR_GRAPHQL_URL) expect.unreachable();
     if (calls[1]?.init?.redirect !== "error") expect.unreachable();
 
-    const redirectFetch: typeof globalThis.fetch = async () =>
+    const redirectFetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> = async () =>
       new Response("", { status: 302, headers: { location: "https://evil.example/steal" } });
     const redirectTransport = createFetchLinearTransport({ fetch: redirectFetch });
     await expect(
@@ -630,6 +630,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
 
   // Why: getClientSecret must honor timeoutMs; all joined callers fail retryably and late results are dropped.
   test("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
+    jest.useFakeTimers();
+    onTestFinished(() => jest.useRealTimers());
     let resolveSecret: ((cred: LinearCredential) => void) | undefined;
     let revealed = false;
     let transportCalls = 0;
@@ -656,17 +658,16 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     });
 
     const both = Promise.all([source.health(), source.health()]);
-    const raced = await Promise.race([both, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 200))]);
-    expect(raced, "getClientSecret hung past timeoutMs").not.toBe("hung");
-    if (raced !== "hung") {
-      if (raced[0].status !== "unavailable") expect.unreachable();
-      if (raced[1].status !== "unavailable") expect.unreachable();
-      if (raced[0].status === "unavailable") {
-        expect(raced[0].reason).toMatch(/^timeout:/);
-      }
-      if (raced[1].status === "unavailable") {
-        expect(raced[1].reason).toMatch(/^timeout:/);
-      }
+    await Promise.resolve();
+    jest.advanceTimersByTime(25);
+    const raced = await both;
+    if (raced[0].status !== "unavailable") expect.unreachable();
+    if (raced[1].status !== "unavailable") expect.unreachable();
+    if (raced[0].status === "unavailable") {
+      expect(raced[0].reason).toMatch(/^timeout:/);
+    }
+    if (raced[1].status === "unavailable") {
+      expect(raced[1].reason).toMatch(/^timeout:/);
     }
 
     // Late resolution must be dropped without revealing or calling transport
@@ -680,7 +681,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
         return CANARY_CLIENT_SECRET;
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.resolve();
     if (revealed !== false) expect.unreachable();
     if (transportCalls !== 0) expect.unreachable();
   });

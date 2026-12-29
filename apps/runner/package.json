@@ -6,7 +6,8 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "devDependencies": {
-    "@acharapakha/factory-testkit": "workspace:*"
+    "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

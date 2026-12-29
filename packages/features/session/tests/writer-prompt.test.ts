@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId, validateRunId } from "@acharapakha/factory-contracts";
+import { git } from "./git.ts";
 import { execution, fixtureHost, hash } from "./host-fixture.ts";
 
 const rules =
@@ -11,15 +11,6 @@ const checks =
   "If the ticket names commands in its checkboxes, run each of them on your finished work, the lint last, and correct what they find before you end. The factory runs them again on your commit.";
 
 type Host = ReturnType<typeof fixtureHost>;
-
-function git(cwd: string, ...args: string[]) {
-  const config = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
-  return execFileSync("git", [...config, ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-  }).trim();
-}
 
 /** A run whose agent committed one change. */
 function writing() {

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { err } from "@acharapakha/factory-contracts/kernel";
 import { execution, fixtureHost, hash, lookup, secondEmail, teardown } from "./host-fixture.ts";
@@ -82,6 +81,12 @@ for (const [reason, last] of [
 test("only the current sealed source reaches the reproduction runner", async () => {
   const test = { path: "tests/sum.test.mjs", source: "sample test source\n" };
   const f = researcher(JSON.stringify(test));
+  let blocked = Promise.withResolvers<void>();
+  let resume = Promise.withResolvers<void>();
+  f.options.pause = async () => {
+    blocked.resolve();
+    await resume.promise;
+  };
   const itemId = "item";
   if (!validateItemId(itemId)) expect.unreachable();
   f.launch.research = { kind: "test", itemId, traversalId: "visit" };
@@ -122,7 +127,7 @@ test("only the current sealed source reaches the reproduction runner", async () 
   Object.assign(f.receipt, lookup.fence);
   await host.ready();
   const waiting = reproduce(request);
-  await pause(50);
+  await blocked.promise;
   if (seen.length !== 1) expect.unreachable();
   const removal = Promise.withResolvers<void>();
   f.options.workspace.remove = async () => {
@@ -132,11 +137,15 @@ test("only the current sealed source reaches the reproduction runner", async () 
   const failed = expect(host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence })).rejects.toMatchObject({
     type: "cleanup_failed",
   });
-  // Longer than the host's own pause between two looks.
-  await pause(700);
+  // Let the host check for space again while cleanup is still blocked.
+  blocked = Promise.withResolvers<void>();
+  resume.resolve();
+  resume = Promise.withResolvers<void>();
+  await blocked.promise;
   expect(seen.length, "the sandbox was still being removed").toBe(1);
   removal.resolve();
   await failed;
+  resume.resolve();
   expect((await waiting).outcome).toStrictEqual({ variant: "refused", reason: "already_passes" });
   expect<unknown>(seen.length).toBe(2);
 });

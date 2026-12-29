@@ -1,31 +1,19 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { api, cli, factoryEnvironment } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const README = new URL("../../../deploy/local/README.md", import.meta.url);
 
 const COMMAND =
   'export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"';
 const LINE = `factory: refused: unauthenticated. FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository's folder, make a new one with: ${COMMAND}\n`;
 
-function factory(env: NodeJS.ProcessEnv) {
-  return new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-    execFile(process.execPath, [MAIN, "status", "item-1"], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-      resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-    );
-  });
-}
+const factory = (env: NodeJS.ProcessEnv) => cli(env, ["status", "item-1"]);
 
 /** An API that accepts no login. */
 async function refusingApi() {
   const tokens: (string | undefined)[] = [];
-  const server = createServer((req, res) => {
+  const url = api((req, res) => {
     if (req.url === "/versions") {
       const family = { family: "public", majors: [1], current: 1, deprecated: [] };
       res.writeHead(200, { "content-type": "application/json" });
@@ -42,10 +30,8 @@ async function refusingApi() {
         correlationId: "corr-1",
       }),
     );
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
-  onTestFinished(() => server.close());
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, tokens };
+  });
+  return { url, tokens };
 }
 
 test("without a token the message says how to make a new login", async () => {

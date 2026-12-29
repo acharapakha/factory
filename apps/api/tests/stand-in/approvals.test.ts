@@ -1,16 +1,16 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { validateCommandId } from "@acharapakha/factory-contracts";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { OperationProblem } from "../../src/bindings/http.ts";
+import { nameOf } from "../../src/bindings/project-requests.ts";
+import { baseUrl, serveSdk } from "../fixtures/http.ts";
 import { inboxPages, ownSpendOnly, workPages } from "../fixtures/read-pages.ts";
-import "@acharapakha/factory-testkit/leftovers";
+import { launcher } from "./main.ts";
 
 const APPROVAL = "appr-2";
-const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+const hasProblem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+const refused = (code: string) => expect.toSatisfy(hasProblem(code));
 
 function commandId() {
   const id = randomUUID();
@@ -18,35 +18,21 @@ function commandId() {
   return id;
 }
 
-const start = join(import.meta.dirname, "start.sh");
-const env = { ...process.env, NODE: process.execPath, PATH: "/usr/bin:/bin" };
+const router = { OperationProblem, nameOf };
+
+function start(args: readonly string[] = []) {
+  const instance = launcher(router, args);
+  serveSdk(instance.options, instance.bindings);
+  return instance;
+}
 
 async function setup(terminal = false, ...args: string[]) {
-  const child = spawn("bash", [start, ...args], {
-    env,
-    serialization: "advanced",
-    stdio: terminal ? ["pipe", "pipe", "inherit"] : ["ignore", "pipe", "inherit", "ipc"],
-  });
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  if (!child.stdout) expect.unreachable();
-  const lines = createInterface({ input: child.stdout });
-  const [line]: unknown[] = await Promise.race([once(lines, "line"), closed]);
-  onTestFinished(() => lines.close());
-  if (!(typeof line === "string" && line.startsWith("API "))) expect.unreachable();
-  const baseUrl = line.slice(4);
-  async function tell(control: string | Record<string, unknown>, expected = "changed") {
-    const changed = terminal ? once(lines, "line") : once(child, "message");
-    if (terminal) child.stdin?.write(`${control}\n`);
-    else child.send(control);
-    const [reply]: unknown[] = await Promise.race([changed, closed]);
-    if (reply !== expected) expect.unreachable();
+  const { change, lineControl } = start(args);
+  function tell(control: string | Record<string, unknown>, expected = "changed") {
+    expect(terminal && typeof control === "string" ? lineControl(control) : change(control)).toBe(expected);
   }
   const setTime = (now: number) => tell(terminal ? `now ${now}` : { now });
-  await setTime(Date.parse("2026-01-02T03:04:05.000Z"));
+  setTime(Date.parse("2026-01-02T03:04:05.000Z"));
   const client = (token: string) => createClient({ baseUrl, token, projectId: "proj-1" });
   const desk = client("synthetic-alice");
   const phone = client("synthetic-phone");
@@ -90,29 +76,29 @@ test("challenge expires without ending the approval", async () => {
   const issued = await ask();
   if (issued.state !== "issued") expect.unreachable();
   if (issued.expiresAt !== "2026-01-02T03:09:05.000Z") expect.unreachable();
-  await tell("advance 300000");
+  tell("advance 300000");
   if ((await desk.getApprovalQuestion(APPROVAL)).state !== "expired") expect.unreachable();
   const attempt = decision();
-  await expect(desk.submitApprovalDecision(APPROVAL, attempt, yes(issued.challengeId))).rejects.toMatchObject(
+  await expect(desk.submitApprovalDecision(APPROVAL, attempt, yes(issued.challengeId))).rejects.toEqual(
     refused("access_denied"),
   );
-  await expect(desk.getCommand(attempt.commandId)).rejects.toMatchObject(refused("access_denied"));
+  await expect(desk.getCommand(attempt.commandId)).rejects.toEqual(refused("access_denied"));
   if ((await desk.getApproval(APPROVAL)).state !== "pending") expect.unreachable();
   const fresh = await ask();
   expect(fresh.challengeId).not.toBe(issued.challengeId);
-  await expect(desk.submitApprovalDecision(APPROVAL, decision(), yes(issued.challengeId))).rejects.toMatchObject(
+  await expect(desk.submitApprovalDecision(APPROVAL, decision(), yes(issued.challengeId))).rejects.toEqual(
     refused("access_denied"),
   );
   if ((await desk.submitApprovalDecision(APPROVAL, decision(), yes(fresh.challengeId))).disposition !== "applied")
     expect.unreachable();
-}, 30_000);
+});
 
 // Both devices can confirm, but a decision in one session closes the request in the other.
 test("two devices race and one decision wins", async () => {
   const { desk, phone, ask, decision } = await setup();
   const first = await ask(desk);
   const second = await ask(phone);
-  await expect(phone.submitApprovalDecision(APPROVAL, decision(), yes(first.challengeId))).rejects.toMatchObject(
+  await expect(phone.submitApprovalDecision(APPROVAL, decision(), yes(first.challengeId))).rejects.toEqual(
     refused("access_denied"),
   );
   const commands = [decision(), decision()] as const;
@@ -128,8 +114,8 @@ test("two devices race and one decision wins", async () => {
       if (response.value.disposition !== "applied") expect.unreachable();
       expect(await phone.getCommand(command.commandId)).toStrictEqual(response.value);
     } else {
-      if (!refused("stale_revision")(response.reason)) expect.unreachable();
-      await expect(phone.getCommand(command.commandId)).rejects.toMatchObject(refused("access_denied"));
+      if (!hasProblem("stale_revision")(response.reason)) expect.unreachable();
+      await expect(phone.getCommand(command.commandId)).rejects.toEqual(refused("access_denied"));
     }
   }
   if ((await phone.getApproval(APPROVAL)).state !== "approved") expect.unreachable();
@@ -143,12 +129,12 @@ test("two devices race and one decision wins", async () => {
 test("a dropped decision reply leaves a recoverable receipt", async () => {
   const { desk, phone, ask, decision, dropReplyFor, tell } = await setup(true, "changed");
   const pending = await desk.getApproval(APPROVAL);
-  await tell("scenario usual");
+  tell("scenario usual");
   expect((await desk.getApproval(APPROVAL)).revision).not.toBe(pending.revision);
-  await tell("scenario changed");
+  tell("scenario changed");
   const command = decision();
   const proof = yes((await ask()).challengeId);
-  await dropReplyFor(command.commandId);
+  dropReplyFor(command.commandId);
   await expect(desk.submitApprovalDecision(APPROVAL, command, proof)).rejects.toMatchObject({
     message: "Step-up request failed",
   });
@@ -164,8 +150,8 @@ test("a dropped decision reply leaves a recoverable receipt", async () => {
   expect(await desk.submitApprovalDecision(APPROVAL, command, proof)).toStrictEqual(receipt);
   await expect(
     desk.submitApprovalDecision(APPROVAL, { ...command, payload: { ...command.payload, note: "Changed input." } }),
-  ).rejects.toMatchObject(refused("IDEMPOTENCY_CONFLICT"));
-}, 30_000);
+  ).rejects.toEqual(refused("IDEMPOTENCY_CONFLICT"));
+});
 
 test("stand-in reads follow the live API", async () => {
   const { desk, decision, tell } = await setup();
@@ -180,7 +166,7 @@ test("stand-in reads follow the live API", async () => {
     expect((await desk.getInbox({ cursor: first.next })).entries.map(({ entryId }) => entryId)).toStrictEqual([
       "appr-3",
     ]);
-    await tell("decided-unread");
+    tell("decided-unread");
     const { next } = await desk.getInbox();
     if (!next) expect.unreachable();
     const end = await desk.getInbox({ cursor: next });
@@ -191,7 +177,7 @@ test("stand-in reads follow the live API", async () => {
     expect((await desk.getSpend("item-1", "own")).unavailableComponents).toStrictEqual([]);
     if ((await desk.getSpend("item-2", "own")).unavailableComponents.length !== 1) expect.unreachable();
   })();
-}, 30_000);
+});
 
 test("approval inbox tracks the decision time and order", async () => {
   const { desk, decision } = await setup();
@@ -227,13 +213,13 @@ test("queue timestamps and refresh eligibility follow the stand-in clock", async
   if (!answer.list.tickets.every(({ createdAt }) => createdAt < answer.at)) expect.unreachable();
   const next = Date.parse(answer.at) + 60_000;
   expect((await refresh()).refreshFrom).toBe(new Date(next).toISOString());
-  await setTime(next);
+  setTime(next);
   if ((await refresh()).refreshFrom !== undefined) expect.unreachable();
 });
 
 test("launcher validates its arguments and controls", async () => {
   for (const arg of ["misspelled", "--unknown"])
-    if (spawnSync("bash", [start, arg], { env, timeout: 4000 }).status !== 1) expect.unreachable();
+    expect(() => start([arg])).toThrow("Expected a scenario and optional --no-tracker");
   const { desk, tell } = await setup(false, "--no-tracker");
   if ((await desk.getTicketQueue()).source !== undefined) expect.unreachable();
   for (const control of [
@@ -244,7 +230,7 @@ test("launcher validates its arguments and controls", async () => {
     { now: -1 },
     { now: 0, dropReplyFor: commandId() },
   ])
-    await tell(control, "invalid control");
-  await tell("empty");
+    tell(control, "invalid control");
+  tell("empty");
   expect((await desk.listWork()).items).toStrictEqual([]);
-}, 12000);
+});

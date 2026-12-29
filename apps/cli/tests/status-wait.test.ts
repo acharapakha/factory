@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, clock, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const OPERATIONS = [
@@ -43,7 +37,7 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
   let costReads = 0;
   let requests = 0;
   let now: Look = "running";
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     requests++;
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
@@ -80,20 +74,12 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
+  const timer = clock();
   return {
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "status", ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    elapsed: timer.now,
+    run: (...args: string[]) => cli(env, ["status", ...args], undefined, timer),
     reads: () => reads,
     costReads: () => costReads,
     requests: () => requests,
@@ -102,6 +88,7 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
 
 const firstLine = (text: string) => text.split("\n")[0];
 
+// Why: Once work ends the final state must reach the caller immediately.
 for (const [end, told] of [
   ["delivered", /^Delivered\./],
   ["failed", /^Failed\./],
@@ -116,6 +103,7 @@ for (const [end, told] of [
     expect(firstLine(waited.stdout)).toBe(firstLine((await run("item-1")).stdout));
   });
 
+// Why: An approval needs the owner before work can continue.
 test("the wait ends when an approval waits, and names it with its commands", async () => {
   const { run, reads } = await factory(["running", "approval"]);
   const { status, stdout, stderr } = await run("item-1", "--wait", "60");
@@ -126,6 +114,7 @@ test("the wait ends when an approval waits, and names it with its commands", asy
   expect(stdout).toMatch(/Reject: .* reject /);
 });
 
+// Why: A paused item requires someone to resume it.
 test("a paused item ends the wait", async () => {
   const { run, reads } = await factory(["paused"]);
   const { status, stderr } = await run("item-1", "--wait", "60");
@@ -144,15 +133,15 @@ for (const format of [[], ["--json"]])
     else expect(waited.stdout).toMatch(/hs-1/);
   });
 
+// Why: The deadline must return the last observation without another full interval.
 test("a wait ends with the present status when its time is over", async () => {
-  const { run, costReads } = await factory(["running"]);
-  const started = performance.now();
+  const { elapsed, reads, run, costReads } = await factory(["running"]);
   const waited = await run("item-1", "--wait", "1");
-  const took = performance.now() - started;
-  expect(took >= 1000 && took < 8000, `took ${took} ms`).toBeTruthy();
+  expect(reads()).toBe(2);
   expect(waited.status, waited.stderr).toBe(0);
   expect(costReads()).toBe(1);
   expect(firstLine(waited.stdout)).toBe(firstLine((await run("item-1")).stdout));
+  expect(elapsed()).toBe(1000);
 });
 
 // Why: silence must never look like "nothing waits".
@@ -174,6 +163,7 @@ test("a connection lost after an answer doesn't end the wait", async () => {
   expect(reads()).toBe(3);
 });
 
+// Why: A failure before any answer cannot establish a working connection.
 test("a connection lost at the first look ends the wait", async () => {
   const { run, reads } = await factory(["lost"]);
   const { status, stdout, stderr } = await run("item-1", "--wait", "60", "--json");
@@ -182,6 +172,7 @@ test("a connection lost at the first look ends the wait", async () => {
   expect(reads()).toBe(1);
 });
 
+// Why: Invalid waits must fail before discovery.
 test("a wait without an item or with a wrong number is wrong usage and asks nothing", async () => {
   const { run, requests } = await factory(["running"]);
   const wrong = [["--wait", "60"], ...["0", "-1", "1.5", "soon", "86401"].map((value) => ["item-1", "--wait", value])];

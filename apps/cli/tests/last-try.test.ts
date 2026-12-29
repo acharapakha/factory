@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const OPERATIONS = ["GetTicket", "SubmitIntake", "GetCommand", "ListWork"];
@@ -42,7 +36,7 @@ function row(status: "failed" | "running", pullRequest: object = { variant: "non
 /** The real command against a server with one ticket and these rows of work, or an error for them. */
 async function factory(work: object[] | "error") {
   let workReads = 0;
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response
@@ -60,27 +54,9 @@ async function factory(work: object[] | "error") {
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-  const run = (args: string[], answer?: string) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      const tty = answer ? ["--import", "data:text/javascript,process.stdin.isTTY=true"] : [];
-      const child = execFile(
-        process.execPath,
-        [...tty, MAIN, ...args],
-        { env, timeout: 40_000 },
-        (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-      if (answer)
-        child.stderr?.on("data", (chunk: string) => {
-          if (chunk.includes("Type yes to start this ticket:")) child.stdin?.write(`${answer}\n`);
-        });
-    });
+
+  const env = await factoryEnvironment(baseUrl);
+  const run = (args: string[], answer?: string) => cli(env, args, answer);
   return {
     workReads: () => workReads,
     async ticket() {
@@ -101,6 +77,7 @@ const first = "The last try of this ticket ended 2 h 5 min ago: Failed. CI faile
 const more = "  See more with: node apps/cli/src/main.ts status item-1";
 const advice = "If the ticket should be done differently now, change its text before you start it again.";
 
+// Why: A retry should take account of how the previous attempt ended.
 test("ticket and start name how the last try ended, above the lines about the commands", async () => {
   const { ticket, json, start } = await factory([row("failed", known)]);
   const block = [first, `  Its pull request: ${PULL_REQUEST}`, more, advice];
@@ -118,6 +95,7 @@ test("ticket and start name how the last try ended, above the lines about the co
   expect(stderr.indexOf(advice) < stderr.indexOf("Type yes to start this ticket:"), stderr).toBeTruthy();
 });
 
+// Why: A missing pull request must not be offered as a link.
 test("without a pull request its line is missing", async () => {
   const { ticket, json } = await factory([row("failed")]);
   expect((await ticket()).slice(-5, -2)).toStrictEqual([first, more, advice]);
@@ -129,6 +107,7 @@ for (const [name, work] of [
   ["a newest try that is running", [row("running"), row("failed", known)]],
   ["a failed read of the work", "error"],
 ] as const) {
+  // Why: A missing or active attempt cannot explain a previous failure.
   test(`${name} gives no lines`, async () => {
     const { ticket, json, workReads } = await factory(work === "error" ? work : [...work]);
     const lines = await ticket();

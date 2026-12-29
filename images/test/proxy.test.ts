@@ -50,7 +50,7 @@ async function startRun(runId: string) {
   value(await runtime.connectNetwork(networkId, network, { role: "proxy", containerId: proxyId }));
   const { endpoints } = value(await runtime.inspectNetwork(networkId, network));
   const proxyAddress = endpoints.find(({ containerId }) => containerId === proxyId)?.ipv4;
-  expect(proxyAddress).toBeTruthy();
+  if (!proxyAddress) expect.unreachable();
   const workspace = join(dataRoot, "projects/p/runs", runId, "workspace");
   // The home's folder is one of these two, by the connector's version.
   const homes = ["projects/p/harness-home/claude/a", `projects/p/runs/${runId}/home/a`];
@@ -141,7 +141,7 @@ beforeAll(async () => {
   );
   // Before that, a run's network would count as the default one.
   for (let i = 0; !docker("logs", proxyId).includes('"ready":true'); i++) {
-    expect(i < 100, "The proxy is not ready").toBeTruthy();
+    if (!(i < 100)) expect.unreachable("The proxy is not ready");
     await pause(100);
   }
   runtime = value(
@@ -202,7 +202,7 @@ test("no other host, no direct connection and no outside name", async () => {
   const beforeAll = docker("logs", proxyId);
   expect(await asked(one, at, one.token, registry, "example.com")).toBe("closed");
   const refusal = JSON.stringify({ host: registry, sent: 0, received: 0, answer: "wrong_greeting" });
-  expect(docker("logs", proxyId).slice(beforeAll.length).split("\n").includes(refusal)).toBeTruthy();
+  if (!docker("logs", proxyId).slice(beforeAll.length).split("\n").includes(refusal)) expect.unreachable();
   const direct = `const net = require("net");
     const reach = (host) => new Promise((done) => {
       const socket = net.connect({ host, port: 443, timeout: 3000 });

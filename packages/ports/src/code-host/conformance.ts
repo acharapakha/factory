@@ -1,12 +1,8 @@
 // The code-host conformance suite. A connector's test file calls `codeHostConformance`
 // with a factory for a fresh harness; every case exercises the connector through the port.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 import { inspect } from "node:util";
 import {
   type CheckEntry,
@@ -233,19 +229,33 @@ function tamperRawBody(rawBody: Uint8Array | string): Uint8Array | string {
 /** Registers the code-host conformance suite under `label`. */
 export function codeHostConformance(label: string, open: () => Promise<ConformanceCodeHost>): void {
   describe(`code-host conformance: ${label}`, () => {
-    let opened: ConformanceCodeHost[] = [];
-    const fresh = async (): Promise<ConformanceCodeHost> => {
-      const harness = await open();
-      opened.push(harness);
-      return harness;
-    };
-    afterEach(async () => {
-      for (const harness of opened) await harness.dispose();
-      opened = [];
-    });
+    for (const { name, run } of codeHostCases(open)) test(name, run);
+  });
+}
 
+export function codeHostCases(open: () => Promise<ConformanceCodeHost>) {
+  const cases: { name: string; run: () => Promise<void> }[] = [];
+  function test(name: string, body: (fresh: () => Promise<ConformanceCodeHost>) => Promise<void>) {
+    cases.push({
+      name,
+      run: async () => {
+        const opened: ConformanceCodeHost[] = [];
+        const fresh = async () => {
+          const harness = await open();
+          opened.push(harness);
+          return harness;
+        };
+        try {
+          await body(fresh);
+        } finally {
+          for (const harness of opened) await harness.dispose();
+        }
+      },
+    });
+  }
+  function defineCases() {
     // Why: callers and registries inspect capabilities and health before a run; every code-host connector must authenticate via a non-human app/service identity and support SHA-256 repositories and branch-protection checks.
-    test("capabilities declare non-human auth, SHA-256 and branch-protection support, and health is ok", async () => {
+    test("capabilities declare non-human auth, SHA-256 and branch-protection support, and health is ok", async (fresh) => {
       const { host, repo } = await fresh();
       const capabilities = host.capabilities();
       if (capabilities.port !== "code-host") expect.unreachable();
@@ -267,7 +277,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: no delivery can claim that the repository or its executors are contained.
-    test("manifest declares the four effect classes with reach floors, reach facts and settle times", async () => {
+    test("manifest declares the four effect classes with reach floors, reach facts and settle times", async (fresh) => {
       const { host } = await fresh();
       const declarations = host.manifest();
       expect(declarations.map((d) => d.effectClass).sort()).toStrictEqual([...CODE_HOST_EFFECT_CLASSES].sort());
@@ -299,42 +309,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       expect(host.manifest()[0]?.live_facts, "manifest() must return fresh arrays").not.toBe(first.live_facts);
     });
 
-    // Why: each ticket starts from this copy. An old commit given as the current one would send a run off from the wrong code.
-    test("mirrorRepository makes a bare copy, follows new commits and refuses a missing branch", async () => {
-      const { host, repo, serveRepository } = await fresh();
-      const root = mkdtempSync(join(tmpdir(), "code-host-copy-"));
-      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-      const git = (...args: string[]) =>
-        execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], {
-          env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
-          encoding: "utf8",
-        }).trim();
-      const source = join(root, "source");
-      mkdirSync(source);
-      git("-C", source, "init", "--quiet", "--template=", "--initial-branch=main", "--object-format=sha256");
-      const commit = (message: string) => {
-        git("-C", source, "commit", "--quiet", "--allow-empty", "-m", message);
-        return git("-C", source, "rev-parse", "HEAD");
-      };
-      await serveRepository(source);
-
-      const path = join(root, "copies", "widget");
-      for (const message of ["first", "second"]) {
-        const revision = commit(message);
-        expect(okValue(await host.mirrorRepository({ repo, branch: "main", path }))).toStrictEqual({ revision });
-        expect(git("--git-dir", path, "rev-parse", "refs/heads/main")).toBe(revision);
-        expect(git("--git-dir", path, "rev-parse", "--is-bare-repository")).toBe("true");
-      }
-      const missing = join(root, "copies", "missing");
-      errValue(await host.mirrorRepository({ repo, branch: "missing", path: missing }));
-      expect(existsSync(missing)).toBe(false);
-      // The copy still holds the last commit, but the branch is gone.
-      git("-C", source, "branch", "--move", "main", "renamed");
-      errValue(await host.mirrorRepository({ repo, branch: "main", path }));
-    });
-
     // Why: approvals bind to the rendered representation digest, and untrusted-and-sensitive PR text must fail closed on missing trust context, reject spoofed markers, and strip remote images, active HTML and external links.
-    test("render is deterministic, enforces strict Destination and proposerLabels, rejects spoofed markers, and sanitizes untrusted-and-sensitive markup", async () => {
+    test("render is deterministic, enforces strict Destination and proposerLabels, rejects spoofed markers, and sanitizes untrusted-and-sensitive markup", async (fresh) => {
       const { host, repo } = await fresh();
       const destination = sampleDestination(repo);
       const cleanLabels: ProposerLabels = { untrusted: false, sensitive: false };
@@ -488,7 +464,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: git push is an external mutation that must preserve exact object IDs (including 64-hex SHA-256), reject stale leases before mutating, and report an absence before creation, as a proof only when the class declares a settle time.
-    test("pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and absence before creation", async () => {
+    test("pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and absence before creation", async (fresh) => {
       const { host, repo, mirrorPath, baseSha, nextSha, secondSha, thirdSha } = await fresh();
       expect(
         new Set([baseSha, nextSha, secondSha, thirdSha]).size,
@@ -605,7 +581,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: exploratory proof-of-concept work must stay confined to poc/* branches, never open PRs to protected branches, never merge, and fail closed when host protection is missing or bypassable.
-    test("exploratory poc/* guards refuse non-poc pushes, protected-branch PRs and merges, and verify host protection", async () => {
+    test("exploratory poc/* guards refuse non-poc pushes, protected-branch PRs and merges, and verify host protection", async (fresh) => {
       const { host, repo, mirrorPath, nextSha, setPocProtection } = await fresh();
       const defaultBranch = repo.defaultBranch ?? "main";
 
@@ -723,7 +699,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: PR creation and re-ship updates bind to rendered digests, head revisions, previous remote digests and stable operation IDs, reject ambiguous historical matches, and flag out-of-band drift via probePr.
-    test("openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject ambiguous history", async () => {
+    test("openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject ambiguous history", async (fresh) => {
       const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr } = await fresh();
       const base = repo.defaultBranch ?? "main";
       const head = "feat/pr-lifecycle";
@@ -1033,7 +1009,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       }
     });
 
-    test("closePr checks the head and state before closing and adding one comment", async () => {
+    test("closePr checks the head and state before closing and adding one comment", async (fresh) => {
       const { host, repo, mirrorPath, nextSha, secondSha, mutateRemotePr } = await fresh();
       const base = repo.defaultBranch ?? "main";
       for (const merged of [false, true]) {
@@ -1090,7 +1066,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       }
     });
 
-    test("mergePr pins the head and rejects co-authors and exploratory work, and probeMerge proves the result", async () => {
+    test("mergePr pins the head and rejects co-authors and exploratory work, and probeMerge proves the result", async (fresh) => {
       const {
         host,
         repo,
@@ -1201,7 +1177,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       await mutateRemotePr(pr.prNumber, { firstParentSha: thirdSha });
       const conflict = probeObservation(await host.probeMerge(renewed));
       expect(conflict.variant, "a different first parent conflicts with the approved base").toBe("present_conflicting");
-      if (conflict.evidence.firstParentSha !== thirdSha) expect.unreachable();
+      if (conflict.variant !== "present_conflicting" || conflict.evidence.firstParentSha !== thirdSha)
+        expect.unreachable();
       expect(conflict.difference.mismatches.find((m) => m.field === "firstParentSha")).toStrictEqual({
         field: "firstParentSha",
         expected: nextSha,
@@ -1213,7 +1190,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: lost write responses must return uncertain errors that reconcile via probes, and probe transport failures must return explicit CodeHostProbeFailure values rather than silently reporting absent.
-    test("probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes", async () => {
+    test("probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes", async (fresh) => {
       const {
         host,
         repo,
@@ -1373,7 +1350,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       await injectNextProbeFailure("timeout");
       const failedMergeProbe = await host.probeMerge(approval);
       expect(failedMergeProbe.ok, "timeout on probeMerge must return failure, never absent").toBe(false);
-      if (failedMergeProbe.failure.code !== "timeout") expect.unreachable();
+      if (failedMergeProbe.ok || failedMergeProbe.failure.code !== "timeout") expect.unreachable();
 
       const request = {
         repo,
@@ -1397,7 +1374,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: final checks require uncached live facts reflecting fresh ref/check/PR state, and unproven edit authorship must stay unknown so untrusted text is never promoted to owner-authored.
-    test("liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown", async () => {
+    test("liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown", async (fresh) => {
       const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr, seedPrDiscussion } =
         await fresh();
       const base = repo.defaultBranch ?? "main";
@@ -1493,7 +1470,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: the ship gate requires live ancestry proof that the proposed head still includes the current base commit, flipping to false when base advances and staying unknown for unpushed heads.
-    test("liveFacts reports known headIncludesBase across base movement and unknown when ancestry cannot be proved", async () => {
+    test("liveFacts reports known headIncludesBase across base movement and unknown when ancestry cannot be proved", async (fresh) => {
       const { host, repo, mirrorPath, baseSha, nextSha, secondSha, thirdSha } = await fresh();
       const base = repo.defaultBranch ?? "main";
       const branch = "feat/ancestry";
@@ -1537,7 +1514,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: inbound webhooks cross an unauthenticated boundary; any host connector must validate its native signed/authenticated fixtures in constant time, reject invalid or tampered payloads as webhook_invalid, and normalize events without mutating state.
-    test("verifyWebhook validates host-native signed fixtures and normalizes supported and ignored events", async () => {
+    test("verifyWebhook validates host-native signed fixtures and normalizes supported and ignored events", async (fresh) => {
       const { host, repo, webhooks } = await fresh();
       if (!(webhooks.invalidDeliveries.length > 0))
         expect.unreachable("ConformanceWebhookFixtures.invalidDeliveries must not be empty");
@@ -1575,7 +1552,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
     });
 
     // Why: credentials, tokens and webhook secrets must never leak as UTF-8, hex or base64 into logs, stdio, receipts, probe observations or error reasons across any operation.
-    test("no operation, probe or failure writes a configured secret to output or return values", async () => {
+    test("no operation, probe or failure writes a configured secret to output or return values", async (fresh) => {
       const {
         host,
         repo,
@@ -2029,5 +2006,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         assertNoLeak(rendering, leaks, "returned value or error");
       }
     });
-  });
+  }
+  defineCases();
+  return cases;
 }

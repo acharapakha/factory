@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -21,10 +21,6 @@ import type {
   ResourceContainerSpec,
   SandboxCreateSpec,
 } from "@acharapakha/factory-ports/container-runtime";
-
-afterEach(() => {
-  mock.restore();
-});
 
 function success<T>(result: ContainerRuntimeResult<T>) {
   if (!result.ok) expect.unreachable(result.error.kind);
@@ -364,7 +360,11 @@ for (const [reason, acl] of [
   ["an unreadable ACL", undefined],
 ] as const) {
   test(`Linux refuses ${reason} on the assignment home before transport`, async () => {
-    Object.assign(process, { ["platform"]: "linux" });
+    const platform = process.platform;
+    onTestFinished(() => {
+      Object.assign(process, { platform });
+    });
+    Object.assign(process, { platform: "linux" });
     const { home, load, options, calls } = fixture();
     chmodSync(home, 0o770);
     options.fs.readAcl = async () => {
@@ -376,7 +376,11 @@ for (const [reason, acl] of [
   });
 }
 test("Linux permits the provisioned ACL mask only on workspace and assignment home", async () => {
-  Object.assign(process, { ["platform"]: "linux" });
+  const platform = process.platform;
+  onTestFinished(() => {
+    Object.assign(process, { platform });
+  });
+  Object.assign(process, { platform: "linux" });
   const { workspace, home, project, data, routes, load } = fixture();
   for (const dir of [home, workspace, data]) chmodSync(dir, 0o770);
   const translator = load();

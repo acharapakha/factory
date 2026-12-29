@@ -3,7 +3,12 @@ import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSyn
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acceptedOwn, acceptOwn, addOwn, findOwnConnector } from "@acharapakha/factory-platform/own";
+import { DatabaseSync } from "node:sqlite";
+import { acceptedOwn, addOwn, acceptOwn as approve, findOwnConnector as find } from "@acharapakha/factory-platform/own";
+import { git } from "./repository.ts";
+
+const findOwnConnector = (root: string, name: string) => find(root, name, undefined, git);
+const acceptOwn = (root: string, name: string, digest: string) => approve(root, name, digest, "connector", git);
 
 afterEach(() => {
   mock.restore();
@@ -16,15 +21,19 @@ function folder() {
 }
 
 const add = (root: string, name: string, kind: string) =>
-  addOwn(root, {
-    kind: "connector",
-    name,
-    files: [
-      { path: "connector.yaml", bytes: `id: ${name}\nkind: ${kind}\n` },
-      { path: "index.ts", bytes: "export {};\n" },
-    ],
-    why: `Add ${name}`,
-  });
+  addOwn(
+    root,
+    {
+      kind: "connector",
+      name,
+      files: [
+        { path: "connector.yaml", bytes: `id: ${name}\nkind: ${kind}\n` },
+        { path: "index.ts", bytes: "export {};\n" },
+      ],
+      why: `Add ${name}`,
+    },
+    git,
+  );
 
 async function accept(root: string, name: string) {
   const found = await findOwnConnector(root, name);
@@ -106,19 +115,23 @@ test("overlapping approvals keep both yeses", async () => {
   });
   const one = acceptOwn(root, "first", first.digest);
   await writing.promise;
+  const execute = DatabaseSync.prototype.exec;
+  spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+    try {
+      return execute.call(this, sql);
+    } catch (error) {
+      // The first writer is still paused when the second attempts to take the lock.
+      release.resolve();
+      throw error;
+    }
+  });
   const two = acceptOwn(root, "second", second.digest);
-  // Give an unlocked second write time to finish while the first is still pending.
-  const timer = setTimeout(release.resolve, 500);
   void two.then(
     () => release.resolve(),
     () => release.resolve(),
   );
-  try {
-    expect(await Promise.all([one, two])).toStrictEqual([true, true]);
-    expect(await seen(root, "work-source")).toStrictEqual({ accepted: ["first", "second"], waiting: [] });
-  } finally {
-    clearTimeout(timer);
-  }
+  expect(await Promise.all([one, two])).toStrictEqual([true, true]);
+  expect(await seen(root, "work-source")).toStrictEqual({ accepted: ["first", "second"], waiting: [] });
 });
 
 test("an interrupted write keeps the earlier approvals", async () => {

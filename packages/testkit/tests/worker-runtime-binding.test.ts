@@ -20,7 +20,7 @@ import type {
   WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { orderProblem } from "@acharapakha/factory-ports/worker-runtime/conformance";
-import { aFence, aLogicalTurn } from "../src/index.ts";
+import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 
 interface GeneratedValues extends RuntimeValues {
   readonly project: ProjectId;

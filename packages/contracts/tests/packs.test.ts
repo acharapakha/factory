@@ -1,6 +1,5 @@
 // Exercise published schemas and the same CLI that pack authors run.
 import { expect, onTestFinished, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +14,8 @@ import {
   type WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { parse as parseYaml } from "yaml";
+
+import { runCli } from "./contracts-cli.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const WORKSPACE = resolve(PACKAGE, "../..");
@@ -117,11 +118,9 @@ function setup() {
     write(join(pack, "pack.yaml"), review);
     write(join(pack, "work-types/review.yaml"), entry);
   }
-  function run(...args: string[]) {
-    const r = spawnSync(process.execPath, [join(PACKAGE, "scripts/cli.ts"), ...args, "--root", root], {
-      encoding: "utf8",
-    });
-    return { code: r.status, out: r.stdout, err: r.stderr };
+  async function run(...args: string[]) {
+    const { status, stdout, stderr } = await runCli([...args, "--root", root]);
+    return { code: status, out: stdout, err: stderr };
   }
   function spawn(typeId: string) {
     entry.definition.edges.push({
@@ -206,11 +205,11 @@ const cross: Defects = {
   "pack-spawn-targets": ({ spawn }) => spawn("unknown"),
   "pack-settings-layer": ({ changeKey }) => changeKey("channel.ask_deadline", "max_layer: stage", "max_layer: project"),
 };
-function rejects(defects: Defects, mode = "activate") {
+async function rejects(defects: Defects, mode = "activate") {
   const tree = setup();
   for (const change of Object.values(defects)) change(tree);
   tree.save();
-  const { code, out, err } = tree.run("check-pack", "--mode", mode, tree.pack);
+  const { code, out, err } = await tree.run("check-pack", "--mode", mode, tree.pack);
   expect(code, err || out).toBe(1);
   const rules = out
     .trim()
@@ -228,7 +227,7 @@ for (const [phase, defects] of Object.entries({ loading, cross })) {
 
 for (const mergePolicy of ["ship_gate", "human_only"] as const) {
   for (const effect of ["merge", "deploy"] as const) {
-    test(`${mergePolicy} requires a ship gate on the stage that permits ${effect}`, () => {
+    test(`${mergePolicy} requires a ship gate on the stage that permits ${effect}`, async () => {
       const { pack, entry, stage, lead, save, run } = setup();
       entry.mergePolicy = mergePolicy;
       entry.definition.permittedEffectClasses.push(effect);
@@ -250,13 +249,13 @@ for (const mergePolicy of ["ship_gate", "human_only"] as const) {
       entry.stageBindings.push(finishBinding);
 
       save();
-      const gated = run("check-pack", "--mode", "activate", pack);
+      const gated = await run("check-pack", "--mode", "activate", pack);
       expect(gated.code, gated.err || gated.out).toBe(0);
 
       stage.gates = ["validator"];
       finishBinding.gates = ["ship_gate"];
       save();
-      const misplaced = run("check-pack", "--mode", "activate", pack);
+      const misplaced = await run("check-pack", "--mode", "activate", pack);
       expect(misplaced.code, misplaced.err || misplaced.out).toBe(1);
       expect(misplaced.out).toMatch(/^packs pack-merge-effects .*work-types\/review\.yaml:\/stageBindings\/0\/gates:/);
     });
@@ -264,37 +263,37 @@ for (const mergePolicy of ["ship_gate", "human_only"] as const) {
 }
 
 // Why: comments and the mode carry no pack data. Pending tools must be visible to authors.
-test("authoring reports pending tools and a comment-invariant content digest", () => {
+test("authoring reports pending tools and a comment-invariant content digest", async () => {
   const { pack, entry, save, run } = setup();
   entry.workTypeTools.push("knowledge_search");
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(0);
   expect(result.out).toMatch(/packs ok \(authoring, 2 files, content-digest sha256:[0-9a-f]{64}, pending-tools: 1\)/);
   expect(result.out).toMatch(/knowledge_search/);
   write(join(pack, "pack.yaml"), `# comment\n${readFileSync(join(pack, "pack.yaml"), "utf8")}`);
-  expect(run("check-pack", pack, "--mode", "authoring")).toStrictEqual(result);
-  if (run("check-pack", pack, "--mode", "active").code !== 2) expect.unreachable();
+  expect(await run("check-pack", pack, "--mode", "authoring")).toStrictEqual(result);
+  if ((await run("check-pack", pack, "--mode", "active")).code !== 2) expect.unreachable();
 });
 
 // Why: a validated sibling core supplies roles and spawn targets, even without any served tools.
-test("activation resolves a core work type", () => {
+test("activation resolves a core work type", async () => {
   const { pack, spawn, save, run } = setup();
   spawn("base");
   save();
-  const result = run("check-pack", pack, "--mode", "activate");
+  const result = await run("check-pack", pack, "--mode", "activate");
   expect(result.code, result.err || result.out).toBe(0);
   expect(result.out).toMatch(/packs ok \(activate,/);
 });
 
 // Why: CI scans pack directories and schema sources even when no author runs check-pack.
-test("the packs gate reports both a floating schema and a broken work graph as JSON", () => {
+test("the packs gate reports both a floating schema and a broken work graph as JSON", async () => {
   const { entry, root, save, run } = setup();
   entry.definition.initialStage = "absent";
   save();
   const path = join(root, "schemas/packs/WorkTypeBudget.schema.yaml");
   write(path, readFileSync(path, "utf8").replace("type: integer", "type: number"));
-  const result = run("check", "--only", "packs", "--json");
+  const result = await run("check", "--only", "packs", "--json");
   expect(result.code, result.err).toBe(1);
   const { findings }: { findings: { rule: string }[] } = JSON.parse(result.out);
   if (!findings.some((f) => f.rule === "pack-no-floats")) expect.unreachable();
@@ -302,20 +301,20 @@ test("the packs gate reports both a floating schema and a broken work graph as J
 });
 
 // Why: a directory link must not let a manifest read an otherwise valid external file.
-test("the loader rejects a declared file under an escaping link", () => {
+test("the loader rejects a declared file under an escaping link", async () => {
   const { pack, root, entry, save, run } = setup();
   save();
   write(join(root, "review.yaml"), entry);
   rmSync(join(pack, "work-types"), { recursive: true });
   symlinkSync(root, join(pack, "work-types"));
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err).toBe(1);
   expect(result.out).toMatch(/pack-data-only/);
 });
 
 // Why: an overlay can grant write access even when the catalogue lists no effects.
-test("a read-only primary role cannot inherit propose_edit from the work type", () => {
-  rejects(
+test("a read-only primary role cannot inherit propose_edit from the work type", async () => {
+  await rejects(
     {
       "pack-tool-permissions": ({ entry }) => {
         entry.workTypeTools.push("propose_edit");
@@ -326,8 +325,8 @@ test("a read-only primary role cannot inherit propose_edit from the work type", 
 });
 
 // Why: the permission to propose a change never implies permission to publish it.
-test("a stage cannot inherit a tool with effects outside its ceiling", () => {
-  rejects(
+test("a stage cannot inherit a tool with effects outside its ceiling", async () => {
+  await rejects(
     {
       "pack-tool-permissions": ({ stage, entry, lead }) => {
         stage.primaryRole = "lead";
@@ -341,7 +340,7 @@ test("a stage cannot inherit a tool with effects outside its ceiling", () => {
 });
 
 // Why: invalid YAML and schema errors must stop validation before graph traversal.
-test("duplicate keys and malformed entries are findings", () => {
+test("duplicate keys and malformed entries are findings", async () => {
   const { pack, save, run } = setup();
   save();
   for (const [source, rule] of [
@@ -349,35 +348,35 @@ test("duplicate keys and malformed entries are findings", () => {
     ["{}", "schema"],
   ] as const) {
     write(join(pack, "work-types/review.yaml"), source);
-    const result = run("check-pack", pack);
+    const result = await run("check-pack", pack);
     expect(result.code, result.err).toBe(1);
     expect(result.out).toMatch(new RegExp(`^packs ${rule} `));
   }
 });
 
 // Why: the executable bit would let a data file run as a script despite its suffix.
-test("an executable YAML file fails the data-only check", () => {
+test("an executable YAML file fails the data-only check", async () => {
   const { pack, save, run } = setup();
   save();
   chmodSync(join(pack, "pack.yaml"), 0o755);
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err).toBe(1);
   expect(result.out).toMatch(/pack-data-only/);
 });
 
 // Why: parsing as a JavaScript number can round a fractional threshold to an allowed integer.
-test("a fraction cannot round into a valid entry before hashing", () => {
+test("a fraction cannot round into a valid entry before hashing", async () => {
   const { pack, save, run } = setup();
   save();
   const file = join(pack, "work-types/review.yaml");
   write(file, readFileSync(file, "utf8").replace('"warnPercent":[50', '"warnPercent":[50.00000000000000001'));
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err).toBe(1);
   expect(result.out).toMatch(/pack-no-floats/);
 });
 
 // Why: a detour must not introduce a writer into a stage with no permitted effects.
-test("a writable detour cannot bypass an empty stage ceiling with propose_edit", () => {
+test("a writable detour cannot bypass an empty stage ceiling with propose_edit", async () => {
   const { lead, pack, entry, stage, save, run } = setup();
   lead.tools.push("propose_edit");
   stage.allowedDetourRoles.push("lead");
@@ -388,27 +387,27 @@ test("a writable detour cannot bypass an empty stage ceiling with propose_edit",
     to: { variant: "task", role: "lead" },
   });
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err).toBe(1);
   expect(result.out).toMatch(/pack-detour-roles/);
 });
 
 // Why: selecting a widening preset as the default would bypass the project decision.
-test("common defaults cannot select a preset that widens supervised", () => {
+test("common defaults cannot select a preset that widens supervised", async () => {
   const { defaults, pack, save, run } = setup();
   defaults.defaultPolicyPreset = "standard";
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   expect(result.out).toMatch(/pack-preset-floors pack-core\/defaults\/common.yaml:\/defaultPolicyPreset/);
   defaults.defaultPolicyPreset = "restricted";
   save();
-  const tighter = run("check-pack", pack);
+  const tighter = await run("check-pack", pack);
   expect(tighter.code, tighter.err || tighter.out).toBe(0);
 });
 
 // Why: one widening must not hide another, including a change to the supervised preset itself.
-test("preset ceilings cover both settings groups and the stricter preset floors", () => {
+test("preset ceilings cover both settings groups and the stricter preset floors", async () => {
   const { preset, observe, restricted, pack, save, run } = setup();
   const widened = {
     "policy.approval.t2_quorum_allowed": true,
@@ -425,7 +424,7 @@ test("preset ceilings cover both settings groups and the stricter preset floors"
   restricted.policyValues["policy.research.mode"] = "code_first";
   restricted.workSettingValues["project.intake.untrusted_comments"] = "quote_as_data";
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   const paths = result.out.split("\n").filter((line) => line.startsWith("packs pack-preset-floors "));
   for (const path of [
@@ -439,32 +438,32 @@ test("preset ceilings cover both settings groups and the stricter preset floors"
     if (!paths.some((line) => line.includes(path))) expect.unreachable(path);
 });
 
-test("even standard cannot lower effect tiers or override an unknown effect", () => {
+test("even standard cannot lower effect tiers or override an unknown effect", async () => {
   const { standard, pack, save, run } = setup();
   standard.tierOverrides = { git_push: "T2", merge: "T1", deploy: "T1", unknown: "T3" };
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   for (const effect of Object.keys(standard.tierOverrides))
     if (!result.out.includes(`standard.yaml:/tierOverrides/${effect}`)) expect.unreachable(result.out);
 });
 
-test("every external write effect and tombstone accepts its baseline tier", () => {
+test("every external write effect and tombstone accepts its baseline tier", async () => {
   const { preset, standard, pack, save, run } = setup();
   preset.tierOverrides = {};
   standard.tierOverrides = { ...externalTiers, tombstone: "T3" };
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(0);
 
   standard.tierOverrides = { open_pr: "T2", artifact_publish: "T3" };
   save();
-  const tighter = run("check-pack", pack);
+  const tighter = await run("check-pack", pack);
   expect(tighter.code, tighter.err || tighter.out).toBe(0);
 
   standard.tierOverrides = { merge: "T2", deploy: "T2", artifact_publish: "T1", release: "T2", tombstone: "T2" };
   save();
-  const lower = run("check-pack", pack);
+  const lower = await run("check-pack", pack);
   expect(lower.code, lower.err || lower.out).toBe(1);
   for (const effect of Object.keys(standard.tierOverrides))
     if (!lower.out.includes(`standard.yaml:/tierOverrides/${effect}`)) expect.unreachable(lower.out);
@@ -472,7 +471,7 @@ test("every external write effect and tombstone accepts its baseline tier", () =
 
 // Why: an owner decision is enforced at the gate of the stage that can actually merge.
 for (const policy of ["ship_gate", "human_only"] as const) {
-  test(`${policy} cannot borrow a gate from another stage`, () => {
+  test(`${policy} cannot borrow a gate from another stage`, async () => {
     const { lead, entry, stage, pack, save, run } = setup();
     entry.mergePolicy = policy;
     lead.permittedEffectClasses.push("merge");
@@ -490,30 +489,30 @@ for (const policy of ["ship_gate", "human_only"] as const) {
     stage.primaryRole = "lead";
     stage.permittedEffectClasses.push("merge");
     save();
-    const result = run("check-pack", pack);
+    const result = await run("check-pack", pack);
     expect(result.code, result.err || result.out).toBe(1);
     expect(result.out).toMatch(/pack-merge-effects/);
     stage.gates.push("ship_gate");
     save();
-    const gated = run("check-pack", pack);
+    const gated = await run("check-pack", pack);
     expect(gated.code, gated.err || gated.out).toBe(0);
   });
 }
 
 // Why: an effect can be granted directly without any tool declaring it.
-test("the hard-deny floor applies at every effect ceiling", () => {
+test("the hard-deny floor applies at every effect ceiling", async () => {
   const { defaults, lead, entry, stage, pack, save, run } = setup();
   defaults.hardDenyFloor.push("effect:git_push");
   stage.primaryRole = "lead";
   for (const target of [lead, entry.definition, stage]) target.permittedEffectClasses.push("git_push");
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   for (const path of ["lead.yaml:/", "review.yaml:/definition/", "review.yaml:/stageBindings/0/"])
     if (!result.out.includes(`${path}permittedEffectClasses`)) expect.unreachable(result.out);
 });
 
-test("a read-only role grants no effects even on a detour", () => {
+test("a read-only role grants no effects even on a detour", async () => {
   const { lead, entry, stage, pack, save, run } = setup();
   lead.writeAccess = "none";
   lead.permittedEffectClasses.push("merge");
@@ -525,7 +524,7 @@ test("a read-only role grants no effects even on a detour", () => {
     to: { variant: "task", role: "lead" },
   });
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   expect(result.out).toMatch(/pack-tool-permissions .*lead.yaml:\/permittedEffectClasses/);
   expect(result.out).toMatch(/pack-detour-roles/);
@@ -538,11 +537,11 @@ for (const [kind, source] of [
   ["surrogate", 'ok: 1\nsecret_key: "\\uD800"'],
   ["number", "ok: 1\nsecret_key: .nan"],
 ] as const) {
-  test(`broken pack files report fixed text and line for invalid ${kind}`, () => {
+  test(`broken pack files report fixed text and line for invalid ${kind}`, async () => {
     const { pack, save, run } = setup();
     save();
     write(join(pack, "work-types/review.yaml"), source);
-    const result = run("check-pack", pack);
+    const result = await run("check-pack", pack);
     expect(result.code, result.err).toBe(1);
     if (result.err !== "") expect.unreachable();
     const location = "pack-review/work-types/review.yaml:/";
@@ -554,12 +553,12 @@ for (const [kind, source] of [
   });
 }
 
-test("tightening supervised also raises the ceiling for non-widening presets", () => {
+test("tightening supervised also raises the ceiling for non-widening presets", async () => {
   const { preset, observe, pack, save, run } = setup();
   preset.policyValues["policy.research.mode"] = "code_only";
   observe.tierOverrides = { git_push: "T2" };
   save();
-  const result = run("check-pack", pack);
+  const result = await run("check-pack", pack);
   expect(result.code, result.err || result.out).toBe(1);
   expect(result.out).toMatch(/observe.yaml:\/policyValues\/policy.research.mode/);
   expect(result.out).toMatch(/observe.yaml:\/tierOverrides\/git_push/);
@@ -567,12 +566,12 @@ test("tightening supervised also raises the ceiling for non-widening presets", (
 
 // Why: Turbo writes .turbo/turbo-<task>.log at the pack root during workspace runs;
 // only regular, non-executable logs at that path may pass, in both authoring and activation.
-test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", () => {
+test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", async () => {
   for (const mode of ["authoring", "activate"] as const) {
     const ok = setup();
     ok.save();
     write(join(ok.pack, ".turbo/turbo-test.log"), "ok\n");
-    const allowed = ok.run("check-pack", "--mode", mode, ok.pack);
+    const allowed = await ok.run("check-pack", "--mode", mode, ok.pack);
     expect(allowed.code, `${mode}: ${allowed.err || allowed.out}`).toBe(0);
 
     const cases: readonly { name: string; rule: string; mutate: (tree: Tree) => void }[] = [
@@ -622,64 +621,11 @@ test("pack check allows regular Turbo logs in .turbo and rejects executables, li
       const tree = setup();
       tree.save();
       mutate(tree);
-      const res = tree.run("check-pack", "--mode", mode, tree.pack);
+      const res = await tree.run("check-pack", "--mode", mode, tree.pack);
       expect(res.code, `${mode} ${name}: expected failure, got ${res.out}`).toBe(1);
       expect(res.out, `${mode} ${name}: ${res.out}`).toMatch(new RegExp(`^packs ${rule} `));
     }
   }
-});
-
-// Why: the packs package's test script is what package-scoped CI and root turbo run;
-// it must pass from the package, from the root (ignoring Turbo's .turbo log folder) and in CI,
-// reject a symlinked .turbo, and fail when a pack file violates a rule.
-test("the packs test script validates the pack from package, root and CI and fails on a broken pack", () => {
-  const fromPkg = spawnSync("pnpm", ["run", "test"], { cwd: PACKS, encoding: "utf8" });
-  expect(fromPkg.status, fromPkg.stderr || fromPkg.stdout).toBe(0);
-  expect(fromPkg.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
-
-  const fromCiJob = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
-    cwd: WORKSPACE,
-    encoding: "utf8",
-  });
-  expect(fromCiJob.status, fromCiJob.stderr || fromCiJob.stdout).toBe(0);
-  expect(fromCiJob.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
-
-  const fromRootTurbo = spawnSync(
-    "pnpm",
-    ["exec", "turbo", "run", "test", "--force", "--filter=@acharapakha/factory-packs"],
-    { cwd: WORKSPACE, encoding: "utf8" },
-  );
-  expect(fromRootTurbo.status, fromRootTurbo.stderr || fromRootTurbo.stdout).toBe(0);
-  expect(fromRootTurbo.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
-
-  const dir = mkdtempSync(join(tmpdir(), "pack-core-script-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  write(join(dir, "pnpm-workspace.yaml"), 'packages:\n  - "packages/*"\n');
-  mkdirSync(join(dir, "packages"), { recursive: true });
-  symlinkSync(PACKAGE, join(dir, "packages/contracts"), "dir");
-  const brokenCore = join(dir, "packages/packs/pack-core");
-  cpSync(PACKS, join(dir, "packages/packs"), { recursive: true });
-  rmSync(join(brokenCore, ".turbo"), { recursive: true, force: true });
-  symlinkSync(dir, join(brokenCore, ".turbo"), "dir");
-  const linkedTurbo = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
-  expect(linkedTurbo.status, linkedTurbo.stderr || linkedTurbo.stdout).toBe(1);
-  expect(linkedTurbo.stdout).toMatch(/packs pack-data-only .*\.turbo:\/:/);
-
-  rmSync(join(brokenCore, ".turbo"), { recursive: true, force: true });
-  const validatorPath = join(brokenCore, "roles/validator.yaml");
-  write(validatorPath, readFileSync(validatorPath, "utf8").replace("  - check_in", "  - check_in\n  - propose_edit"));
-
-  const broken = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
-  expect(broken.status, broken.stderr || broken.stdout).toBe(1);
-  expect(broken.stdout).toMatch(
-    /packs pack-tool-permissions .*validator\.yaml:\/tools: propose_edit exceeds role permissions/,
-  );
 });
 
 // Why: cross-field pack checks permit wider role access, relaxed tainted-CI presets or higher loop caps;

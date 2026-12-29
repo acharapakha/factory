@@ -2,7 +2,7 @@ import { expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { log, metric, withSpan } from "../src/index.ts";
+import { log, metric, withSpan } from "@acharapakha/factory-platform/otel";
 import { PROJECT, start } from "./support/telemetry.ts";
 
 async function listener() {

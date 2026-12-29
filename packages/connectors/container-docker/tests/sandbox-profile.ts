@@ -81,6 +81,7 @@ export interface ProbeReport {
     readonly setupHere: Env;
   };
   readonly maskEntries: Readonly<Record<string, number | string>>;
+  readonly nullDevices: Readonly<Record<string, boolean>>;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
   readonly env: Readonly<Record<string, boolean>>;
@@ -171,7 +172,6 @@ export function checkReport(report: ProbeReport, run: RunFacts): void {
   // its read-only masks; a bind mount there (a socket, a host path) fails.
   const kernelTree = (m: SeenMount) => /^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint);
   const kernel = profile.runtimeMounts.kernel;
-  const devMount = report.mounts.find((m) => m.mountPoint === "/dev");
   const readOnly = (m: SeenMount) => /^ro(,|$)/.test(m.options);
   const size = (m: SeenMount | undefined) => /(?:^|,)size=(\d+)k(?:,|$)/.exec(m?.superOptions ?? "")?.[1];
   const { masked, readOnly: readOnlyPaths } = profile.runtimeMounts;
@@ -180,7 +180,7 @@ export function checkReport(report: ProbeReport, run: RunFacts): void {
   const isMask = (m: SeenMount) =>
     (masked.includes(m.mountPoint) &&
       ((m.fsType === "tmpfs" && readOnly(m) && Number(size(m)) <= 4 && report.maskEntries[m.mountPoint] === 0) ||
-        (m.root === "/null" && m.device === devMount?.device))) ||
+        (m.root === "/null" && report.nullDevices[m.mountPoint] === true))) ||
     (readOnlyPaths.includes(m.mountPoint) && m.fsType === "proc" && readOnly(m));
   for (const m of report.mounts.filter(kernelTree)) {
     const expectedType = kernel[m.mountPoint];
@@ -197,7 +197,7 @@ export function checkReport(report: ProbeReport, run: RunFacts): void {
   expect(Number(size(report.mounts.find((m) => m.mountPoint === "/dev/shm")))).toBe(bytes(profile.limits.shm) / 1024);
   for (const t of profile.tmpfs) {
     const seen = report.mounts.find((m) => m.mountPoint === t.target);
-    expect(seen?.fsType, `${t.target} is not a tmpfs`).toBe("tmpfs");
+    if (seen?.fsType !== "tmpfs") expect.unreachable(t.target);
     for (const option of t.options.split(",").filter((o) => /^(rw|ro|nosuid|nodev|noexec)$/.test(o))) {
       if (!seen.options.split(",").includes(option)) expect.unreachable(`${t.target} lacks ${option}`);
     }

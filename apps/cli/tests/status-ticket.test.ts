@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const OPERATIONS = ["GetWorkStatus", "GetWriterConversation", "GetInbox", "ListWork"];
@@ -38,7 +32,7 @@ function workPage(rows: readonly Row[], next: string | undefined) {
 /** The server holds the pages of the list of work, newest start first. Each item is delivered but item-1. */
 async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
   const requests: string[] = [];
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     requests.push(pathname);
     const send = (body: unknown) =>
@@ -70,25 +64,16 @@ async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
     if (pathname === `${PROJECT}/inbox`) return send({ ...fixture("human-desk/DeskPage/basic"), entries: [] });
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "status", ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["status", ...args]),
     lists: () => requests.filter((path) => path === `${PROJECT}/work`).length,
     statuses: () => requests.filter((path) => path.startsWith(`${PROJECT}/work/`)).length,
   };
 }
 
+// Why: An owner following a key should see the same state as one following its item.
 test("status of a ticket's key is the status of its item", async () => {
   const { run } = await factory([
     [
@@ -103,6 +88,7 @@ test("status of a ticket's key is the status of its item", async () => {
   }
 });
 
+// Why: Older attempts must not obscure the current one.
 test("a ticket with two items gives the newer one", async () => {
   const { run } = await factory([
     [
@@ -115,6 +101,7 @@ test("a ticket with two items gives the newer one", async () => {
   expect(JSON.parse(stdout).itemId).toBe("item-2");
 });
 
+// Why: The owner needs to identify the program doing the work.
 test("status shows the program, model and part of each run", async () => {
   const { run } = await factory([[["EX-2", "item-2"]]], true);
   const output = await run("EX-2");
@@ -126,6 +113,7 @@ test("status shows the program, model and part of each run", async () => {
   expect(JSON.parse(json.stdout).runs).toStrictEqual(fixture("work/WorkRuns/finished").runs);
 });
 
+// Why: The first page can omit the requested ticket.
 test("a ticket on the second page of the list is found", async () => {
   const { run, lists } = await factory([[["EX-2", "item-2"]], [["EX-1", "item-1"]]]);
   const { status, stdout, stderr } = await run("EX-1", "--json");
@@ -134,6 +122,7 @@ test("a ticket on the second page of the list is found", async () => {
   expect(lists()).toBe(2);
 });
 
+// Why: An unknown key must not be interpreted as an item ID.
 test("a ticket without an item is refused and no status is asked for", async () => {
   const { run, lists, statuses } = await factory([[["EX-2", "item-2"]], [["EX-3", "item-3"]]]);
   const refused = await run("EX-1", "--wait", "60");
@@ -147,6 +136,7 @@ test("a ticket without an item is refused and no status is asked for", async () 
   expect(statuses()).toBe(0);
 });
 
+// Why: An explicit item ID does not require permission to list the project.
 test("status of an item's ID doesn't read the list of work", async () => {
   const { run, lists } = await factory([[["EX-1", "item-1"]]]);
   const { status, stderr } = await run("item-1");
@@ -154,6 +144,7 @@ test("status of an item's ID doesn't read the list of work", async () => {
   expect(lists()).toBe(0);
 });
 
+// Why: A wait should continue following the item originally selected.
 test("a wait on a ticket's key asks for the list only once", async () => {
   const { run, lists } = await factory([[["EX-1", "item-1"]]]);
   const waited = await run("EX-1", "--wait", "60");

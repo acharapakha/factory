@@ -390,7 +390,7 @@ test("a refusal before the next turn bounds the wait to release the slot", async
     if (input.reason === "limit" && Context.current().info.attempt <= 12) throw new Error("no connection");
     return release(input);
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
   if (f.releases.at(-1)?.reason !== "interrupted") expect.unreachable();
 });
 
@@ -425,7 +425,7 @@ for (const other of [{ profileId: "other" }, { provider: "other" }])
       asked.push(i);
       return { ...selected, skipped: [], ...other };
     };
-    await expect(lab.run({ ...f, legacyChoice: true })).rejects.toMatchObject(
+    await expect(lab.run({ ...f, legacyChoice: true })).rejects.toSatisfy(
       endedWith("contract_violation", /The run needs profile/),
     );
     expect(asked.map(({ provider, profileId }) => ({ provider, profileId }))).toStrictEqual([
@@ -442,7 +442,7 @@ test("ends with the reason when its profile is refused", async () => {
     calls++;
     throw ApplicationFailure.nonRetryable("No slot for this profile", "invalid_request");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("invalid_request", /No slot for this profile/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("invalid_request", /No slot for this profile/));
   if (calls !== 1) expect.unreachable();
 });
 
@@ -463,7 +463,7 @@ test("ends when a resumed run is given another profile", async () => {
     skipped: [],
     ...(stopped ? { profileId: "other" } : {}),
   });
-  await expect(lab.run({ ...f, legacyChoice: true })).rejects.toMatchObject(
+  await expect(lab.run({ ...f, legacyChoice: true })).rejects.toSatisfy(
     endedWith("contract_violation", /The run needs profile/),
   );
 });
@@ -483,7 +483,7 @@ test("a resumed run that gets no sandbox ends with that reason and gives its slo
     if (i.toState === "in_turn") await command(f, "stop");
     if (i.toState === "stopped") await command(f, "resume");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("provision_failed", /could not begin a new session/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("provision_failed", /could not begin a new session/));
   if (states(f).includes("failed")) expect.unreachable();
   if (new Set(f.releases.map(({ requestId }) => requestId)).size !== 3) expect.unreachable();
 });
@@ -558,7 +558,7 @@ for (const repeat of [false, true])
       availability: "unknown",
     });
     if (repeat) {
-      await expect(lab.run(f)).rejects.toMatchObject(endedWith("quota_retries_exhausted", /plan limit/));
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("quota_retries_exhausted", /plan limit/));
       if (f.executions.length !== 4) expect.unreachable();
     } else {
       if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
@@ -619,7 +619,7 @@ test("a history cut preserves the retries and the fourth reported limit ends the
       resetsAt: new Date((await lab.env.currentTimeMs()) + 1_000).toISOString(),
     };
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("quota_retries_exhausted", /plan limit/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("quota_retries_exhausted", /plan limit/));
   if (turns !== 5) expect.unreachable();
   if (f.commits.length !== 1) expect.unreachable();
   const [first, second, third, fourth] = histories;
@@ -634,12 +634,11 @@ test("names the run that holds the slot while it waits", async () => {
   const admit = f.fakes["scheduling.admit.v1"];
   if (!admit) expect.unreachable();
   const holder = fixture("holder").start.runId;
-  const waiting = Promise.withResolvers<void>();
   let free = false;
   let polls = 0;
   f.fakes["scheduling.admit.v1"] = async (i) => {
     if (free) return admit(i);
-    if (++polls > 1) waiting.resolve();
+    polls++;
     return { variant: "unavailable", reason: "no_slot", heldBy: [holder] };
   };
   const slotHeldBy = () => lab.handle(f).query("slotHeldBy");
@@ -648,7 +647,8 @@ test("names the run that holds the slot while it waits", async () => {
     if (i.toState === "in_turn") granted = await slotHeldBy();
   };
   await lab.run(f, async () => {
-    await waiting.promise;
+    await lab.env.sleep(5000);
+    expect(polls).toBe(2);
     expect(await slotHeldBy()).toStrictEqual(["holder"]);
     free = true;
   });
@@ -869,13 +869,13 @@ for (const kind of ["activity_failure", "end_overdue"] as const)
       f.fakes["session.prepareCommit.v1"] = async () => {
         throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
       };
-      await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_not_found", /no file/));
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("journal_not_found", /no file/));
     } else {
       f.fakes["messaging.bindBatch.v1"] = async () => {
         await giveUp(f);
         throw new Error("no connection");
       };
-      await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
+      await expect(lab.run(f)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
     }
     if (summaries !== 0) expect.unreachable();
   });

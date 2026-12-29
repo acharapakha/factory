@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
+import { afterAll, afterEach, test as bunTest, expect, jest, mock, onTestFinished, spyOn } from "bun:test";
 import { AsyncResource } from "node:async_hooks";
 import { fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -158,6 +158,12 @@ const fixture: Expansion = {
 };
 
 const plan = migrationPlan([fixture]);
+
+const isolationPart = process.env.ISOLATION_PART;
+const loadOnly = isolationPart === "load";
+function test(name: string, run: () => void | Promise<void>, timeout?: number) {
+  if (!loadOnly) bunTest(name, run, timeout);
+}
 
 // The statements callbacks run in these proofs. Several misuse a session in ways no repository may.
 const declare = <P extends readonly unknown[]>(text: string) =>
@@ -749,14 +755,7 @@ test("project changes bind one proof to one command and its own project's snapsh
   await expect(app.query(insert, [b, next, "archive", null, null, "other"])).rejects.toMatchObject({ code: "42501" });
 });
 
-// The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
-test("raw service SQL enforces visibility, write checks and complete references", async () => {
-  const owner = await login("factory_migrator");
-  const app = await login("factory_app");
-  onTestFinished(async () => {
-    await app.end();
-    await owner.end();
-  });
+async function seedIsolationProjects(owner: Client) {
   await owner.query("insert into public.projects values ($1,1,2,1),($2,2,2,1)", [p1, p2]);
   for (const {
     turn: { projectId: project },
@@ -769,6 +768,34 @@ test("raw service SQL enforces visibility, write checks and complete references"
     await owner.query("insert into public.protected_rows values ($1,$2)", [project, id]);
     await owner.query("commit");
   }
+}
+
+// The load proof uses the same scoped fixture on its own database.
+async function seedLoadProof(owner: Client) {
+  expect(await plan.run(config)).toBe("ready");
+  await seedIsolationProjects(owner);
+  const app = await login("factory_app");
+  try {
+    for (const project of [p1, p2]) {
+      await app.query("begin");
+      await app.query(`set local app.project_id='${project}'`);
+      await app.query("insert into public.fixture_turns values ($1,1,1,1)", [project]);
+      await app.query("commit");
+    }
+  } finally {
+    await app.end();
+  }
+}
+
+// The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
+test("raw service SQL enforces visibility, write checks and complete references", async () => {
+  const owner = await login("factory_migrator");
+  const app = await login("factory_app");
+  onTestFinished(async () => {
+    await app.end();
+    await owner.end();
+  });
+  await seedIsolationProjects(owner);
   for (const {
     turn: { projectId: project },
     canary: id,
@@ -1095,7 +1122,7 @@ test("a poisoned transaction rolls back and never reaches the next one", async (
       reason,
     ).rejects.toMatchObject(code("rejected"));
     // A poisoned transaction reports its own failure, which would hide a failed assertion of the callback.
-    if (thrown instanceof assert.AssertionError) throw thrown;
+    if (thrown instanceof Error && /AssertionError|TestAssertionError/.test(thrown.name)) throw thrown;
     // The single connection serves the next transaction, so a leak would show here.
     const rows = await db.withProjectTx(ctx, (tx) => tx.query(sql.notes, -2, -2));
     expect(rows, reason).toStrictEqual([]);
@@ -1257,9 +1284,10 @@ test("a lost commit reply is reported as uncertain", async () => {
 });
 
 // Two connections alternate between the projects, so any scope that outlives its transaction meets the other one.
-test("10,000 interleaved transactions leave no scope or foreign row behind", async () => {
+async function interleavedTransactions() {
   const owner = await login("factory_migrator");
   onTestFinished(() => owner.end());
+  if (loadOnly) await seedLoadProof(owner);
   const db = store(2);
   const contexts = await Promise.all(
     [p1, p2].map(async (project, index) => {
@@ -1337,7 +1365,10 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
     await owner.query("commit");
     expect(rows.map((row) => row.id)).toStrictEqual(committed.filter((i) => i % 2 === index));
   }
-});
+}
+if (isolationPart !== "storage") {
+  bunTest("10,000 interleaved transactions leave no scope or foreign row behind", interleavedTransactions);
+}
 
 // An operator's intent has to be on record before anything is read, whatever happens to the read.
 test("an operator read commits its audit first and stops at a lost grant", async () => {
@@ -2799,7 +2830,7 @@ test("machine pointer guards reject invalid raw revisions", async () => {
   onTestFinished(() => admin.end());
   const stale = "stale machine layer";
   const invalid = "invalid machine revision";
-  for (const [name, id, key, revision, message, remove] of [
+  for (const [_name, id, key, revision, message, remove] of [
     ["wrong key", "new", "other", 1, invalid, "new.machine_key<>sha256(convert_to(new.machine_id,'UTF8')) or"],
     [
       "missing first revision",
@@ -2945,7 +2976,7 @@ test("citation guards bind authority, evidence and replay independently", async 
     })();
   }
   // A second node matches the bytes but differs in exactly one key. The real target satisfies the FK.
-  for (const [name, project, kind, id, version, remove, replay] of [
+  for (const [_name, project, kind, id, version, remove, replay] of [
     ["node project", p2, "citation", "probe", 1, "and n.project_id=p", false],
     ["node kind", p1, "artifact", "probe", 1, "and n.kind='citation'", false],
     ["node id", p1, "citation", "other", 1, "and n.id=c->>'citationId'", false],
@@ -3180,7 +3211,8 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     const ciWaitUntil = "2030-01-01T00:00:00.000Z";
     await move(9, { ciWaitUntil });
     const waiting = await readWork(ctx, itemId);
-    expect(waiting?.traversal).toStrictEqual({ ...again, traversalSeq: 4 });
+    if (!waiting) expect.unreachable();
+    expect(waiting.traversal).toStrictEqual({ ...again, traversalSeq: 4 });
     expect([waiting.item?.ciWaitUntil, waiting.item?.endReason]).toStrictEqual([ciWaitUntil, null]);
     movedAt.set(projectId, waiting.movedAt);
     const end = () => move(10, { toState: "failed", reasonRef: "ci_failed" });
@@ -4180,19 +4212,20 @@ test("a return and an item's move take turns without a deadlock", async () => {
 let conformanceOwner = 0;
 let conformanceDb: ReturnType<typeof openRepositories> | undefined;
 afterAll(() => conformanceDb?.close());
-postgresStepUpConformance(async () => {
-  const who = actor(`conformance-${++conformanceOwner}`);
-  const admin = await login("factory_migrator");
-  try {
-    await enrol(admin, who, [[instance, "owner"]]);
-  } finally {
-    await admin.end();
-  }
-  conformanceDb ??= openRepositories({ ...appConfig, max: 6, ready: { open: true } });
-  const scope = await conformanceDb.resolveScope(who, "_instance");
-  if (!scope.ok) expect.unreachable();
-  return stepUpStore(scope.value).store;
-});
+if (!loadOnly)
+  postgresStepUpConformance(async () => {
+    const who = actor(`conformance-${++conformanceOwner}`);
+    const admin = await login("factory_migrator");
+    try {
+      await enrol(admin, who, [[instance, "owner"]]);
+    } finally {
+      await admin.end();
+    }
+    conformanceDb ??= openRepositories({ ...appConfig, max: 6, ready: { open: true } });
+    const scope = await conformanceDb.resolveScope(who, "_instance");
+    if (!scope.ok) expect.unreachable();
+    return stepUpStore(scope.value).store;
+  });
 
 type ProofPlan = Parameters<typeof effectMachines.applyStepEvent>[0];
 type ProofEvent = Parameters<typeof effectMachines.applyStepEvent>[2];
@@ -4446,9 +4479,9 @@ test("approval reservations serialize per step and settle only on definite resul
     const take = () => reserve("first", false, racing);
     const [first, second] = await raceAtDesk(owner, project, approvalId, withdrawFirst ? [close, take] : [take, close]);
     if (!first?.ok) expect.unreachable();
-    if (withdrawFirst)
+    if (withdrawFirst) {
       if (!(!second?.ok && /invocation_conflict/.test(String(second?.error)))) expect.unreachable();
-      else if (!second?.ok) expect.unreachable();
+    } else if (!second?.ok) expect.unreachable();
     await change((_, grant) => {
       if (grant.state.tag !== "voided") expect.unreachable();
       expect(grant.rows.map((row) => row.state)).toStrictEqual(withdrawFirst ? [] : ["reserved"]);
@@ -5180,7 +5213,7 @@ test("a turn reads owner and automatic returns in one statement", async () => {
   }));
   const queries = spyOn(Client.prototype, "query");
   const sources = await session.readTurnSources(project.context, { logicalTurn, fence });
-  const reads = queries.mock.calls.filter(({ arguments: [query] }) =>
+  const reads = queries.mock.calls.filter(([query]) =>
     /ship_records/.test(typeof query === "string" ? query : query.text),
   );
   if (reads.length !== 1) expect.unreachable();
@@ -6562,30 +6595,28 @@ async function proveKill(kind: TurnWrite["kind"], stop: Stop) {
 }
 
 // A lost worker must leave either the entire change or none of it. A replacement repeats the exact request.
-test("killing the worker before begin, after each row write and before the commit reply", async () => {
-  await watchWrites();
-  const kinds = Object.keys(changes) as TurnWrite["kind"][];
-  await Promise.all(
-    kinds.map(async (kind) => {
-      let count = 0;
-      await (async () => {
-        count = await proveKill(kind, "after commit");
-      })();
-      const cases = [
-        (async () => {
-          await proveKill(kind, "before begin");
-        })(),
-      ];
-      for (let n = 1; n <= count; n++)
-        cases.push(
-          (async () => {
-            await proveKill(kind, n);
-          })(),
-        );
-      await Promise.all(cases);
-    }),
-  );
-});
+// How many rows each kind writes. Each stop is a test of its own, so its connections close before the next one opens some.
+const writes: Record<TurnWrite["kind"], number> = {
+  fence: 5,
+  reserve: 2,
+  abandon: 1,
+  bind: 2,
+  stage: 1,
+  checkpoint: 12,
+  admit: 3,
+  release: 2,
+};
+for (const kind of Object.keys(writes) as TurnWrite["kind"][])
+  for (const stop of [
+    "after commit",
+    "before begin",
+    ...Array.from({ length: writes[kind] }, (_, n) => n + 1),
+  ] as const)
+    test(`killing the worker before begin, after each row write and before the commit reply: ${kind}, ${stop}`, async () => {
+      await watchWrites();
+      const count = await proveKill(kind, stop);
+      if (stop === "after commit") expect(count).toBe(writes[kind]);
+    });
 
 // The caller can't know whether a write whose reply was lost took place, so the same call must find it.
 test("a repeated turn write after a lost commit reply finds the first one", async () => {
@@ -8864,9 +8895,9 @@ for (const ownerFirst of [true, false])
     const receipt = ownerFirst
       ? (await raceWrites(lock, "owner_remarks", () => post(0), commit))[0]
       : (await raceWrites(lock, "messages", commit, () => post(0)))[1];
-    if (ownerFirst)
+    if (ownerFirst) {
       if (receipt.disposition !== "applied") expect.unreachable();
-      else if (receipt.decline?.code !== "stale_revision") expect.unreachable();
+    } else if (receipt.decline?.code !== "stale_revision") expect.unreachable();
     const last = ownerFirst ? 2 : 1;
     if ((await read())?.reviewedThrough !== last) expect.unreachable();
     if ((await post(last)).disposition !== "applied") expect.unreachable();

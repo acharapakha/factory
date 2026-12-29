@@ -65,7 +65,7 @@ async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}
   fake.set({ lines: undefined, complaint: undefined, exit: undefined, ...control });
   const events: Events = [];
   const plan = fake.plan({ urls, ...change });
-  for await (const event of openSession(plan).turn(input)) events.push(event);
+  for await (const event of openSession(plan, fake.host).turn(input)) events.push(event);
   return events;
 }
 
@@ -393,7 +393,7 @@ describe("the program did something it must not", () => {
 
     test(`${what} after a stop is still told`, async () => {
       fake.set({ lines: undefined, scenario: "hold", late: lines });
-      const handle = openSession(fake.plan({ urls }));
+      const handle = openSession(fake.plan({ urls }), fake.host);
       const events: Events = [];
       for await (const event of handle.turn(input)) {
         events.push(event);
@@ -463,7 +463,7 @@ test("a shortened conversation and a repeated report change nothing", async () =
 
 test("a stop ends the program and is told as a stop", async () => {
   fake.set({ lines: undefined, scenario: "hold" });
-  const handle = openSession(fake.plan({ urls }));
+  const handle = openSession(fake.plan({ urls }), fake.host);
   const events: Events = [];
   for await (const event of handle.turn(input)) {
     events.push(event);
@@ -481,7 +481,7 @@ test("a stop ends the wait for the token", async () => {
     asked.resolve();
     return new Promise<string>(() => {});
   };
-  const handle = openSession(fake.plan({ urls, token }));
+  const handle = openSession(fake.plan({ urls, token }), fake.host);
   const events: Events = [];
   const read = (async () => {
     for await (const event of handle.turn(input)) events.push(event);

@@ -8,9 +8,16 @@ import {
   validateRunId,
   validateTurnSeq,
 } from "@acharapakha/factory-contracts";
+import {
+  initTelemetry,
+  injectTraceContext,
+  log,
+  metric,
+  withGenAiSpan,
+  withSpan,
+} from "@acharapakha/factory-platform/otel";
 import { logs, SpanStatusCode, trace } from "@opentelemetry/api";
 import { DataPointType } from "@opentelemetry/sdk-metrics";
-import { initTelemetry, injectTraceContext, log, metric, withGenAiSpan, withSpan } from "../src/index.ts";
 import { collect } from "./support/collector.ts";
 import { checked, cleanScanner, PROJECT, start } from "./support/telemetry.ts";
 

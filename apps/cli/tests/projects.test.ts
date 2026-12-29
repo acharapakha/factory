@@ -1,23 +1,18 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import { createCommands, createRegistry } from "../src/index.ts";
-import { compiled } from "./terminal-fixture.ts";
+import { cli, clock, api as fakeApi, type Wire } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 type InstanceProjects = Awaited<ReturnType<ReturnType<typeof createClient>["listInstanceProjects"]>>;
-type Row = InstanceProjects["projects"][number];
+type Row = Wire<InstanceProjects["projects"][number]>;
 type Problem = NonNullable<Row["problem"]>;
 
-const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const applied = JSON.parse(
   await readFile(
     new URL("../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json", import.meta.url),
@@ -26,9 +21,9 @@ const applied = JSON.parse(
 );
 const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const asked = { repository: "octo/docs", linearTeam: "Docs" };
-const projectId = "00000000-0000-4000-8000-000000000001" as NonNullable<Row["projectId"]>;
+const projectId = "00000000-0000-4000-8000-000000000001";
 const EARLIER = "00000000-0000-4000-8000-00000000000a";
-const since = "2026-01-02T03:04:05.000Z" as NonNullable<Row["since"]>;
+const since = "2026-01-02T03:04:05.000Z";
 
 /** The receipt of a change: it was taken in, and nothing says more about it. */
 const accepted = ({ commandId, schemaId }: { commandId?: string; schemaId?: string }) => {
@@ -65,7 +60,7 @@ async function api(
   const sent: { requestId: string; name?: string; commandId?: string; schemaId?: string; payload?: object }[] = [];
   let looks = 0;
   let polls = 0;
-  const server = createServer(async (request, response) => {
+  const baseUrl = fakeApi(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const refuse = (code: string, status = 503) =>
@@ -139,30 +134,19 @@ async function api(
       ...(closedBecause && { closedBecause }),
       projects: rows.map((row) => ({ name: "docs", state: "checking", ...asked, ...row })),
     });
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
+  });
   const state = await mkdtemp(join(tmpdir(), "factory-projects-"));
   onTestFinished(async () => {
-    server.close();
-    server.closeAllConnections();
     await rm(state, { recursive: true, force: true });
   });
   const login = join(state, "login");
   await writeFile(login, "synthetic-chat\n", { mode: 0o600 });
-  const address = server.address();
-  if (!(address && typeof address === "object")) expect.unreachable();
   const env = {
-    ...compiled,
-    FACTORY_API_URL: `http://127.0.0.1:${address.port}`,
+    FACTORY_API_URL: baseUrl,
     FACTORY_STATE_DIR: state,
     FACTORY_TOKEN_FILE: login,
   };
-  const run = (...args: string[]) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      execFile(process.execPath, [source("main.ts"), ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-        resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-    });
+  const run = (...args: string[]) => cli(env, args);
   async function call(name: string, input: Record<string, unknown> = {}) {
     const client = await toolClient(env);
     try {
@@ -174,7 +158,10 @@ async function api(
   /** The command in this process, with a shorter time to look what comes of the request. */
   async function brief(requestId?: string, change?: object) {
     const { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir } = env;
-    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 1_500 });
+    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), {
+      projectMs: 1_500,
+      clock: clock(),
+    });
     const registry = createRegistry();
     registry.add({
       name: "add",
@@ -191,6 +178,7 @@ async function api(
   return { run, call, sent, brief, polls: () => polls };
 }
 
+// Why: A lifecycle command must act on the named project at the revision just read.
 test("stop and start use the named project's revision and the owner command", async () => {
   for (const [action, variant] of [
     ["stop", "suspend"],
@@ -219,7 +207,7 @@ test("a change is followed to its end, and is never called done before", async (
     { expectedRevision: "4", payload: { effort: "low", linearTeams: ["Docs", "Web"] } },
   ]);
 
-  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" } as NonNullable<Row["problem"]>;
+  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
   const refused = await (await api([{ changeOf: projectId, state: "refused", problem }], { listed })).run(...change);
   if (refused.status !== 1) expect.unreachable();
   expect(refused.stderr).toMatch(/ticket DOC-12 is still open/);
@@ -230,6 +218,7 @@ test("a change is followed to its end, and is never called done before", async (
   expect(waiting.json.message).toMatch(/goes back to the earlier ones.*project list/);
 });
 
+// Why: Invalid settings must never reach the owner endpoint.
 test("what a change can't be isn't sent, and a sentence says who can do it", async () => {
   const { run, sent } = await api([], { listed: [{ projectId, state: "ready", revision: "4" }] });
   for (const option of [["--allowed-host", "example.org"], ["--passthrough"]]) {
@@ -267,13 +256,14 @@ test("a request is followed until the project is ready, by the command and by th
   expect(chat.sent).toMatchObject([{ repository: "octo/docs", linearTeam: "Docs", name: "manual" }]);
 });
 
+// Why: A refused setup needs a reason the requester can act on.
 test("a refused request fails and says what to change", async () => {
   const matches = [
     { key: "DOC", name: "Docs" },
     { key: "DOCS", name: "Docs" },
-  ] as Problem["matches"];
+  ];
   const { run, call } = await api([
-    { state: "refused", problem: { step: "checking", code: "team_ambiguous", ...(matches && { matches }) } },
+    { state: "refused", problem: { step: "checking", code: "team_ambiguous", matches } },
   ]);
   const { status, stderr } = await run(...add);
   if (status !== 1) expect.unreachable();
@@ -341,6 +331,7 @@ test("a refused repeat leaves the outcome unknown, and a refused first attempt d
   expect([first.status, first.json.code]).toStrictEqual([1, repeat]);
 });
 
+// Why: A retry can recover a request accepted before maintenance.
 test("a request that the factory has is asked for again while it takes no new ones", async () => {
   const { run, sent } = await api([{ state: "ready", projectId }], { closedBecause: "restart_needed" });
   const refused = await run(...add);
@@ -369,8 +360,9 @@ test("a request that isn't settled in time is pending, also when the list doesn'
     expect(json.message).toMatch(/^The factory has the request\./);
     if (!(polls() > 0)) expect.unreachable("the list was asked");
   }
-}, 10_000);
+});
 
+// Why: A refused replay needs the reason recorded by the factory.
 test("a repeated request that was refused says why, or at least that it was refused", async () => {
   const problem = { step: "checking", code: "repository_empty" } as const;
   const known = await (await api([{ state: "refused", problem }], { lose: 1, stored: "refused" })).brief();
@@ -381,7 +373,7 @@ test("a repeated request that was refused says why, or at least that it was refu
 
 // Why: a chat passes on what it reads, and the source project's paths and other projects' names are not its business.
 test("the list keeps private paths and the names of projects that the login doesn't open", async () => {
-  const found = {
+  const found: NonNullable<Row["found"]> = {
     repository: asked.repository,
     account: "octo",
     baseBranch: "main",
@@ -392,8 +384,8 @@ test("the list keeps private paths and the names of projects that the login does
     workType: "ticket",
     allowedHosts: [],
     skippedPaths: ["private/plan.md"],
-  } as unknown as NonNullable<Row["found"]>;
-  const inUse = (subject: string) => ({ step: "checking", code: "repository_in_use", subject }) as unknown as Problem;
+  };
+  const inUse = (subject: string): Problem => ({ step: "checking", code: "repository_in_use", subject });
   const { call, run } = await api([], {
     listed: [
       { name: "site", projectId, state: "ready", found },
@@ -418,6 +410,7 @@ test("the list keeps private paths and the names of projects that the login does
   expect(json.projects[5].now).toMatch(/^The name docs is already taken/);
 });
 
+// Why: A closed installation cannot accept new work.
 test("a closed factory gets no request and says when to come back", async () => {
   const { run, sent } = await api([], { closedBecause: "maintenance" });
   const { status, stderr } = await run(...add);
@@ -426,6 +419,7 @@ test("a closed factory gets no request and says when to come back", async () => 
   if (sent.length !== 0) expect.unreachable();
 });
 
+// Why: Invalid project names must fail locally.
 test("what can't be a request isn't sent, and the caller learns its form", async () => {
   const { run, sent } = await api([]);
   const { status, stderr } = await run("project", "add", "docs", "--team", "Docs");
@@ -434,32 +428,24 @@ test("what can't be a request isn't sent, and the caller learns its form", async
   if (sent.length !== 0) expect.unreachable();
 });
 
+// Why: Distinct setup failures need distinct recovery advice.
 test("every reason has a sentence of its own that names what it is about", async () => {
-  const matches = Array.from({ length: 12 }, (_, i) => ({ key: `T${i}`, name: "Team" })) as Problem["matches"];
+  const matches = Array.from({ length: 12 }, (_, i) => ({ key: `T${i}`, name: "Team" }));
   const reasons: [Problem, RegExp][] = [
     [{ step: "checking", code: "repository_not_found" }, /octo\/docs.*no access/],
     [{ step: "checking", code: "repository_empty" }, /octo\/docs has no commit/],
     [{ step: "checking", code: "no_push_access" }, /may not push to octo\/docs/],
     [{ step: "checking", code: "github_login" }, /GitHub could not be asked/],
     [{ step: "checking", code: "linear_login" }, /Linear could not be asked/],
-    [
-      { step: "checking", code: "team_not_found", ...(matches && { matches }) },
-      /"Docs"\. Similar.*T9 \("Team"\), and 2 more/,
-    ],
-    [{ step: "checking", code: "team_in_use", subject: "site" as NonNullable<Problem["subject"]> }, /"Docs".*site/],
-    [
-      { step: "checking", code: "repository_in_use", subject: "site" as NonNullable<Problem["subject"]> },
-      /octo\/docs.*site/,
-    ],
-    [
-      { step: "checking", code: "name_in_use", subject: "docs" as NonNullable<Problem["subject"]> },
-      /name docs.*another name/,
-    ],
+    [{ step: "checking", code: "team_not_found", matches }, /"Docs"\. Similar.*T9 \("Team"\), and 2 more/],
+    [{ step: "checking", code: "team_in_use", subject: "site" }, /"Docs".*site/],
+    [{ step: "checking", code: "repository_in_use", subject: "site" }, /octo\/docs.*site/],
+    [{ step: "checking", code: "name_in_use", subject: "docs" }, /name docs.*another name/],
     [{ step: "checking", code: "too_many_projects" }, /as many projects/],
     [{ step: "checking", code: "passthrough_on" }, /At most one project.*passthrough: true/],
     [{ step: "checking", code: "project_files_invalid" }, /project file/],
     [{ step: "checking", code: "factory_outdated" }, /changed since it started/],
-    [{ step: "checking", code: "ticket_open", ticket: "DOC-12" as NonNullable<Problem["ticket"]> }, /DOC-12 is still/],
+    [{ step: "checking", code: "ticket_open", ticket: "DOC-12" }, /DOC-12 is still/],
     [{ step: "checking", code: "ticket_open" }, /^A ticket is still open/],
     [{ step: "checking", code: "project_stopped" }, /Start it/],
     [{ step: "checking", code: "custom_profiles" }, /several models.*edit its file/],

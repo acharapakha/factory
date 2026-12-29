@@ -1,3 +1,4 @@
+import type { AgyHost } from "./host.ts";
 // One turn of the program: what is made ready for it and what its lines mean.
 
 import {
@@ -406,9 +407,10 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
 }
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
-export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: AgyHost): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir, conversation } = plan;
   const handle = openTurn<Program, Event>({
+    ...(host && { launch: host.launch }),
     format: (parts) => programInput(parts.join("\n\n")),
     prepare: async (signal, keep) => {
       await stoppable(plan.program(signal), signal);
@@ -421,14 +423,14 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
       const program = await stoppable(plan.program(signal), signal);
       await checkAbove(folder.root);
       await stoppable(checkServers(urls, token, signal), signal);
-      await stoppable(checkUserPrograms(program, userHome(), ASK_MS, signal), signal);
+      await stoppable(checkUserPrograms(program, host?.home ?? userHome(), ASK_MS, signal, undefined, host), signal);
       await stoppable(confirmProgram(program, signal), signal);
       return {
         program,
         command: {
           path: program.path,
           args: programArguments(profile, tools, undefined, conversation),
-          env: programSwitches(process.env, folder.tmp),
+          env: programSwitches(host ? { ...process.env, HOME: host.home } : process.env, folder.tmp),
           cwd: folder.cwd,
           complaint: true,
         },

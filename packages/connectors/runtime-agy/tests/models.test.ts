@@ -1,7 +1,6 @@
 import { expect, onTestFinished, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { install } from "./fake.ts";
 
@@ -28,15 +27,21 @@ function installed() {
     lines: [JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "answer", usage: {} } })],
   });
   const signOut = () => fake.set({ models: undefined, usage: undefined });
-  return { connector: agyProvider, env: { PATH: fake.root }, fake, signOut, failQuestion: () => fake.set({ exit: 1 }) };
+  return {
+    connector: fake.connector,
+    env: { PATH: fake.root },
+    fake,
+    signOut,
+    failQuestion: () => fake.set({ exit: 1 }),
+  };
 }
 
 providerConformance("agy", installed);
 
 // Why: the same maker's model could otherwise review its own work under another provider's name.
 test("only the program's Gemini models are named, each at the effort in its name", async () => {
-  const { env } = installed();
-  const models = await agyProvider.models(agyProvider.find(env) ?? "", new AbortController().signal);
+  const { env, fake } = installed();
+  const models = await fake.connector.models(fake.connector.find(env) ?? "", new AbortController().signal);
   expect(models.map(({ model, effort, tier }) => [model, effort, tier])).toStrictEqual([
     ["gemini-4-neon-high", "high", "deep"],
     ["gemini-4-carbon-medium", "medium", "strong"],
@@ -49,10 +54,10 @@ test("a program that is too old is never asked with the user's login", async () 
   const fake = install();
   onTestFinished(() => fake.dispose());
   fake.set({ models: LIST, version: "1.6.0" });
-  await expect(agyProvider.models(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
+  await expect(fake.connector.models(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
     reason: "program_too_old",
   });
-  await expect(agyProvider.quota(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
+  await expect(fake.connector.quota(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
     reason: "program_too_old",
   });
   if (!fake.launches().every(({ env }) => env.HOME !== fake.home)) expect.unreachable();
@@ -62,7 +67,7 @@ test("a program that is too old is never asked with the user's login", async () 
 test("a question sends text on stdin with the installed login and removes its conversation data", async () => {
   const { fake } = installed();
   const question = { rules: "Private rules", text: "Private ticket text" };
-  expect(await agyProvider.ask?.(fake.launcher, question, 10_000, new AbortController().signal)).toBe("answer");
+  expect(await fake.connector.ask?.(fake.launcher, question, 10_000, new AbortController().signal)).toBe("answer");
   const launches = fake.launches();
   const launch = launches.at(-1);
   if (!launch) expect.unreachable();
@@ -88,12 +93,12 @@ test("a question sends text on stdin with the installed login and removes its co
 // Why: even a closed agent could start the user's hooks.
 test("a question is refused before a model turn when user hooks are present", async () => {
   const { fake } = installed();
-  if (!agyProvider.ask) expect.unreachable();
+  if (!fake.connector.ask) expect.unreachable();
   const config = join(fake.home, ".gemini", "config");
   mkdirSync(config, { recursive: true });
   writeFileSync(join(config, "hooks.json"), "{}");
   expect(
-    await agyProvider.ask(fake.launcher, { rules: "", text: "Question" }, 10_000, new AbortController().signal),
+    await fake.connector.ask(fake.launcher, { rules: "", text: "Question" }, 10_000, new AbortController().signal),
   ).toBe(undefined);
   if (fake.launches().some(({ args }) => args.includes("--agent"))) expect.unreachable();
 });

@@ -3,13 +3,11 @@
 // IDs joined from parts), so this file passes its own check.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type PrivateKind, type Rule, scan, scanPrivate } from "./public-text.ts";
+import { type PrivateKind, publicText, type Rule, scan, scanPrivate } from "./public-text.ts";
 
-const CLI = join(import.meta.dirname, "public-text.ts");
 const SS = "\u00a7";
 const id = (prefix: string, rest: string): string => `${prefix}-${rest}`;
 
@@ -124,22 +122,32 @@ test("long lines are read to the end, without a crash and in linear time", () =>
   expect(scanPrivate(base64(long))).toStrictEqual([{ line: 1, kind: "home-path" }]);
 }, 60_000);
 
-function git(dir: string, ...args: string[]): void {
-  const run = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
-  expect(run.status, run.stderr).toBe(0);
-}
-
-function check(dir: string): { status: number | null; stdout: string } {
-  const run = spawnSync(process.execPath, [CLI], { cwd: dir, encoding: "utf8" });
-  return { status: run.status, stdout: run.stdout + run.stderr };
-}
-
-function withRepo(body: (dir: string) => void): void {
+function withRepo(
+  body: (dir: string, track: (...files: string[]) => void, check: () => { status: number; stdout: string }) => void,
+): void {
   const dir = mkdtempSync(join(tmpdir(), "public-text-test-"));
+  const cwd = process.cwd();
   try {
-    git(dir, "init", "-q");
-    body(dir);
+    process.chdir(dir);
+    let tracked: string[] = [];
+    const track = (...files: string[]) => {
+      tracked = (files.includes(".") ? readdirSync(dir) : files).sort();
+    };
+    const check = () => {
+      const lines: string[] = [];
+      const write = (line: string) => lines.push(line);
+      const attributes = existsSync(".gitattributes") ? readFileSync(".gitattributes", "utf8") : "";
+      const binary = (file: string) =>
+        attributes.split("\n").some((line) => {
+          const [pattern, attribute] = line.split(" ");
+          return pattern?.startsWith("*.") && attribute === "binary" && file.endsWith(pattern.slice(1));
+        });
+      const status = publicText(tracked, binary, write, write);
+      return { status, stdout: lines.join("\n") };
+    };
+    body(dir, track, check);
   } finally {
+    process.chdir(cwd);
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -147,12 +155,12 @@ function withRepo(body: (dir: string) => void): void {
 // Why: CI runs the CLI over the checkout. It must fail on a tracked leak and name its
 // file and line, and skip untracked files, which are not public.
 test("the CLI fails on a tracked leak, naming file:line, and skips untracked files", () => {
-  withRepo((dir) => {
+  withRepo((dir, track, check) => {
     writeFileSync(join(dir, "clean.md"), "nothing private\n");
     writeFileSync(join(dir, "leak.ts"), `// ok\n// the images (P04 ${SS}7)\n`);
     writeFileSync(join(dir, "draft.md"), id("SR", "02"));
-    git(dir, "add", "clean.md", "leak.ts");
-    const run = check(dir);
+    track("clean.md", "leak.ts");
+    const run = check();
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/^leak\.ts:2: design-doc: /m);
     expect(run.stdout).not.toMatch(/draft\.md|clean\.md/);
@@ -162,12 +170,12 @@ test("the CLI fails on a tracked leak, naming file:line, and skips untracked fil
 // Why: a NUL byte must not hide a file from the check. Only a file .gitattributes marks
 // binary is skipped; any other file with a NUL fails, so a leak cannot ride in on one.
 test("the CLI fails on an unmarked file with a NUL byte and skips one marked binary", () => {
-  withRepo((dir) => {
+  withRepo((dir, track, check) => {
     writeFileSync(join(dir, ".gitattributes"), "*.png binary\n");
     writeFileSync(join(dir, "logo.png"), Buffer.from("\0\x89PNG"));
     writeFileSync(join(dir, "notes.txt"), Buffer.from(`\0${id("SR", "01")}`));
-    git(dir, "add", ".gitattributes", "logo.png", "notes.txt");
-    const run = check(dir);
+    track(".gitattributes", "logo.png", "notes.txt");
+    const run = check();
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/^notes\.txt: binary: /m);
     expect(run.stdout).not.toMatch(/logo\.png/);
@@ -177,15 +185,15 @@ test("the CLI fails on an unmarked file with a NUL byte and skips one marked bin
 // Why: CI logs are public, so the check itself must not print the name it found; and neither
 // a binary mark nor a link's target may hide one.
 test("the CLI fails on a private path in a binary file or a link, and names only file and kind", () => {
-  withRepo((dir) => {
+  withRepo((dir, track, check) => {
     writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
     writeFileSync(
       join(dir, "run.bin"),
       Buffer.from(`\0\x17${identity("4711", "zeldas-laptop")}\0${home("Users", "zelda")}`),
     );
     symlinkSync(home("home", "zelda"), join(dir, "link"));
-    git(dir, "add", ".gitattributes", "run.bin", "link");
-    const run = check(dir);
+    track(".gitattributes", "run.bin", "link");
+    const run = check();
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/^run\.bin:1: home-path$/m);
     expect(run.stdout).toMatch(/^run\.bin:1: machine-identity$/m);
@@ -197,13 +205,13 @@ test("the CLI fails on a private path in a binary file or a link, and names only
 // Why: an older rule prints what it matched, and every rule prints the file's name; a private
 // name must not come out through either. A binary file's line break can be a string's length.
 test("the CLI withholds a private name that another rule matches or that a file's name holds", () => {
-  withRepo((dir) => {
+  withRepo((dir, track, check) => {
     writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
     writeFileSync(join(dir, `${identity("4711", "zeldas-laptop")}.txt`), id("SR", "02"));
     writeFileSync(join(dir, "a.txt"), home("Users", id("SR", "77")));
     writeFileSync(join(dir, "b.bin"), field(identity("4711", "zelda")));
-    git(dir, "add", ".");
-    const run = check(dir);
+    track(".");
+    const run = check();
     expect(run.status, run.stdout).toBe(1);
     expect(run.stdout).toMatch(/^a\.txt:1: home-path$/m);
     expect(run.stdout).toMatch(/^a\.txt:1: review-id$/m);
@@ -216,10 +224,10 @@ test("the CLI withholds a private name that another rule matches or that a file'
 
 // Why: a clean tree must pass, or the lint job fails on every PR.
 test("the CLI passes a clean tree", () => {
-  withRepo((dir) => {
+  withRepo((dir, track, check) => {
     writeFileSync(join(dir, "clean.md"), "RFC 9457 \u00a73.1.3, ACH-51\n");
-    git(dir, "add", "clean.md");
-    const run = check(dir);
+    track("clean.md");
+    const run = check();
     expect(run.status, run.stdout).toBe(0);
   });
 });

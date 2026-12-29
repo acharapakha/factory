@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { cli } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-
-const guide = async (...args: string[]) =>
-  (await promisify(execFile)(process.execPath, [MAIN, "guide", ...args], { env: {}, timeout: 10_000 })).stdout;
+const guide = async (...args: string[]) => (await cli({}, ["guide", ...args])).stdout;
 
 const SECTION = `## A ticket that the factory can build
 - Describe one change: what is wrong today, and what is true afterwards.

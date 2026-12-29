@@ -1,8 +1,8 @@
 // Installs the fake program in a private folder and opens the connector on it.
 
-import { afterEach, mock, spyOn } from "bun:test";
+import { afterEach, mock } from "bun:test";
 import {
-  chmodSync,
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,15 +13,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { PassThrough } from "node:stream";
 import {
+  type ClaudeHost,
   type ClaudeRuntime,
   type ClaudeRuntimeOptions,
   type ClaudeValues,
   claudeRuntime,
 } from "@acharapakha/factory-connectors/runtime-claude";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
+import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
+
+import { play } from "./play.ts";
 
 afterEach(() => {
   mock.restore();
@@ -72,6 +76,9 @@ export const input: TurnInput<ClaudeValues> = {
 
 export interface Installed {
   readonly root: string;
+  output(): Buffer;
+  nextLaunch(): Promise<void>;
+  versionEntered(): Promise<void>;
   readonly runtime: ClaudeRuntime;
   readonly spec: SessionSpec<ClaudeValues>;
   readonly control: Control;
@@ -83,47 +90,24 @@ export interface Installed {
   open(options?: Partial<ClaudeRuntimeOptions>): ClaudeRuntime;
   /** Every start for a session. */
   launches(): readonly Launch[];
-  /** Does `work` while no signal ends a process of the program, and then ends them. */
-  withoutSignals(work: () => Promise<void>): Promise<void>;
   /** Processes the program started and left running. */
   children(): readonly number[];
   dispose(): void;
 }
 
+const running = new Set<number>();
+let nextPid = -1;
+
 export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return running.has(pid);
 }
 
-export async function until(holds: () => boolean, what: string): Promise<void> {
-  for (let tries = 0; tries < 500; tries += 1) {
-    if (holds()) return;
-    await delay(10);
-  }
-  throw new Error(`${what} did not happen in 5 s`);
-}
-
-export function install(): Installed {
+export function install(options: { act?: typeof import("./act.ts").act } = {}): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-")));
   const program = join(root, "claude");
   const file = join(root, "control.json");
   const control: Control = { version: "2.1.356", scenario: "completed", leaks: [] };
-  const fake = join(import.meta.dirname, "fake-claude.ts");
-  const writeProgram = (note: string) => {
-    // Check before Node can reuse the gate's descriptor. Dash itself reads the script on 10.
-    writeFileSync(
-      program,
-      `#!/bin/sh
-# ${note}
-[ ! -e /dev/fd/3 ] && [ ! -S /dev/fd/10 ] || exit 1
-exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
-    );
-    chmodSync(program, 0o700);
-  };
+  const writeProgram = (note: string) => writeFileSync(program, note, { mode: 0o700 });
   const set = (change: Partial<Control>) => {
     Object.assign(control, change);
     writeFileSync(file, JSON.stringify(control));
@@ -131,22 +115,121 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
   /** The program may be writing right now. What follows the last line end is no line yet. */
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
   const launches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
+  const children = () => lines(`${file}.children`).map(Number);
+  const startChild = () => {
+    const pid = nextPid--;
+    running.add(pid);
+    appendFileSync(`${file}.children`, `${pid}\n`);
+    return pid;
+  };
   writeProgram("first");
   set({});
   mkdirSync(join(root, "runs"), { mode: 0o700 });
 
+  const chunks: Buffer[] = [];
+  let launchEntered = Promise.withResolvers<void>();
+  const versionEntered = Promise.withResolvers<void>();
+  const host: ClaudeHost = {
+    runBounded: async () => ({ code: 0, stdout: '{"extra":false}' }),
+    runBriefly: async ({ args }, timeout, signal) => {
+      if (args[0] !== "--version") return '{"result":""}';
+      if (!control.leaks.includes("versionHangs")) return `${control.version} (Claude Code)\n`;
+      const pid = startChild();
+      const ignoresStop = control.leaks.includes("versionIgnoresStop");
+      try {
+        if (!signal?.aborted) {
+          const ended = Promise.withResolvers<void>();
+          const stop = () => ended.resolve();
+          const timer = setTimeout(stop, timeout);
+          signal?.addEventListener("abort", stop, { once: true });
+          versionEntered.resolve();
+          await ended.promise;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", stop);
+        }
+        if (ignoresStop) throw new HostProblem("fatal", "process_left_behind");
+      } finally {
+        if (!ignoresStop) running.delete(pid);
+      }
+    },
+    launch: async ({ args, env, cwd, input }) => {
+      const pid = nextPid--;
+      const folder = join(cwd, "..");
+      const configured: unknown = JSON.parse(readFileSync(join(folder, "servers.json"), "utf8")).mcpServers;
+      const record = { pid, args, env, cwd, input: input ?? "", folder, configured };
+      appendFileSync(`${file}.launches`, `${JSON.stringify(record)}\n`);
+      running.add(pid);
+      chunks.length = 0;
+      const stdout = new PassThrough();
+      stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stdout.pause();
+      const released = Promise.withResolvers<number>();
+      let onInterrupt: (() => Promise<void>) | undefined;
+      const hold = (interrupt?: () => Promise<void>) => {
+        onInterrupt = interrupt;
+        return released.promise;
+      };
+      const scenario = { ...control };
+      let child: number | undefined;
+      const ended = (async () => {
+        try {
+          if (options.act) {
+            await options.act(file, args, input ?? "", stdout);
+            return 0;
+          }
+          const code = await play(scenario, args, stdout, hold, () => {
+            child = startChild();
+          });
+          return scenario.scenario === "stubborn" ? null : code;
+        } finally {
+          running.delete(pid);
+          if (child !== undefined && scenario.scenario !== "escapes") running.delete(child);
+          stdout.end();
+        }
+      })();
+      ended.catch((error: unknown) => stdout.destroy(error instanceof Error ? error : new Error(String(error))));
+      launchEntered.resolve();
+      launchEntered = Promise.withResolvers<void>();
+      if (scenario.scenario === "launch_blocked") await new Promise<void>((done) => setImmediate(done));
+      let stop: Promise<void> | undefined;
+      const escapedOutput = async function* () {
+        yield* stdout;
+        throw new HostProblem("fatal", "process_left_behind");
+      };
+      return {
+        output: scenario.scenario === "escapes" ? escapedOutput() : stdout,
+        send: () => {},
+        complaint: async () => "",
+        ended,
+        stop: () => {
+          stop ??= (async () => {
+            await onInterrupt?.();
+            released.resolve(0);
+            await ended;
+          })();
+          return stop;
+        },
+      };
+    },
+  };
   const open: Installed["open"] = (options) =>
-    claudeRuntime({
-      program,
-      profile: { model: "claude-haiku-5-5", effort: "low" },
-      tools: TOOLS,
-      runToken: async () => TOKEN,
-      ...options,
-    });
+    claudeRuntime(
+      {
+        program,
+        profile: { model: "claude-haiku-5-5", effort: "low" },
+        tools: TOOLS,
+        runToken: async () => TOKEN,
+        ...options,
+      },
+      host,
+    );
   const runtime = open();
   const projectId = "project-1" as ProjectId;
   return {
     root,
+    output: () => Buffer.concat(chunks),
+    nextLaunch: () => launchEntered.promise,
+    versionEntered: () => versionEntered.promise,
     runtime,
     control,
     set,
@@ -156,22 +239,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       set({ version });
       writeProgram(version);
     },
-    withoutSignals: async (work) => {
-      const kill = process.kill.bind(process);
-      const deaf = spyOn(process, "kill").mockImplementation((pid: number, signal?: NodeJS.Signals | 0) =>
-        kill(pid, pid < 0 ? 0 : signal),
-      );
-      try {
-        await work();
-      } finally {
-        deaf.mockRestore();
-        const left = () =>
-          [...lines(`${file}.children`).map(Number), ...launches().map(({ pid }) => pid)].filter(alive);
-        for (const pid of left()) kill(pid, "SIGKILL");
-        await until(() => left().length === 0, "the end of what stayed");
-      }
-    },
-    children: () => lines(`${file}.children`).map(Number),
+    children,
     spec: {
       project: projectId,
       assignment: "assignment-1" as AssignmentId,
@@ -185,6 +253,9 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       profile: { model: "claude-haiku-5-5", effort: "low" },
       ceiling: "ceiling-1",
     },
-    dispose: () => rmSync(root, { recursive: true, force: true }),
+    dispose: () => {
+      for (const pid of children()) running.delete(pid);
+      rmSync(root, { recursive: true, force: true });
+    },
   };
 }

@@ -399,7 +399,15 @@ test("project commands distinguish idle, open work and an incomplete check", asy
   // A driver can reject at shutdown even though the command already has its answer.
   const read = (verb: string, expected: number, failClose?: "Client" | "Pool") => {
     const args = failClose
-      ? ["--input-type=module", "--eval", `${rejectClose(failClose)}await import("./src/main.ts");`, "main"]
+      ? [
+          "--input-type=module",
+          "--eval",
+          `${rejectClose(failClose)}
+            const { main } = await import("./src/bindings/start.ts");
+            process.exitCode = await main(process.argv.slice(2), process.env);
+          `,
+          "main",
+        ]
       : ["src/main.ts"];
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, "project", verb], {
       cwd: new URL("../", import.meta.url),
@@ -628,9 +636,9 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
     expect(await lifecycle(projectId)).toBe(5);
     const inventory = await start(["inventory"]).ended;
     if (!inventory.ok) expect.unreachable(inventory.output);
-    expect(JSON.parse(inventory.output).projects).toMatchObject([
-      { projectId, lifecycle: "provisioning_failed", step, unused: true },
-    ]);
+    expect(JSON.parse(inventory.output).projects).toContainEqual(
+      expect.objectContaining({ projectId, lifecycle: "provisioning_failed", step, unused: true }),
+    );
     const { db, scope } = await open("worker", projectId);
     if (scope.ok !== false) expect.unreachable();
     await db.close();

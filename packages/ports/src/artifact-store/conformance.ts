@@ -1,6 +1,6 @@
 // The artifact-store conformance suite. A connector's test file calls `artifactStoreConformance`
 // with a factory for a fresh, empty store; every case goes through the port and nothing else.
-// Dev-only: registers node:test cases.
+// Dev-only: registers Bun test cases.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";

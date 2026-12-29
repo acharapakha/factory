@@ -209,7 +209,7 @@ test("refuses a role choice without a current check", async () => {
     ...input,
     profiles: [{ variant: "refused", profileId, reason: "program_changed" }],
   });
-  await expect(lab.run({ start: { ...base, role: "lead" }, fakes: f.fakes, legacyChoice: true })).rejects.toMatchObject(
+  await expect(lab.run({ start: { ...base, role: "lead" }, fakes: f.fakes, legacyChoice: true })).rejects.toSatisfy(
     endedWith("contract_violation", /Invalid run data/),
   );
   if (!asked) expect.unreachable();
@@ -426,7 +426,7 @@ test("metering retries are bounded and use the effective turn snapshot", async (
     f.admissions.push(input);
     throw new Error("no reply");
   };
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("spend_unknown", /spending/, true));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("spend_unknown", /spending/, true));
   if (f.admissions.length !== 3) expect.unreachable();
   if (f.admissions[0]?.snapshotRef.id !== "next_turn") expect.unreachable();
   expect(f.admissions).toStrictEqual(Array(3).fill(f.admissions[0]));
@@ -957,7 +957,7 @@ for (const [cause, activity] of [
       if (!release) expect.unreachable();
       f.fakes[activity] = (input) => (input.reason === "turn_abandoned" ? unavailable() : release(input));
     } else f.fakes[activity] = unavailable;
-    await expect(lab.run(run)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
+    await expect(lab.run(run)).rejects.toSatisfy(endedWith("end_overdue", /didn't in time/));
     if (!(retries > 1)) expect.unreachable();
     expect(fences.at(-1)).toBe("stop");
   });
@@ -974,7 +974,7 @@ test("a permanent journal refusal still records the live outage after fencing", 
     writes.push([fences.at(-1), turn.outcome]);
     return { variant: "accepted", revision: f.reports.push(turn) };
   };
-  await expect(lab.run(run)).rejects.toMatchObject(endedWith("journal_invalid", /invalid journal/));
+  await expect(lab.run(run)).rejects.toSatisfy(endedWith("journal_invalid", /invalid journal/));
   expect(writes).toStrictEqual([["stop", "outage"]]);
   expect(f.reports[0]?.fence).toStrictEqual(f.executions[0]?.fence);
 });
@@ -989,7 +989,7 @@ test("a live outage without a journal counts but cannot authorize a switch", asy
     runId,
     logicalTurn,
   });
-  await expect(lab.run(run)).rejects.toMatchObject(endedWith("run_end_unproven", /ended/));
+  await expect(lab.run(run)).rejects.toSatisfy(endedWith("run_end_unproven", /ended/));
   expect(f.reports.map((r) => r.outcome)).toStrictEqual(["outage"]);
   if (f.executions.length !== 1) expect.unreachable();
 });
@@ -1035,7 +1035,7 @@ for (const missing of ["release", "quota"] as const)
         throw ApplicationFailure.nonRetryable("failed");
       };
     }
-    await expect(lab.run(run)).rejects.toMatchObject(endedWith("run_end_unproven", /ended/));
+    await expect(lab.run(run)).rejects.toSatisfy(endedWith("run_end_unproven", /ended/));
     expect(f.abandonments.map((a) => a.event)).toStrictEqual(["failover_fresh_session"]);
   });
 
@@ -1086,8 +1086,7 @@ for (const late of [false, true])
     const { result, histories } = await lab.run(f, async () => {
       if (!late) return;
       await rejected.promise;
-      while (!(await lab.handle(f).fetchHistory()).events?.some((e) => e.activityTaskFailedEventAttributes))
-        await lab.env.sleep(10);
+      await lab.env.idle();
       await fence();
     });
     if (result.variant !== "cancelled") expect.unreachable();
@@ -1298,7 +1297,7 @@ test("a protected value that only the stopped turn's journal tells ends the run 
     },
     "protected_value_shown",
   );
-  await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+  await expect(lab.run(f)).rejects.toSatisfy(endedWith("protected_value_shown", /protected value/));
   if (f.executions.length !== 1) expect.unreachable();
   if (f.abandonments.length !== 1) expect.unreachable();
   if (states(f).slice(states(f).indexOf("stopping")).includes("idle")) expect.unreachable();
@@ -1526,7 +1525,7 @@ for (const answered of [true, false])
         ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
         : { variant: "timed_out", askId: "ask", triggerId: "owner_timeout", noAnswerMessageId: "ask" };
     };
-    const { result } = await lab.run({ ...f, replayEachTask: true, restartAt: waiting.promise }, async () => {
+    const { result } = await lab.run({ ...f, restartAt: waiting.promise }, async () => {
       if (removed !== 1) expect.unreachable();
       if (f.releases.length !== 2) expect.unreachable();
       if (answered)

@@ -1,11 +1,8 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -52,7 +49,7 @@ const WORK = workPage([
 
 /** The tools of a chat against a service whose list of work answers or fails. */
 async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fails"; padding?: string } = {}) {
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown, status = 200) =>
       response
@@ -84,13 +81,8 @@ async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fa
     if (itemId) return send({ ...fixture("work/WorkStatus/waiting"), itemId, status: "failed" });
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   const file = join(env.FACTORY_STATE_DIR, "login");
   await writeFile(file, "synthetic-chat\n", { mode: 0o600 });
   const client = await toolClient({ ...env, FACTORY_TOKEN_FILE: file });
@@ -108,6 +100,7 @@ test("the first page of a ticket gives its commands and how the last try ended",
   expect(json.lastTry.now).toMatch(/^Failed/);
 });
 
+// Why: A partial page cannot authorize a start.
 test("a later page of a long ticket has neither commands nor the last try", async () => {
   const { call } = await chat({ padding: "x".repeat(18_000) });
   const { json: first } = await call("ticket", { ticket: "EX-1" });
@@ -118,6 +111,7 @@ test("a later page of a long ticket has neither commands nor the last try", asyn
   expect(["commands" in json, "lastTry" in json]).toStrictEqual([false, false]);
 });
 
+// Why: A chat should see earlier failures before attempting a ticket again.
 test("the queue gives each ticket the last try that has ended", async () => {
   const { call } = await chat();
   const { json } = await call("queue");
@@ -139,6 +133,7 @@ test("the queue says that the past tries are unknown when the work can't be read
   expect([...json.ready, ...json.waiting].some((ticket) => "lastTry" in ticket)).toBe(false);
 });
 
+// Why: Agents often know only the tracker key.
 test("status takes a ticket's key and gives the state of its newest item", async () => {
   const { call } = await chat();
   const { isError, json } = await call("status", { item: "EX-1" });

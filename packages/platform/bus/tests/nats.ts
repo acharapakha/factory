@@ -11,8 +11,7 @@ import type { ProjectId } from "@acharapakha/factory-contracts";
 import { initTelemetry, withSpan } from "@acharapakha/factory-platform/otel";
 import { encodeAccount } from "@nats-io/jwt";
 import { connect, credsAuthenticator, headers, type NatsConnection } from "@nats-io/transport-node";
-import { type Bus, connectBus } from "../src/index.ts";
-import { createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/provision.ts";
+import { type Bus, connectBus, createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/index.ts";
 
 const setting = (name: string) => {
   const value = process.env[name];

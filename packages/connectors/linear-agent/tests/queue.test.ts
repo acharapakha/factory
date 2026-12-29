@@ -1,7 +1,7 @@
 // What the port's suite does not cover: long lists, answers that contradict themselves, and what a look costs.
 
 import { expect, test } from "bun:test";
-import { linearAgentWorkSource } from "../src/index.ts";
+import { linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import { agentOptions, FakeLinear, type Json, TEAM } from "./fake-agent.ts";
 
 const state = (category: string) => `${TEAM.slice(-2)}-${category}`;

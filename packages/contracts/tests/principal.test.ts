@@ -108,6 +108,7 @@ const invalidPrincipals = [
 ] satisfies readonly (readonly [string, string, unknown])[];
 
 for (const [name, why, value] of invalidPrincipals) {
+  // Why: Each invalid identity must fail before any owner authority is granted.
   test(`refuses ${name} (${why})`, () => {
     expect(validateClientPrincipal(value)).toBe(false);
   });

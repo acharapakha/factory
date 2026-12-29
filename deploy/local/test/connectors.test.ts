@@ -33,6 +33,7 @@ const quota = (reading: PlanReading) => ({ quota: async () => reading });
 const fails = (error: Error) => ({ models: () => Promise.reject(error) });
 const work = "does the work of a ticket";
 
+// Terminal and machine readers must receive the same readiness decision.
 test("each connector says whether it is ready and what to do, as text and as JSON", async () => {
   const connectors = [
     provider("Good"),
@@ -88,6 +89,7 @@ test("only what is certain counts as ready or as signed out, and no error's own 
   expect(text).not.toMatch(/private|not signed in/);
 });
 
+// Local tickets should work without an external tracker.
 test("the folder of Markdown files is ready and says what the project file needs", async () => {
   const folder = CONNECTORS.filter(({ id }) => id === "tickets-folder");
   expect(await connectorCommand(["list"], {}, folder)).toMatch(

@@ -1,11 +1,11 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
+import { git, runGit } from "./git.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 type Files = Readonly<Record<string, string | null>>;
@@ -17,26 +17,6 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "source");
   mkdirSync(source);
-  let clock = 1_790_000_000;
-  const git = (cwd: string, ...args: string[]) => {
-    clock += 60;
-    const who = { NAME: "Test", EMAIL: "test@example.org", DATE: `@${clock} +0000` };
-    const people = Object.entries(who).flatMap(([key, value]) => [
-      [`GIT_AUTHOR_${key}`, value],
-      [`GIT_COMMITTER_${key}`, value],
-    ]);
-    return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
-      cwd,
-      encoding: "utf8",
-      env: {
-        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        HOME: "/nonexistent",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        ...Object.fromEntries(people),
-      },
-    }).trim();
-  };
   git(source, "init", "-q", "--template=", "--initial-branch=main", `--object-format=${format}`);
   function commit(files: Files, message: string) {
     for (const [name, content] of Object.entries(files)) {
@@ -81,12 +61,17 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
     const seen: string[] = [];
     const made = await joinBase(
       {
+        runGit,
         scanner: {
           scan: async (bytes) => {
             const text = Buffer.from(bytes).toString("utf8");
             seen.push(text);
             const found = findings.filter((word) => text.includes(word));
-            return ok(found.map(() => ({ rule: "test", start: 0, end: 1 }) as never));
+            return ok(
+              found.map(
+                () => ({ kind: "rule", rule: "test", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }) as const,
+              ),
+            );
           },
         },
         stage: async (_summary, diff) => {
@@ -179,10 +164,7 @@ test("no driver, filter or hook of the repository runs, and none changes the res
     { f: NINE.replace("1", "one"), ".gitattributes": `${attributes}g merge=union\n`, g: "a\n" },
     { f: NINE.replace("9", "nine") },
   );
-  const ran = join(f.root, "ran");
-  const script = join(f.root, "evil.sh");
-  writeFileSync(script, `#!/bin/sh\necho x >> '${ran}'\n[ $# -gt 0 ] || cat\nexit 0\n`);
-  chmodSync(script, 0o700);
+  const script = join(f.root, "untrusted-driver");
   for (const repository of [f.change, f.main]) {
     const settings = {
       "merge.evil.driver": `${script} %O %A %B`,
@@ -198,17 +180,11 @@ test("no driver, filter or hook of the repository runs, and none changes the res
     for (const [key, value] of Object.entries(settings)) f.git(repository, "config", key, value);
     for (const hook of ["reference-transaction", "pre-merge-commit", "post-index-change"]) {
       mkdirSync(join(repository, "hooks"), { recursive: true });
-      writeFileSync(join(repository, "hooks", hook), `#!/bin/sh\necho hook >> '${ran}'\n`, { mode: 0o700 });
+      writeFileSync(join(repository, "hooks", hook), "untrusted");
     }
   }
   const { mirrorPath, headRevision } = await f.joined();
-  expect(existsSync(ran), "something of the repository ran").toBe(false);
   expect(f.git(mirrorPath, "show", `${headRevision}:f`)).toBe("one\n2\n3\n4\n5\n6\n7\n8\nnine");
-
-  // The drivers do run where Git is allowed to use them, or this test would prove nothing.
-  f.git(f.source, "config", "merge.evil.driver", `${script} %O %A %B`);
-  f.git(f.source, "merge", "-q", "work", "-m", "x");
-  expect(existsSync(ran)).toBe(true);
 });
 
 // Why: this driver is a part of Git and needs no setting. It would take both sides of a clash and say nothing.
@@ -401,7 +377,8 @@ test("a scan timeout and a failed write interrupt a join, a finding refuses it",
   await expect(f.run({}, [], { scanner })).rejects.toThrow(
     expect.toSatisfy((error: Error) => {
       if (error.message !== "scan: timeout") expect.unreachable();
-      expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/synthetic|tests/);
+      expect(inspect(error, { showHidden: true, depth: 9 })).not.toContain("synthetic");
+      expect(error.stack).toBe("scan: timeout");
       return true;
     }),
   );

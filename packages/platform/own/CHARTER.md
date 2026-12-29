@@ -43,7 +43,9 @@ One place to read and change what the user of this factory keeps in the own fold
   It makes no commit; the next call that lists or changes entries commits the file as `Changed by hand`.
 - `findOwnTool(root, name)` gives the description, command and file names that match the digest shown for approval.
 - `readOwnToolText(root)` gives the name, description and input schema of each currently approved tool for the run's rules.
-- `runOwnTool(root, { name, input }, signal?)` checks the current approval on every call.
+- `runOwnTool(root, { name, input }, signal?, spawn?, git?)` checks the current approval on every call.
+  The optional spawn function receives the command, private working directory and minimal environment, and supplies the process streams and lifecycle.
+  The optional Git function defaults to the real Git runner and can be supplied for repository operations in tests.
   An own tool's `tool.yaml` contains its description, command as an array of program and arguments, and input JSON Schema.
   The command runs without a shell in a private copy of the approved folder, with only `PATH` and `HOME` in its environment.
   It reads validated JSON on standard input and returns standard output as text.

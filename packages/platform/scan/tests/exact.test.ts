@@ -1,7 +1,7 @@
 // Black-box tests of scanExact through the package entry point.
 
 import { describe, expect, test } from "bun:test";
-import { type Encoding, type ExactFinding, scanExact } from "../src/index.ts";
+import { type Encoding, type ExactFinding, scanExact } from "@acharapakha/factory-platform/scan";
 import { filler } from "./support/fixtures.ts";
 
 // A held value whose encodings differ from each other: `?` and `>` give `/` and `+` in base64,
@@ -146,7 +146,7 @@ describe("scanExact", () => {
   });
 
   test("one multi-megabyte encoded run is decoded without overflowing", () => {
-    const blob = Buffer.from(`${filler(16, 3 * 1024 * 1024)}${VALUE}`).toString("base64");
+    const blob = Buffer.from(`${"abc".repeat(1024 * 1024)}${VALUE}`).toString("base64");
     const found = exact(blob);
     expect(found.map((f) => f.encoding)).toStrictEqual(["base64"]);
   });

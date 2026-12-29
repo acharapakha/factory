@@ -97,6 +97,7 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ["only skipped checks", { entries: [run("a", "skipped"), run("b", "neutral")] }, "pending ci_only_skipped"],
 ];
 for (const [name, read, expected] of CASES) {
+  // Why: The merge decision must reflect the complete required check set.
   test(`${name}: ${expected}`, () => {
     const { overall, awaited } = judgeChecks({
       entries: [run("a")],
@@ -109,6 +110,7 @@ for (const [name, read, expected] of CASES) {
   });
 }
 
+// Why: Truncation must leave an identifier the caller can still use.
 test("a long name still gives an identifier", () => {
   const long = "x".repeat(300);
   for (const read of [{ required: [long] }, { entries: [run(long, "failure")] }]) {

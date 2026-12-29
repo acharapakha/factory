@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { decision, releaseAllowed } from "./already-tested.ts";
+import { decision, releaseAllowed, verify } from "./already-tested.ts";
 
 const sha = "a".repeat(64);
 const before = "b".repeat(64);
@@ -179,19 +178,14 @@ test("only a complete green full run makes main short again", async () => {
 });
 
 // Why: a full run can expire or a new one start while the push runs.
-test("verify needs only the same proof, even without full run history", () => {
-  const preload = `globalThis.fetch = async path => {
+test("verify needs only the same proof, even without full run history", async () => {
+  const lookup = get(answers);
+  const proofOnly: typeof lookup = async (path) => {
     if (path.includes("branch=main")) throw Error("full run checked twice");
-    return Response.json((${JSON.stringify(answers)})[path.split("/repos/test/")[1]]);
-  }`;
-  const verify = (proof: string) =>
-    spawnSync(
-      process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "scripts/already-tested.ts", "verify"],
-      { env: { GITHUB_REPOSITORY: "test", GITHUB_SHA: sha, BEFORE: before, PROOF: proof } },
-    );
-  expect(verify("5").status).toBe(0);
-  expect(verify("6").status).toBe(1);
+    return lookup(path);
+  };
+  await expect(verify(proofOnly, sha, before, "5")).resolves.toBeUndefined();
+  await expect(verify(proofOnly, sha, before, "6")).rejects.toThrow("Could not confirm the same green run");
 });
 
 // Why: a short push can miss a regression already found on main.

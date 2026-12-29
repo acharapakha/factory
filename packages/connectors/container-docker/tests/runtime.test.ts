@@ -1,5 +1,4 @@
 import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,7 @@ import {
   type DockerRuntimeOptions,
   dockerRuntime,
   type EngineRequest,
+  reproductionReporter,
   runReproduction,
 } from "@acharapakha/factory-connectors/container-docker";
 import type {
@@ -879,13 +879,7 @@ const reproduction = {
 
 for (const body of ['console.log("unexpected")', "process.exit(0)"]) {
   test(`the reporter refuses ${body} without crashing or printing a result`, async () => {
-    const { runtime, home } = setup();
-    const path = join(home, reproduction.path);
-    writeFileSync(
-      path,
-      `import { test } from "node:test"; test("sample", t => { ${body}; t.assert.strictEqual(1, 1) })`,
-    );
-    // Run the actual command locally with just the fixture path substituted.
+    const { runtime } = setup();
     let command: readonly string[] = [];
     await runReproduction({
       ...reproduction,
@@ -897,10 +891,34 @@ for (const body of ['console.log("unexpected")', "process.exit(0)"]) {
         },
       },
     });
-    if (command[0] !== "node") expect.unreachable();
-    const result = spawnSync(process.execPath, [...command.slice(1, -1), path], { env: {} });
-    if (result.status !== 2) expect.unreachable();
-    if (result.stdout.length + result.stderr.length !== 0) expect.unreachable();
+    expect(command[0]).toBe("node");
+    const reporterUrl = command.find((arg) => arg.startsWith("--test-reporter="));
+    if (!reporterUrl) expect.unreachable();
+    expect(decodeURIComponent(reporterUrl)).toContain(reproductionReporter.toString());
+    const file = `/workspace/${reproduction.path}`;
+    async function* events(refusal?: string) {
+      if (refusal?.startsWith("console")) yield { type: "test:stdout", data: { file, message: "unexpected" } };
+      if (refusal !== "process.exit(0)") {
+        yield {
+          type: "test:diagnostic",
+          data: { file, message: JSON.stringify({ file: `file://${file}`, line: 1, column: 1, passed: true }) },
+        };
+        yield { type: "test:summary", data: { file, counts: { tests: 1 }, success: true } };
+      }
+      yield { type: "test:pass", data: { name: "sample", file, details: { type: "test" } } };
+      yield { type: "test:summary", data: { counts: { tests: 1 }, success: true } };
+    }
+    let exitCode: number | undefined;
+    const setExitCode = (code: number) => {
+      exitCode = code;
+    };
+    expect(await Array.fromAsync(reproductionReporter(events(), setExitCode))).toStrictEqual([
+      JSON.stringify({ name: "sample", file, passed: true, line: 1, column: 1 }),
+    ]);
+    expect(exitCode).toBeUndefined();
+    const output = await Array.fromAsync(reproductionReporter(events(body), setExitCode));
+    expect(exitCode).toBe(2);
+    expect(output).toStrictEqual([]);
   });
 }
 

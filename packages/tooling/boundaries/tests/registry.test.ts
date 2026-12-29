@@ -1,10 +1,17 @@
 // Exercise C2 on the same workspace the fixture runner starts from.
 import { expect, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FIXTURES_DIR, REGISTRY, runGate } from "../src/index.ts";
+import {
+  discover,
+  FIXTURES_DIR,
+  REGISTRY,
+  type Rule,
+  runGate,
+  scaffold,
+  writeGenerated,
+} from "@acharapakha/factory-tooling/boundaries";
 
 function tree(): string {
   const root = mkdtempSync(join(tmpdir(), "boundaries-c2-"));
@@ -21,12 +28,14 @@ function edit(root: string, file: string, before: string, after: string): void {
 }
 
 function generate(root: string): void {
-  execFileSync(process.execPath, [join(import.meta.dirname, "../src/cli.ts"), "generate", "--root", root]);
+  const units = discover(root);
+  if (!units.ok) throw new Error(units.error);
+  writeGenerated(root, units.value);
 }
 
-async function refused(root: string, rule = "tables-drift"): Promise<void> {
+async function refused(root: string, rule: Rule = "tables-drift"): Promise<void> {
   const [outcome] = (await runGate(root, ["C2"])).outcomes;
-  expect(outcome?.kind, JSON.stringify(outcome)).toBe("failed");
+  if (outcome?.kind !== "failed") expect.unreachable(JSON.stringify(outcome));
   expect([...new Set(outcome.findings.map((f) => f.rule))]).toStrictEqual([rule]);
 }
 
@@ -65,16 +74,15 @@ test("C2 refuses to move the checkpoint to a different activity", async () => {
 });
 
 function bindings(root: string): void {
-  const create = (...args: string[]): void => {
-    execFileSync(process.execPath, [
-      join(import.meta.dirname, "../src/cli.ts"),
-      "new",
-      ...args,
-      "--purpose",
-      "A fixture unit.",
-      "--root",
-      root,
-    ]);
+  const create = (kind: string, name: string, ...args: string[]) => {
+    const result = scaffold(root, {
+      kind,
+      name,
+      purpose: "A fixture unit.",
+      entries: args.filter((arg) => arg !== "--entry"),
+    });
+    if (!result.ok) throw new Error(result.error);
+    generate(root);
   };
   create("ports", "ports", "--entry", "lease-store", "--entry", "comms");
   create("connector", "lease-postgres");
@@ -116,7 +124,7 @@ test("C2 allows fenced leases, named appends and message reads only within the d
   const control = await runGate(root, ["C1", "C2"]);
   expect(control.state, JSON.stringify(control)).toBe("passed");
   const original = readFileSync(join(root, REGISTRY), "utf8");
-  for (const [why, before, after] of [
+  for (const [_why, before, after] of [
     ["unknown grant field", "port: comms", "port: comms, write: true"],
     ["unregistered connector", "connector: lease-postgres", "connector: missing"],
     ["wrong port", "port: lease-store", "port: comms"],

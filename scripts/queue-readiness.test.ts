@@ -1,14 +1,19 @@
 import { expect, test } from "bun:test";
 import { queueText } from "../apps/cli/src/queue.ts";
+import { validateProjectId } from "../packages/contracts/src/index.ts";
 import {
   type ReadyTicketQuery,
   readQueue,
   selectReadyTicket,
   withQueueWork,
 } from "../packages/features/intake/src/api/index.ts";
-import { ticketEntry as entry, ticketProject as project } from "../packages/features/intake/tests/project.ts";
+import { ticketEntry as entry, ticketProject } from "../packages/features/intake/tests/project.ts";
 
+// The owner should see the same next ticket that an unattended start will pick.
 test("the terminal and automatic choice agree on order, circles and renamed local work", async () => {
+  const { projectId } = ticketProject;
+  if (!validateProjectId(projectId)) expect.unreachable();
+  const project = { ...ticketProject, projectId };
   const identity = (n: number) => ({ key: `EX-${n}`, sourceId: `issue-${n}` });
   const reader: ReadyTicketQuery["reader"] = {
     instanceId: project.connectorInstanceId,

@@ -297,6 +297,7 @@ test("pack content hashes the manifest and parsed files in path order", () => {
   expect(() => packContentDigest(manifest, entries.slice(1))).toThrow();
 });
 
+// Why: Including the manifest would make its digest depend on itself.
 test("pack.yaml cannot be one of its own files", () => {
   const { manifest, entries } = contentVector();
   const first = entries[0];

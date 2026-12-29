@@ -13,17 +13,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import type { ProjectSettingsChange } from "../../../apps/api/src/bindings/project-requests.ts";
 import { ApiError } from "../../../packages/contracts/src/sdk.ts";
 import { writePrivate } from "../factory.ts";
 import { additionProblem } from "../recovery.ts";
 import { id, PROJECT } from "./home.ts";
 
-import { factory, type Readiness, until } from "./launcher.ts";
+import { assertRunning, factory, advance as pause, type Readiness, until } from "./launcher.ts";
 
 const running = (started: readonly string[]) => {
-  for (const line of started) process.kill(Number(line.split(" ")[2]), 0);
+  for (const line of started) assertRunning(Number(line.split(" ")[2]));
 };
 
 describe("projects that are asked for later", () => {
@@ -286,7 +285,7 @@ describe("projects that are asked for later", () => {
       let chosen: string | undefined;
       for (const [at, effect] of effects.entries()) {
         await until(up.ended, up.text);
-        expect<unknown>(() => remove(`crash-${effect}`)).toThrow(expect.objectContaining(up.text()));
+        expect(() => remove(`crash-${effect}`), up.text()).toThrow(/ENOENT/);
         chosen ??= request.read()?.projectId;
         if (!chosen) expect.unreachable(up.text());
         if (request.read()?.projectId !== chosen) expect.unreachable();
@@ -381,7 +380,7 @@ describe("projects that are asked for later", () => {
     expect(readiness().additions).toStrictEqual({ open: true });
     await up.stop();
     expect(up.text()).toMatch(/\nThe factory is stopped\./);
-    expect(() => process.kill(Number(lines("setup-pid")[0]), 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(() => assertRunning(Number(lines("setup-pid")[0]))).toThrow(expect.objectContaining({ code: "ESRCH" }));
     expect([readiness().ready, files()]).toStrictEqual([[], []]);
     if (request.read()?.state !== "setting_up") expect.unreachable();
     remove("slow-setup");
@@ -423,9 +422,11 @@ describe("projects that are asked for later", () => {
       expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT, projectId], [PROJECT]]);
       const grants = readFileSync(join(root, "runner-proxy"), "utf8");
       if (!grants.endsWith(`/${projectId}.json`)) expect.unreachable();
-      if (full)
-        if (existsSync(grants)) expect.unreachable();
-        else expect(JSON.parse(readFileSync(grants, "utf8"))).toStrictEqual({ version: 1, runs: [] });
+      if (full) {
+        expect(existsSync(grants)).toBe(false);
+      } else {
+        expect(JSON.parse(readFileSync(grants, "utf8"))).toStrictEqual({ version: 1, runs: [] });
+      }
       await pause(300);
       expect(up.ended(), up.text()).toBe(false);
       expect(readdirSync(at.home, { recursive: true }).filter((name) => String(name).endsWith(".new"))).toStrictEqual(

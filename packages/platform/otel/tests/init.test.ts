@@ -1,8 +1,8 @@
 // Black-box tests of starting and stopping telemetry through the package entry point.
 
 import { describe, expect, test } from "bun:test";
+import { initTelemetry, withSpan } from "@acharapakha/factory-platform/otel";
 import { trace } from "@opentelemetry/api";
-import { initTelemetry, withSpan } from "../src/index.ts";
 import { collect } from "./support/collector.ts";
 import { config, PROJECT } from "./support/telemetry.ts";
 

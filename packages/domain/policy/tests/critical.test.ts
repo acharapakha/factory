@@ -83,8 +83,11 @@ test("a contract that takes too long to compare or is nested too deep counts as 
   const grown = (count: number) => changed(path, json(many(count, {})), json(many(count, { more: 1 }).reverse()));
   expect(rules([grown(100)])).toStrictEqual([]);
   expect(rules([grown(4000)])).toStrictEqual([["published_contract", path]]);
-  const deep = (end: string) => `${"[".repeat(50_000)}${end}${"]".repeat(50_000)}`;
-  expect(rules([changed(path, deep("1"), deep("2"))])).toStrictEqual([["published_contract", path]]);
+  const opening = '{"child":'.repeat(50_000);
+  const closing = "}".repeat(50_000);
+  const deep = (extra: string) => `${opening}{${extra}}${closing}`;
+  // The added field would pass if the comparison could reach it.
+  expect(rules([changed(path, deep(""), deep('"extra":1'))])).toStrictEqual([["published_contract", path]]);
 });
 
 // Why: a version on a registry can't be taken back, and a release starts from this file alone.
@@ -444,7 +447,11 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ["deploy/local/addition-effects.ts", "compatible(next);", ""],
     ["deploy/local/addition-effects.ts", "if (confirmed && added.admit(", "if (added.admit("],
     ["deploy/local/addition-effects.ts", "if (id === projectId || unused ||", "if (id === projectId ||"],
-    ["deploy/local/addition-effects.ts", "    await sameBuild();\n    return inventory", "    return inventory"],
+    [
+      "deploy/local/addition-effects.ts",
+      "const { command, ...job } = rehearse(jobs.inventory);\n    await sameBuild();",
+      "const { command, ...job } = rehearse(jobs.inventory);",
+    ],
     ["deploy/local/projects.ts", "...launch, allowedHosts", "...launch, approvalCode: false, allowedHosts"],
     ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
     ["packages/platform-db/src/repositories/projects.ts", "(await tx.query(projectActive))[0] === true", "true"],

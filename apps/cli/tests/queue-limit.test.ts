@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const COMMAND = "node apps/cli/src/main.ts";
@@ -64,7 +58,7 @@ async function queue(scenario: Scenario, ...args: string[]) {
   const { maxOpen = 1, open = [], draining = false, mode = "manual" } = scenario;
   const { admission = "answers", work = "answers" } = scenario;
   let admissionReads = 0;
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -89,18 +83,9 @@ async function queue(scenario: Scenario, ...args: string[]) {
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-  const result = await new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-    execFile(process.execPath, [MAIN, "queue", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-      resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-    );
-  });
+
+  const env = await factoryEnvironment(baseUrl);
+  const result = await cli(env, ["queue", ...args]);
   expect(result.status, result.stderr).toBe(0);
   const lines = result.stdout.trimEnd().split("\n");
   return {
@@ -125,11 +110,13 @@ test("queue offers a start while there is room", async () => {
   expect(admissionReads).toBe(1);
 });
 
+// Why: A full project cannot start another ticket.
 test("queue says that all places are taken", async () => {
   const { last } = await queue({ maxOpen: 3, open: [1, 2, 3] });
   expect(last).toBe(`No other ticket can be started now: 3 of 3 places are taken. See them with: ${COMMAND} list`);
 });
 
+// Why: The owner needs a way to inspect the item using the last place.
 test("queue names the open ticket when it takes the only place", async () => {
   const { last } = await queue({ open: [2] });
   expect(last).toBe(`No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2`);
@@ -148,12 +135,14 @@ test("queue says that new starts are closed, with room and without", async () =>
   expect((await queue({ draining: true, open: [1] })).last).toBe(closed);
 });
 
+// Why: The next action depends on whether starts are automatic.
 test("queue says whether the factory starts the ready tickets by itself", async () => {
   expect((await queue({ mode: "auto" })).order).toBe(BY_ITSELF);
   expect((await queue({ mode: "auto", draining: true })).order).toBe(BY_ITSELF);
   expect((await queue({ mode: "manual" })).order).toBe(IF_SWITCHED_ON);
 });
 
+// Why: A partial list cannot establish that capacity is free.
 test("queue explains once why an incomplete list stops automatic starts", async () => {
   const { order, text } = await queue({ mode: "auto", complete: false });
   expect(order).toBe(
@@ -182,6 +171,7 @@ No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} 
   }
 });
 
+// Why: A copied command must act on the project the owner selected.
 test("queue names the project that the caller named in its commands", async () => {
   const named = `${COMMAND} --project proj-1`;
   const args = ["--project", "proj-1"];

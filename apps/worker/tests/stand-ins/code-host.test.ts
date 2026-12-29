@@ -1,13 +1,13 @@
-// The stand-in code host over real Git: what the broker and the gate read from it, and what a second process finds.
+// The stand-in code host with in-memory refs: what the broker and the gate read from it, and what a second process finds.
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostResult, RenderedBody } from "@acharapakha/factory-ports/code-host";
-import { type DiskCodeHost, diskCodeHost, seedRepository } from "./code-host.ts";
+import { type DiskCodeHost, diskCodeHost } from "./remote.ts";
 
 const repo = { owner: "example", name: "demo", defaultBranch: "main" };
 const branch = "work/ex-1";
@@ -18,18 +18,67 @@ let base: string;
 let head: string;
 let mirrorPath: string;
 
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
+const refs = new Map<string, string>();
+const commits = new Map<string, { firstParent?: string; readme: string }>();
+const pushed = new Set<string>();
+const mergeTrees = new Map<string, string>();
+async function git(path: string, command: string, ...args: string[]) {
+  const ref = `refs/heads/${branch}`;
+  switch (command) {
+    case "rev-parse":
+      return refs.get(args.at(-1) ?? "");
+    case "cat-file":
+      return (path === mirrorPath ? commits.has(args[1] ?? "") : pushed.has(args[1] ?? "")) ? "commit" : undefined;
+    case "merge-base": {
+      const [, ancestor, tip] = args;
+      for (let commit = tip; commit; commit = commits.get(commit)?.firstParent) {
+        if (commit === ancestor) return "";
+      }
+      return undefined;
+    }
+    case "push": {
+      if (args[1] !== `--force-with-lease=${ref}:${refs.get(ref) ?? ""}`) return undefined;
+      const sha = args.at(-1)?.split(":")[0];
+      if (!sha || !commits.has(sha)) return undefined;
+      refs.set(ref, sha);
+      pushed.add(sha);
+      return "";
+    }
+    case "merge-tree": {
+      const [flag, from, to] = args;
+      if (flag !== "--write-tree" || !from || !to || !pushed.has(from) || !pushed.has(to)) return undefined;
+      const change = commits.get(to);
+      if (!change) return undefined;
+      const tree = digest([from, to]);
+      mergeTrees.set(tree, change.readme);
+      return tree;
+    }
+    case "commit-tree": {
+      const [tree, , firstParent] = args;
+      expect(args.slice(1, 5)).toEqual(["-p", base, "-p", head]);
+      const readme = tree && mergeTrees.get(tree);
+      if (!readme || !firstParent) return undefined;
+      const sha = "d".repeat(64);
+      commits.set(sha, { firstParent, readme });
+      pushed.add(sha);
+      return sha;
+    }
+    case "update-ref":
+      if (args[0] && args[1] && refs.get(args[0]) === args[2]) {
+        refs.set(args[0], args[1]);
+        return "";
+      }
+      return undefined;
+    default:
+      throw new Error(command);
+  }
+}
 const value = <T>(result: CodeHostResult<T>): T => {
   if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 };
 /** Another process on the same folder: it shares nothing with the first but the disk. */
-const open = () => diskCodeHost({ folder, repo, pendingReads: 2 });
+const open = () => diskCodeHost({ folder, repo, pendingReads: 2 }, git);
 const facts = async (host: DiskCodeHost) =>
   value(
     await host.liveFacts({
@@ -55,12 +104,17 @@ const merge = (host: DiskCodeHost, expectedHeadSha = head) =>
 
 beforeEach(async () => {
   folder = realpathSync(mkdtempSync(join(tmpdir(), "code-host-")));
-  base = await seedRepository({ folder, repo }, { "README.md": "Hello\n" }, "sha256");
+  base = "a".repeat(64);
+  head = "b".repeat(64);
   mirrorPath = join(folder, "mirror");
-  git(folder, "clone", "--quiet", join(folder, "repository.git"), mirrorPath);
-  writeFileSync(join(mirrorPath, "README.md"), "Hello, reader\n");
-  git(mirrorPath, "commit", "--quiet", "--all", "--message", "Greet");
-  head = git(mirrorPath, "rev-parse", "HEAD");
+  refs.clear();
+  commits.clear();
+  mergeTrees.clear();
+  pushed.clear();
+  refs.set("refs/heads/main", base);
+  commits.set(base, { readme: "Hello" });
+  commits.set(head, { firstParent: base, readme: "Hello, reader" });
+  pushed.add(base);
   const { digest, title, body } = value(
     await open().render({
       destination: {
@@ -82,7 +136,7 @@ beforeEach(async () => {
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-// Why: the whole path is only proved if the ticket's change really reaches the base, and only after its checks.
+// Why: the whole path is only proved if the ticket's change reaches the base, and only after its checks.
 test("a change is pushed, waits for its checks and is merged, once", async () => {
   const before = await facts(open());
   if ((before.ref_state.status === "known" && before.ref_state.state) !== "absent") expect.unreachable();
@@ -108,11 +162,11 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
   if ((checks.status === "known" && checks.checks.awaited) !== "ci_check_missing:other") expect.unreachable();
 
   const receipt = value(await merge(open()));
-  const remote = join(folder, "repository.git");
-  expect(git(remote, "rev-parse", "main")).toBe(receipt.mergeCommitSha);
+
+  expect(refs.get("refs/heads/main")).toBe(receipt.mergeCommitSha);
   if (value(await open().getChecks(repo, receipt.mergeCommitSha)).overall !== "green") expect.unreachable();
-  expect(git(remote, "rev-parse", "main^1")).toBe(base);
-  expect(git(remote, "show", "main:README.md")).toBe("Hello, reader");
+  expect(commits.get(receipt.mergeCommitSha)).toEqual({ firstParent: base, readme: "Hello, reader" });
+
   if ((await merge(open())).ok !== false) expect.unreachable();
   expect(
     open()
@@ -155,17 +209,19 @@ test("the probes of a later process find each step, and nothing before it", asyn
   expect(await variants()).toStrictEqual(["present_matching", "present_matching", "present_matching"]);
 });
 
+// A stale writer must never overwrite someone else’s work.
 test("a merge of another head and a push over another commit are refused", async () => {
   value(await push(open()));
   value(await openPr(open()));
   for (let reading = 0; reading < 2; reading += 1) await facts(open());
   const moved = await merge(open(), base);
   if ((moved.ok ? "merged" : moved.error.kind) !== "precondition_failed") expect.unreachable();
-  git(mirrorPath, "commit", "--quiet", "--amend", "--message", "Another");
-  const other = git(mirrorPath, "rev-parse", "HEAD");
+
+  const other = "c".repeat(64);
+  commits.set(other, { firstParent: base, readme: "Hello, reader" });
   const second = { repo, branch, headSha: other, expectedOldSha: null, mirrorPath };
   if ((await open().pushBranch(second)).ok !== false) expect.unreachable();
-  expect(git(join(folder, "repository.git"), "rev-parse", "main")).toBe(base);
+  expect(refs.get("refs/heads/main")).toBe(base);
 });
 
 // Why: a corrected change goes to the same pull request, so its words must change there and only from the known ones.
@@ -173,8 +229,9 @@ test("a pushed correction updates its open pull request from the words that were
   value(await push(open()));
   value(await openPr(open()));
   const old = head;
-  git(mirrorPath, "commit", "--quiet", "--allow-empty", "--message", "Greet better");
-  head = git(mirrorPath, "rev-parse", "HEAD");
+
+  head = "c".repeat(64);
+  commits.set(head, { firstParent: old, readme: "Hello, reader" });
   value(await open().pushBranch({ repo, branch, headSha: head, expectedOldSha: old, mirrorPath }));
   const title = "Greet the reader better";
   const digestNow = digest({ head: branch, base: "main", title, body: texts.body });

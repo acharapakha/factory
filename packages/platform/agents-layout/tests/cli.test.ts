@@ -1,14 +1,10 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { runLayout } from "@acharapakha/factory-platform/agents-layout";
+
+const run = (...args: string[]) => runLayout(args);
+
 import { join } from "node:path";
 import { emptyTree, skillMd, validTree } from "./support/tree.ts";
-
-const cli = join(import.meta.dirname, "..", "src", "cli.ts");
-
-function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const done = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
-  return { status: done.status, stdout: done.stdout, stderr: done.stderr };
-}
 
 // Why: the CI step relies on exit 0 for a clean repo and on the output saying what was looked at.
 test("a valid tree exits 0 and reports what was verified", () => {

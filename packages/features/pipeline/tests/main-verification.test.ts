@@ -79,16 +79,16 @@ for (const outcome of [green, causedHere, pending]) {
         if ((await item.state()).item.tag !== "stopping") expect.unreachable();
         const result = await item.result();
         if (!(polls >= 2)) expect.unreachable();
-        if (outcome !== causedHere)
+        if (outcome !== causedHere) {
           if (result.item.tag !== "closed") expect.unreachable();
-          else {
-            expect<unknown>(result.item.tag).toBe("cancelled");
-            if (result.lastEscalation !== "cancelled_after_merge") expect.unreachable();
-            expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
-              toState: "cancelled",
-              reasonRef: "cancelled_after_merge",
-            });
-          }
+        } else {
+          expect<unknown>(result.item.tag).toBe("cancelled");
+          if (result.lastEscalation !== "cancelled_after_merge") expect.unreachable();
+          expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
+            toState: "cancelled",
+            reasonRef: "cancelled_after_merge",
+          });
+        }
         if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
       },
     );

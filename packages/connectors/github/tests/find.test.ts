@@ -1,13 +1,10 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import childProcess, { type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { findGitHubRepositories, findGitHubRepository, type GhExec } from "../src/index.ts";
-
-afterEach(() => {
-  mock.restore();
-});
+import { expect, test } from "bun:test";
+import {
+  findGitHubRepositories,
+  findGitHubRepository,
+  type GhExec,
+  ghExecutor,
+} from "@acharapakha/factory-connectors/github";
 
 const active = { host: "github.com", active: true, state: "success", login: "octo" };
 const repository = "example/docs";
@@ -174,48 +171,39 @@ test("only the requested repository is read and a missing repository is distinct
 });
 
 test("the gh subprocess distinguishes an HTTP 404 from incomplete output and a scope refusal", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "find-project-gh-"));
-  onTestFinished(() => rm(folder, { recursive: true, force: true }));
-  const stub = join(folder, "gh");
-  const { execFile } = childProcess;
-  let maxBuffer = 1024;
-  spyOn(childProcess, "execFile").mockImplementation(
-    (
-      file: string,
-      args: readonly string[],
-      options: ExecFileOptionsWithStringEncoding,
-      callback: (error: ExecException | null, stdout: string, stderr: string) => void,
-    ) => {
-      if (file !== "gh") expect.unreachable();
-      return execFile(stub, args, { ...options, env: {}, maxBuffer }, callback);
-    },
-  );
   const notFound = JSON.stringify({
     data: { viewer: { login: "octo" }, repository: null },
     errors: [{ type: "NOT_FOUND", path: ["repository"] }],
   });
   for (const [output, expected, buffer] of [
-    ["HTTP/2.0 404 Not Found\\nX-OAuth-Scopes: repo\\r\\n\\r\\n{}", missing, 1024],
-    ["HTTP/2.0 404 Not Found\\nX-OAuth-Scopes: public_repo\\r\\n\\r\\n{}", readOnly, 1024],
-    ["HTTP/2.0 404 Not Found\\n", failed, 1024],
-    [`HTTP/2.0 404 Not Found\\n\\r\\n${"x".repeat(512)}`, failed, 128],
-    [`HTTP/2.0 200 OK\\n\\r\\n${notFound}`, missing, 1024],
-    [`HTTP/2.0 200 OK\\nX-OAuth-Scopes: public_repo\\r\\n\\r\\n${notFound}`, readOnly, 1024],
+    ["HTTP/2.0 404 Not Found\nX-OAuth-Scopes: repo\r\n\r\n{}", missing, 1024],
+    ["HTTP/2.0 404 Not Found\nX-OAuth-Scopes: public_repo\r\n\r\n{}", readOnly, 1024],
+    ["HTTP/2.0 404 Not Found\n", failed, 1024],
+    [`HTTP/2.0 404 Not Found\n\r\n${"x".repeat(512)}`, failed, 128],
+    [`HTTP/2.0 200 OK\n\r\n${notFound}`, missing, 1024],
+    [`HTTP/2.0 200 OK\nX-OAuth-Scopes: public_repo\r\n\r\n${notFound}`, readOnly, 1024],
   ] as const) {
-    maxBuffer = buffer;
-    await writeFile(
-      stub,
-      `#!/bin/sh
-case "$2" in
-  status) printf '%s' '${JSON.stringify([active])}' ;;
-  user) printf '%s' '{"login":"octo"}' ;;
-  graphql) printf '${output}'; exit 1 ;;
-  *) exit 2 ;;
-esac
-`,
-      { mode: 0o700 },
-    );
-    expect(await findGitHubRepository(repository), output).toStrictEqual(expected);
+    const exec = ghExecutor((file, args, _options, callback) => {
+      expect(file).toBe("gh");
+      switch (args[1]) {
+        case "status":
+          callback(null, JSON.stringify([active]), "");
+          break;
+        case "user":
+          callback(null, JSON.stringify({ login: "octo" }), "");
+          break;
+        case "graphql":
+          callback(
+            { code: Buffer.byteLength(output) > buffer ? "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" : 1 },
+            output.slice(0, buffer),
+            "",
+          );
+          break;
+        default:
+          expect.unreachable();
+      }
+    });
+    expect(await findGitHubRepository(repository, exec), output).toStrictEqual(expected);
   }
 });
 

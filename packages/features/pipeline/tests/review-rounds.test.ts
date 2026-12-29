@@ -1,5 +1,4 @@
-// A change that is reviewed, and then joined with a target branch that moved or sent back by the owner. In a process of
-// its own for the reason that ship-stage.test.ts gives.
+// A change that is reviewed, and then joined with a target branch that moved or sent back by the owner.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";

@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+
 import { keepReady } from "@acharapakha/factory-platform-db";
 
 afterEach(() => {
@@ -24,9 +24,9 @@ test("a short loss is repaired, and a loss of a minute is reported once", async 
   const stop = keepReady(ready, login, () => lost++);
   onTestFinished(stop);
   ready.open = false;
-  jest.advanceTimersByTime(5_000);
+  await jest.advanceTimersByTimeAsync(5_000);
   expect(ready.open).toBe(true);
-  await setImmediate();
+  await Promise.resolve();
 
   back = false;
   ready.open = false;

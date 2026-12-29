@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Builders, type Each, type EachType, machine } from "../src/index.ts";
+import { type Builders, type Each, type EachType, machine } from "@acharapakha/factory-contracts/kernel";
 
 type Tag = "idle" | "running" | "paused";
 type EventType = "start" | "stop";

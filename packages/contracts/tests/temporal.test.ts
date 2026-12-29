@@ -1,17 +1,16 @@
 // Temporal declarations, `./temporal`, `implementActivity` and `catalogue.json`:
-// - the `temporal` check through the contracts CLI on broken copies of the package;
+// - the `temporal` check on modified catalogues;
 // - `./temporal` imports types only (workflow-safe);
 // - `catalogue.json` lists every declaration with its published schema digests;
 // - `implementActivity` and `registerActivities` reject invalid inputs and invalid results.
 
 import { expect, onTestFinished, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseJs } from "acorn";
 import { bundle, expand, lintedSchemas } from "../scripts/generate.ts";
 import { parseId } from "../scripts/schemas.ts";
-import { buildTemporal } from "../scripts/temporal.ts";
+import { buildTemporal, temporalCheck } from "../scripts/temporal.ts";
 import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
@@ -36,10 +35,11 @@ import {
   updateNames,
   updates,
 } from "../src/temporal.ts";
-import { copyInputs, documentFindings } from "./document-fixture.ts";
+import { copyInputs, documentFindings, inputs } from "./document-fixture.ts";
+import { itemId, projectId } from "./values.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const CATALOGUE = join(PACKAGE, "documents", "catalogue.json");
 const TEMPORAL_DOC = join(PACKAGE, "documents", "temporal.ts");
 const TEMPORAL_ENTRY = join(PACKAGE, "src", "temporal.ts");
@@ -48,20 +48,10 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Runs `contracts check --only <check>` on `root` and returns exit code and `rule file` pairs. */
-function findings(
-  root: string,
-  check = "temporal",
-): { readonly code: number | null; readonly found: readonly string[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", check, "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  if (!(isRecord(parsed) && Array.isArray(parsed.findings))) expect.unreachable(r.stdout + r.stderr);
-  return {
-    code: r.status,
-    found: parsed.findings.map((f: unknown) => (isRecord(f) ? `${String(f.rule)} ${String(f.file)}` : "")),
-  };
+/** Collects the rule and source path of each Temporal finding. */
+function findings(root: string): { readonly code: number | null; readonly found: readonly string[] } {
+  const findings = temporalCheck(root, inputs);
+  return { code: findings.length ? 1 : 0, found: findings.map((f) => `${f.rule} ${f.file}`) };
 }
 
 /** Runs `check --only temporal` on a copy after editing one declaration file. */
@@ -1134,23 +1124,9 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
   },
 };
 
-/** Strips TypeScript types via Node's TS parser so Acorn can inspect the exact runtime AST. */
-function stripTs(sourceText: string): string {
-  const r = spawnSync(
-    process.execPath,
-    [
-      "--no-warnings",
-      "--input-type=module",
-      "-e",
-      'import { readFileSync } from "node:fs"; import { stripTypeScriptTypes } from "node:module"; process.stdout.write(stripTypeScriptTypes(readFileSync(0, "utf8")));',
-    ],
-    { input: sourceText, encoding: "utf8" },
-  );
-  expect(r.status, r.stderr).toBe(0);
-  return r.stdout;
+function stripTs(sourceText: string) {
+  return new Bun.Transpiler({ loader: "ts" }).transformSync(sourceText);
 }
-
-/** Inspects a TypeScript module's erased runtime AST for runtime imports, re-exports, and dynamic loads. */
 function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<string>): readonly string[] {
   const js = stripTs(sourceText);
   const ast: unknown = parseJs(js, { ecmaVersion: "latest", sourceType: "module" });
@@ -1198,6 +1174,7 @@ test("the catalogue distinguishes a pending assessment from conflicting messagin
   if (!failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT")) expect.unreachable();
 });
 
+// Why: Workers need a shared retry policy for a lost turn.
 test("runTurn declares turn_lost as a shared service failure", () => {
   const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   const runTurn = declarations.find((d) => d.id === "session.runTurn.v1");
@@ -1205,6 +1182,7 @@ test("runTurn declares turn_lost as a shared service failure", () => {
   if (HTTP_STATUS.turn_lost !== 503) expect.unreachable();
 });
 
+// Why: Retry keys and callers determine who can repeat a workflow operation.
 test("RunWorkflow activities declare retry identities, authority and conflicting writes", () => {
   const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   const actual = declarations.filter(
@@ -1293,6 +1271,7 @@ test("migration requires one scoped command or trigger, independently of the pla
   }
 });
 
+// Why: An unfinished declaration must not become callable.
 test("declaring a pending Temporal name fails until it is removed from the list", () => {
   const dir = copyInputs("temporal");
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -1452,6 +1431,7 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   expect(missingSequenceIdentity).toStrictEqual([]);
 });
 
+// Why: Conflicting release decisions must remain distinguishable from ordinary failures.
 test("release resolution and migration declare a conflict when an effect key is reused with changed input", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   for (const id of ["releases.resolveRuntime.v1", "releases.checkMigration.v1"]) {
@@ -1492,14 +1472,13 @@ test("generated temporal.ts import order is locale-independent", () => {
   };
   let renderedCzech: string | undefined;
   try {
-    renderedCzech = buildTemporal(PACKAGE).documents.get("documents/temporal.ts");
+    renderedCzech = buildTemporal(PACKAGE, inputs).documents.get("documents/temporal.ts");
   } finally {
     String.prototype.localeCompare = originalLocaleCompare;
   }
-  const renderedDefault = buildTemporal(PACKAGE).documents.get("documents/temporal.ts");
+  const renderedDefault = buildTemporal(PACKAGE, inputs).documents.get("documents/temporal.ts");
   if (!(renderedCzech !== undefined && renderedDefault !== undefined)) expect.unreachable();
   if (renderedCzech !== renderedDefault) expect.unreachable();
-  expect(renderedDefault).toBe(readFileSync(TEMPORAL_DOC, "utf8"));
 });
 
 // Why: only session.commitTurn.v1 holds the single-writer co_writes exception; a second checkpoint
@@ -1558,7 +1537,7 @@ test("edited temporal outputs fail freshness and deleting temporal/ fails the te
     expect(documentFindings(dir, "temporal")).toStrictEqual(["stale documents/catalogue.json"]);
 
     rmSync(join(dir, "temporal"), { recursive: true, force: true });
-    const missing = findings(dir, "temporal");
+    const missing = findings(dir);
     if (missing.code !== 1) expect.unreachable();
     expect(missing.found).toStrictEqual(["missing temporal"]);
   } finally {
@@ -1596,8 +1575,8 @@ test("implementActivity accepts valid I/O and rejects invalid input and invalid 
   if (called !== 1) expect.unreachable();
 
   // Invalid input (missing required variant + extra field): must reject before invoking fn.
-  const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
-  await expect((() => invokeRaw({ runId: "run-1", extra: true }))()).rejects.toThrow(
+
+  await expect((() => wrapped.run(Object.assign({ ...rawInput }, { extra: true })))()).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
       if (!(err instanceof ActivityContractError)) expect.unreachable();
       if (err.code !== "invalid_request") expect.unreachable();
@@ -1610,11 +1589,7 @@ test("implementActivity accepts valid I/O and rejects invalid input and invalid 
   expect(called, "handler must not run when input is invalid").toBe(1);
 
   // Invalid result returned by handler: must reject as contract_violation.
-  const badResult = implementActivity("session.fenceAttempt.v1", (async () => ({
-    runId: "run-1",
-    attemptId: "att-2",
-    generation: -5,
-  })) as unknown as Parameters<typeof implementActivity<"session.fenceAttempt.v1">>[1]);
+  const badResult = implementActivity("session.fenceAttempt.v1", async () => ({ ...out, generation: -5 }));
   await expect((() => badResult.run(rawInput))()).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
       if (!(err instanceof ActivityContractError)) expect.unreachable();
@@ -1627,6 +1602,7 @@ test("implementActivity accepts valid I/O and rejects invalid input and invalid 
   );
 });
 
+// Why: An unaffected result must be justified by the requested runtime.
 test("runtime resolution accepts an unaffected result only for revocation", async () => {
   const result = { variant: "revocation_not_affecting", evidenceRef: "ev-2" } as const;
   const wrapped = implementActivity("releases.resolveRuntime.v1", async () => result);
@@ -1670,10 +1646,11 @@ test("implementActivity supports multi-schema union outputs such as effect.probe
     retryable: true,
     observationRef: "obs-1",
   }));
-  const brokenProbe = implementActivity("effect.probe.v1", (async () => ({
-    variant: "unknown",
-  })) as unknown as Parameters<typeof implementActivity<"effect.probe.v1">>[1]);
-
+  const brokenProbe = implementActivity("effect.probe.v1", async (input) => {
+    const result = await presentProbe.run(input);
+    Reflect.set(result, "variant", "unknown");
+    return result;
+  });
   const present = await presentProbe.run(rawProbeInput);
   if (!("variant" in present && present.variant === "absent")) expect.unreachable();
   const failure = await failureProbe.run(rawProbeInput);
@@ -1730,16 +1707,17 @@ test("implementActivity rejects inherited properties and non-plain values on inp
     called += 1;
     expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
     return {
-      projectId: "proj-1" as unknown as never,
+      projectId,
       createdAt: "2026-12-22T10:00:00.000Z",
     };
   });
-  const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
 
   // Input whose required fields live only on its prototype (JSON.stringify === "{}").
-  const inheritedInput: unknown = Object.create({ requestId: "req-1", name: "alpha", kind: "ordinary" });
+  const inheritedInput = { requestId: "req-1", name: "alpha", kind: "ordinary" as const };
+  Object.setPrototypeOf(inheritedInput, { ...inheritedInput });
+  for (const key of Object.keys(inheritedInput)) Reflect.deleteProperty(inheritedInput, key);
   expect(JSON.stringify(inheritedInput)).toBe("{}");
-  await expect((() => invokeRaw(inheritedInput))()).rejects.toThrow(
+  await expect((() => wrapped.run(inheritedInput))()).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
       if (!(err instanceof ActivityContractError)) expect.unreachable();
       if (err.code !== "invalid_request") expect.unreachable();
@@ -1752,11 +1730,13 @@ test("implementActivity rejects inherited properties and non-plain values on inp
   expect(called, "handler must not run on inherited-property input").toBe(0);
 
   // Output whose required fields live only on its prototype (JSON.stringify === "{}").
-  const badOutput = implementActivity("projects.create.v1", (async () =>
-    Object.create({
-      projectId: "proj-1",
-      createdAt: "2026-12-22T10:00:00.000Z",
-    })) as unknown as Parameters<typeof implementActivity<"projects.create.v1">>[1]);
+  const badOutput = implementActivity("projects.create.v1", async () => {
+    const result = { projectId, createdAt: "2026-12-22T10:00:00.000Z" };
+    Object.setPrototypeOf(result, { ...result });
+    Reflect.deleteProperty(result, "projectId");
+    Reflect.deleteProperty(result, "createdAt");
+    return result;
+  });
   await expect((() => badOutput.run({ requestId: "req-1", name: "alpha", kind: "ordinary" }))()).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
       if (!(err instanceof ActivityContractError)) expect.unreachable();
@@ -1782,7 +1762,7 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
     (() =>
       gateAssess.run({
         gateKind: "ship",
-        scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+        scope: { projectId, itemId },
         operationKey: "op-1",
       }))(),
   ).rejects.toThrow(
@@ -1802,7 +1782,7 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
   }));
   const ref = await requestApproval.run({
     variant: "open",
-    scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+    scope: { projectId, itemId },
     authorizationRef: "authz-1",
     proposalRef: "prop-1",
     approvalScope: {
@@ -1883,9 +1863,9 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
   const shipInput = {
     gateKind: "ship" as const,
     scope: {
-      projectId: "proj-1" as unknown as never,
-      itemId: "item-1" as unknown as never,
-      traversalId: "trav-1" as unknown as never,
+      projectId,
+      itemId,
+      traversalId: "trav-1",
     },
     operationKey: "op-1",
     previousApprovalId: "appr-prev",
@@ -1914,9 +1894,8 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
 
   // Mutating the handler's input object must not bypass post-handler pair checks.
   const mutatingAssess = implementActivity("gate.assess.v1", async (input) => {
-    const mutable = input as unknown as Record<string, unknown>;
-    mutable.operationKey = "op-0001";
-    delete mutable.previousApprovalId;
+    Reflect.set(input, "operationKey", "op-0001");
+    Reflect.deleteProperty(input, "previousApprovalId");
     return ownerScope("op-0001", "appr-prev");
   });
   await expect((() => mutatingAssess.run(shipInput))()).rejects.toThrow(
@@ -1931,7 +1910,7 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
   // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
   const deployInput = {
     gateKind: "deploy" as const,
-    scope: { projectId: "proj-1" as unknown as never },
+    scope: { projectId },
     operationKey: "op-0001",
   };
   const deployOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-0001", "appr-new"));

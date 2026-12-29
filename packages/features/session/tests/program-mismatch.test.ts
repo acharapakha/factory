@@ -84,7 +84,7 @@ for (const [reason, message] of [
         loss,
       };
     };
-    await expect(lab.run(f)).rejects.toMatchObject(endedWith(reason, message, true));
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith(reason, message, true));
     if (new Set(f.executions.map((e) => e.fence.attemptId)).size !== 3) expect.unreachable();
     if (f.executions.length !== 3) expect.unreachable();
     if (f.transitions.at(-1)?.toState !== "failed") expect.unreachable();

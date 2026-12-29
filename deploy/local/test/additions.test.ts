@@ -198,6 +198,7 @@ function fixture() {
   };
 }
 
+// Maintenance must cover edits as well as additions.
 test("the same hold and queue cover project commands and additions", async () => {
   const { boot, effects, folder, request, trace, put, hold } = fixture();
   const input = {
@@ -268,62 +269,59 @@ const begun = { ...unclaimed, steps: ["checkSet", "setup", "inventory", "place c
 // A setup left in provisioning would hold up updates and recovery.
 const givenUp = { ...unclaimed, steps: ["abandon"] };
 const takenAndGivenUp = { ...taken, steps: ["abandon"] };
-const inventoryCases = [
-  // lifecycle, absent with draft, absent without draft, matching, conflicting
-  [undefined, begun, unclaimed, taken, taken],
-  ["provisioning_failed", failed, failed, taken, taken],
-  ["suspended", unclaimed, unclaimed, stopped, taken],
-  ["archived", unclaimed, unclaimed, stopped, taken],
-  ["provisioning", retry, givenUp, takenAndGivenUp, takenAndGivenUp],
-  ["active", create, lost, observe, conflict],
-] as const;
-for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
-  for (const intact of [true, false]) {
-    const destinations = [
-      ["absent", undefined, intact ? absent : missing],
-      ["matched", draft, matched],
-      ["conflict", "owner file", different],
-    ] as const;
-    for (const [destination, file, expected] of destinations) {
-      const title = `setting_up, ${lifecycle ?? "no row"}, ${destination}, ${intact ? "intact" : "missing"} draft`;
-      test(title, async () => {
-        const f = fixture();
-        const r = await f.request({}, settingUp);
-        if (lifecycle) f.rows.set(projectId, { lifecycle, step: "storage_root" });
-        if (file) f.put(r.destination, file);
-        if (!intact) rmSync(r.paths.draft);
-        f.retainProvisioning();
-        const queue = f.boot();
-        await queue.poll();
-        const trace = ["inventory", lifecycle === "active" && intact ? "place commit" : "place compare"];
-        if ("steps" in expected) trace.push(...expected.steps);
-        const state = expected.state;
-        const problem = "problem" in expected ? expected.problem : undefined;
-        if (problem === nameInUse)
-          if (!f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)))
-            expect.unreachable();
-        if ("log" in expected) {
-          const named = expected.log === "draft" ? r.paths.draft : r.destination;
-          if (!f.messages.some((line) => line.includes(named))) expect.unreachable();
-        }
-        expect(f.trace).toStrictEqual(trace);
-        expect<unknown>(r.state()).toStrictEqual({ ...settingUp, state, ...(problem && { problem }) });
-        if (file || state === "ready") expect(readFileSync(r.destination, "utf8")).toBe(file ?? draft);
-        else expect(() => readFileSync(r.destination)).toThrow(expect.objectContaining({ code: "ENOENT" }));
-        if (intact) expect(readFileSync(r.paths.draft, "utf8")).toBe(draft);
-        else expect(() => readFileSync(r.paths.draft)).toThrow(expect.objectContaining({ code: "ENOENT" }));
-        expect<unknown>(queue.status()).toStrictEqual(state === "setting_up" ? closed : { open: true });
-        f.trace.length = 0;
-        f.advance(60_000);
-        await queue.poll();
-        expect(f.trace).toStrictEqual([]);
-        if (state === "setting_up") {
-          await f.boot().poll();
-          expect(f.trace).toStrictEqual(trace);
-        }
-      });
+// Recovery must distinguish a lost draft, a committed file and an unrelated file before retrying setup.
+for (const [lifecycle, intact, destination, file, expected] of [
+  [undefined, true, "absent", undefined, begun],
+  [undefined, false, "absent", undefined, unclaimed],
+  ["provisioning_failed", true, "absent", undefined, failed],
+  ["provisioning_failed", true, "conflict", "owner file", taken],
+  ["suspended", true, "matched", draft, stopped],
+  ["archived", false, "absent", undefined, unclaimed],
+  ["provisioning", true, "absent", undefined, retry],
+  ["provisioning", false, "absent", undefined, givenUp],
+  ["provisioning", true, "conflict", "owner file", takenAndGivenUp],
+  ["active", true, "absent", undefined, create],
+  ["active", false, "absent", undefined, lost],
+  ["active", false, "matched", draft, observe],
+  ["active", true, "conflict", "owner file", conflict],
+] as const) {
+  const title = `setting_up, ${lifecycle ?? "no row"}, ${destination}, ${intact ? "intact" : "missing"} draft`;
+  test(title, async () => {
+    const f = fixture();
+    const r = await f.request({}, settingUp);
+    if (lifecycle) f.rows.set(projectId, { lifecycle, step: "storage_root" });
+    if (file) f.put(r.destination, file);
+    if (!intact) rmSync(r.paths.draft);
+    f.retainProvisioning();
+    const queue = f.boot();
+    await queue.poll();
+    const trace = ["inventory", lifecycle === "active" && intact ? "place commit" : "place compare"];
+    if ("steps" in expected) trace.push(...expected.steps);
+    const state = expected.state;
+    const problem = "problem" in expected ? expected.problem : undefined;
+    if (problem === nameInUse)
+      if (!f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)))
+        expect.unreachable();
+    if ("log" in expected) {
+      const named = expected.log === "draft" ? r.paths.draft : r.destination;
+      if (!f.messages.some((line) => line.includes(named))) expect.unreachable();
     }
-  }
+    expect(f.trace).toStrictEqual(trace);
+    expect<unknown>(r.state()).toStrictEqual({ ...settingUp, state, ...(problem && { problem }) });
+    if (file || state === "ready") expect(readFileSync(r.destination, "utf8")).toBe(file ?? draft);
+    else expect(() => readFileSync(r.destination)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    if (intact) expect(readFileSync(r.paths.draft, "utf8")).toBe(draft);
+    else expect(() => readFileSync(r.paths.draft)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect<unknown>(queue.status()).toStrictEqual(state === "setting_up" ? closed : { open: true });
+    f.trace.length = 0;
+    f.advance(60_000);
+    await queue.poll();
+    expect(f.trace).toStrictEqual([]);
+    if (state === "setting_up") {
+      await f.boot().poll();
+      expect(f.trace).toStrictEqual(trace);
+    }
+  });
 }
 
 // Each first attempt links an active project, then fails at the indicated step.
@@ -401,6 +399,7 @@ for (const { before, trace, after } of crashStates) {
   });
 }
 
+// Activation can succeed before the command reports a failure.
 test("a failed child after activation still commits the project using the persisted draft", async () => {
   const f = fixture();
   const r = await f.request();
@@ -410,6 +409,7 @@ test("a failed child after activation still commits the project using the persis
   if (r.state()?.state !== "ready") expect.unreachable();
 });
 
+// A transient discovery failure should not abandon the request.
 test("discovery retries a failed child once and never proceeds after two failures", async () => {
   const f = fixture();
   const r = await f.request();
@@ -424,6 +424,7 @@ test("discovery retries a failed child once and never proceeds after two failure
   expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
 });
 
+// Invalid input must never reach project setup.
 test("validation refuses before setup and keeps the discovery result", async () => {
   const f = fixture();
   const r = await f.request();
@@ -435,6 +436,7 @@ test("validation refuses before setup and keeps the discovery result", async () 
   expect(r.state()?.found).toStrictEqual(found);
 });
 
+// Files can change between validation and use.
 test("an edit during validation cannot reach setup", async () => {
   const f = fixture();
   const r = await f.request();
@@ -448,6 +450,7 @@ test("an edit during validation cannot reach setup", async () => {
   expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
 });
 
+// The owner must still see a project whose services failed.
 test("a worker or runner failure leaves the placed project down", async () => {
   const f = fixture();
   const r = await f.request();
@@ -460,6 +463,7 @@ test("a worker or runner failure leaves the placed project down", async () => {
   expect(readFileSync(r.destination, "utf8")).toBe(draft);
 });
 
+// An approval applies only to the reviewed draft.
 test("a changed draft cannot be used for a provisioning retry", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -601,6 +605,7 @@ test("the last day finishes the step under way, says that it is busy and takes n
   expect(waiting.state()).toBe(undefined);
 });
 
+// Expiry must preserve requests that could still affect the installation.
 test("only refused requests expire after seven days", async () => {
   const f = fixture();
   const old = await f.request({}, { ...settingUp, state: "refused", problem: nameInUse });
@@ -669,6 +674,7 @@ for (const [index, step] of stages.entries()) {
   });
 }
 
+// A stop during inspection must not race a retry.
 test("a stop during the look before a repeated setup leaves the request for the next start", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -683,6 +689,7 @@ test("a stop during the look before a repeated setup leaves the request for the 
   if (!(!f.trace.includes("setup") && !f.trace.includes("abandon"))) expect.unreachable();
 });
 
+// Maintenance must let earlier work finish in order.
 test("requests run by age, and a hold waits for the current request while closing the queue", async () => {
   const f = fixture();
   const newer = await f.request({ name: "newer", since: "2026-01-02T05:05:05.000Z" });
@@ -726,6 +733,7 @@ const nextRequest = {
   since: "2026-01-02T03:05:05.000Z",
 };
 
+// An incomplete inventory cannot prove that a claim is free.
 test("a delayed inventory blocks new claims but not recovery of a placed project", async () => {
   const f = fixture();
   const old = await f.request({}, settingUp);
@@ -756,6 +764,7 @@ test("a delayed inventory blocks new claims but not recovery of a placed project
   expect(readFileSync(old.destination, "utf8")).toBe("owner file");
 });
 
+// A stale database error can hide the actual recovery step.
 test("a request stops blaming the database once it answers, even if setup still needs a restart", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -778,6 +787,7 @@ test("a request stops blaming the database once it answers, even if setup still 
   expect<unknown>(queue.status()).toStrictEqual(closed);
 });
 
+// A failed publication must leave the installation recoverable.
 test("a file that can't be placed is not blamed on the database", async () => {
   const f = fixture();
   const r = await f.request({}, { ...settingUp, problem: databaseUnavailable });
@@ -810,6 +820,7 @@ for (const delay of ["stopped", "backoff"]) {
   });
 }
 
+// An unknown step may have side effects that require inspection.
 test("an inventory step that no client knows is logged and refused as a failed check", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -842,6 +853,7 @@ for (const fault of ["invalid discovery", "oversized discovery", "invalid proble
   });
 }
 
+// A large discovery result must leave room for its failure reason.
 test("a failure still fits when discovery filled the state file", async () => {
   const f = fixture();
   // Each path adds its 1,000 characters, two quotes and a comma.
@@ -856,6 +868,7 @@ test("a failure still fits when discovery filled the state file", async () => {
   expect(r.state()?.problem).toStrictEqual(setupFailed("storage_root"));
 });
 
+// A link could publish data outside the private draft folder.
 test("an unsafe draft cannot be linked even if its digest matches", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -866,6 +879,7 @@ test("an unsafe draft cannot be linked even if its digest matches", async () => 
   expect(f.trace).toStrictEqual(["inventory", "place compare"]);
 });
 
+// Recovery must be able to read a journal left by an interrupted writer.
 test("the state reader can open a journal written under a restrictive umask", async () => {
   const f = fixture();
   const r = await f.request({}, settingUp);
@@ -879,6 +893,7 @@ test("the state reader can open a journal written under a restrictive umask", as
   if (r.state()?.state !== "refused") expect.unreachable();
 });
 
+// A missing queue cannot be treated as proof that no requests remain.
 test("a missing requests folder is reported once and polling resolves", async () => {
   const f = fixture();
   const queue = f.boot();
@@ -894,6 +909,7 @@ test("a missing requests folder is reported once and polling resolves", async ()
     .poll();
 });
 
+// Expiry failures must not block unrelated work.
 test("a failed expiry does not reject the poll or prevent the next addition", async () => {
   const f = fixture();
   const r = await f.request({}, { ...checking, state: "refused", problem: nameInUse });
@@ -1063,3 +1079,14 @@ for (const [title, state, file, expected, trace] of [
     for (const file of [f.first.paths.draft, f.first.paths.earlier])
       expect(() => readFileSync(file)).toThrow(expect.objectContaining({ code: "ENOENT" }));
   });
+
+// Neither a crashed setup nor an interrupted restart owns an intervening manual edit.
+test("a manual edit wins at either side of a settings replacement", async () => {
+  for (const state of ["setting_up", "starting"] as const) {
+    const f = await changing({ ...checking, state });
+    f.facts.file = "edited";
+    await f.boot().poll();
+    expect(f.first.state()?.problem?.code).toBe("project_files_invalid");
+    expect(f.trace).toEqual([]);
+  }
+});

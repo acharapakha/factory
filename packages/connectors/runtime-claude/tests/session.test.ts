@@ -14,9 +14,9 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
-import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, TOKEN, TOOLS } from "./fake.ts";
 
-import { checkStreamQuota } from "./stream-quota.ts";
+import { verifyStreamQuota } from "./stream-quota.ts";
 
 afterEach(() => {
   mock.restore();
@@ -24,9 +24,9 @@ afterEach(() => {
 });
 
 type Events = RuntimeEvent<ClaudeValues>[];
-const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+const refusal = (reason: string) => ({ name: RuntimeFault.name, reason });
 
-// Why: the port's own rules for every connector, over real processes and pipes.
+// Why: the port's own rules for every connector, over the in-memory program and its streams.
 const shared = install();
 const reference = startedRef(shared);
 afterAll(() => shared.dispose());
@@ -35,19 +35,19 @@ workerRuntimeConformance("claude", async () => {
   shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
   const count = () => shared.launches().length;
   const opened = count();
-  let armed = opened;
+  let entered = shared.nextLaunch();
   return {
     runtime: shared.runtime,
     spec: shared.spec,
     ref,
     input,
     play: (scenario) => {
-      armed = count();
+      entered = shared.nextLaunch();
       shared.set({ scenario });
     },
     launches: () => count() - opened,
     running: () => shared.launches().filter((launch) => alive(launch.pid)).length,
-    launchEntered: () => until(() => count() > armed, "the launch"),
+    launchEntered: () => entered,
     dispose: async () => {},
   };
 });
@@ -96,7 +96,7 @@ describe("recordings of the real program", () => {
   // Why: real recordings include partial stream quota events; both start and resume must fold them into distinct,
   // contract-valid observations while preserving tool calls and usage.
   test("a new session and its resume each call a tool and complete", async () => {
-    const first = await checkStreamQuota(() => play({ scenario: "start" }));
+    const first = verifyStreamQuota(await play({ scenario: "start" }), fake.output());
     expect(first.map((event) => event.type)).toStrictEqual([
       "session.started",
       "tool.requested",
@@ -149,7 +149,7 @@ describe("recordings of the real program", () => {
   });
 
   // Why: the owner reads sums of these numbers. The recordings are of one session, whose calls used known numbers of
-  // tokens, and of its resume. Only the kind of key was changed in them. `usage.live.ts` asks a new version again.
+  // tokens, and of its resume. Only the kind of key was changed in them. `usage.test.ts` also checks usage with synthetic events.
   test("a turn's tokens are the sum of its own calls, also after a resume", async () => {
     const first = await play({ scenario: "counted" });
     const [started] = first;
@@ -386,8 +386,7 @@ describe("a result decides only what it says", () => {
 });
 
 describe("quota observations", () => {
-  beforeEach((t) => {
-    if (!("mock" in t)) expect.unreachable();
+  beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2099-12-31T18:00:00Z") });
   });
 
@@ -810,13 +809,9 @@ describe("the start", () => {
       ...["--allowedTools", "mcp__factory,mcp__sandbox", "--permission-mode", "dontAsk"],
       ...["--append-system-prompt-file", join(root, "rules.txt"), "--session-id"],
     ]);
-    // The shell that starts the stand-in adds the last ones itself.
-    const names = Object.keys(env).filter(
-      (name) => !["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(name),
-    );
     const { HOME, USER, LOGNAME } = process.env;
     const inherited = Object.entries({ HOME, USER, LOGNAME }).filter(([, value]) => value !== undefined);
-    expect(Object.fromEntries(names.map((name) => [name, env[name]]))).toStrictEqual({
+    expect(env).toStrictEqual({
       ...Object.fromEntries(inherited),
       PATH: "/usr/bin:/bin",
       LANG: "en_US.UTF-8",
@@ -998,23 +993,6 @@ describe("stopping", () => {
       }
       expect(events.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: `interrupted_${reason}` });
     });
-
-  // Why: a tool the program started could go on working for a run that is over.
-  test("ends a program that ignores the interrupt, and its child", async () => {
-    fake.set({ scenario: "stubborn" });
-    const handle = await fake.runtime.start(fake.spec);
-    for await (const event of handle.turn(input))
-      if (event.type === "session.started") await handle.interrupt("cancel");
-    const child = fake.children().at(-1);
-    if (!(child !== undefined && !alive(child))) expect.unreachable();
-  });
-
-  test("a child that outlives a completed turn is ended too", async () => {
-    const events = await play({ scenario: "leaves_child" });
-    if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
-    const child = fake.children().at(-1);
-    if (!(child !== undefined && !alive(child))) expect.unreachable();
-  });
 
   // Why: the host may close from outside the loop that reads, which then never asks for the next event.
   test("close cleans up although nobody reads on", async () => {

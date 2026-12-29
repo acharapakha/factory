@@ -32,6 +32,7 @@ test("the terminal and board explain known beginnings and keep the full reason c
   }
 });
 
+// A failure after shipping needs a link back to its evidence.
 test("a failed check after the merge names the check and where to look", () => {
   expect(reasonText("main_repair:unit")).toMatch(/merged.*broke.*check.*repair is under way.*unit/);
   expect(reasonText("main_red:unit:repair-example")).toMatch(/merged.*main_red:unit:repair-example/);
@@ -45,6 +46,7 @@ test("a failed check after the merge names the check and where to look", () => {
   expect(reasonText("main_unverified")).toMatch(/change is merged.*target branch.*two hours/);
 });
 
+// A provider change can be blocked by policy or capacity and requires different remedies.
 test("the owner sees both reasons automatic provider switching can stop", () => {
   const words = reasonText("run_needs_another_provider");
   expect(words).toMatch(/no other provider could take over.*or.*limit.*automatic switches/i);
@@ -64,6 +66,7 @@ test("spending stops explain when the owner can apply a higher limit", () => {
   expect(words).toMatch(/factory spend.*no tickets are open.*higher limit.*start the ticket again/i);
 });
 
+// An unknown price should not be mistaken for missing usage.
 test("an unknown cost distinguishes missing reports from missing prices", () => {
   const words = reasonText("spend_unknown");
   expect(words).toMatch(/factory spend.*missing.*start the ticket again.*price.*token limit/i);

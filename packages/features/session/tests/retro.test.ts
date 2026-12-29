@@ -282,7 +282,15 @@ test("readRetroObjective collects the objections and labels of every review acro
     lookedAt: ["src/index.ts"],
   });
 
-  spyOn(Pool.prototype, "connect").mockImplementation(async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",

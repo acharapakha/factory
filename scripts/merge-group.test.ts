@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 const workflow = (name: string) =>
   readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").replace(/^ *#.*\n/gm, "");
 const steps = ["ci", "package"].flatMap((name) => workflow(name).split(/^ {6}- /m));
+const job = (name: string) =>
+  workflow("ci")
+    .split(`\n  ${name}:\n`)[1]
+    ?.split(/^ {2}[\w-]+:\n/m)[0] ?? "";
 
 // Why: a queued commit can hold several changes, and HEAD^1 would leave all but the last one unchecked.
 test("a check of what changed compares a queued commit with the base that the queue names", () => {
@@ -15,9 +19,11 @@ test("a check of what changed compares a queued commit with the base that the qu
     expect(step).toMatch(/BASE: .*github\.event\.merge_group\.base_sha/);
     expect(step).toMatch(/pull_request\|draft\|merge_group\) git diff .* "\$BASE" HEAD/);
   }
-  const ci = workflow("ci");
-  expect(ci).toMatch(/git fetch .*origin "\$BASE"[\s\S]*since: .*github\.event\.merge_group\.base_sha/);
-  expect(choices[1] ?? "").toMatch(/git fetch .*origin "\$BASE"/);
+  const prepare = job("prepare");
+  expect(prepare).toMatch(
+    /if: github\.event_name == 'merge_group'\n +env:\n +BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}\n +run: git fetch .*origin "\$BASE"[\s\S]*since: .*github\.event\.merge_group\.base_sha[\s\S]*git diff/,
+  );
+  expect(job("ci-ok")).toMatch(/git fetch .*origin "\$BASE"[\s\S]*git diff/);
   if (checks.length !== 3) expect.unreachable();
   for (const step of checks) {
     expect(step).toMatch(/BASE: \$\{\{ .*github\.event\.merge_group\.base_sha \|\| 'HEAD\^1' \}\}/);
@@ -26,17 +32,14 @@ test("a check of what changed compares a queued commit with the base that the qu
   }
   // A shallow checkout doesn't have that base. The secret scan has the whole history.
   const fetching =
-    /if \[ "\$BASE" != "HEAD\^1" \]; then git fetch --quiet --depth=1 origin "\$BASE"; fi\n[\s\S]*--base "\$BASE"/;
+    /if (?:\[ "\$BASE" != "HEAD\^1" \]|\[\[ "\$BASE" != HEAD\^1 \]\]); then git fetch --quiet --depth=1 origin "\$BASE"; fi\n[\s\S]*--base "\$BASE"/;
   const [scan, ...others] = checks.filter((step) => !fetching.test(step));
   expect(scan ?? "").toMatch(/scan-diff/);
   if (others.length !== 0) expect.unreachable();
-  const security =
-    workflow("ci")
-      .split(/^ {2}security:\n/m)[1]
-      ?.split(/^ {2}\w/m)[0] ?? "";
-  expect(security).toMatch(/fetch-depth: 0\n/);
+  expect(job("security")).toMatch(/fetch-depth: 0\n[\s\S]*scan-diff/);
 });
 
+// A speculative commit must never receive release permissions.
 test("a merge group starts the checks and never a release, and its run lets nobody release", () => {
   expect(workflow("release-client")).toMatch(/workflows\/ci\.yml\/runs\?head_sha=\$GITHUB_SHA&event=push&branch=main/);
   const ci = workflow("ci");

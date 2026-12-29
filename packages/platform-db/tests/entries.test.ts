@@ -3,16 +3,20 @@ import { readdirSync, readFileSync } from "node:fs";
 import * as root from "../src/index.ts";
 import * as migrate from "../src/migrate.ts";
 import * as provision from "../src/provision.ts";
+import * as controlMemory from "../src/test-support/control-memory-store.ts";
+import * as startedServiceStore from "../src/test-support/started-service-store.ts";
 
 // Callers get repository functions. An exported transaction would let them combine statements unreviewed.
 test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   expect(manifest.exports).toStrictEqual({
     ".": "./src/index.ts",
+    "./control-memory": "./src/test-support/control-memory-store.ts",
     // Test support. The boundary check refuses it in production code.
     "./live-run": "./tests/live-run.ts",
     "./migrate": "./src/migrate.ts",
     "./provision": "./src/provision.ts",
+    "./started-service-store": "./src/test-support/started-service-store.ts",
   });
   expect(Object.keys(root)).toStrictEqual([
     "DUPLICATE_START",
@@ -169,8 +173,10 @@ test("no package entry opens a transaction", () => {
     "withheld",
     "writerTalk",
   ]);
+  expect(Object.keys(controlMemory)).toStrictEqual(["ControlMemory"]);
   expect(Object.keys(migrate)).toStrictEqual(["migrationPlan"]);
   expect(Object.keys(provision)).toStrictEqual(["openDirectory", "openSetupRepositories"]);
+  expect(Object.keys(startedServiceStore)).toStrictEqual(["ItemStartStore", "memoryRepositories", "openMemoryProject"]);
 });
 
 // Loading a new declaration outside the reviewed modules would bypass the closed list.

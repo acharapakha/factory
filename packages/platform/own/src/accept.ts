@@ -13,6 +13,7 @@ import {
   withOwnLock,
 } from "./store.ts";
 
+type Git = Parameters<typeof withOwnListing>[3];
 const CONNECTOR_KINDS = ["work-source", "worker-runtime"] as const;
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number];
 
@@ -42,17 +43,22 @@ async function readAccepted(root: string): Promise<Map<string, string>> {
 }
 
 /** One connector and its kind, optionally measured from a copy in the caller's private folder. */
-export async function findOwnConnector(root: string, name: string, copyTo?: string) {
-  return withOwnListing(root, async (entries) => {
-    const entry = entries.find((own) => own.kind === "connector" && own.name === name);
-    if (!entry) return undefined;
-    const folder = join(root, "connectors", name);
-    if (copyTo === undefined) return { ...entry, connectorKind: await connectorKind(folder) };
-    await fs.cp(folder, copyTo, { recursive: true, force: false, errorOnExist: true });
-    const files = await readDiskFiles(copyTo, true);
-    if (!files) return undefined;
-    return { ...entry, digest: filesDigest(files), connectorKind: await connectorKind(copyTo) };
-  });
+export async function findOwnConnector(root: string, name: string, copyTo?: string, git?: Git) {
+  return withOwnListing(
+    root,
+    async (entries) => {
+      const entry = entries.find((own) => own.kind === "connector" && own.name === name);
+      if (!entry) return undefined;
+      const folder = join(root, "connectors", name);
+      if (copyTo === undefined) return { ...entry, connectorKind: await connectorKind(folder) };
+      await fs.cp(folder, copyTo, { recursive: true, force: false, errorOnExist: true });
+      const files = await readDiskFiles(copyTo, true);
+      if (!files) return undefined;
+      return { ...entry, digest: filesDigest(files), connectorKind: await connectorKind(copyTo) };
+    },
+    "all",
+    git,
+  );
 }
 
 const approvalKey = (kind: "connector" | "tool", name: string) => (kind === "tool" ? `tool/${name}` : name);
@@ -63,6 +69,7 @@ export async function acceptOwn(
   name: string,
   digest: string,
   kind: "connector" | "tool" = "connector",
+  git?: Git,
 ): Promise<boolean> {
   const stored = await withOwnLock(
     root,
@@ -82,7 +89,7 @@ export async function acceptOwn(
         await fs.rm(temporary, { force: true });
       }
     },
-    { waitForLock: true },
+    { waitForLock: true, execute: git },
   );
   return stored ?? false;
 }
@@ -92,13 +99,13 @@ export async function acceptOwn(
  * yes. Whatever runs own code takes it only from `accepted`. Only tools wait for the lock.
  */
 export function acceptedOwn(root: string, kind: ConnectorKind): ReturnType<typeof acceptedConnectors>;
-export function acceptedOwn(root: string, kind: "tool"): ReturnType<typeof acceptedTools>;
+export function acceptedOwn(root: string, kind: "tool", git?: Git): ReturnType<typeof acceptedTools>;
 export function acceptedOwn(
   root: string,
   kind: ConnectorKind | "tool",
 ): ReturnType<typeof acceptedConnectors | typeof acceptedTools>;
-export function acceptedOwn(root: string, kind: ConnectorKind | "tool") {
-  return kind === "tool" ? acceptedTools(root) : acceptedConnectors(root, kind);
+export function acceptedOwn(root: string, kind: ConnectorKind | "tool", git?: Git) {
+  return kind === "tool" ? acceptedTools(root, git) : acceptedConnectors(root, kind);
 }
 
 async function acceptedConnectors(root: string, kind: ConnectorKind) {
@@ -133,6 +140,7 @@ async function acceptedConnectors(root: string, kind: ConnectorKind) {
 
 async function acceptedTools(
   root: string,
+  git?: Git,
 ): Promise<{ readonly accepted: readonly ListedOwn[]; readonly waiting: readonly string[] }> {
   return (
     (await withOwnListing(
@@ -148,6 +156,7 @@ async function acceptedTools(
         return { accepted, waiting };
       },
       "tools",
+      git,
     )) ?? { accepted: [], waiting: [] }
   );
 }

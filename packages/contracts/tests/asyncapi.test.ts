@@ -1,16 +1,16 @@
-// The AsyncAPI document: the events check through the contracts CLI on broken copies of the package, and the
+// The AsyncAPI document: the events check on modified catalogues, and the
 // committed document against the official AsyncAPI 3.0.0 schema.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import asyncapiSchema from "@asyncapi/specs/schemas/3.0.0.json" with { type: "json" };
 import { Ajv } from "ajv";
-import { copyInputs, documentFindings } from "./document-fixture.ts";
+import { eventsCheck } from "../scripts/events.ts";
+import { copyInputs, documentFindings, inputs } from "./document-fixture.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const EVENTS = join("events", "events.yaml");
 const DOCUMENT = join("documents", "asyncapi.v1.json");
 
@@ -19,16 +19,9 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 }
 
 /** The rule and file of each finding of `check --only <check>` on `root`. */
-function findings(root: string, check = "events"): { readonly code: number | null; readonly found: readonly string[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", check, "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  if (!(isRecord(parsed) && Array.isArray(parsed.findings))) expect.unreachable(r.stdout + r.stderr);
-  return {
-    code: r.status,
-    found: parsed.findings.map((f: unknown) => (isRecord(f) ? `${String(f.rule)} ${String(f.file)}` : "")),
-  };
+function findings(root: string): { readonly code: number | null; readonly found: readonly string[] } {
+  const findings = eventsCheck(root, inputs);
+  return { code: findings.length ? 1 : 0, found: findings.map((f) => `${f.rule} ${f.file}`) };
 }
 
 /** Runs `check --only events` on a copy whose events.yaml has `from` replaced by `to`. */

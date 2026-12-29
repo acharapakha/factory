@@ -1,4 +1,4 @@
-// What never ships or never counts as delivered. In a process of its own for the reason that ship-stage.test.ts gives.
+// What never ships or never counts as delivered.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";

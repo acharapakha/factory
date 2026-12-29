@@ -1,61 +1,104 @@
-// The owner's own layer over HTTP. The folder and its Git history are real, the logins and the scanner are stand-ins.
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
+// The owner's own layer over HTTP, with a real folder and synthetic Git history.
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { acceptOwn, listOwn } from "@acharapakha/factory-platform/own";
-import { endsWithTest } from "@acharapakha/factory-testkit/leftovers";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
-const SERVICE = `
-  ${endsWithTest}
-  import { startHttp } from "./src/bindings/http.ts";
-  import { ownBindings } from "./src/bindings/own.ts";
-  import { chatOf, principal } from "./tests/fixtures/client-sessions.ts";
-  const owner = principal("holder");
-  const { channel, ...unverified } = owner;
-  const callers = {
-    owner, leaving: owner, chat: chatOf(owner), stranger: principal("stranger"),
-    // As login create <device> --via <program> makes it.
-    program: { ...unverified, actor: { ...owner.actor, via: "bridge" }, origin: "connector", verifiedOwnerChannel: false },
+import { ownBindings } from "../src/bindings/own.ts";
+import { principal } from "./fixtures/client-sessions.ts";
+import { privateRoot } from "./fixtures/folder.ts";
+import { baseUrl, serveSdk } from "./fixtures/http.ts";
+import { clientAuth } from "./fixtures/items-service.ts";
+
+function gitStandIn() {
+  let head = "";
+  let staged = "";
+  let committed = "";
+  let stagedPaths: readonly string[] = [];
+  let commits = 0;
+  const history = new Map<string, string>();
+  const run: NonNullable<Parameters<typeof listOwn>[1]> = async (root, args, stdin) => {
+    const [command] = args;
+    const paths = args.slice(args.indexOf("--") + 1);
+    const files = readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((file) => file.isFile() && !file.parentPath.startsWith(join(root, ".git")))
+      .map((file) => join(file.parentPath, file.name).slice(root.length + 1))
+      .filter((file) => !args.includes("--") || !paths.length || paths.some((path) => file.startsWith(path)));
+    let stdout = "";
+    let code = 0;
+    switch (command) {
+      case "init":
+        writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main");
+        break;
+      case "add":
+        staged = JSON.stringify(files.map((file) => [file, readFileSync(join(root, file), "utf8")]));
+        stagedPaths = paths.length ? paths : files;
+        break;
+      case "ls-files":
+        stdout = files.map((file) => `${args.includes("--stage") ? "100644 " : ""}${file}\0`).join("");
+        break;
+      case "rev-parse":
+        stdout = head;
+        code = head ? 0 : 1;
+        break;
+      case "diff":
+        code = staged === committed ? 0 : 1;
+        break;
+      case "commit": {
+        head = (++commits).toString(16).padStart(40, "0");
+        committed = staged;
+        const entry = [head, String(Math.floor(Date.now() / 1000)), stdin?.toString() ?? ""].join("\0");
+        for (const path of stagedPaths) history.set(path, entry);
+        break;
+      }
+      case "log": {
+        const requested = paths[0] ?? "";
+        stdout = history.get(requested) ?? [...history].find(([path]) => path.startsWith(`${requested}/`))?.[1] ?? "";
+        break;
+      }
+      default:
+        throw new Error(`Unexpected Git command ${command}`);
+    }
+    return { code, stdout, bytes: Buffer.from(stdout) };
   };
-  // Such a login is withdrawn as soon as its first request has begun.
-  const known = (who) => {
-    const caller = callers[who];
-    if (who === "leaving") delete callers[who];
-    return caller ? { ok: true, value: caller } : { ok: false, error: "unauthenticated" };
-  };
-  const server = await startHttp({
-    host: "127.0.0.1", port: 0,
-    clientAuth: (token) => ({ authenticate: async () => known(token.slice(6)) }),
-    checks: { protectedValues: ["protected-value"], scanner: { scan: async (bytes) =>
-      ({ ok: true, value: Buffer.from(bytes).includes('key = "synthetic-key"') ? [{ kind: "rule" }] : [] }) } },
-  }, ownBindings(process.env.FACTORY_OWN_ROOT, async ({ actor }) => actor.actorId === owner.actor.actorId));
-  console.log("http://127.0.0.1:" + server.address().port);
-`;
+  return run;
+}
 
 async function service() {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "own-api-")));
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const home = privateRoot();
   const root = join(home, "own");
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
-    cwd: new URL("../", import.meta.url),
-    env: { PATH: process.env.PATH, FACTORY_OWN_ROOT: root },
-    stdio: ["ignore", "pipe", "inherit"],
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  const [line]: unknown[] = await Promise.race([once(child.stdout, "data"), closed]);
-  const baseUrl = String(line).trim();
-  expect(baseUrl, "the service did not start").toMatch(/^http:/);
+  const owner = principal("owner-own");
+  const git = gitStandIn();
+  const bound = ownBindings(root, async ({ actor }) => actor.actorId === owner.actor.actorId, git);
+  serveSdk(
+    {
+      clientAuth: clientAuth("own"),
+      checks: {
+        protectedValues: ["protected-value"],
+        scanner: {
+          scan: async (bytes) => ({
+            ok: true,
+            value: Buffer.from(bytes).includes('key = "synthetic-key"')
+              ? [
+                  {
+                    kind: "rule",
+                    rule: "generic-api-key",
+                    startLine: 1,
+                    startColumn: 1,
+                    endLine: 1,
+                    endColumn: 2,
+                    scanDigest: "digest",
+                  },
+                ]
+              : [],
+          }),
+        },
+      },
+    },
+    bound,
+  );
   const as = (who: string) => createClient({ baseUrl, token: `token-${who}` });
   const add = (who: string, content: string, fields: object = {}) =>
     as(who).addOwn({
@@ -66,7 +109,7 @@ async function service() {
       why: "Greet people",
       ...fields,
     });
-  return { root, as, add };
+  return { root, as, add, git };
 }
 
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
@@ -75,20 +118,20 @@ const problem = (code: string) => (error: unknown) => error instanceof ApiError 
 test("only the owner's login may add, list and undo", async () => {
   const { root, as, add } = await service();
   for (const who of ["chat", "program", "stranger"]) {
-    await expect(add(who, "Say hello."), who).rejects.toMatchObject(problem("access_denied"));
-    await expect(as(who).listOwn(), who).rejects.toMatchObject(problem("access_denied"));
-    await expect(as(who).undoOwn({ requestId: randomUUID(), commit: "abcd" }), who).rejects.toMatchObject(
+    await expect(add(who, "Say hello."), who).rejects.toSatisfy(problem("access_denied"));
+    await expect(as(who).listOwn(), who).rejects.toSatisfy(problem("access_denied"));
+    await expect(as(who).undoOwn({ requestId: randomUUID(), commit: "abcd" }), who).rejects.toSatisfy(
       problem("access_denied"),
     );
   }
-  await expect(add("leaving", "Say hello.")).rejects.toMatchObject(problem("unauthenticated"));
+  await expect(add("leaving", "Say hello.")).rejects.toSatisfy(problem("unauthenticated"));
   if (existsSync(root)) expect.unreachable();
 
   const { answer } = await add("owner", "Say hello.");
   if (answer.variant !== "changed") expect.unreachable();
   expect(readFileSync(join(root, "skills/greeting/SKILL.md"), "utf8")).toBe("Say hello.");
   const listed = await as("owner").listOwn();
-  if (!(answer.variant === "changed" && listed.answer.variant === "listed")) expect.unreachable();
+  if (listed.answer.variant !== "listed") expect.unreachable(JSON.stringify(listed.answer));
   const [{ time, ...entry } = expect.unreachable("nothing is listed"), ...others] = listed.answer.entries;
   const { commit } = answer;
   expect(entry).toStrictEqual({ kind: "skill", name: "greeting", state: "on", commit, why: "Greet people" });
@@ -98,14 +141,14 @@ test("only the owner's login may add, list and undo", async () => {
 
 // Why: the list must not call a connector or tool on whose code the owner hasn't accepted, or still ask for a yes already given.
 test("a connector or tool is on only while its files are the ones that the owner accepted", async () => {
-  const { root, as, add } = await service();
+  const { root, as, add, git } = await service();
   const files = [{ path: "connector.yaml", content: "kind: work-source\n" }];
   const connector = { kind: "connector", name: "tracker", files };
   await add("owner", "", connector);
   await add("owner", "", { kind: "tool", name: "lookup" });
   const states = async () => {
     const { answer } = await as("owner").listOwn();
-    if (!(answer.variant === "listed")) expect.unreachable();
+    if (answer.variant !== "listed") expect.unreachable(JSON.stringify(answer));
     return answer.entries.map(({ name, state }) => [name, state]);
   };
   const waiting = [
@@ -115,8 +158,8 @@ test("a connector or tool is on only while its files are the ones that the owner
   expect(await states()).toStrictEqual(waiting);
   const accept = async (kind: "connector" | "tool", name: string) => {
     const digest =
-      (await listOwn(root)).find((entry) => entry.name === name)?.digest ?? expect.unreachable(`no ${name}`);
-    expect(await acceptOwn(root, name, digest, kind)).toBe(true);
+      (await listOwn(root, git)).find((entry) => entry.name === name)?.digest ?? expect.unreachable(`no ${name}`);
+    expect(await acceptOwn(root, name, digest, kind, git)).toBe(true);
   };
   await accept("connector", "tracker");
   expect(await states()).toStrictEqual([
@@ -138,13 +181,9 @@ test("a connector or tool is on only while its files are the ones that the owner
 // Why: the folder's history keeps a key for good, and every agent would read it.
 test("a key in the content or the reason is refused before anything is written", async () => {
   const { root, add } = await service();
-  await expect(add("owner", 'first line\nkey = "synthetic-key"\n')).rejects.toMatchObject(problem("quarantined"));
-  await expect(add("owner", "It is protected-value.")).rejects.toMatchObject(problem("quarantined"));
-  await expect(add("owner", "Say hello.", { why: "Uses protected-value" })).rejects.toMatchObject(
-    problem("quarantined"),
-  );
-  await expect(add("owner", "Say hello.", { why: 'key = "synthetic-key"' })).rejects.toMatchObject(
-    problem("quarantined"),
-  );
+  await expect(add("owner", 'first line\nkey = "synthetic-key"\n')).rejects.toSatisfy(problem("quarantined"));
+  await expect(add("owner", "It is protected-value.")).rejects.toSatisfy(problem("quarantined"));
+  await expect(add("owner", "Say hello.", { why: "Uses protected-value" })).rejects.toSatisfy(problem("quarantined"));
+  await expect(add("owner", "Say hello.", { why: 'key = "synthetic-key"' })).rejects.toSatisfy(problem("quarantined"));
   if (existsSync(root)) expect.unreachable();
 });

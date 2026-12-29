@@ -1,5 +1,5 @@
 // The admission of a ticket on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { readItemIntake, readWork, submitIntake } from "@acharapakha/factory-platform-db";
@@ -9,7 +9,7 @@ import { MockActivityEnvironment } from "@temporalio/testing";
 import { type IntakeOptions, intakeActivities } from "../src/activities/index.ts";
 
 afterEach(() => {
-  jest.useRealTimers();
+  mock.restore();
 });
 
 const text = "Fix the login page";
@@ -163,13 +163,16 @@ test("a second try waits for the update that still runs, and a long one shows th
     },
   });
   const activity = new MockActivityEnvironment({}, { logger: temporalLog });
-  jest.useFakeTimers();
+  // Only the heartbeat is driven by hand: the database needs its own timers.
+  const beats = spyOn(globalThis, "setInterval");
   const first = expect(activity.run(() => admit())).rejects.toThrow(/the network is down/);
   await began[0]?.promise;
+  const beat = beats.mock.calls[0]?.[0];
+  if (typeof beat !== "function") expect.unreachable();
   const second = admit();
   // The first one is sent before the work, so only a later one shows that they go on.
   const alive = once(activity, "heartbeat");
-  jest.advanceTimersByTime(10_000);
+  beat();
   await alive;
   if (tries !== 1) expect.unreachable();
   end.resolve();

@@ -1,24 +1,16 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
 import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { compiled } from "./terminal-fixture.ts";
+import { cli, api as fakeApi } from "./cli-fixture.ts";
+import { connectTools } from "./tool-client.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-const MCP = fileURLToPath(new URL("../src/mcp.ts", import.meta.url));
 const LOGIN = "file-login-canary";
 
 /** An API that accepts no login, and notes which one it was asked with. */
 async function refusingApi() {
   const logins: (string | undefined)[] = [];
-  const server = createServer((req, res) => {
+  const baseUrl = fakeApi((req, res) => {
     if (req.url === "/versions") {
       const family = { family: "public", majors: [1], current: 1, deprecated: [] };
       res.writeHead(200, { "content-type": "application/json" });
@@ -35,10 +27,8 @@ async function refusingApi() {
         correlationId: "corr-1",
       }),
     );
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
-  onTestFinished(() => server.close());
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, logins };
+  });
+  return { url: baseUrl, logins };
 }
 
 /** A home folder of its own, so that no command reads the real one. */
@@ -54,24 +44,19 @@ async function home() {
   };
   /** Runs a command and returns the code it was refused with. */
   async function refusal(variables: Record<string, string> = {}) {
-    const env = { HOME: user, ...compiled, ...variables };
-    const run = await new Promise<{ status: unknown; stdout: string; stderr: string }>((resolve) => {
-      execFile(
-        process.execPath,
-        [MAIN, "status", "item-1", "--json"],
-        { env, timeout: 10_000 },
-        (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }),
-      );
-    });
+    const env = { HOME: user, ...variables };
+    const run = await cli(env, ["status", "item-1", "--json"]);
     expect(`${run.stdout}${run.stderr}`).not.toMatch(/login-canary/);
     expect(run.status, run.stderr).toBe(1);
-    return JSON.parse(run.stderr).code as string;
+    const { code }: { code: string } = JSON.parse(run.stderr);
+    return code;
   }
   return { user, file, write, refusal };
 }
 
 const written = (url: string, token = LOGIN) => JSON.stringify({ url, token });
 
+// Why: The launcher's file is the only login source when variables are absent.
 test("a command without variables uses the address and the login of the file", async () => {
   const api = await refusingApi();
   const { write, refusal } = await home();
@@ -80,6 +65,7 @@ test("a command without variables uses the address and the login of the file", a
   expect(api.logins).toStrictEqual([`Bearer ${LOGIN}`]);
 });
 
+// Why: Separate installations must use their own login files.
 test("the terminal takes its login from FACTORY_HOME even with a login in the user's home", async () => {
   const api = await refusingApi();
   const { write, refusal } = await home();
@@ -90,6 +76,7 @@ test("the terminal takes its login from FACTORY_HOME even with a login in the us
   expect(api.logins).toStrictEqual([`Bearer ${LOGIN}`]);
 });
 
+// Why: Relative homes could select credentials from the current checkout.
 test("the terminal refuses a relative FACTORY_HOME", async () => {
   const { refusal } = await home();
   expect(await refusal({ FACTORY_HOME: "trial" })).toBe("invalid_factory_home");
@@ -115,6 +102,7 @@ test("as soon as one variable is set, only the variables count", async () => {
   expect(filed.logins).toStrictEqual([]);
 });
 
+// Why: An unprotected or oversized file cannot be trusted as a login.
 test("a file that others can read, that is too large or that is no file is refused", async () => {
   const api = await refusingApi();
   const { file, write, refusal } = await home();
@@ -134,6 +122,7 @@ test("a file that others can read, that is too large or that is no file is refus
   expect(api.logins).toStrictEqual([`Bearer ${LOGIN}`]);
 });
 
+// Why: A symlink could redirect the client to a different credential.
 test("a linked file is refused, also when what it points to is private", async () => {
   const api = await refusingApi();
   const { user, file, refusal } = await home();
@@ -147,6 +136,7 @@ test("a linked file is refused, also when what it points to is private", async (
   expect(api.logins).toStrictEqual([]);
 });
 
+// Why: Another name for the login would bypass protection of the containing directory.
 test("a file with a second hard link is refused", async () => {
   const api = await refusingApi();
   const { user, file, write, refusal } = await home();
@@ -156,6 +146,7 @@ test("a file with a second hard link is refused", async () => {
   expect(api.logins).toStrictEqual([]);
 });
 
+// Why: Malformed addresses must not receive the stored token.
 test("a missing file, another form or another kind of address leaves the command unconfigured", async () => {
   const { write, refusal } = await home();
   expect(await refusal()).toBe("client_unconfigured");
@@ -178,12 +169,12 @@ test("a missing file, another form or another kind of address leaves the command
   }
 });
 
+// Why: A tool must never inherit the owner's default login.
 test("a program that an agent's app starts never uses the file", async () => {
   const api = await refusingApi();
   const { user, write } = await home();
   await write(written(api.url));
-  const client = new Client({ name: "test", version: "1.0.0" });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP], env: { HOME: user } }));
+  const client = await connectTools({ HOME: user });
   onTestFinished(() => client.close());
   const { content, isError } = await client.callTool({ name: "factory_projects", arguments: {} });
   const [part] = content;

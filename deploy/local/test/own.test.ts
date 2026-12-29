@@ -1,5 +1,4 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import processes, { type SpawnOptions, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
+import { expect, onTestFinished, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
@@ -13,16 +12,37 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { acceptedOwn, addOwn } from "../../../packages/platform/own/src/index.ts";
+import { git as fakeGit } from "../../../packages/platform/own/tests/repository.ts";
+import { type OpenWorkSource, workSourceCases } from "../../../packages/ports/src/work-source/conformance.ts";
 import { ownCommand } from "../own.ts";
 
-afterEach(() => {
-  mock.restore();
-});
+const git: typeof fakeGit = async (root, args, stdin) => {
+  const result = await fakeGit(root, args, stdin);
+  if (args[0] !== "log" || !args.includes("connectors/tracker")) return result;
+  const stdout = result.stdout.replace("Change", "Read the tracker\n\u001b[2Jnow");
+  return { ...result, stdout, bytes: Buffer.from(stdout) };
+};
+
+async function check(kind: string, folder: string): Promise<string[]> {
+  expect(kind).toBe("work-source");
+  const file = join(folder, "conformance.ts");
+  if (!existsSync(file)) return [`There is no conformance.ts in ${folder}.`];
+  const failures: string[] = [];
+  const { open }: { open: OpenWorkSource } = await import(pathToFileURL(file).href);
+  for (const { name, run } of workSourceCases(open)) {
+    try {
+      await run();
+    } catch (error) {
+      failures.push(`${name} ${String(error)}`);
+    }
+  }
+  return failures;
+}
 
 const repository = join(import.meta.dirname, "../../..");
 const VALUE = `tracker-key-${"x".repeat(600)}`;
@@ -37,7 +57,13 @@ function home() {
 }
 
 /** Runs the command at a terminal where the user types `typed`, and returns all that the terminal got. */
-async function typing(at: string, typed: string, args = ["secret", "tracker", "api-key"], asked = () => {}) {
+async function typing(
+  at: string,
+  typed: string,
+  args = ["secret", "tracker", "api-key"],
+  asked = () => {},
+  run = check,
+) {
   let echo = true;
   const setRawMode = (raw: boolean) => {
     echo = !raw;
@@ -57,7 +83,7 @@ async function typing(at: string, typed: string, args = ["secret", "tracker", "a
   const output = Object.assign(new Writable({ write }), { isTTY: true });
   try {
     // Awaited first: `shown +=` would read `shown` before the terminal got the rest.
-    const said = await ownCommand(args, at, input, output);
+    const said = await ownCommand(args, at, input, output, run, git);
     shown += said;
   } catch (error) {
     shown += error instanceof Error ? error.message : String(error);
@@ -107,18 +133,21 @@ test("an unknown connector, another name and another call are refused before the
   expect(readdirSync(secrets)).toStrictEqual([]);
 });
 
-test("without a terminal the command refuses and prints no value", () => {
-  const { user, secrets } = home();
-  const run = spawnSync(process.execPath, ["deploy/local/factory.ts", "own", "secret", "tracker", "api-key"], {
-    cwd: repository,
-    env: { HOME: user },
-    input: `${VALUE}\n`,
-    encoding: "utf8",
-    timeout: 30_000,
+test("without a terminal the command refuses and prints no value", async () => {
+  const { at, secrets } = home();
+  const input = new PassThrough();
+  input.end(`${VALUE}\n`);
+  const output = new PassThrough();
+  let stdout = "";
+  output.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
   });
-  if (run.status !== 1) expect.unreachable();
-  expect(run.stderr).toMatch(/needs a terminal/);
-  if (`${run.stdout}${run.stderr}`.includes(VALUE)) expect.unreachable();
+  const stderr = await ownCommand(["secret", "tracker", "api-key"], at, input, output).then(
+    () => expect.unreachable("expected refusal"),
+    (error: unknown) => String(error),
+  );
+  expect(stderr).toMatch(/needs a terminal/);
+  if (`${stdout}${stderr}`.includes(VALUE)) expect.unreachable();
   expect(readdirSync(secrets)).toStrictEqual([]);
 });
 
@@ -132,7 +161,7 @@ async function example(edit = (source: string) => source, extraPath?: string) {
   });
   if (extraPath !== undefined) files.push({ path: extraPath, bytes: "" });
   // The reason tries to clear the terminal.
-  await addOwn(root, { kind: "connector", name: "tracker", files, why: "Read the tracker\n\u001b[2Jnow" });
+  await addOwn(root, { kind: "connector", name: "tracker", files, why: "Read the tracker\n\u001b[2Jnow" }, git);
   const state = async () => {
     const { accepted, waiting } = await acceptedOwn(root, "work-source");
     return { accepted: accepted.map(({ name }) => name), waiting };
@@ -170,15 +199,19 @@ test("a tool is shown and approved without running its command, and a change mak
   const { at } = home();
   const root = join(at, "own");
   const folder = join(root, "tools/wiki");
-  await addOwn(root, {
-    kind: "tool",
-    name: "wiki",
-    why: "Read a page",
-    files: [
-      { path: "tool.yaml", bytes: "description: Read a page\ncommand: [./wiki.sh]\ninput: {type: object}\n" },
-      { path: "wiki.sh", bytes: "exit 1\n" },
-    ],
-  });
+  await addOwn(
+    root,
+    {
+      kind: "tool",
+      name: "wiki",
+      why: "Read a page",
+      files: [
+        { path: "tool.yaml", bytes: "description: Read a page\ncommand: [./wiki.sh]\ninput: {type: object}\n" },
+        { path: "wiki.sh", bytes: "exit 1\n" },
+      ],
+    },
+    git,
+  );
   const approve = ["accept", "tool", "wiki"];
   expect(await typing(at, "no\r", approve)).toMatch(/There was no yes/);
   const change = () => appendFileSync(join(folder, "wiki.sh"), "# changed\n");
@@ -186,9 +219,9 @@ test("a tool is shown and approved without running its command, and a change mak
   const shown = await typing(at, "yes\r", approve);
   expect(shown).toMatch(/Description: Read a page\nCommand: \["\.\/wiki\.sh"\]\nFiles:\n {2}tool\.yaml\n {2}wiki\.sh/);
   expect(shown).toMatch(/Accepted the tool wiki\./);
-  expect((await acceptedOwn(root, "tool")).accepted.map(({ name }) => name)).toStrictEqual(["wiki"]);
+  expect((await acceptedOwn(root, "tool", git)).accepted.map(({ name }) => name)).toStrictEqual(["wiki"]);
   change();
-  expect(await acceptedOwn(root, "tool")).toStrictEqual({ accepted: [], waiting: ["wiki"] });
+  expect(await acceptedOwn(root, "tool", git)).toStrictEqual({ accepted: [], waiting: ["wiki"] });
 });
 
 test("any other answer, and a change before the yes, store nothing", async () => {
@@ -214,36 +247,16 @@ test("swapping in a passing version for the suite can't approve the failing vers
   const entry = join(folder, "index.ts");
   const failing = readFileSync(entry, "utf8");
   let checked: string | undefined;
-  const swap = (args: readonly string[]) => {
-    if (!args[0]?.endsWith("/check-connector.ts")) return false;
-    checked = args[2];
+  const swap: typeof check = async (kind, copy) => {
+    checked = copy;
     writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
-    return true;
+    try {
+      return await check(kind, copy);
+    } finally {
+      writeFileSync(entry, failing);
+    }
   };
-  const { spawn, spawnSync: runSync } = processes;
-  spyOn(processes, "spawnSync").mockImplementation(
-    (command: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) => {
-      const swapped = swap(args);
-      try {
-        return runSync(command, args, options);
-      } finally {
-        if (swapped) writeFileSync(entry, failing);
-      }
-    },
-  );
-  spyOn(processes, "spawn").mockImplementation((command: string, args: readonly string[], options: SpawnOptions) => {
-    const swapped = swap(args);
-    const child = spawn(command, args, options);
-    if (swapped) child.once("close", () => writeFileSync(entry, failing));
-    return child;
-  });
-  syncBuiltinESMExports();
-  onTestFinished(() => {
-    mock.restore();
-    syncBuiltinESMExports();
-  });
-
-  const shown = await typing(at, "yes\r", ACCEPT);
+  const shown = await typing(at, "yes\r", ACCEPT, undefined, swap);
   if (!checked) expect.unreachable();
   expect(readFileSync(entry, "utf8")).toBe(failing);
   expect(shown).toMatch(/^The check of tracker failed/);
@@ -263,15 +276,16 @@ test("a connector that can't be checked is refused with the reason", async () =>
 });
 
 test("without a terminal nothing is accepted", async () => {
-  const { user, stored } = await example();
-  const run = spawnSync(process.execPath, ["deploy/local/factory.ts", "own", ...ACCEPT], {
-    cwd: repository,
-    env: { HOME: user, PATH: process.env.PATH },
-    input: "yes\n",
-    encoding: "utf8",
-    timeout: 30_000,
-  });
-  if (run.status !== 1) expect.unreachable();
+  const { at, stored } = await example();
+  const input = new PassThrough();
+  input.end("yes\n");
+  const run = {
+    stderr: await ownCommand(ACCEPT, at, input, new PassThrough()).then(
+      () => expect.unreachable("expected refusal"),
+      (error: unknown) => String(error),
+    ),
+    stdout: "",
+  };
   expect(run.stderr).toMatch(/needs a terminal/);
   expect(existsSync(stored)).toBe(false);
 });

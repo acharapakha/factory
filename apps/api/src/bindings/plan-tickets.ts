@@ -32,7 +32,6 @@ import type { WorkSource, WorkSourceError } from "@acharapakha/factory-ports/wor
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import type { ProjectSourceItem } from "./project-source.ts";
-import type { Checks } from "./scan.ts";
 
 interface Permission {
   readonly projectId: ProjectId;
@@ -109,7 +108,12 @@ type PlanStatus =
     };
 
 type Retry = { readonly at: number; readonly minutes: number };
-type Source = (context: ProjectContext) => Promise<ProjectSourceItem | undefined>;
+type Source = (context: ProjectContext) => Promise<
+  | (Pick<ProjectSourceItem, "reader" | "publisher"> & {
+      project: Pick<ProjectSourceItem["project"], "connectorInstanceId" | "allowedTeamIds">;
+    })
+  | undefined
+>;
 
 const PAGE = 100;
 const DIR_MODE = 0o700;
@@ -230,6 +234,32 @@ interface CandidatePlan {
   readonly deliveredAtMs: number;
 }
 
+const planStorage = {
+  isProjectActive,
+  candidates(context: ProjectContext, sinceMs: number) {
+    return readTogether(context, async (read) => {
+      const found: CandidatePlan[] = [];
+      let after: string | null = null;
+      do {
+        const page: Awaited<ReturnType<Reads["startedWork"]>> = await read.startedWork(after, PAGE);
+        for (const { itemId, ticket, work } of page) {
+          const { item, intake, movedAt } = work;
+          if (!item || !intake || !validateItemId(itemId)) continue;
+          if (item.workType !== "research" || ticket.title?.startsWith("Plan:") !== true) continue;
+          if (item.status !== "delivered" && item.status !== "closed") continue;
+          if (item.route.at(-1)?.stageId !== "investigate") continue;
+          const end = item.status === "closed" ? await read.deliveredAt(itemId) : (movedAt ?? null);
+          const deliveredAtMs = end?.getTime() ?? null;
+          if (deliveredAtMs === null || deliveredAtMs <= sinceMs) continue;
+          found.push({ itemId, intake, deliveredAtMs });
+        }
+        after = page.length === PAGE ? (page.at(-1)?.itemId ?? null) : null;
+      } while (after !== null);
+      return found.sort((a, b) => a.deliveredAtMs - b.deliveredAtMs || (a.itemId < b.itemId ? -1 : 1));
+    });
+  },
+  report: (context: ProjectContext, itemId: string) => readTogether(context, (read) => read.researchReport(itemId)),
+};
 /** Publishes the tickets of finished `Plan: …` research items in Backlog once per plan. */
 export function planTickets(
   env: NodeJS.ProcessEnv,
@@ -237,7 +267,9 @@ export function planTickets(
   source: Source,
   dataRoot: string | undefined,
   files: Pick<ArtifactStore, "get"> | undefined,
-  checks: Checks,
+  checks: Parameters<typeof scanJson>[1],
+  storage = planStorage,
+  wait = (ms: number, signal: AbortSignal) => pause(ms, "plans", { signal, ref: false }),
 ) {
   const allowed = new Map(permissions(env.FACTORY_TRACKER_STATUS).map((p) => [p.projectId, p]));
   if (!dataRoot || !files || env.FACTORY_TRACKER_STATUS === undefined) {
@@ -266,7 +298,7 @@ export function planTickets(
   async function scan(projectId: ProjectId, retries: Map<string, Retry>) {
     const sinceMs = await ensureSince(plansRoot, bootMs);
     const opened = await db.resolveScope(principal, projectId);
-    if (!opened.ok || !(await isProjectActive(opened.value))) return;
+    if (!opened.ok || !(await storage.isProjectActive(opened.value))) return;
     const context = opened.value;
     const permission = allowed.get(projectId);
     if (!permission) return;
@@ -280,30 +312,10 @@ export function planTickets(
       permission.teamIds.includes(teamId) && setup.project.allowedTeamIds.includes(teamId);
     const current = async () =>
       (await db.resolveScope(principal, projectId)).ok &&
-      (await isProjectActive(context)) &&
+      (await storage.isProjectActive(context)) &&
       (await source(context))?.reader === setup.reader;
 
-    const candidates = await readTogether(context, async (read) => {
-      const found: CandidatePlan[] = [];
-      let after: string | null = null;
-      do {
-        const page: Awaited<ReturnType<Reads["startedWork"]>> = await read.startedWork(after, PAGE);
-        for (const { itemId, ticket, work } of page) {
-          const { item, intake, movedAt } = work;
-          if (!item || !intake || !validateItemId(itemId)) continue;
-          if (item.workType !== "research" || ticket.title?.startsWith("Plan:") !== true) continue;
-          if (item.status !== "delivered" && item.status !== "closed") continue;
-          if (item.route.at(-1)?.stageId !== "investigate") continue;
-          const end = item.status === "closed" ? await read.deliveredAt(itemId) : (movedAt ?? null);
-          const deliveredAtMs = end?.getTime() ?? null;
-          if (deliveredAtMs === null || deliveredAtMs <= sinceMs) continue;
-          found.push({ itemId, intake, deliveredAtMs });
-        }
-        after = page.length === PAGE ? (page.at(-1)?.itemId ?? null) : null;
-      } while (after !== null);
-      return found.sort((a, b) => a.deliveredAtMs - b.deliveredAtMs || (a.itemId < b.itemId ? -1 : 1));
-    });
-
+    const candidates = await storage.candidates(context, sinceMs);
     const activeKeys = new Set(
       candidates.flatMap(({ itemId, intake }) => {
         const teamId = intake.ticket.tracker?.teamId;
@@ -344,9 +356,7 @@ export function planTickets(
         existing.retry.includes(existing.key);
       if (!explicitRetry && (waiting(retries.get(itemKey)) || waiting(retries.get(teamKey)))) continue;
 
-      const stored = await readTogether(context, (read) => read.researchReport(itemId)).catch(
-        () => "unreadable" as const,
-      );
+      const stored = await storage.report(context, itemId).catch(() => "unreadable" as const);
       if (signal.aborted) return;
       if (stored === null) {
         await writePrivateJson(statusFile, {
@@ -694,7 +704,7 @@ export function planTickets(
         process.stderr.write(`Cannot publish plan tickets for ${projectId}.\n`);
         minutes = Math.min(minutes * 2, 30);
       }
-      await pause(minutes * 60_000, "plans", { signal, ref: false }).catch(() => {});
+      await wait(minutes * 60000, signal).catch(() => {});
     }
   }
 

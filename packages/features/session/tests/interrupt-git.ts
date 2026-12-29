@@ -1,6 +1,6 @@
 import { afterEach, mock, spyOn } from "bun:test";
-import childProcess, { type ExecFileOptionsWithBufferEncoding } from "node:child_process";
 import fs from "node:fs/promises";
+import { failGit } from "./git.ts";
 
 afterEach(() => {
   mock.restore();
@@ -32,23 +32,12 @@ export function interruptGit(
   times = 1,
   cause: "killed" | "missing" | keyof typeof MESSAGES = "killed",
 ) {
-  const { execFile } = childProcess;
   let calls = 0;
-  spyOn(childProcess, "execFile").mockImplementation(
-    (
-      file: string,
-      args: string[],
-      options: ExecFileOptionsWithBufferEncoding,
-      done: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
-    ) => {
-      if (file !== "git" || !args.includes(command) || ++calls > times) return execFile(file, args, options, done);
-      if (cause === "missing") return execFile("./missing-git", args, options, done);
-      const how = cause === "killed" ? { killed: true, signal: "SIGKILL" } : { killed: false, code: 128 };
-      const stderr = cause === "killed" ? "" : MESSAGES[cause];
-      const error = Object.assign(new Error("private arguments"), how);
-      queueMicrotask(() => done(error, Buffer.alloc(0), Buffer.from(stderr)));
-      return {};
-    },
-  );
+  failGit((step) => {
+    if (step !== command || ++calls > times) return;
+    if (cause === "missing") return { code: "ENOENT", stderr: "" };
+    if (cause === "killed") return { code: 1, killed: true, stderr: "" };
+    return { code: 128, stderr: MESSAGES[cause] };
+  });
   return () => calls;
 }

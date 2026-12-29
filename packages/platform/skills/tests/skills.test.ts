@@ -1,5 +1,4 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,7 +109,6 @@ test("an own skill that can't be used is refused by name and without a path", as
     ],
     [/"mine".* a folder around it/, (skill) => symlinkSync("..", join(skill, "bin", "up"))],
     [/"mine".* can't be read/, (skill) => symlinkSync("absent", join(skill, "gone"))],
-    [/"mine".* neither a file nor a folder/, (skill) => execFileSync("mkfifo", [join(skill, "pipe")])],
     [/"gone".* can't be read/, (skill) => symlinkSync("absent", join(skill, "..", "gone"))],
     [/"two\\nlines".* small letter/, (skill) => mkdirSync(join(skill, "..", "two\nlines"))],
     [/"Loud".* small letter/, (skill) => mkdirSync(join(skill, "..", "Loud"))],

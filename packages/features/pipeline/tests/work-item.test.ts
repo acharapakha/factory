@@ -1,5 +1,5 @@
 // WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
-// contract, and every history replays (harness.ts, contract-checks.ts).
+// contract, in every history (harness.ts, contract-checks.ts).
 
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
 import { inspect } from "node:util";
@@ -14,7 +14,6 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
-import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
@@ -57,6 +56,50 @@ describe("WorkItemWorkflow", () => {
     lab = await Lab.open();
   });
   afterAll(() => lab.env.teardown());
+
+  // Temporal applies each child's close policy even if a terminated item cannot run its cleanup.
+  test("parent close conformance for admission, shared steps and task runs", async () => {
+    const plan = { stagePlans: { build: stage(task("t1", "held")) } };
+    const expected = [
+      ["admission step", "TERMINATED"],
+      ["shared step", "RUNNING"],
+      ["task run", "CANCELLED"],
+    ] as const;
+    const terminate = async (item: Item) => {
+      const parent = lab.env.client.workflow.getHandle(`wi/${item.itemId}`);
+      await parent.terminate();
+      await lab.env.idle();
+      expect((await parent.describe()).status.name).toBe("TERMINATED");
+      await expect(parent.result()).rejects.toMatchObject({ name: "WorkflowFailedError" });
+    };
+    const observed: string[][] = [];
+    await lab.item(
+      plan,
+      {
+        "intake.prepareAdmission.v1": async () => ({ variant: "held", reasonRef: "repository_read" }),
+        "humanDesk.requestStep.v1": async () => ({ stepId: "access-test", state: "preparing" }),
+      },
+      async (item) => {
+        await item.called("humanDesk.requestStep.v1");
+        expect(await item.child("hs/access-test")).toBe("RUNNING");
+        await terminate(item);
+        observed.push(["admission step", await item.child("hs/access-test")]);
+      },
+    );
+    await lab.item(plan, {}, async (item) => {
+      const { runs } = await item.until("running", running(1));
+      const stepId = "shared-test";
+      await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId, assignmentId: "t1" });
+      await item.until("waiting", running(0));
+      await terminate(item);
+      observed.push(
+        ["shared step", await item.child(`hs/${stepId}`)],
+        ["task run", await item.child(`run/${Object.keys(runs)[0]}`)],
+      );
+      await item.endStep(stepId);
+    });
+    expect<unknown>(observed).toStrictEqual(expected);
+  });
 
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
   test("research checks on signal and recovers a lost direction signal without shipping", async () => {
@@ -120,8 +163,7 @@ describe("WorkItemWorkflow", () => {
       const plan = (id: string) =>
         stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
       let calls = 0;
-      const host = await Worker.create({
-        connection: lab.env.nativeConnection,
+      const host = lab.env.worker({
         taskQueue: "run.fixture",
         activities: contractChecked({
           "session.reproduce.v1": async ({ resultDigest }) => {
@@ -210,8 +252,7 @@ describe("WorkItemWorkflow", () => {
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
     const started = Promise.withResolvers<void>();
     const over = Promise.withResolvers<void>();
-    const host = await Worker.create({
-      connection: lab.env.nativeConnection,
+    const host = lab.env.worker({
       taskQueue: "run.fixture",
       activities: contractChecked({
         "session.reproduce.v1": async ({ resultDigest }) => {
@@ -256,7 +297,7 @@ describe("WorkItemWorkflow", () => {
           try {
             await started.promise;
             await item.command({ variant: "cancel" });
-            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            await lab.env.idle();
             // Waiting for the result would let the server skip to the end of the activity's time.
             const { status } = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).describe();
             if (status.name !== "RUNNING") expect.unreachable();
@@ -480,7 +521,7 @@ describe("WorkItemWorkflow", () => {
         { "humanDesk.requestStep.v1": () => desk.promise },
         async (item) => {
           const { runs } = await item.until("asked", () => item.inputs("humanDesk.requestStep.v1").length === 1);
-          while ((await item.child(`run/${Object.keys(runs)[0]}`)) !== "COMPLETED");
+          expect(await item.child(`run/${Object.keys(runs)[0]}`)).toBe("COMPLETED");
           desk.resolve({ stepId: "hs-setup", state: "with_human" });
           await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-setup"));
           await item.closeStep("hs-setup", "t1");
@@ -852,7 +893,7 @@ describe("WorkItemWorkflow", () => {
   // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
   test("continue-as-new carries the state, the command keys and a pending migration", async () => {
     const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
-    // Its own server: the shared one can stop skipping time after a run continued as new.
+
     const own = await Lab.open();
     await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
       await item.until("running", running(1));
@@ -988,7 +1029,7 @@ describe("WorkItemWorkflow", () => {
         await item.withdrawn("hs-done");
         await item.closeStep("hs-done", "t1");
         await item.command({ variant: "resume" });
-        await item.until("closed", (s) => s.item.tag === "closed");
+        expect((await item.result()).item.tag).toBe("closed");
         if (item.inputs("humanDesk.requestStep.v1").length !== 1) expect.unreachable();
       },
     );
@@ -1016,7 +1057,6 @@ describe("WorkItemWorkflow", () => {
   // Why: the desk can answer after the item let go of the task. Its step must be withdrawn, not left with a dead waiter.
   for (const end of ["revocation", "cancel"] as const) {
     test(`a setup step the desk opens after a ${end} is withdrawn`, async () => {
-      // Its own server: the shared one can stop skipping time after a step's workflow outlives a cancelled item.
       const own = await Lab.open();
       onTestFinished(() => own.env.teardown());
       const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();

@@ -1,8 +1,8 @@
 import { expect } from "bun:test";
-import { ApiError, type createClient } from "@acharapakha/factory-contracts/sdk";
+import type { createClient } from "@acharapakha/factory-contracts/sdk";
 
 type Client = ReturnType<typeof createClient>;
-const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+const problem = (code: string) => ({ problem: { code } });
 
 async function pages<T>(
   read: (input: { limit: number; cursor?: string }) => Promise<{ rows: T[]; next?: string }>,

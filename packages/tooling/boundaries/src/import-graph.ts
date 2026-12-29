@@ -125,6 +125,9 @@ function verdict(position: Position, to: Charted | undefined, pkg: string | unde
     return pick(rules, zones === ZONES);
   }
   const target = to.charter.kind;
+  if (target === "testkit" && kind === "app" && from.charter.bin !== undefined) {
+    return test ? undefined : "client-contracts-only";
+  }
   if (target === "testkit" || target === "tooling") return test ? undefined : "import-matrix";
   const folder = to.unit.folder;
   switch (kind) {

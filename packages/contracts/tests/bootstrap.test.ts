@@ -1,12 +1,12 @@
 // The error bootstrap and negotiation shapes, black box: the exported validators and status map, and the
-// contracts CLI's `frozen` check over a changed copy of the bootstrap family.
+// the `frozen` check over a changed copy of the bootstrap family.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import { frozen as checkFrozen } from "../scripts/frozen.ts";
 import * as contracts from "../src/index.ts";
 import {
   type BootstrapProblem,
@@ -19,7 +19,6 @@ import {
 } from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
 
 function readJson(path: string): { readonly value: unknown } {
   const parsed: { value: unknown } = JSON.parse(readFileSync(path, "utf8"));
@@ -113,22 +112,12 @@ test("rate_limited has a status and is a bootstrap code, not a business one", ()
   expect(contracts.validateProblem(limited)).toBe(false);
 });
 
-interface Finding {
-  readonly rule: string;
-  readonly file: string;
-  readonly what: string;
+async function frozen(root: string) {
+  const findings = await checkFrozen(root);
+  return { code: findings.length ? 1 : 0, findings };
 }
-
-function frozen(root: string): { code: number | null; findings: Finding[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "frozen", "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: { findings: Finding[] } = JSON.parse(r.stdout);
-  return { code: r.status, findings: parsed.findings };
-}
-
 /** A copy of the bootstrap family, its frozen baseline and the format predicates, to change without touching the real tree. */
-function withCopy(body: (dir: string) => void): void {
+async function withCopy(body: (dir: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "contracts-frozen-"));
   try {
     cpSync(join(PACKAGE, "schemas", "bootstrap"), join(dir, "schemas", "bootstrap"), { recursive: true });
@@ -142,7 +131,7 @@ function withCopy(body: (dir: string) => void): void {
     ]) {
       cpSync(join(PACKAGE, file), join(dir, file));
     }
-    body(dir);
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -161,11 +150,11 @@ function edit(dir: string, name: string, from: string, to: string): void {
 const BASELINE = "published/bootstrap/v1";
 
 // Why: new codes and better documentation are the only changes an old client survives; they must pass.
-test("the frozen check accepts a new code and changed documentation", () => {
-  withCopy((dir) => {
+test("the frozen check accepts a new code and changed documentation", async () => {
+  await withCopy(async (dir) => {
     edit(dir, "BootstrapProblem", "        rate_limited,\n", "        rate_limited,\n        quota_exhausted,\n");
     edit(dir, "VersionsResponse", "description: Every major served", "description: All majors served");
-    expect(frozen(dir)).toStrictEqual({ code: 0, findings: [] });
+    expect(await frozen(dir)).toStrictEqual({ code: 0, findings: [] });
   });
 });
 
@@ -174,7 +163,7 @@ test("the frozen check accepts a new code and changed documentation", () => {
 // removed code, a new code outside the code pattern, a reference into a family that moves on its own, a
 // shape gone or new), in the baseline edited along with it or deleted with it, or in the code that
 // turns the text into a validator (format predicates, generator, format and annotation lists, Ajv version), which the text does not show.
-test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", () => {
+test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", async () => {
   const schema = (name: string): string => `schemas/bootstrap/${name}.schema.yaml`;
   const cases: [string, (dir: string) => void, [string, ...string[]]][] = [
     [
@@ -283,9 +272,9 @@ test("the frozen check rejects any other change to the bootstrap family, at each
     ],
   ];
   for (const [name, change, files] of cases) {
-    withCopy((dir) => {
+    await withCopy(async (dir) => {
       change(dir);
-      const r = frozen(dir);
+      const r = await frozen(dir);
       expect(r.code, name).toBe(1);
       expect(
         r.findings.map((f) => [f.rule, f.file]),

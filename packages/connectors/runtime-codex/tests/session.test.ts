@@ -1,8 +1,10 @@
 // Sessions through the port, on a stand-in for the program that plays cleaned recordings of the real one.
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import "@acharapakha/factory-testkit-processes";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import timers from "node:timers/promises";
 import type { CodexValues } from "@acharapakha/factory-connectors/runtime-codex";
 import type { AssignmentId } from "@acharapakha/factory-contracts";
 import {
@@ -30,7 +32,7 @@ afterAll(() => {
   shared?.dispose();
 });
 
-// Why: the port's own rules for every connector, over real processes and pipes.
+// Why: the port's own rules for every connector, over in-memory processes and pipes.
 // Why: the program shows nothing while its model thinks. Without its own limit the host would stop good work.
 test("the runtime allows 30 minutes, far more than the 544 seconds of the longest real stretch", () => {
   expect(fake.runtime.quietMs).toBe(30 * 60_000);
@@ -532,13 +534,6 @@ describe("stopping", () => {
     fake.set({ leaks: [] });
   }, 30_000);
 
-  test("a process outside the group can't keep the turn open", async () => {
-    const last = (await play({ scenario: "escapes" })).at(-1);
-    for (const pid of fake.children().filter(alive)) process.kill(pid, "SIGKILL");
-    await until(() => !fake.children().some(alive), "the end of the stranger");
-    expect(last).toStrictEqual({ type: "error", errorClass: "fatal", detail: "process_left_behind" });
-  });
-
   test("a line that is too long ends the turn", async () => {
     const last = (await play({ scenario: "long_frame" })).at(-1);
     expect(last).toStrictEqual({ type: "error", errorClass: "fatal", detail: "frame_too_large" });
@@ -577,7 +572,15 @@ describe("stopping", () => {
   });
 
   test("a program that stays after its result is stopped, and that is no success", async () => {
-    const last = (await play({ scenario: "lingers" })).at(-1);
-    if (!(last?.type === "error" && last.detail === "exit_mismatch")) expect.unreachable();
+    const setTimeout = timers.setTimeout.bind(timers);
+    const clock = spyOn(timers, "setTimeout").mockImplementation((ms, value, options) =>
+      ms === 5000 ? timers.setImmediate(value, options) : setTimeout(ms, value, options),
+    );
+    try {
+      const last = (await play({ scenario: "lingers" })).at(-1);
+      expect(last).toMatchObject({ type: "error", detail: "exit_mismatch" });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

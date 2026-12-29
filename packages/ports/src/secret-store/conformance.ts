@@ -1,6 +1,6 @@
 // The secret-store conformance suite. A connector's test file calls `secretStoreConformance`
 // with a factory for a fresh, empty store; every case goes through the port and nothing else.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { inspect } from "node:util";

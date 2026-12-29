@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { inspect } from "node:util";
 import type { ProjectId } from "@acharapakha/factory-contracts";
+import { createAccount, issueCredentials, pushAccount, rotateAccount } from "@acharapakha/factory-platform/bus";
 import { parseCreds } from "@nats-io/jwt";
-import { createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/provision.ts";
 
 const keys = createAccount("10000000-0000-4000-8000-000000000001" as ProjectId);
 

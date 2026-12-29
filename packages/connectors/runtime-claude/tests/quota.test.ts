@@ -1,28 +1,39 @@
 // What is left of the plan, asked from a stand-in. The real program is never started here.
 
 import { expect, onTestFinished, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { type ClaudeHost, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { validateQuotaObservation } from "@acharapakha/factory-contracts";
 
 async function read(printed: string) {
   const root = mkdtempSync(join(tmpdir(), "claude-quota-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const program = join(root, "claude");
-  writeFileSync(join(root, "answer"), printed);
-  const version = 'if [ "$1" = "--version" ]; then echo "2.1.358 (Claude Code)"; exit; fi';
-  writeFileSync(program, `#!/bin/sh\n${version}\necho "$@" > '${root}/asked'\ncat '${root}/answer'\n`, { mode: 0o700 });
-  const runtime = claudeRuntime({
-    program,
-    profile: { model: "claude-opus-5-6", effort: "medium" },
-    tools: ["mcp__factory__ping"],
-    runToken: () => expect.unreachable("no session starts"),
-  });
+  writeFileSync(program, "stand-in", { mode: 0o700 });
+  const commands: string[][] = [];
+  const host: ClaudeHost = {
+    launch: async () => expect.unreachable("no session starts"),
+    runBounded: async () => expect.unreachable("no bounded command"),
+    runBriefly: async ({ args }) => {
+      if (args[0] === "--version") return "2.1.358 (Claude Code)\n";
+      commands.push([...args]);
+      return printed;
+    },
+  };
+  const runtime = claudeRuntime(
+    {
+      program,
+      profile: { model: "claude-opus-5-6", effort: "medium" },
+      tools: ["mcp__factory__ping"],
+      runToken: () => expect.unreachable("no session starts"),
+    },
+    host,
+  );
   const reading = await runtime.pollQuota("host-login");
   expect(validateQuotaObservation(reading)).toBeTruthy();
-  expect(readFileSync(join(root, "asked"), "utf8")).toMatch(/^--print \/usage /);
+  expect(commands[0]?.join(" ")).toMatch(/^--print \/usage /);
   return reading;
 }
 const answer = (result: string, more = {}) => JSON.stringify({ type: "result", is_error: false, result, ...more });

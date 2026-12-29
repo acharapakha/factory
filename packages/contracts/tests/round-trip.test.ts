@@ -4,10 +4,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { HTTP_STATUS, problemType } from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { EventSource } from "eventsource";
 import createClient from "openapi-fetch";
-import { digest, type JsonValue } from "../src/digest.ts";
-import { HTTP_STATUS, problemType } from "../src/index.ts";
 import { isPlainRecord, type RoundTripHarness, startRoundTripHarness, withMcpClient } from "./round-trip-harness.ts";
 
 interface CasesFile {
@@ -54,16 +54,11 @@ interface SharedFixturePaths {
 /** Connects an EventSource, runs `trigger`, and resolves with the first received event's parsed JSON data. */
 function receiveSseJson(url: string, trigger: () => void): Promise<Record<string, JsonValue>> {
   return new Promise((resolve, reject) => {
-    const es = new EventSource(url);
+    const es = new EventSource(url, { fetch: harness.fetch });
     const finish = (fn: () => void): void => {
-      clearTimeout(timer);
       es.close();
       fn();
     };
-    const timer = setTimeout(
-      () => finish(() => reject(new Error(`timed out waiting for SSE event from ${url}`))),
-      5_000,
-    );
     es.addEventListener("open", () => {
       try {
         trigger();
@@ -101,8 +96,8 @@ afterAll(async () => {
 // object, and "€😀") must survive round-tripping through HTTP, MCP (streamable HTTP) and SSE with an
 // identical RFC 8785 canonical digest, and every envelope/response must satisfy its published schema.
 test("every valid shared fixture round-trips with identical canonical digest over HTTP, MCP and SSE", async () => {
-  const httpClient = createClient<SharedFixturePaths>({ baseUrl: harness.baseUrl });
-  await withMcpClient(harness.mcpUrl, "round-trip-client", async (mcpClient) => {
+  const httpClient = createClient<SharedFixturePaths>({ baseUrl: harness.baseUrl, fetch: harness.fetch });
+  await withMcpClient(harness.fetch, harness.mcpUrl, "round-trip-client", async (mcpClient) => {
     for (const sample of CASES.valid) {
       const expectedDigest = digest(sample.value);
 
@@ -171,7 +166,7 @@ test("every surface rejects an extra field over the wire", async () => {
   const withExtra: Record<string, JsonValue> = { ...BASE_VALID, unexpectedExtra: "nope" };
 
   // 1. HTTP surface via openapi-fetch.
-  const httpClient = createClient<SharedFixturePaths>({ baseUrl: harness.baseUrl });
+  const httpClient = createClient<SharedFixturePaths>({ baseUrl: harness.baseUrl, fetch: harness.fetch });
   const posted = await httpClient.POST("/v1/projects/{projectId}/shared-fixture", {
     params: { path: { projectId: "proj-1" } },
     body: { schemaId: "urn:factory:shared:SharedFixture:1", commandId: "cmd-extra-field", payload: withExtra },
@@ -186,7 +181,7 @@ test("every surface rejects an extra field over the wire", async () => {
   expect(posted.error?.type, "HTTP rejection must return problem type URI").toBe(problemType("invalid_request"));
 
   // 2. MCP surface via @modelcontextprotocol/client: assert input-validation error (not a transport/500 failure).
-  await withMcpClient(harness.mcpUrl, "round-trip-client-extra", async (mcpClient) => {
+  await withMcpClient(harness.fetch, harness.mcpUrl, "round-trip-client-extra", async (mcpClient) => {
     const result = await mcpClient.callTool({ name: "echo_shared_fixture", arguments: withExtra });
     expect(result.isError, "MCP must return a tool error for an extra field").toBe(true);
     const errorText = Array.isArray(result.content)

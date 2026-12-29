@@ -1,75 +1,25 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
-
-async function queueAt(baseUrl: string, ...args: string[]) {
-  const env = await factoryEnvironment(baseUrl);
-  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-  return new Promise<string>((resolve, reject) => {
-    execFile(process.execPath, [main, "queue", ...args], { env, timeout: 5000 }, (error, stdout) =>
-      error ? reject(error) : resolve(stdout),
-    );
-  });
-}
+import { expect, test } from "bun:test";
+import { cli, factoryEnvironment } from "./cli-fixture.ts";
+import { setup, terminalServer } from "./scenario.ts";
 
 async function queue(scenario: string, ...args: string[]) {
-  const { baseUrl } = await terminalServer(scenario);
-  return queueAt(baseUrl, ...args);
+  const result = await (await setup(scenario)).run("queue", ...args);
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
 }
-
 /** The board's stand-in, with any list of tickets. `work` names what it says about the factory's items. */
 async function boardQueue(
   work: string,
   tickets: readonly object[],
   { complete = true, asking = false, refusalCodes = "" } = {},
 ) {
-  const child = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "--eval",
-      `
-    import { JsonWithHeaders, OperationProblem, startHttp } from "./src/bindings/http.ts";
-    import { startStandIn } from "./tests/stand-in/server.ts";
-    const list = { tickets: JSON.parse(process.env.TICKETS), complete: process.env.COMPLETE === "true",
-      backlog: { count: 0, complete: true } };
-    const { baseUrl } = await startStandIn({ startHttp, OperationProblem }, {
-      scenario: process.env.WORK,
-      queue: () => {
-        const body = { projectId: "proj-1", source: "tracker", asking: process.env.ASKING === "true",
-          answer: { at: new Date().toISOString(), list } };
-        return process.env.REFUSALS ? new JsonWithHeaders(body, { "Factory-Ticket-Label-Refusals": process.env.REFUSALS }) : body;
-      },
-    });
-    // The test process is gone, however it ended.
-    process.on("disconnect", () => process.exit());
-    process.send(baseUrl);
-  `,
-    ],
-    {
-      cwd: new URL("../../api/", import.meta.url),
-      env: {
-        WORK: work,
-        TICKETS: JSON.stringify(tickets),
-        COMPLETE: String(complete),
-        ASKING: String(asking),
-        REFUSALS: refusalCodes,
-      },
-      stdio: ["ignore", "ignore", "inherit", "ipc"],
-    },
-  );
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  if (!(typeof baseUrl === "string")) expect.unreachable();
-  return queueAt(baseUrl);
+  const list = { tickets, complete, backlog: { count: 0, complete: true } };
+  const body = { projectId: "proj-1", source: "tracker", asking, answer: { at: new Date().toISOString(), list } };
+  const { baseUrl } = terminalServer(work, undefined, undefined, { body, refusalCodes });
+  const result = await cli(await factoryEnvironment(baseUrl), ["queue"]);
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
 }
-
 const ticket = (number: number, state = "unstarted") => ({
   key: `EX-${number}`,
   title: `Title of EX-${number}`,
@@ -81,6 +31,7 @@ const ticket = (number: number, state = "unstarted") => ({
   dependsOn: [],
 });
 
+// Why: A label conflict should block only the affected ticket.
 test("queue shows each label refusal beside its ticket and leaves allowed tickets ready", async () => {
   const text = await boardQueue("all-ended", [ticket(1), ticket(2), ticket(3)], { refusalCodes: "cd-" });
   expect(text).toMatch(/\nReady: 1\n {2}EX-3:/);
@@ -144,6 +95,7 @@ test("queue names the open item instead of offering a start, with the project th
   );
 });
 
+// Why: The owner needs a start command only when there is capacity and work.
 test("queue offers a start when no item is open and a ticket is ready", async () => {
   const offered = /\nStart a ticket with: node apps\/cli\/src\/main\.ts start <ticket>\n$/;
   expect(await queue("nothing-started")).toMatch(offered);
@@ -155,12 +107,14 @@ test("queue offers a start when no item is open and a ticket is ready", async ()
   expect(await boardQueue("no-work-list", [ticket(1)])).toMatch(offered);
 });
 
+// Why: A truncated queue may hide a ready ticket.
 test("queue says that there is none to start only when the list is complete and no ticket is ready", async () => {
   const none = /\nNo ticket is ready, so there is none to start\.\n$/;
   expect(await boardQueue("all-ended", [])).toMatch(none);
   expect(await boardQueue("all-ended", [], { complete: false })).toMatch(/\nStart a ticket with: [^\n]*\n$/);
 });
 
+// Why: A long list needs a visible indication of omitted tickets.
 test("queue names the tickets in progress, the first ten of them when there are more", async () => {
   const started = Array.from({ length: 11 }, (_, index) => ticket(index + 1, "started"));
   const text = await boardQueue("all-ended", started);

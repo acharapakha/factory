@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as pause, setImmediate } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { validateAssemblyReceipt, validateItemId, validateTurnExecution } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { aFence } from "@acharapakha/factory-testkit";
@@ -70,7 +70,7 @@ function pair() {
     const provision = host.calls["session.provision.v1"];
     const results = await Promise.all([provision(f.receipt), provision(second)]);
     for (const ready of results) {
-      expect(ready.variant, JSON.stringify(ready)).toBe("ready");
+      if (ready.variant !== "ready") expect.unreachable(JSON.stringify(ready));
       tokens.set(ready.fence.runId, ready.tokenHash);
     }
     return { ...host, provision, endOther: () => endOther(host) };
@@ -143,7 +143,7 @@ test("a reproduction takes a place beside one session, and the next run waits fo
     ready = true;
     return result.variant;
   });
-  await pause(100);
+  await setImmediate();
   if (ready) expect.unreachable();
   over.resolve();
   expect((await reproduced).outcome).toStrictEqual({ variant: "refused", reason: "invalid_test" });

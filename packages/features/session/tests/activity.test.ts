@@ -1,3 +1,5 @@
+const http: { fetch(url: string, init: RequestInit): Promise<Response> } = globalThis;
+
 import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
@@ -60,8 +62,8 @@ test("a replay cannot renew activity and a fresh heartbeat can resume it without
 
 test("an early timer still expires unread rows at six seconds", () => {
   let now = 0;
-  spyOn(performance, "now").mockImplementation(() => now);
   jest.useFakeTimers();
+  spyOn(performance, "now").mockImplementation(() => now);
   const buffer = activityBuffer();
   buffer.publish({ ...target, batch: 1, rows: [row(1)] });
   now = 5999.5;
@@ -89,11 +91,11 @@ test("only the latest 200 rows of each of the ten most recent executions remain"
 // A slow request and a lost batch must leave room for recent rows and the last timing sample.
 test("the publisher drops oldest rows, limits posts and never retries a failed request", async () => {
   let now = 0;
-  spyOn(performance, "now").mockImplementation(() => now);
   jest.useFakeTimers();
+  spyOn(performance, "now").mockImplementation(() => now);
   const first = Promise.withResolvers<Response>();
   const posts: unknown[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
+  spyOn(http, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
     posts.push(JSON.parse(String(init.body)));
     if (posts.length === 1) return first.promise;
     throw new Error("offline");
@@ -132,10 +134,10 @@ test("the publisher drops oldest rows, limits posts and never retries a failed r
 // The previous turn's final update can be lost even when the next turn starts in the same millisecond.
 test("a new logical turn or fence starts its own batch and discards pending rows", async () => {
   let now = 0;
-  spyOn(performance, "now").mockImplementation(() => now);
   jest.useFakeTimers();
+  spyOn(performance, "now").mockImplementation(() => now);
   const posts: unknown[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
+  spyOn(http, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
     posts.push(JSON.parse(String(init.body)));
     return Response.json({ answer: true });
   });
@@ -157,7 +159,7 @@ test("a new logical turn or fence starts its own batch and discards pending rows
 
 // A mapper regression must be caught before a private field leaves the runner, even if the API would reject it.
 test("invalid observations never reach the network", async () => {
-  const calls = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ answer: true }));
+  const calls = spyOn(http, "fetch").mockImplementation(async () => Response.json({ answer: true }));
   const live = liveAnswers({ url: "http://127.0.0.1:1", key: randomBytes(32).toString("base64url") });
   const bad = { ...row(1), arguments: "private" };
   const timing = { logicalTurn, fence, startMs: 102, endMs: 900, toolMs: 1, callCount: 1, incomplete: false };
@@ -205,7 +207,7 @@ test("live text survives silence, respects both window limits and leaves with th
 test("the second go of a turn waits for what the first still sends", async () => {
   const posts: unknown[] = [];
   const first = Promise.withResolvers<void>();
-  spyOn(globalThis, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
+  spyOn(http, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     if (body.message) posts.push(body.message.sequence);
     if (body.message?.sequence === 1) await first.promise;
@@ -238,7 +240,7 @@ test("the second go of a turn waits for what the first still sends", async () =>
 
 test("interleaved turns publish live text and activity batches independently", async () => {
   const posts: unknown[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
+  spyOn(http, "fetch").mockImplementation(async (_url: string, init: RequestInit) => {
     posts.push(JSON.parse(String(init.body)));
     return Response.json({ answer: true });
   });

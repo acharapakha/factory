@@ -9,17 +9,17 @@ const GAPS: readonly { readonly name: string; readonly missing: string; readonly
   {
     name: "liveFacts is uncached",
     missing: "the webhooks and integrations of a team",
-    stopsAt: /'unknown' !== \[\]/,
+    stopsAt: /^initial integrations: expected \[\], received "unknown"$/,
   },
   {
     name: "getIssue emits per-revision authorship evidence",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /\+ 1700000401500\n- null/,
+    stopsAt: /^comment edit time: expected null, received 1700000401500$/,
   },
   {
     name: "pollChanges drains multi-page windows",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /\+ 1700002002400\n- null/,
+    stopsAt: /^comment edit time: expected null, received 1700002002400$/,
   },
 ];
 
@@ -32,9 +32,7 @@ describe("work-source conformance: linear-agent", () => {
     } else {
       // Why: a gap that closes, or that turns into another failure, must be noticed instead of staying on this list.
       test(`cannot pass, Linear's agent tools do not return ${gap.missing}: ${name}`, async () => {
-        await expect(run).rejects.toThrow(
-          expect.toSatisfy((error) => error instanceof assert.AssertionError && gap.stopsAt.test(error.message)),
-        );
+        await expect(run()).rejects.toThrow(gap.stopsAt);
       });
     }
   }

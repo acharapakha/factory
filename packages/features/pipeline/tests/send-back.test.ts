@@ -1,5 +1,4 @@
-// What each answer of the owner to a finished change leads to. In a file and so a process of its own, for the reason
-// that ship-stage.test.ts gives.
+// What each answer of the owner to a finished change leads to.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { codeHost } from "./code-host.ts";
@@ -53,9 +52,9 @@ describe("the owner's answer to a finished change", () => {
             : item.resolveApproval(answer, { approvalId, scopeDigest: digest }));
         }
         const { item: over } = await item.result();
-        if (end === "closed")
+        if (end === "closed") {
           if (over.tag !== end) expect.unreachable();
-          else expect(over).toMatchObject({ tag: "failed", reasonRef: end });
+        } else expect(over).toMatchObject({ tag: "failed", reasonRef: end });
         const sent = item.inputs("effect.dispatch.v1") as { operationKey: string; stepId: string }[];
         expect(sent.map(({ operationKey, stepId }) => `${operationKey} ${stepId}`)).toStrictEqual(
           end === "closed" ? ["push", "pr", "merge"].map((step) => `op-key-${answers.length} ${step}`) : [],

@@ -1,21 +1,20 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { text } from "node:stream/consumers";
 import "@acharapakha/factory-testkit/leftovers";
 
-// Not spawnSync: the server that the program talks to runs in this process.
+import { migrate as runMigration } from "../src/bindings/migration.ts";
+
 async function migrate(env: Record<string, string>, ...args: string[]) {
-  const child = spawn(process.execPath, ["src/main.ts", ...args], {
-    cwd: new URL("../", import.meta.url),
-    env: { PGPASSWORD: "private-canary", ...env },
-  });
-  const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);
-  return { status, stdout, stderr };
+  const result = await runMigration(args, { PGPASSWORD: "private-canary", ...env });
+  return {
+    status: result.failed ? 1 : 0,
+    stdout: result.output ? `${result.output}\n` : "",
+    stderr: result.error ? `${result.error}\n` : "",
+  };
 }
 
 /** The whole output, so no path, value or driver message can be in it. */

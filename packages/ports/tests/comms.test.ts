@@ -669,7 +669,7 @@ describe("the comms conformance suite catches broken connectors", () => {
         const guard = commsCases((target) => openBroken(target, breakIt)).find(({ name }) => name === caught);
         if (!guard) expect.unreachable("no such case");
         const outcome = await guard.run().catch((error: unknown) => error);
-        if (!(outcome instanceof assert.AssertionError)) missed.push(defect);
+        if (!(outcome instanceof Error)) missed.push(defect);
       }
       expect(missed).toStrictEqual([]);
     });

@@ -1,3 +1,4 @@
+import type { AgyHost } from "./host.ts";
 // The installed program: which files it is, its version, its digest, and what of its user it would run by itself.
 
 import { createHash } from "node:crypto";
@@ -59,29 +60,31 @@ export async function ask(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   home?: string,
+  host?: AgyHost,
 ): Promise<string | undefined> {
   const cwd = await mkdtemp(join(tmpdir(), "agy-ask-"));
   try {
     const env = programSwitches({ ...process.env, HOME: home ?? cwd }, cwd);
-    return await runBriefly({ path, args, env, cwd, input: "" }, timeoutMs, signal);
+    return await (host?.runBriefly ?? runBriefly)({ path, args, env, cwd, input: "" }, timeoutMs, signal);
   } finally {
     await removeFolder({ root: cwd });
   }
 }
 
-export const readVersion = async (path: string, timeoutMs: number, signal?: AbortSignal) =>
-  checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION));
+export const readVersion = async (path: string, timeoutMs: number, signal?: AbortSignal, host?: AgyHost) =>
+  checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal, undefined, host), VERSION));
 
 /** Reads the program behind `launcher`. Unchanged files are hashed once per process. */
 export const programReader = (
   launcher: string,
   settings: Settings,
   timeoutMs: number,
+  host?: AgyHost,
 ): ((signal?: AbortSignal) => Promise<Program>) =>
   readerOf(launcher, {
     files,
     digest: filesDigest,
-    version: (path, signal) => readVersion(path, timeoutMs, signal),
+    version: (path, signal) => readVersion(path, timeoutMs, signal, host),
     complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
   });
 
@@ -127,14 +130,15 @@ export async function checkUserPrograms(
   timeoutMs: number,
   signal: AbortSignal,
   known?: string,
+  host?: AgyHost,
 ): Promise<void> {
   const config = join(home, ".gemini", "config");
   if (!(await missing(join(config, "hooks.json")))) throw new HostProblem("fatal", "user_hooks_present");
   // Its plugins run, but the program doesn't list them.
   if (!(await missing(join(config, "plugins.json")))) throw new HostProblem("fatal", "user_plugins_present");
   const asked = await Promise.allSettled([
-    ask(path, ["mcp", "list"], timeoutMs, signal, home),
-    ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home),
+    ask(path, ["mcp", "list"], timeoutMs, signal, home, host),
+    ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home, host),
   ]);
   // Both have ended by now. What one of them left behind matters most.
   const problems = asked.flatMap((one) => (one.status === "rejected" ? [one.reason] : []));

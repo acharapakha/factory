@@ -1,6 +1,5 @@
 import { expect, onTestFinished } from "bun:test";
 import { readFileSync } from "node:fs";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import * as wire from "@acharapakha/factory-contracts";
@@ -12,10 +11,8 @@ import {
   hostQueue,
 } from "@acharapakha/factory-contracts/temporal";
 import type { RunInterval } from "@acharapakha/factory-features/session/workflows";
-import { forReplay } from "@acharapakha/factory-testkit/replay";
-import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
-import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkerOptions, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/memory-temporal";
+import type { WorkerOptions } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 
 export const at = "2026-01-01T00:00:00.000Z";
@@ -318,20 +315,10 @@ function timingSink(intervals: RunInterval[]) {
 }
 
 export class Lab {
-  env!: TestWorkflowEnvironment;
-  bundle!: WorkflowBundleWithSourceMap;
-  #replayed!: ReturnType<typeof forReplay>;
+  env!: MemoryTemporal;
   async open() {
-    this.env = await TestWorkflowEnvironment.createTimeSkipping();
-    const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    this.bundle = await bundleWorkflowCode({
-      logger: temporalLog,
-      workflowsPath,
-      workflowInterceptorModules: [workflowsPath],
-      // Every worker parses the source map. Without the sources' text it is much smaller, and still names file and line.
-      webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
-    });
-    this.#replayed = forReplay(this.bundle);
+    const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
+    this.env = new MemoryTemporal(await workflowBundle(path, [path]), activityNames);
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
@@ -344,7 +331,6 @@ export class Lab {
       intervals?: RunInterval[];
       hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
       legacyChoice?: boolean;
-      replayEachTask?: boolean;
       restartAt?: Promise<void>;
     },
     act?: () => Promise<void>,
@@ -360,77 +346,49 @@ export class Lab {
           return [[name, wire.implementActivity(name, fn).run]];
         }),
       );
-    const options = { connection: this.env.nativeConnection };
-    const intervals = f.intervals ?? [];
-    const startControl = () =>
-      Worker.create({
-        ...options,
-        activities: fakes("control"),
-        sinks: timingSink(intervals),
-        ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
-        taskQueue: CONTROL_QUEUE,
-        workflowBundle: this.bundle,
-        ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
-      });
-    const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
+    const control = this.env.worker({
+      activities: fakes("control"),
+      taskQueue: CONTROL_QUEUE,
+      sinks: timingSink(f.intervals ?? []),
+      ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
+    });
+    const host = this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
-    const poll = pollHost
-      ? await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue(pollHost) })
-      : undefined;
-    const workers = [host, ...(poll ? [poll] : [])];
-    const running = Promise.all(workers.map((w) => w.run()));
+    const poll = pollHost ? this.env.worker({ activities: fakes("host"), taskQueue: hostQueue(pollHost) }) : undefined;
     try {
-      const start = () =>
-        this.env.client.workflow.start("session.RunWorkflow.v1", {
-          taskQueue: CONTROL_QUEUE,
-          workflowId,
-          args: [f.start],
-          workflowExecutionTimeout: f.start.runId.startsWith("busy-") ? "9 days" : "5 days",
-        });
-      const first = await startControl();
-      const started = f.restartAt
-        ? await first.runUntil(async () => {
-            const handle = await start();
-            await f.restartAt;
-            return handle;
-          })
-        : undefined;
-      const control = started ? await startControl() : first;
-      return await control.runUntil(async () => {
-        const handle = started ?? (await start());
-        await act?.();
-        const histories = [];
-        let result: unknown;
-        try {
-          result = await handle.result();
-        } finally {
-          let runId: string | undefined = handle.firstExecutionRunId;
-          while (runId) {
-            const history = await this.env.client.workflow.getHandle(workflowId, runId).fetchHistory();
-            histories.push(history);
-            await Worker.runReplayHistory(
-              { workflowBundle: this.#replayed, sinks: timingSink(intervals) },
-              history,
-              workflowId,
-            );
-            runId =
-              history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
-          }
-        }
-        if (!wire.validateRunOutcome(result)) expect.unreachable();
-        return { result, histories };
+      const handle = await this.env.client.workflow.start("session.RunWorkflow.v1", {
+        taskQueue: CONTROL_QUEUE,
+        workflowId,
+        args: [f.start],
+        workflowExecutionTimeout: f.start.runId.startsWith("busy-") ? "9 days" : "5 days",
       });
+      if (f.restartAt) {
+        await f.restartAt;
+        await this.env.replay(workflowId);
+      }
+      await act?.();
+      const histories = [];
+      const result = await handle.result();
+      let runId: string | undefined = handle.firstExecutionRunId;
+      while (runId) {
+        const history = await this.env.client.workflow.getHandle(workflowId, runId).fetchHistory();
+        histories.push(history);
+        runId = history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
+      }
+      if (!wire.validateRunOutcome(result)) expect.unreachable();
+      return { result, histories };
     } finally {
-      for (const w of workers) if (w.getState() === "RUNNING") w.shutdown();
-      await running;
+      host.shutdown();
+      poll?.shutdown();
+      control.shutdown();
     }
   }
 }
 
 export const lab = new Lab();
 
-/** For a run that continues as new: the test server can stop skipping time after that. */
+/** Isolate runs that continue as new. */
 export async function ownLab() {
   const own = new Lab();
   await own.open();
@@ -627,8 +585,7 @@ export function cutOff(
     f.executions.push(i);
     if (f.executions.length > 1) return completion(i);
     await ends();
-    // A run that never asks ends its turn all the same, so the test fails and doesn't hang.
-    await Promise.race([read.promise, setTimeout(5_000, undefined, { ref: false })]);
+    await read.promise;
     throw new CancelledFailure("cut off");
   };
   f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId, fence }) => {
@@ -697,10 +654,7 @@ export function parent(count: number, on = lab) {
   return on.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
 }
 
-/**
- * Waits for its messages. Do this while `lab.run` works: the inbox needs the run's worker. The server can give its first
- * task to a worker that just stopped, and offers it again only after ten seconds. By then the run can be over.
- */
+/** Wait until the parent has handled the expected number of messages. */
 export async function received(inbox: Awaited<ReturnType<typeof parent>>) {
   await inbox.result();
 }

@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const APPLIED = JSON.parse(
@@ -43,7 +37,7 @@ async function factory(initial: object = {}, faults: Faults = {}) {
   const state = { draining: false, mode: "manual", maxOpen: 7, ...initial };
   const requests: string[] = [];
   const commands: Sent[] = [];
-  const server = createServer(async (request, response) => {
+  const baseUrl = fakeApi(async (request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     requests.push(`${request.method} ${pathname}`);
     const send = (body: unknown, status = 200) =>
@@ -74,29 +68,20 @@ async function factory(initial: object = {}, faults: Faults = {}) {
     }
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
     state,
     requests,
     commands,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "admission", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["admission", ...args]),
   };
 }
 
 const sent = (commands: readonly Sent[]) => commands.map(({ schemaId, payload }) => ({ schemaId, payload }));
 const SET = "urn:factory:intake:SetAdmission:1";
 
+// Why: The owner needs confirmation of the limit actually stored.
 test("auto sends one command with the limit and shows the new state", async () => {
   const { run, commands, requests } = await factory();
   const { status, stdout, stderr } = await run("auto", "--max-open", "3", "--command-id", "cmd-auto");
@@ -109,12 +94,14 @@ test("auto sends one command with the limit and shows the new state", async () =
   expect(requests.at(-1)).toBe(`GET ${PROJECT}/admission`);
 });
 
+// Why: The largest supported limit must survive integer parsing.
 test("auto takes the largest limit", async () => {
   const { run, commands } = await factory();
   expect((await run("auto", "--max-open", "2147483647")).status).toBe(0);
   expect(commands[0]?.payload.maxOpen).toBe(2_147_483_647);
 });
 
+// Why: Changing the mode alone must preserve capacity.
 test("manual keeps the limit that the server has", async () => {
   const { run, commands } = await factory({ mode: "auto", maxOpen: 5 });
   const { status, stdout, stderr } = await run("manual");
@@ -123,6 +110,7 @@ test("manual keeps the limit that the server has", async () => {
   expect(stdout).toMatch(/Mode: manual\. Open items: 1 of 5\./);
 });
 
+// Why: Raising capacity must leave manual control in place.
 test("manual can raise the limit without enabling automatic starts", async () => {
   const { run, commands } = await factory();
   const { status, stderr } = await run("manual", "--max-open", "2");
@@ -130,6 +118,7 @@ test("manual can raise the limit without enabling automatic starts", async () =>
   expect(sent(commands)).toStrictEqual([{ schemaId: SET, payload: { mode: "manual", maxOpen: 2 } }]);
 });
 
+// Why: Invalid limits must fail before discovery.
 test("wrong usage sends nothing", async () => {
   const { run, requests } = await factory();
   const wrong = [
@@ -157,6 +146,7 @@ test("manual sends nothing when the limit can't be read", async () => {
   expect(commands).toStrictEqual([]);
 });
 
+// Why: Changing mode cannot reopen a drained project.
 test("auto during a drain says that new starts are closed", async () => {
   const { run } = await factory({ draining: true });
   const { status, stdout } = await run("auto", "--max-open", "3");
@@ -164,6 +154,7 @@ test("auto during a drain says that new starts are closed", async () => {
   expect(stdout).toMatch(/New starts are closed by a drain: nothing starts until you run .* admission abort\n$/);
 });
 
+// Why: A denial must leave the previous mode and capacity intact.
 test("a refused command exits with 1 and claims no change", async () => {
   const { run, state } = await factory({}, { refuses: true });
   for (const args of [["auto", "--max-open", "3"], ["manual"]]) {
@@ -175,6 +166,7 @@ test("a refused command exits with 1 and claims no change", async () => {
   expect(state).toStrictEqual({ draining: false, mode: "manual", maxOpen: 7 });
 });
 
+// Why: An owner needs to distinguish a drain from a change of mode.
 test("status, drain and abort keep their texts", async () => {
   const { run } = await factory();
   expect((await run()).stdout).toBe("Admission is open.\nMode: manual. Open items: 1 of 7.\nitem-1\n");

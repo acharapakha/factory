@@ -1,15 +1,15 @@
-// The family fixtures, black box: through the contracts CLI's `fixtures` check, and through the
+// The family fixtures, black box: through the `fixtures` check, and through the
 // generated validators the package exports.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fixtures } from "../scripts/fixtures.ts";
 import * as contracts from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const FIXTURES = join(PACKAGE, "fixtures");
 
 function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
@@ -35,26 +35,16 @@ interface Finding {
 }
 
 function fixtureFindings(root: string): { code: number | null; findings: Finding[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "fixtures", "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  if (!(isRecord(parsed) && Array.isArray(parsed.findings))) expect.unreachable(r.stdout);
-  const findings = parsed.findings.filter(
-    (f): f is Finding =>
-      isRecord(f) && typeof f.rule === "string" && typeof f.file === "string" && typeof f.what === "string",
-  );
-  return { code: r.status, findings };
+  const findings = fixtures(root);
+  return { code: findings.length ? 1 : 0, findings: [...findings] };
 }
 
 /** A copy of this package's schemas, settings catalogue and family fixtures, to change without touching the real tree. */
 function withCopy(body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "contracts-fixtures-"));
   try {
-    cpSync(join(PACKAGE, "schemas"), join(dir, "schemas"), { recursive: true });
-    cpSync(join(PACKAGE, "settings"), join(dir, "settings"), { recursive: true });
-    for (const kind of ["valid", "invalid"]) {
-      cpSync(join(FIXTURES, kind), join(dir, "fixtures", kind), { recursive: true });
+    for (const part of ["schemas", "fixtures/valid", "fixtures/invalid"]) {
+      cpSync(join(PACKAGE, part, "common"), join(dir, part, "common"), { recursive: true });
     }
     body(dir);
   } finally {
@@ -167,14 +157,17 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
       provenanceRef: "prov-1",
       disclosureScopeRef: "ds-1",
     };
-    const refTo = (projectId: string, schemaId = "urn:factory:common:Instant:1"): contracts.Ref => ({
-      projectId: projectId as contracts.ProjectId,
-      kind: "artifact",
-      id: "art-1",
-      schemaId,
-      labels: marked,
-      provenanceRef: "prov-1",
-    });
+    const refTo = (projectId: string, schemaId = "urn:factory:common:Instant:1"): contracts.Ref => {
+      if (!contracts.validateProjectId(projectId)) expect.unreachable();
+      return {
+        projectId,
+        kind: "artifact",
+        id: "art-1",
+        schemaId,
+        labels: marked,
+        provenanceRef: "prov-1",
+      };
+    };
     const byRef: contracts.Content<contracts.Instant, typeof ID> = {
       ...inline,
       value: { variant: "ref", ref: refTo("proj-1") },

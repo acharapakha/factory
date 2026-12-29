@@ -5,8 +5,13 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  type CreateTicketsResult,
+  createTickets,
+  linearAgentWorkSource,
+  readTicketList,
+} from "@acharapakha/factory-connectors/linear-agent";
 import type { RenderedCreateIssueFields, WorkSource } from "@acharapakha/factory-ports/work-source";
-import { type CreateTicketsResult, createTickets, linearAgentWorkSource, readTicketList } from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const KEYS = ["read", "write", "show"];

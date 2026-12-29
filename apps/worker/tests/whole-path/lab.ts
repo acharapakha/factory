@@ -1,9 +1,7 @@
-// One item through the real workflows: the worker's own workflow bundle, the workers and client of production, and
-// the table's activities, on Temporal's time-skipping server.
+// One item through the worker's workflow bundle and activity guards on a virtual clock.
 
 import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,16 +22,11 @@ import { workflowTiming } from "@acharapakha/factory-features/pipeline/activitie
 import type { WorkItemResult, WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
 import {
   buildRoute,
-  bundleWorkflows,
-  clientFor,
   createWorkers,
-  dispatchSink,
-  type ProjectTemporalClient,
   projectNamespace,
   type StartedWorkflow,
 } from "@acharapakha/factory-platform/temporal";
-import "@acharapakha/factory-testkit/temporal-log";
-import { TestWorkflowEnvironment, TimeSkippingWorkflowClient } from "@temporalio/testing";
+import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/memory-temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";
 import { AT } from "./item-stand-ins.ts";
@@ -45,9 +38,6 @@ export function checked<T extends string>(id: string, valid: (value: unknown) =>
   if (!valid(id)) expect.unreachable(`${id} is not a valid ID`);
   return id;
 }
-
-/** Longer than any step here takes. A workflow that waits for ever then fails its test instead of the whole job. */
-const LIMIT_MS = 20_000;
 
 /** The type the first real tickets run with, as the ticket pack ships it. */
 export function shippedType(name = "ticket-first"): WorkDefinition {
@@ -113,22 +103,21 @@ function bindTable(table: readonly Line[], world: World): ImplementedActivity[] 
 }
 
 export class Lab {
-  readonly #env: TestWorkflowEnvironment;
-  readonly #bundle: Awaited<ReturnType<typeof bundleWorkflows>>;
+  readonly #bundle: Awaited<ReturnType<typeof workflowBundle>>;
+  #env?: MemoryTemporal;
   #count = 0;
 
-  private constructor(env: TestWorkflowEnvironment, bundle: Awaited<ReturnType<typeof bundleWorkflows>>) {
-    this.#env = env;
+  private constructor(bundle: Awaited<ReturnType<typeof workflowBundle>>) {
     this.#bundle = bundle;
   }
 
   static async open(): Promise<Lab> {
-    const bundle = await bundleWorkflows(fileURLToPath(new URL("../../src/bindings/workflows.ts", import.meta.url)));
-    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), bundle);
+    const path = fileURLToPath(new URL("../../src/bindings/workflows.ts", import.meta.url));
+    return new Lab(await workflowBundle(path));
   }
 
-  close(): Promise<void> {
-    return this.#env.teardown();
+  async close(): Promise<void> {
+    await this.#env?.teardown();
   }
 
   /**
@@ -140,10 +129,16 @@ export class Lab {
     script: (ticket: Ticket) => Promise<void>,
     startOf?: (projectId: ProjectId) => Promise<WorkItemStart>,
   ): Promise<void> {
+    await this.close();
     this.#count += 1;
     // A project of its own, so a workflow that a failed test leaves behind can't call into the next one's world.
     const id = `11111111-aaaa-4111-8111-${String(this.#count).padStart(12, "0")}`;
     const projectId = checked(id, validateProjectId);
+    // Keep each workflow's context isolated when the item and its child run exchange signals.
+    const env = new MemoryTemporal(this.#bundle, activityNames, {
+      namespace: projectNamespace(projectId),
+    });
+    this.#env = env;
     const world = new World(projectId);
     const bound = bindTable(table, world);
     const on = (role: "control" | "host") => bound.filter(({ name }) => activities[name].execution === role);
@@ -151,7 +146,22 @@ export class Lab {
       world.intervals.push(interval);
     });
     const workers = await createWorkers({
-      connection: this.#env.nativeConnection,
+      workerFactory: async ({ taskQueue, activities, sinks, interceptors }) => {
+        const worker = env.worker({
+          taskQueue,
+          activities: activities as Record<string, (input: unknown) => Promise<unknown>>,
+          ...(sinks && { sinks }),
+          interceptors: interceptors?.activity ?? [],
+        });
+        const stopped = Promise.withResolvers<void>();
+        return {
+          run: () => stopped.promise,
+          shutdown() {
+            worker.shutdown();
+            stopped.resolve();
+          },
+        };
+      },
       registrations: [
         { role: "control", projectId, workflowBundle: this.#bundle, activities: on("control"), sinks },
         { role: "host", projectId, hostId: HOST, activities: on("host") },
@@ -161,7 +171,7 @@ export class Lab {
     try {
       const start =
         (await startOf?.(projectId)) ?? itemStart(projectId, checked(`item-${this.#count}`, validateItemId));
-      await script(new Ticket(this.#env, world, start));
+      await script(new Ticket(env, world, start));
     } finally {
       // A worker ends only when its activities have.
       world.hold?.resolve();
@@ -175,20 +185,15 @@ export class Ticket {
   readonly world: World;
   readonly itemId: ItemId;
   readonly #start: WorkItemStart;
-  readonly #env: TestWorkflowEnvironment;
-  readonly #client: ProjectTemporalClient;
-  readonly #skipping: TimeSkippingWorkflowClient;
+  readonly #env: MemoryTemporal;
+  readonly #handle;
 
-  constructor(env: TestWorkflowEnvironment, world: World, start: WorkItemStart) {
+  constructor(env: MemoryTemporal, world: World, start: WorkItemStart) {
     this.world = world;
     this.itemId = start.itemId;
     this.#start = start;
     this.#env = env;
-    this.#client = clientFor(env.connection, world.projectId);
-    this.#skipping = new TimeSkippingWorkflowClient({
-      connection: env.connection,
-      namespace: this.#client.namespace,
-    });
+    this.#handle = env.getHandle(this.#route.workflowId);
   }
 
   get #route() {
@@ -196,100 +201,83 @@ export class Ticket {
   }
 
   /** What an owner's start of the ticket does: the intake is stored, then the item gets it, started if need be. */
-  start(): Promise<StartedWorkflow> {
+  async start(): Promise<StartedWorkflow> {
     const intakeId = this.world.id("intake");
     this.world.intakes.set(intakeId, "received");
-    return this.#client.signalWithStart(this.#route, "WorkItemWorkflow", this.#start, "pipeline.intakeReceived.v1", {
-      projectId: this.world.projectId,
-      intakeId,
-      bindingRef: "binding-1",
-      sourceEvent: {
-        connectorInstanceId: "tickets-1",
-        sourceEventId: `event-${intakeId}`,
-        observedAt: AT,
-        provenanceRef: "prov-1",
-      },
+    const { workflowId, taskQueue } = this.#route;
+    const { signaledRunId } = await this.#env.signalWithStart("WorkItemWorkflow", {
+      workflowId,
+      taskQueue,
+      workflowIdReusePolicy: "REJECT_DUPLICATE",
+      args: [this.#start],
+      signal: "pipeline.intakeReceived.v1",
+      signalArgs: [
+        {
+          projectId: this.world.projectId,
+          intakeId,
+          bindingRef: "binding-1",
+          sourceEvent: {
+            connectorInstanceId: "tickets-1",
+            sourceEventId: `event-${intakeId}`,
+            observedAt: AT,
+            provenanceRef: "prov-1",
+          },
+        },
+      ],
     });
+    return { workflowId, firstExecutionRunId: signaledRunId };
   }
 
-  /** The item's end. While this is awaited, the server skips every wait of the workflows. */
   end(): Promise<WorkItemResult> {
-    return this.#within(this.#skipping.result<WorkItemResult>(this.#route.workflowId));
+    return this.#handle.result<WorkItemResult>();
   }
 
-  /**
-   * The next approval the item asks for. An item that ends without asking fails the test. Time stands still
-   * meanwhile: skipping would jump over the wait for the owner before the test can answer.
-   */
+  /** Leave the clock still until the test explicitly lets it skip. */
   asked(): Promise<ApprovalRow> {
-    const ended = this.#client
-      .result(this.#route)
-      .then((result) =>
-        expect.unreachable(`ended as ${JSON.stringify(result)} before it asked; ${this.world.problems.join("; ")}`),
-      );
-    return this.#within(Promise.race([this.world.approvalAsked.next(), ended]));
+    return this.world.approvalAsked.next();
   }
 
-  #within<T>(answer: Promise<T>): Promise<T> {
-    const late = once(AbortSignal.timeout(LIMIT_MS), "abort").then(() =>
-      expect.unreachable(`still waiting after ${LIMIT_MS} ms; last calls: ${this.world.calls.slice(-6).join(", ")}`),
-    );
-    return Promise.race([answer, late]);
-  }
-
-  /** Wait in server time inside a stand-in. The test must also let the server skip time. */
   async delay(ms: number, afterRun?: RunId): Promise<void> {
     if (afterRun) {
       const route = buildRoute({ kind: "run", projectId: this.world.projectId, runId: afterRun });
+      const run = this.#env.getHandle(route.workflowId);
       // A failed run has closed too. The item decides what that failure means.
-      await this.#within(this.#client.result(route)).catch(async (error: unknown) => {
-        if ((await this.#client.inspect(route)).state !== "closed") throw error;
+      await run.result().catch(async (error: unknown) => {
+        if (!(await run.describe()).closeTime) throw error;
       });
     }
     await this.#env.sleep(ms);
   }
 
-  /** Let the server skip waits while the test or a held turn waits for an event. */
-  async skipping<T>(answer: Promise<T>): Promise<T> {
-    const clock = this.#env.connection.testService;
-    if (!clock) expect.unreachable();
-    await clock.unlockTimeSkipping({});
-    try {
-      return await answer;
-    } finally {
-      await clock.lockTimeSkipping({});
-    }
+  skipping<T>(answer: Promise<T>): Promise<T> {
+    return this.#env.skipUntil(answer);
   }
 
   /** The run of the next turn that a test holds open. */
   turnHeld(): Promise<RunId> {
-    return this.#within(this.world.turnStarted.next());
+    return this.world.turnStarted.next();
   }
 
   /** The next turn a run commits. */
   committed(): Promise<TurnRow> {
-    return this.#within(this.world.turnCommitted.next());
+    return this.world.turnCommitted.next();
   }
 
   /** What messaging does for a run that has mail: the run may take its next turn. */
   async mail(): Promise<void> {
     const [run] = this.world.runs.values();
     const { runId, work } = this.world.known(run, "the item's run");
-    await dispatchSink(() => this.#client).dispatch({
-      kind: "signal",
-      route: buildRoute({ kind: "run", projectId: this.world.projectId, runId }),
-      signal: "session.mailboxReady.v1",
-      payload: {
-        projectId: this.world.projectId,
-        recipientAssignmentId: checked(work?.assignmentId ?? "", validateAssignmentId),
-      },
+    const route = buildRoute({ kind: "run", projectId: this.world.projectId, runId });
+    await this.#env.getHandle(route.workflowId).signal("session.mailboxReady.v1", {
+      projectId: this.world.projectId,
+      recipientAssignmentId: checked(work?.assignmentId ?? "", validateAssignmentId),
     });
   }
 
   /** The next time one of the item's runs comes to this state. */
   async runIs(wanted: string): Promise<RunId> {
     for (;;) {
-      const { runId, state } = await this.#within(this.world.runStates.next());
+      const { runId, state } = await this.world.runStates.next();
       if (state === wanted) return checked(runId, validateRunId);
     }
   }
@@ -304,14 +292,8 @@ export class Ticket {
       itemId: this.itemId,
       ...(runId && { runId }),
     };
-    const sent = dispatchSink(() => this.#client).dispatch({
-      kind: "update",
-      route: this.#route,
-      update: "pipeline.ownerCommand.v1",
-      payload,
-    });
     try {
-      await this.#within(sent);
+      await this.#handle.executeUpdate("pipeline.ownerCommand.v1", { args: [payload] });
       return null;
     } catch (error) {
       if (error instanceof Error && error.cause instanceof ApplicationFailure) return error.cause.type ?? "unnamed";
@@ -324,11 +306,6 @@ export class Ticket {
     approval.state = state;
     const { approvalId, scopeDigest } = approval.scope;
     const payload: PipelineApprovalResolved = { projectId: this.world.projectId, approvalId, scopeDigest, state };
-    await dispatchSink(() => this.#client).dispatch({
-      kind: "signal",
-      route: this.#route,
-      signal: "pipeline.approvalResolved.v1",
-      payload,
-    });
+    await this.#handle.signal("pipeline.approvalResolved.v1", payload);
   }
 }

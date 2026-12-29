@@ -1,9 +1,8 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
+import { validateProjectId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-import "@acharapakha/factory-testkit/leftovers";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { baseUrl as base, service } from "./fixtures/http.ts";
 
 /** What the owner's chats may do. A new operation belongs here or below, or the first test fails. */
 const READS = [
@@ -108,6 +107,7 @@ const REFUSED = [
 ];
 const ALLOWED = [...READS, ...WRITES];
 
+// A newly registered operation needs an explicit chat access decision.
 test("every operation has a decision about the login for chats, and it writes only a start and a request for a project", () => {
   // GetVersions is public and never sees a login.
   const known = operations.filter(({ operationId }) => operationId !== "GetVersions");
@@ -120,33 +120,22 @@ test("every operation has a decision about the login for chats, and it writes on
 });
 
 /** The HTTP service with a handler behind every operation of the contract. Each handler only says that it was reached. */
-async function serve() {
-  const code = `
-    import { operations } from "@acharapakha/factory-contracts/operations";
-    import { startHttp } from "./src/bindings/http.ts";
-    import { chatOf, principal } from "./tests/fixtures/client-sessions.ts";
-    const own = ["GetVersions", "GetCapabilities", "GetProjectCapabilities"];
-    const callers = { owner: principal("holder"), chat: chatOf(principal("holder")) };
-    const server = await startHttp({
-      host: "127.0.0.1", port: 0, visibleProjects: () => [{ projectId: "p", name: "one" }],
-      clientAuth: (token) => ({ authenticate: async () => ({ ok: true, value: callers[token.slice("token-".length)] }) }),
-    }, operations.filter(({ operationId }) => !own.includes(operationId))
-      .map(({ operationId }) => [operationId, () => ({ reached: operationId })]));
-    process.send("http://127.0.0.1:" + server.address().port);
-  `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
-    cwd: new URL("../", import.meta.url),
-    env: {},
-    stdio: ["ignore", "ignore", "inherit", "ipc"],
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  const [base]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  if (!(typeof base === "string")) expect.unreachable();
+function serve() {
+  const own = ["GetVersions", "GetCapabilities", "GetProjectCapabilities"];
+  const owner = principal("holder");
+  const projectId = "p";
+  if (!validateProjectId(projectId)) throw new Error();
+  const fetch = service(
+    {
+      visibleProjects: () => [{ projectId, name: "one" }],
+      clientAuth: (token) => ({
+        authenticate: async () => ({ ok: true, value: token === "token-chat" ? chatOf(owner) : owner }),
+      }),
+    },
+    operations
+      .filter(({ operationId }) => !own.includes(operationId))
+      .map(({ operationId }) => [operationId, () => ({ reached: operationId })]),
+  );
   return async (who: "owner" | "chat", { method, path }: { method: string; path: string }) => {
     const response = await fetch(base + path.replaceAll(/\{\w+\}/g, "p"), {
       method,

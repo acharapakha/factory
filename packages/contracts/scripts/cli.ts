@@ -31,36 +31,47 @@ const USAGE = `Usage: contracts <command> [options]
             [--root <dir>]     package to baseline (default: this package)
 `;
 
-function fail(message: string): never {
-  process.stderr.write(`contracts: ${message}\n`);
-  process.exit(2);
+interface Output {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
 }
 
-async function main(argv: readonly string[]): Promise<void> {
-  const { values, positionals } = (() => {
-    try {
-      return parseArgs({
-        args: [...argv],
-        options: {
-          mode: { type: "string" },
-          only: { type: "string" },
-          base: { type: "string" },
-          oasdiff: { type: "string" },
-          json: { type: "boolean", default: false },
-          root: { type: "string", default: resolve(import.meta.dirname, "..") },
-          help: { type: "boolean", short: "h", default: false },
-        },
-        allowPositionals: true,
-        strict: true,
-      });
-    } catch (e) {
-      return fail(e instanceof Error ? e.message : String(e));
-    }
-  })();
+export async function main(
+  argv: readonly string[],
+  { stdout, stderr }: Output,
+  { baseline = writeBaselines, check = runChecks }: { baseline?: typeof writeBaselines; check?: typeof runChecks } = {},
+): Promise<number> {
+  const fail = (message: string): 2 => {
+    stderr(`contracts: ${message}\n`);
+    return 2;
+  };
+
+  const parse = () =>
+    parseArgs({
+      args: [...argv],
+      options: {
+        mode: { type: "string" },
+        only: { type: "string" },
+        base: { type: "string" },
+        oasdiff: { type: "string" },
+        json: { type: "boolean", default: false },
+        root: { type: "string", default: resolve(import.meta.dirname, "..") },
+        help: { type: "boolean", short: "h", default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse();
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e));
+  }
+  const { values, positionals } = parsed;
   const [command, ...extra] = positionals;
   if (values.help || command === undefined) {
-    process.stdout.write(USAGE);
-    return;
+    stdout(USAGE);
+    return 0;
   }
   if (command === "check-pack") {
     const [dir] = extra;
@@ -74,51 +85,50 @@ async function main(argv: readonly string[]): Promise<void> {
       values.json ||
       (mode !== "authoring" && mode !== "activate")
     )
-      fail("expected check-pack [--mode authoring|activate] <dir>");
+      return fail("expected check-pack [--mode authoring|activate] <dir>");
     try {
       const { summary, findings } = checkPack(values.root, dir, mode);
-      if (summary) process.stdout.write(`${summary}\n`);
-      for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
-      process.exitCode = findings.length ? 1 : 0;
+      if (summary) stdout(`${summary}\n`);
+      for (const f of findings) stdout(`${formatFinding(f)}\n`);
+      return findings.length ? 1 : 0;
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      return fail(e instanceof Error ? e.message : String(e));
     }
-    return;
   }
-  if (values.mode !== undefined) fail("--mode requires check-pack");
+  if (values.mode !== undefined) return fail("--mode requires check-pack");
   if (command !== "check" && command !== "generate" && command !== "compat" && command !== "baseline") {
-    fail(`unknown command "${command}"\n${USAGE}`);
+    return fail(`unknown command "${command}"\n${USAGE}`);
   }
-  if (extra.length > 0) fail(`unexpected argument "${extra.join(" ")}"`);
+  if (extra.length > 0) return fail(`unexpected argument "${extra.join(" ")}"`);
   if (command === "generate") {
     if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
-      fail("generate takes only --root");
+      return fail("generate takes only --root");
     }
     try {
       workStates(values.root, true);
       const count = await writeGenerated(values.root);
-      process.stdout.write(`contracts: wrote ${count} file(s) to generated/\n`);
+      stdout(`contracts: wrote ${count} file(s) to generated/\n`);
       const documents = writeDocuments(values.root, DOCUMENT_SOURCES);
-      process.stdout.write(`contracts: wrote ${documents.length} file(s) to documents/\n`);
+      stdout(`contracts: wrote ${documents.length} file(s) to documents/\n`);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      return fail(e instanceof Error ? e.message : String(e));
     }
-    return;
+    return 0;
   }
   if (command === "baseline") {
     if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
-      fail("baseline takes only --root");
+      return fail("baseline takes only --root");
     }
     try {
-      const written = writeBaselines(values.root);
-      process.stdout.write(`contracts: wrote ${written.length} file(s) to published/\n`);
+      const written = baseline(values.root);
+      stdout(`contracts: wrote ${written.length} file(s) to published/\n`);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      return fail(e instanceof Error ? e.message : String(e));
     }
-    return;
+    return 0;
   }
   if (command === "compat") {
-    if (values.only !== undefined) fail("compat does not take --only");
+    if (values.only !== undefined) return fail("compat does not take --only");
     let findings: readonly Finding[];
     try {
       findings = compatCheck(
@@ -127,38 +137,40 @@ async function main(argv: readonly string[]): Promise<void> {
           ...(values.oasdiff !== undefined ? { oasdiffBin: values.oasdiff } : {}),
           ...(values.base !== undefined ? { baseRef: values.base } : {}),
         },
-        (line) => (values.json ? process.stderr : process.stdout).write(`${line}\n`),
+        (line) => (values.json ? stderr : stdout)(`${line}\n`),
       );
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      return fail(e instanceof Error ? e.message : String(e));
     }
     if (values.json) {
-      process.stdout.write(`${JSON.stringify({ findings })}\n`);
+      stdout(`${JSON.stringify({ findings })}\n`);
     } else {
-      for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
+      for (const f of findings) stdout(`${formatFinding(f)}\n`);
     }
-    process.exitCode = findings.length > 0 ? 1 : 0;
-    return;
+    return findings.length > 0 ? 1 : 0;
   }
-  if (values.oasdiff !== undefined || values.base !== undefined) fail("check does not take --oasdiff or --base");
+  if (values.oasdiff !== undefined || values.base !== undefined) return fail("check does not take --oasdiff or --base");
   if (values.only !== undefined && !CHECKS.has(values.only)) {
-    fail(`unknown check "${values.only}"; known: ${[...CHECKS.keys()].join(", ")}`);
+    return fail(`unknown check "${values.only}"; known: ${[...CHECKS.keys()].join(", ")}`);
   }
 
   let findings: readonly Finding[];
   try {
-    findings = await runChecks(values.root, values.only, (line) =>
-      (values.json ? process.stderr : process.stdout).write(`${line}\n`),
-    );
+    findings = await check(values.root, values.only, (line) => (values.json ? stderr : stdout)(`${line}\n`));
   } catch (e) {
-    fail(e instanceof Error ? e.message : String(e));
+    return fail(e instanceof Error ? e.message : String(e));
   }
   if (values.json) {
-    process.stdout.write(`${JSON.stringify({ findings })}\n`);
+    stdout(`${JSON.stringify({ findings })}\n`);
   } else {
-    for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
+    for (const f of findings) stdout(`${formatFinding(f)}\n`);
   }
-  process.exitCode = findings.length > 0 ? 1 : 0;
+  return findings.length > 0 ? 1 : 0;
 }
 
-await main(process.argv.slice(2));
+if (import.meta.main) {
+  process.exitCode = await main(process.argv.slice(2), {
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+  });
+}

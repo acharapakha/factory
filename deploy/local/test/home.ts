@@ -1,223 +1,122 @@
-// A disposable home and checkout for tests of the real launcher, with small programs in place of the real ones.
-import { afterAll, expect, onTestFinished } from "bun:test";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { expect, onTestFinished } from "bun:test";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { endsWithTest } from "../../../packages/testkit/src/leftovers.ts";
-import { places } from "../factory.ts";
-import { freePorts } from "./free-ports.ts";
+import { DatabaseSync } from "node:sqlite";
+import { PassThrough } from "node:stream";
+import type { standInFor as registerPrograms, Program as StandIn } from "@acharapakha/factory-testkit-processes";
+import { migrate } from "../../../apps/migrate/src/bindings/migration.ts";
+import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
+import { readBuild } from "../build.ts";
+import { checkCommand } from "../check.ts";
+import type { RenderedCompose } from "../check-compose.ts";
+import { factoryCommand, makeSecrets, places, previousStart, type StartSystem } from "../factory.ts";
+import { incidentCommand } from "../incident.ts";
+import { checkReport } from "../launch.ts";
+import { checkLauncher, type MaintenanceSystem, maintenanceCommand } from "../maintenance.ts";
+import { recoveryReport, storageChecks } from "../recovery.ts";
+import { runStack } from "../stack.ts";
+import type { Program, SupervisorSystem } from "../supervisor.ts";
+import { updateCommand } from "../update.ts";
+import { compose as composeFixture } from "./compose.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, "../../.."));
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
-// The factory takes four ports from here on.
-export const PORT = await freePorts(4);
 export const id = (n: number) => PROJECT.slice(0, -1) + n;
 export const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
-let rendered: string | undefined;
-function stackConfig() {
-  rendered ??= execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
-    cwd: repository,
-    encoding: "utf8",
-  });
-  return rendered;
+export const PORT = 41700;
+
+export function home() {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
+  onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+  return path;
 }
 
-// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
-const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
-afterAll(() => rmSync(compiled, { recursive: true, force: true }));
+const volumeKeys = ["postgres-data", "nats-data", "nats-resolver", "nats-provisioning", "trace-gate-state"] as const;
+type ComposeVolume = { name: string };
+type ComposeService = RenderedCompose["services"][string] & { healthcheck?: object };
+type Compose = Omit<RenderedCompose, "services"> & {
+  services: Record<string, ComposeService>;
+  volumes: Record<string, ComposeVolume> & { "postgres-data": ComposeVolume };
+};
 
-// A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
-export function recoveryHome(config = stackConfig()) {
-  const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-recovery-")));
-  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
+function stackConfig(): string {
+  const compose = composeFixture();
+  const services = Object.fromEntries(
+    Object.entries(compose.services).map(([name, service]) => [
+      name,
+      {
+        ...service,
+        image: service.image.replace("a".repeat(64), "b".repeat(64)),
+        ...(service.ports && { ports: service.ports.map((port) => ({ protocol: "tcp", ...port })) }),
+      },
+    ]),
+  );
+  return JSON.stringify({
+    ...compose,
+    services: {
+      ...services,
+      postgres: {
+        ...services.postgres,
+        volumes: [{ type: "volume", target: "/var/lib/postgresql", source: "postgres-data" }],
+      },
+      "trace-gate": { ...compose.services["trace-gate"], healthcheck: {} },
+    },
+    volumes: Object.fromEntries(volumeKeys.map((key) => [key, { name: `${compose.name}_${key}` }])),
+  });
+}
+
+/** The checkout and private files used by local recovery scenarios. */
+export function recoveryHome(config = stackConfig(), standInFor?: typeof registerPrograms) {
+  const user = home();
   const at = places(join(user, ".factory"));
   const root = join(user, "checkout");
-  const file = (name: string) => {
+  function file(name: string) {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
     return path;
+  }
+  const state = new Map<string, string>();
+  const writeFixture = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
+  // Other launcher fixtures share their state through the checkout files.
+  const path = (name: string) => join(root, name);
+  const put = (name: string, text: string) => {
+    if (standInFor) state.set(name, text);
+    else writeFixture(name, text);
   };
-  // The launcher gives each program a group of its own, so nothing that ends the launcher or this test reaches them.
-  const put = (name: string, text: string) =>
-    writeFileSync(file(name), /^apps\/\w+\/src\/main\.ts$/.test(name) ? `${endsWithTest} ${text}` : text, {
-      mode: 0o700,
-    });
+  const has = (name: string) => (standInFor ? state.has(name) : existsSync(path(name)));
+  const get = (name: string) =>
+    standInFor ? (state.get(name) ?? "") : has(name) ? readFileSync(path(name), "utf8") : "";
+  const remove = (name: string) => {
+    if (standInFor) state.delete(name);
+    else rmSync(path(name), { force: true });
+  };
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
-  for (const name of [
-    "factory.ts",
-    "board.ts",
-    "build.ts",
-    "command.ts",
-    "check.ts",
-    "recovery.ts",
-    "supervisor.ts",
-    "maintenance.ts",
-    "own.ts",
-    "update.ts",
-    "incident.ts",
-    "images.ts",
-    "launch.ts",
-    "models.ts",
-    "capacity.ts",
-    "projects.ts",
-    "additions.ts",
-    "addition-effects.ts",
-    "changes.ts",
-    "client.ts",
-    "connectors.ts",
-    "setup.ts",
-  ])
-    copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
-  for (const path of [
-    "apps/api/src/bindings/code-hosts.ts",
-    "apps/api/src/bindings/incident-case.ts",
-    "apps/api/src/bindings/linear-tracker.ts",
-    "apps/api/src/bindings/project-requests.ts",
-    "packages/connectors",
-    "packages/features",
-    "packages/contracts",
-    "packages/domain",
-    "packages/ports",
-    "packages/platform/temporal/src/routes.ts",
-    "packages/platform/host-program/src/find.ts",
-    "packages/platform/own",
-    "packages/platform/packs",
-    "packages/platform/scan/src/pin.ts",
-  ])
-    symlinkSync(join(repository, path), file(path));
-  put(
-    "apps/api/src/bindings/trackers.ts",
-    `export * from ${JSON.stringify(join(repository, "apps/api/src/bindings/trackers.ts"))};`,
-  );
-  put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
-  put(
-    "packages/platform/temporal/src/inspection.ts",
-    `
-    import { readFileSync } from "node:fs";
-    import { parseWorkflowId, WORKFLOW_TYPE } from "./routes.ts";
-    export async function inspectTemporal(address, requests) {
-      const states = JSON.parse(readFileSync("temporal", "utf8"));
-      return requests.map(({projectId, routes = []}) => {
-        const namespace = "proj-" + projectId;
-        if (states[namespace]) return {projectId, namespace, state: states[namespace]};
-        return {projectId, namespace, state: "registered", running: states.running ?? [], workflows: routes.map(route => {
-          const target = parseWorkflowId(route.workflowId);
-          const state = states[route.workflowId] ?? "missing";
-          const type = WORKFLOW_TYPE[target.kind];
-          return {route, target,
-            presence: {state, status: states.status ?? "RUNNING", type, taskQueue: "control"}};
-        })};
-      });
-    }`,
-  );
-  put(
-    "apps/migrate/src/main.ts",
-    `
-    import { readFileSync, existsSync, renameSync, appendFileSync } from "node:fs";
-    appendFileSync("calls", (process.argv[2] ?? "migrate") + "\\n");
-    if (process.argv[2] === "directory") {
-      readFileSync(process.env.FACTORY_SECRETS_ROOT + "/postgres/factory_migrator");
-      console.log(readFileSync("inventory", "utf8"));
-    }
-    if (process.argv[2] === "inventory") {
-      console.log(readFileSync("inventory", "utf8"));
-      if (existsSync("next")) renameSync("next", "inventory");
-      if (existsSync("fail")) { console.error(readFileSync("fail", "utf8")); renameSync("fail", "failed"); process.exitCode = 1; }
-    }`,
-  );
-  const ready = (line: string) => `console.log('${line}'); setInterval(() => {}, 1000);`;
-  put(
-    "apps/api/src/main.ts",
-    `
-    import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-    const [, , command, verb] = process.argv;
-    const env = process.env;
-    if (command) {
-      appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + (verb === "create" ? " " + process.argv[4] : "") + "\\n");
-      if (verb === "inventory") {
-        if (!env.FACTORY_TOKEN || !env.PGHOST || !env.FACTORY_LOGIN_ROOT) process.exit(1);
-        console.log(readFileSync("inventory", "utf8"));
-      } else {
-        if (verb === "setup") {
-          const { FACTORY_CLAUDE_PROGRAM, FACTORY_LINEAR_PLUGIN } = env;
-          writeFileSync("setup-programs", JSON.stringify({ FACTORY_CLAUDE_PROGRAM, FACTORY_LINEAR_PLUGIN }));
-          writeFileSync("places-" + env.FACTORY_PROJECTS, JSON.stringify(env.FACTORY_AGENT_PLACES ?? null));
-          if (existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
-          if (existsSync("installed")) writeFileSync("inventory", readFileSync("installed"));
-        }
-        console.log(verb === "list" ? "[]" : "ok");
-      }
-    } else {
-      appendFileSync("calls", "data " + env.FACTORY_DATA_ROOT + "\\n");
-      const current = () => JSON.parse(readFileSync(env.FACTORY_READINESS_FILE));
-      writeFileSync("api", JSON.stringify({env, initial: current()}));
-      process.on("SIGTERM", () => { writeFileSync("stop", JSON.stringify(current())); process.exit(); });
-      ${ready("Listening on loopback")}
-    }`,
-  );
-  put("board/main.js", ready("Board ready: loopback"));
-  putJson("board/factory-client.json", {
-    client: "web",
-    version: "1.0.0",
-    program: "main.js",
-    start: 1,
-    contract: "1.0.0",
-  });
-  put("apps/worker/src/main.ts", ready("Worker ready here"));
-  put("apps/runner/src/main.ts", 'console.log("No agent"); process.exitCode = 75');
-  put("deploy/local/stack.sh", '#!/bin/sh\necho stack-"$1" >> calls\n');
-  put("bin/claude", "");
-  put("bin/gh", "");
-  put(
-    "bin/git",
-    `#!/bin/sh
-cd "$HOME/checkout" || exit 1
-case "$*" in
-  *rev-parse*) cat head ;;
-  *diff*) if test -f dirty; then cat dirty; fi ;;
-  *ls-files*) if test -f new; then printf 'new\\0'; fi ;;
-esac`,
-  );
-  put("head", "a".repeat(40));
-  put("bin/ps", "#!/bin/sh\necho today\n");
+  const read = (name: string) => JSON.parse(get(name));
+  const compose: Compose = JSON.parse(config);
   put("config", config);
-  const compose = JSON.parse(config);
-  const volumes = Object.values<{ name: string }>(compose.volumes).map(({ name }) => ({
+  const label = { "com.docker.compose.project": compose.name };
+  const volumes = Object.values(compose.volumes).map(({ name }) => ({
     Name: name,
     CreatedAt: "yesterday",
-    Labels: { "com.docker.compose.project": compose.name },
+    Labels: label,
   }));
-  const containers = Object.keys(compose.services)
-    .filter((name) => compose.services[name].healthcheck)
-    .map((name) => {
-      const { image, networks, ports = [] } = compose.services[name];
-      const mode = networks ? compose.networks[Object.keys(networks)[0] ?? ""].name : "container:jaeger";
+  const containers = Object.entries(compose.services)
+    .filter(([, service]) => service.healthcheck)
+    .map(([name, { image, networks, ports = [] }]) => {
+      const network = Object.keys(networks ?? {})[0];
       return {
         Id: name === "postgres" ? "db" : name,
         Config: {
           Image: image,
-          Labels: { "com.docker.compose.service": name, "com.docker.compose.project": compose.name },
+          Labels: { ...label, "com.docker.compose.service": name },
         },
         State: { Running: true, Health: { Status: "healthy" } },
-        HostConfig: { NetworkMode: mode },
+        HostConfig: { NetworkMode: network ? compose.networks?.[network]?.name : "container:jaeger" },
         NetworkSettings: {
           Ports: Object.fromEntries(
-            ports.map(({ target, published }: { target: number; published: string }) => [
-              `${target}/tcp`,
-              [{ HostIp: "127.0.0.1", HostPort: published }],
-            ]),
+            ports.map(({ target, published }) => [`${target}/tcp`, [{ HostIp: "127.0.0.1", HostPort: published }]]),
           ),
         },
         Mounts: [{ Destination: "/var/lib/postgresql", Name: compose.volumes["postgres-data"].name }],
@@ -228,54 +127,18 @@ esac`,
     .join("\n");
   putJson("containers", containers);
   putJson("volumes", volumes);
-  put(
-    "bin/docker",
-    `#!/bin/sh
-cd "$HOME/checkout" || exit 1
-echo "$*" >> calls
-case "$*" in
-  "info --format "*MemTotal*NCPU*) echo "test 15032385536 16" ;;
-  "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
-  "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
-  "compose down")
-    if test -f closing; then kill -TERM "$PPID"; sleep 1; fi
-    : > mounted; : > partial; : > inspecting ;;
-  "compose ps -q postgres") echo db ;;
-  "compose ps -q") echo '${containers.map(({ Id }) => Id).join("\n")}' ;;
-  "ps -aq "*) if test -f noProxyInfo; then exit 1; fi ;;
-  "ps -q --no-trunc --filter volume="*) if test -f mounted; then cat mounted; else echo db; fi ;;
-  "compose up "*) echo db > mounted
-    if test -f interrupt; then kill -INT "$PPID"; exec sleep 2; fi
-    case "$*" in *" temporal") echo yes > inspecting ;; *) : > inspecting ;; esac
-    if test -f changed; then mv changed config; fi
-    if test -f edit; then mv edit dirty; fi ;;
-  "compose stop "*) : > mounted ;;
-  "compose ps "*) if test -f partial; then cat partial; fi ;;
-  "context inspect "*) echo unix:///socket ;;
-  "volume inspect "*) cat volumes ;;
-  "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
-  "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
-  "run "*) grep -l stale "$HOME"/.factory/proxy/*.json >> calls
-    echo '{"settings":"applied","runs":0,"closed":0,"ready":true}'; exec sleep 60 ;;
-esac
-`,
-  );
-  const env = {
+  const env: NodeJS.ProcessEnv = {
+    HOME: user,
+    FACTORY_HOME: at.home,
     PATH: `${root}/bin:/bin:/usr/bin`,
     FACTORY_CODEX_PROGRAM: join(root, "bin/codex"),
-    HOME: user,
-    NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: String(PORT),
     FACTORY_ALLOWED_HOSTS: "legacy.example.org",
     FACTORY_BOARD_APP: join(root, "board"),
   };
-  const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
-  const run = (verb: string, ...args: string[]) =>
-    spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
-  const secrets = run("secrets");
-  expect(secrets.status, secrets.stderr).toBe(0);
+  makeSecrets(at);
   const projectFile = (n: number, change = (text: string) => text) => {
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
@@ -310,75 +173,711 @@ esac
   const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
   putJson("inventory", snapshot({}));
   putJson("temporal", {});
-  async function start(verb: string, onReady?: () => undefined | "incident" | "crash", ...args: string[]) {
-    let crash = false;
-    put("calls", "");
-    const child = spawn(process.execPath, [...command(verb), ...args], {
-      cwd: root,
-      env,
-      timeout: onReady ? 60_000 : 15_000,
+
+  const move = (from: string, to: string) => {
+    if (!has(from)) return;
+    put(to, get(from));
+    remove(from);
+  };
+  const log = (line: string) => put("calls", `${get("calls")}${line}\n`);
+  const hooks = new Map<string, FakeProgram>();
+  const onProgram = (name: string, handler: FakeProgram) => hooks.set(name, handler);
+  const simulate = (name: string, env: NodeJS.ProcessEnv, args: readonly string[], signal: AbortController) =>
+    hooks.get(name)?.(env, args, signal);
+  for (const program of ["gh", "claude"]) writeFixture(`bin/${program}`, "");
+  put("head", "a".repeat(40));
+  put("calls", "");
+  writeFixture("board/main.js", "// board stand-in");
+  writeFixture(
+    "board/factory-client.json",
+    JSON.stringify({
+      client: "web",
+      version: "1.0.0",
+      program: "main.js",
+      start: 1,
+      contract: "1.0.0",
+    }),
+  );
+  const boardContractFile = file("client-contract.json");
+  writeFixture("client-contract.json", JSON.stringify({ version: "1.3.0" }));
+  let phase = "";
+  let dockerUnavailable = false;
+  const docker: NonNullable<StartSystem["docker"]> = (_cwd, settings, ...args) => {
+    const [command, sub, flag, value] = args;
+    log(args.join(" "));
+    if (dockerUnavailable) throw new Error("Could not verify or change the maintenance stack.");
+    if (command === "info") return "test 15032385536 16";
+    if (command === "context") return "unix:///socket";
+    if (command === "volume")
+      return JSON.stringify((read("volumes") as typeof volumes).filter(({ Name }) => args.slice(2).includes(Name)));
+    if (command === "inspect")
+      return sub === "--format"
+        ? get("volume") || compose.volumes["postgres-data"].name
+        : phase === "postgres"
+          ? JSON.stringify((read("containers") as typeof containers).filter(({ Id }) => Id === "db"))
+          : phase === "temporal"
+            ? get("inspection") ||
+              JSON.stringify(
+                (read("containers") as typeof containers).filter(({ Id }) => ["db", "temporal"].includes(Id)),
+              )
+            : get("containers");
+    if (command === "ps") {
+      if (sub === "-aq" && has("noProxyInfo")) throw new Error("Docker cannot check for the proxy.");
+      return sub === "-q" ? (has("mounted") ? get("mounted") : "db") : "";
+    }
+    if (command !== "compose") return "";
+    if (sub === "config")
+      return flag === "--environment"
+        ? "COMPOSE_FILE=compose.yaml:overlay.yaml"
+        : settings.COMPOSE_FILE?.endsWith("/maintenance/selection.json")
+          ? get("managed") || get("config")
+          : get("config");
+    if (sub === "ps")
+      return flag === "-q" ? (value === "postgres" ? "db" : containers.map(({ Id }) => Id).join("\n")) : get("partial");
+    if (sub === "up") {
+      put("mounted", "db");
+      phase = args.includes("--no-deps") ? (args.at(-1) ?? "") : "";
+      if (phase === "trace-gate") phase = "";
+      move("changed", "config");
+      move("edit", "dirty");
+    }
+    if (sub === "up" || sub === "down") simulate(`docker ${sub}`, settings, args, new AbortController());
+    if (sub === "stop" || sub === "down") {
+      phase = "";
+      put("mounted", "");
+      put("partial", "");
+    }
+    return "";
+  };
+
+  let currentTime: string | undefined = "today";
+  let processTime: (() => string | undefined) | undefined;
+  let processGroup: ((pid: number) => boolean) | undefined;
+  let commandTime: (() => string | undefined) | undefined;
+  const processes = {
+    startOf: async (pid: number) => (pid === process.pid ? (processTime ? processTime() : currentTime) : undefined),
+    commandStart: async () => (commandTime ? commandTime() : currentTime),
+    exists: (pid: number, group = false) =>
+      group ? (processGroup?.(pid) ?? pid === process.pid) : pid === process.pid,
+  };
+  const git: StandIn = ({ args }) => {
+    switch (args[2]) {
+      case "rev-parse":
+        return { stdout: get("head") };
+      case "diff":
+        return { stdout: get("dirty") };
+      case "ls-files":
+        return { stdout: existsSync(join(root, "new")) ? "new\0" : "" };
+      default:
+        throw new Error(`Unexpected Git arguments: ${args.join(" ")}`);
+    }
+  };
+  const ps: StandIn = () => (currentTime === undefined ? { status: 1 } : { stdout: currentTime });
+  standInFor?.({
+    git,
+    ps,
+    docker({ args, cwd, env }) {
+      try {
+        return { stdout: docker(cwd ?? root, { ...env }, ...args) };
+      } catch (error) {
+        return { status: 1, stderr: String(error) };
+      }
+    },
+  });
+  const ask: NonNullable<StartSystem["run"]> = async (command, args, settings) => {
+    if (command === "docker") {
+      try {
+        return docker(root, settings, ...args);
+      } catch {
+        return undefined;
+      }
+    }
+    if (command === "git" || command === "ps") {
+      const answer = await (command === "git" ? git : ps)({
+        program: command,
+        args,
+        cwd: root,
+        env: settings,
+        input: "",
+      });
+      return answer.status ? undefined : answer.stdout;
+    }
+    if (args[1] === "code") {
+      const { FACTORY_BOARD_ROOT, FACTORY_BOARD_PORT, FACTORY_TOKEN } = settings;
+      if (!FACTORY_BOARD_ROOT || !FACTORY_BOARD_PORT || FACTORY_TOKEN !== undefined) return undefined;
+      if (get(`board-code:${FACTORY_BOARD_ROOT}`) !== FACTORY_BOARD_PORT) return undefined;
+      return `Stand-in code for port ${FACTORY_BOARD_PORT}`;
+    }
+    const [program = "", action, verb, device] = args;
+    if (program.endsWith("/fetch-gitleaks.ts")) {
+      simulate("scanner", settings, args, new AbortController());
+      return "/scanner";
+    }
+    if (program.endsWith("apps/api/src/main.ts") && action === "login") {
+      log(`login ${verb}${verb === "create" ? ` ${device}` : ""}`);
+      if (verb === "list") return "[]";
+      return simulate(`login ${device}`, settings, args, new AbortController())?.code ? undefined : "ok";
+    }
+    if (program.endsWith("apps/migrate/src/main.ts") && action === "check") {
+      const result = await migrate(["check"], settings, async (_, database) => {
+        await database.password("factory_migrator");
+        return database.host && !simulate("migrate check", settings, args, new AbortController())?.code
+          ? "ready"
+          : "unreachable";
+      });
+      return result.failed ? undefined : result.output;
+    }
+    throw new Error(`Unexpected program: ${command} ${args.join(" ")}`);
+  };
+  type Recovery = NonNullable<Parameters<typeof recoveryReport>[1]>;
+  const inspect: NonNullable<MaintenanceSystem["inspect"]> = async (_, requests) => {
+    const states: Record<string, unknown> = read("temporal");
+    return requests.map(({ projectId, routes }) => {
+      const namespace = `proj-${projectId}`;
+      const missing = states[namespace];
+      if (missing === "missing_namespace") return { projectId, namespace, state: missing };
+      return {
+        projectId,
+        namespace,
+        state: "registered",
+        running: Array.isArray(states.running) ? states.running : [],
+        workflows: (routes ?? []).map((route) => {
+          const target = verifyRoute(route);
+          const type = WORKFLOW_TYPE[target.kind] ?? expect.unreachable();
+          const state = states[route.workflowId];
+          const present = { type, taskQueue: "control", runId: "stand-in", started: [] };
+          return {
+            route,
+            target,
+            presence:
+              state === "open"
+                ? {
+                    ...present,
+                    state,
+                    status:
+                      states.status === "CONTINUED_AS_NEW" || states.status === "PAUSED" ? states.status : "RUNNING",
+                  }
+                : state === "closed"
+                  ? { ...present, state, status: "COMPLETED" }
+                  : { state: "missing" },
+          };
+        }),
+      };
     });
-    let text = "";
-    let incident = false;
-    child.stderr.on("data", (chunk) => {
-      text += chunk;
-    });
-    child.stdout.on("data", (chunk) => {
-      text += chunk;
-      if (String(chunk).includes("The factory runs")) {
-        put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
-        let next: ReturnType<NonNullable<typeof onReady>>;
-        try {
-          next = onReady?.();
-        } finally {
-          incident = next === "incident";
-          crash = next === "crash";
-          if (crash) put("crash", "");
-          else if (!incident) child.kill("SIGINT");
+  };
+  const readInventory = async (
+    settings: NodeJS.ProcessEnv,
+    signal = new AbortController(),
+  ): ReturnType<NonNullable<Recovery["read"]>> => {
+    log("inventory");
+    const result = read("inventory");
+    move("next", "inventory");
+    if (has("fail")) {
+      const reason = get("fail");
+      move("fail", "failed");
+      return reason;
+    }
+    if (simulate("inventory", settings, [], signal)?.code) return "Could not verify the database inventory.";
+    return result;
+  };
+  const projectDirectory: NonNullable<StartSystem["directory"]> = async (settings) => {
+    if (settings.FACTORY_SECRETS_ROOT) readFileSync(join(settings.FACTORY_SECRETS_ROOT, "postgres/factory_migrator"));
+    if (simulate("directory", settings, [], new AbortController())?.code)
+      throw new Error("Cannot read project directory.");
+
+    type Row =
+      Awaited<ReturnType<NonNullable<StartSystem["directory"]>>> extends Map<string, infer Value>
+        ? Value & { projectId: string }
+        : never;
+    const { projects }: { projects: Row[] } = read("inventory");
+    return new Map(projects.map((project) => [project.projectId, project]));
+  };
+  const prior: typeof previousStart = (at, env, mode, available) =>
+    previousStart(at, env, mode, available, { ...processes, portFree: async () => true, ask });
+  type Ready = undefined | "incident" | "crash" | "wait";
+  const watchers = new Set<() => void>();
+  const poll = (check: () => void) => {
+    watchers.add(check);
+    return () => {
+      watchers.delete(check);
+    };
+  };
+  const notify = () => {
+    for (const check of [...watchers]) check();
+  };
+  let active: AbortController | undefined;
+  const stop = () => active?.abort();
+  const runCommand = async (args: string[], onReady?: () => Ready | Promise<Ready>, settings = env) => {
+    const signal = new AbortController();
+    const isStart = args[0] === "up" || args[0] === "resume";
+    if (isStart) active = signal;
+    let stdout = "";
+    let stderr = "";
+    let readyWork: Promise<void> | undefined;
+    let outcome: "incident" | "crash" | "wait" | null = null;
+    const output = {
+      log: (...lines: unknown[]) => {
+        const line = lines.join(" ");
+        stdout += `${line}\n`;
+        if (!isStart) return;
+        if (line.includes("The factory runs")) {
+          put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
+          readyWork = Promise.resolve(onReady?.()).then(
+            (next) => {
+              outcome = next || null;
+              if (next === "crash") {
+                const worker = children.get(`worker ${PROJECT}`) ?? children.get("worker");
+                worker?.crash(1);
+              } else if (next !== "incident" && next !== "wait") signal.abort();
+            },
+            (error: unknown) => {
+              signal.abort();
+              throw error;
+            },
+          );
         }
-      }
-      if (crash && !existsSync(file("last")) && String(chunk).includes("partner stopped")) {
-        put("survivors", readFileSync(join(at.home, "readiness.json"), "utf8"));
-        put("last", "");
-      }
-    });
-    const [code] = await once(child, "close");
-    expect(code, text).toBe(incident || crash ? 1 : 0);
+        if (line.includes("partner stopped") && !has("survivors")) {
+          put("survivors", readFileSync(join(at.home, "readiness.json"), "utf8"));
+          children.get(`runner ${id(2)}`)?.crash(2);
+        }
+      },
+      error: (...lines: unknown[]) => {
+        stderr += `${lines.join(" ")}\n`;
+      },
+    };
+    let pid = 10000;
+    const children = new Map<string, { crash(code: number): void }>();
+    const supervisor: SupervisorSystem = {
+      start(program) {
+        const child = Object.assign(new EventEmitter(), {
+          pid: pid++,
+          exitCode: null as number | null,
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+        });
+        const exit = (code: number) => {
+          if (child.exitCode !== null) return;
+          child.exitCode = code;
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("exit", code);
+          child.emit("close", code);
+        };
+        const {
+          name,
+          env: settings,
+          command: [file, ...args],
+        } = program;
+        if (name.startsWith("runner") || name.startsWith("worker")) {
+          children.set(name, { crash: exit });
+        }
+        child.stdin.on("data", () => {
+          void (async () => {
+            const response =
+              simulate(name, settings, args, signal) ?? simulate(name.split(" ")[0] ?? "", settings, args, signal);
+            if (response?.line) child.stdout.write(`${response.line}\n`);
+            if (response?.code !== undefined) return exit(response.code);
+            if (response?.hold) return;
+            if (response?.lineAfterReady)
+              setImmediate(() => child.exitCode === null && child.stdout.write(`${response.lineAfterReady}\n`));
+            if (response?.afterReady) setImmediate(() => exit(response.afterReady ?? 1));
+            if (file === "docker") docker(root, settings, ...args);
+            if (file.endsWith("/stack.sh")) {
+              const action = args[0] ?? "";
+              log(`stack-${action}`);
+              const hook = simulate(`stack ${action}`, settings, args, signal);
+              if (hook?.code !== undefined) return exit(hook.code);
+              return exit(
+                await runStack(
+                  args,
+                  {
+                    cwd: root,
+                    env: settings,
+                    hasDocker: () => true,
+                    out: (line) => child.stdout.write(`${line}\n`),
+                    error: (line) => child.stderr.write(`${line}\n`),
+                    run: async (_program, args) => ({ status: 0, stdout: docker(root, settings, ...args) }),
+                  },
+                  signal.signal,
+                ),
+              );
+            }
+            if (name === "recovery check") {
+              const result = await recoveryReport(settings, {
+                read: (env) => readInventory(env, signal),
+                lookup: inspect,
+                say: (line) => child.stdout.write(`${line}\n`),
+              });
+              return exit(result.serve ? 0 : 75);
+            }
+            if (name.startsWith("project setup")) {
+              log("project setup");
+              putJson("setup-programs", {
+                FACTORY_CLAUDE_PROGRAM: settings.FACTORY_CLAUDE_PROGRAM,
+                FACTORY_LINEAR_PLUGIN: settings.FACTORY_LINEAR_PLUGIN,
+              });
+              putJson(`places-${settings.FACTORY_PROJECTS}`, settings.FACTORY_AGENT_PLACES ?? null);
+              if (has(`fail-${settings.FACTORY_PROJECTS}`)) return exit(1);
+              if (has("installed")) put("inventory", get("installed"));
+            }
+            if (name === "database migration") {
+              log("migrate");
+              const result = await migrate(args.slice(1), settings, async (_, database) => {
+                await database.password("factory_migrator");
+                return simulate("migrate", settings, args, signal)?.code ? "unreachable" : "ready";
+              });
+              if (result.error) child.stderr.write(`${result.error}\n`);
+              return exit(result.failed ? 1 : 0);
+            }
+            if (!program.ready) return exit(0);
+            if (response?.line) {
+              const project = settings.FACTORY_PROJECTS;
+              if (
+                project &&
+                name.startsWith("runner") &&
+                response.line.startsWith(`Runner ready for ${project} on host `) &&
+                !response.lineAfterReady &&
+                !response.line.split("\n").some((line) => checkReport(line, project))
+              ) {
+                child.stdout.write(`Waiting for the API to confirm program checks for ${project}.\n`);
+              }
+              return;
+            }
+            if (name === "API") {
+              log(`data ${settings.FACTORY_DATA_ROOT}`);
+              putJson("api", {
+                env: settings,
+                initial: JSON.parse(readFileSync(settings.FACTORY_READINESS_FILE ?? "", "utf8")),
+              });
+              child.once("stop", () =>
+                putJson("stop", JSON.parse(readFileSync(settings.FACTORY_READINESS_FILE ?? "", "utf8"))),
+              );
+            }
+            if (name.startsWith("runner")) {
+              child.stdout.write("No agent\n");
+              return exit(75);
+            }
+            const line =
+              name === "API"
+                ? "Listening on loopback"
+                : name === "board"
+                  ? "Board ready: loopback"
+                  : name === "proxy"
+                    ? '{"settings":"applied","runs":0,"closed":0,"ready":true}'
+                    : "Worker ready here";
+            child.stdout.write(`${line}\n`);
+          })().catch((error: unknown) => {
+            child.stderr.write(`${String(error)}\n`);
+            exit(1);
+          });
+        });
+        child.once("stop", () => {
+          const result =
+            simulate(`stop ${name}`, settings, args, signal) ??
+            simulate(`stop ${name.split(" ")[0]}`, settings, args, signal);
+          if (result?.line) child.stdout.write(`${result.line}\n`);
+          exit(result?.code ?? 0);
+        });
+        return child;
+      },
+      send(child) {
+        if (child.exitCode === null) child.emit("stop");
+      },
+      timer() {
+        return { done: new Promise<"late">(() => {}), clear() {} };
+      },
+    };
+    const storage: NonNullable<StartSystem["storage"]> = async (config, env, state) => {
+      const checks = storageChecks(config, state);
+      let step = checks.next();
+      while (!step.done) step = checks.next(docker(root, env, ...step.value).trim());
+      return step.value;
+    };
+    const system: StartSystem = {
+      repository: root,
+      nodeVersion: "26",
+      run: ask,
+      docker,
+      processes,
+      previousStart: prior,
+      boardContractFile,
+      watch: (_path, check) => poll(check),
+      poll,
+      checkProject: async () => [],
+      supervisor,
+      signal: signal.signal,
+      output,
+      storage,
+      recovery: { read: readInventory, lookup: inspect },
+      inspect,
+      project: {
+        run: ask,
+        docker,
+        previousStart: prior,
+        processes,
+        launch: (_file, args, options) => {
+          const answer = simulate(args[0]?.endsWith("recheck.ts") ? "recheck" : "project", options.env, args, signal);
+          if (answer?.line) output.log(answer.line);
+          return { status: answer?.code ?? 0 };
+        },
+        archive: async (args, settings) => simulate("archive", settings, args, signal)?.line ?? "archived",
+      },
+      inventory: async (program: Program) => {
+        log(program.name);
+        return projectDirectory(program.env);
+      },
+      directory: projectDirectory,
+      refreshModels: async () => ({ kept: {} }),
+      tickets: async () => undefined,
+    };
+    const status = await factoryCommand(args, settings, system);
+    await readyWork;
+    if (active === signal) active = undefined;
+    return { status, stdout, stderr, outcome };
+  };
+  const run = (verb: string, ...args: string[]) => runCommand([verb, ...args]);
+  const start = async (verb: string, ready?: () => Ready | Promise<Ready>, ...args: string[]) => {
+    put("calls", "");
+    const result = await runCommand([verb, ...args], ready);
+    const text = result.stdout + result.stderr;
     expect(text).toMatch(/The factory runs/);
-    return { text, calls: readFileSync(file("calls"), "utf8") };
-  }
-  const check = () =>
-    spawnSync(process.execPath, [file("deploy/local/recovery.ts")], {
-      cwd: root,
-      env: { ...env, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_PROJECTS: PROJECT },
-      encoding: "utf8",
-      timeout: 15_000,
+    expect(result.status, text).toBe(
+      result.outcome === "incident" || result.outcome === "crash" || result.outcome === "wait" ? 1 : 0,
+    );
+    return { ...result, text, calls: get("calls") };
+  };
+  const check = async () => {
+    let stdout = "";
+    let stderr = "";
+    const result = await recoveryReport(
+      { ...env, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_PROJECTS: PROJECT },
+      {
+        read: readInventory,
+        lookup: inspect,
+        say: (line) => {
+          stdout += `${line}\n`;
+        },
+      },
+    ).catch((error: unknown) => {
+      stderr += String(error);
+      return { serve: false };
     });
-  const local = (program: string, ...args: string[]) =>
-    spawnSync(process.execPath, [file(`deploy/local/${program}.ts`), ...args], {
-      cwd: root,
-      env,
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-  const read = (name: string) => JSON.parse(readFileSync(file(name), "utf8"));
+    return { status: result.serve ? 0 : 75, stderr, stdout };
+  };
+  let sleepHook: ((ms: number) => void | Promise<void>) | undefined;
+  let time = Date.now();
+  const localWith = async (
+    settings: NodeJS.ProcessEnv,
+    program: string,
+    args: string[],
+    signal = new AbortController(),
+  ) => {
+    let stdout = "";
+    let stderr = "";
+    const output = {
+      log: (...lines: unknown[]) => {
+        stdout += `${lines.join(" ")}\n`;
+      },
+      error: (...lines: unknown[]) => {
+        stderr += `${lines.join(" ")}\n`;
+      },
+    };
+    const inventory: NonNullable<MaintenanceSystem["inventory"]> = async (_file, args, options) => {
+      if (args[0] === "compose") return { stdout: docker(root, options.env, ...args) };
+      const result = await readInventory(options.env);
+      if (typeof result === "string") throw new Error(result);
+      return { stdout: JSON.stringify(result) };
+    };
+    const system: MaintenanceSystem = {
+      output,
+      docker,
+      inspect,
+      inventory,
+      watch: (_path, check) => poll(check),
+      directory: projectDirectory,
+      previousStart: prior,
+      signal: signal.signal,
+      build: (settings) => readBuild(settings, root, ask),
+      checkLauncher: (at, launcher) => checkLauncher(at, launcher, processes),
+      sleep: async (ms) => {
+        time += ms;
+        notify();
+        await (sleepHook?.(ms) ?? new Promise<void>((resolve) => setImmediate(resolve)));
+      },
+      now: () => time,
+      openLock: (path) => new DatabaseSync(path, { timeout: 0 }),
+      commandStart: async () => (copyStart ? copyStart() : "today"),
+      spawn: ([file = "", ...args], settings) => {
+        const { promise: done, resolve } = Promise.withResolvers<number | null>();
+        const gate = new PassThrough();
+        let released = false;
+        let alive = false;
+        gate.on("data", () => {
+          released = true;
+          alive = true;
+          void (async () => {
+            const response =
+              (await copyCommand?.(file, args, settings, signal)) ??
+              simulate(file === process.execPath ? (args[0] ?? "") : file, settings, args, signal);
+            if (response?.line) output.log(response.line);
+            if (file === "echo") output.log(...args);
+            alive = response?.hold ?? false;
+            resolve(response?.code ?? (file === "false" ? 1 : 0));
+          })().catch((error: unknown) => {
+            output.error(error);
+            alive = false;
+            resolve(1);
+          });
+        });
+        gate.once("end", () => {
+          if (!released) resolve(null);
+        });
+        return {
+          pid: copyPid,
+          done,
+          release(go) {
+            gate.end(go);
+          },
+          group(action) {
+            return groupCommand?.(action) ?? alive;
+          },
+        };
+      },
+      incidentChild: (args, settings) => {
+        let ended = false;
+        const child = Object.assign(new EventEmitter(), {
+          kill() {
+            if (ended) return false;
+            finish(1);
+            return true;
+          },
+        });
+        const finish = (code: number) => {
+          if (ended) return;
+          ended = true;
+          child.emit("close", code);
+        };
+        queueMicrotask(() => {
+          try {
+            if (args[0] === "compose") {
+              docker(root, settings, ...args);
+              if ((args[1] === "up" && has("interrupt")) || (args[1] === "down" && has("closing"))) signal.abort();
+              finish(0);
+            } else {
+              const result = simulate("confirm", settings, args, signal);
+              if (!result?.hold) finish(result?.code ?? 0);
+            }
+          } catch {
+            finish(1);
+          }
+        });
+        return child;
+      },
+    };
+    let status: number;
+    try {
+      if (program === "check") {
+        status = await checkCommand(
+          args,
+          settings,
+          {
+            run: ask,
+            docker,
+            checkProject: async () => [],
+            repository: root,
+            nodeVersion: "26",
+            previousStart: prior,
+            directory: projectDirectory,
+          },
+          output.error,
+        );
+      } else if (program === "factory") return runCommand(args, undefined, settings);
+      else if (program === "incident") status = await incidentCommand(args, settings, system);
+      else if (program === "maintenance") status = await maintenanceCommand(args, settings, system);
+      else if (program === "update") {
+        await updateCommand(args, settings, { ...system, run: inventory });
+        status = 0;
+      } else throw new Error(`Unknown local command: ${program}`);
+    } catch (error) {
+      status = 1;
+      output.error(error instanceof Error ? error.message : String(error));
+    }
+    return { status, stdout, stderr };
+  };
+  const copyPid = process.pid + 100;
+  let groupCommand: ((action: NodeJS.Signals | 0) => boolean) | undefined;
+  let copyStart: (() => string | undefined) | undefined;
+  let copyCommand:
+    | ((
+        file: string,
+        args: string[],
+        env: NodeJS.ProcessEnv,
+        signal: AbortController,
+      ) => Promise<ReturnType<FakeProgram>>)
+    | undefined;
+  const local = (program: string, ...args: string[]) => localWith(env, program, args);
   return {
     at,
-    root,
+    config,
+    compose,
+    containers,
     env,
-    run,
-    start,
-    local,
-    check,
+    healthy,
+    projectFile,
     put,
     putJson,
+    get,
+    remove,
+    read,
+    writeFixture,
+    root,
     snapshot,
     volumes,
-    containers,
-    healthy,
-    compose,
-    config,
-    projectFile,
-    read,
+    boardContractFile,
+    start,
+    run,
+    runCommand,
+    check,
+    local,
+    localWith,
+    onProgram,
+    stop,
+    log,
+    notify,
+    onSleep: (hook?: typeof sleepHook) => {
+      sleepHook = hook;
+    },
+    onCopy: (hook?: typeof copyCommand) => {
+      copyCommand = hook;
+    },
+    copyPid,
+    onCopyStart: (hook?: typeof copyStart) => {
+      copyStart = hook;
+    },
+    onCommandTime: (hook?: typeof commandTime) => {
+      commandTime = hook;
+    },
+    onProcessGroup: (hook?: typeof processGroup) => {
+      processGroup = hook;
+    },
+    onSignalGroup: (hook?: typeof groupCommand) => {
+      groupCommand = hook;
+    },
+    onProcessTime: (hook: typeof processTime) => {
+      processTime = hook;
+    },
+    setProcessTime: (time?: string) => {
+      currentTime = time;
+    },
+    setDockerUnavailable: () => {
+      dockerUnavailable = true;
+    },
   };
 }
+
+type FakeProgram = (
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  signal: AbortController,
+) => { code?: number; line?: string; lineAfterReady?: string; hold?: boolean; afterReady?: number } | undefined;

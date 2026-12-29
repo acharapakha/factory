@@ -1,9 +1,7 @@
-// The settings catalogue: its checks directly and through the contracts CLI, and the generated settings types and
+// The settings catalogue: its checks directly, and the generated settings types and
 // validators through the package entry. A value the typecheck must reject is the value of an invalid
 // fixture, which the fixtures gate proves the generated validator rejects: one case, both outputs.
-
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { settingsCheck } from "../scripts/generate.ts";
@@ -53,7 +51,7 @@ import {
 } from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
+
 const NEGATIVE = join(PACKAGE, "fixtures", "negative", "settings");
 const INVALID = join(PACKAGE, "fixtures", "invalid", "settings");
 
@@ -69,12 +67,8 @@ function rejected(schema: string, name: string): unknown {
 }
 
 function rules(root: string): { code: number | null; rules: string[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "settings", "--root", root, "--json"], {
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(r.stdout);
-  if (!(isRecord(parsed) && Array.isArray(parsed.findings))) expect.unreachable(r.stdout);
-  return { code: r.status, rules: parsed.findings.map((f: unknown) => (isRecord(f) ? String(f.rule) : "")) };
+  const findings = settingsCheck(root);
+  return { code: findings.length ? 1 : 0, rules: findings.map((f) => f.rule) };
 }
 
 // Why: each catalogue rule (the catalogue checks and the load rules) fails its own fixture, alone, so a rule that never

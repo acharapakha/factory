@@ -3,20 +3,19 @@ import initial from "../fixtures/valid/session/SessionProbeRequest/initial.json"
 import isolated from "../fixtures/valid/session/SessionProbeResult/isolated.json" with { type: "json" };
 import {
   ActivityContractError,
-  type AttemptId,
   type CredentialIsolationEvidence,
   checkSessionProbeResult,
   implementActivity,
-  type ProjectId,
-  type RunId,
   type SessionProbeRequest,
   type SessionProbeResult,
   validateContract,
   validateCredentialIsolationEvidence,
+  validateProjectId,
   validateSessionProbeRequest,
   validateSessionProbeResult,
 } from "../src/index.ts";
 import { activities } from "../src/temporal.ts";
+import { attemptId, checked, runId } from "./values.ts";
 
 const request: unknown = initial.value;
 const result: unknown = isolated.value;
@@ -34,6 +33,7 @@ const validEvidence = (over: Partial<CredentialIsolationEvidence> = {}): Credent
 });
 const declaration = activities["session.probe.v1"];
 
+// Why: Only the settings selected at launch can establish isolation.
 test("the host check pins the launch settings without accepting credentials or a verdict", () => {
   for (const trigger of ["probe_started", "material_change"]) {
     if (!validateSessionProbeRequest({ ...request, trigger })) expect.unreachable();
@@ -55,6 +55,7 @@ test("the host check pins the launch settings without accepting credentials or a
   }
 });
 
+// Why: A substitute executable invalidates the probe result.
 test("the host probe requires the executable digest and excludes the container image", () => {
   for (const change of [{ cliDigest: undefined }, { sandboxImageDigest: request.cliDigest }]) {
     expect(validateSessionProbeRequest({ ...request, ...change })).toBe(false);
@@ -62,6 +63,7 @@ test("the host probe requires the executable digest and excludes the container i
   }
 });
 
+// Why: Duplicates could disguise a missing tool in the isolation check.
 test("direct probe binding rejects duplicate tools on either side", () => {
   for (const [expected, actual] of [
     [
@@ -112,13 +114,14 @@ test("only complete isolation evidence with a working control and the exact tool
   }
 });
 
+// Why: An isolated verdict must describe the exact requested launch.
 test("session.probe.v1 rejects substituted pins even in an internally consistent report", async () => {
   if (declaration.execution !== "host") expect.unreachable();
   const check = implementActivity(declaration, async () => validResult());
   expect(await check.run(validRequest())).toStrictEqual(result);
   await expect(check.run(validRequest({ probeGeneration: 0 }))).rejects.toMatchObject({ code: "invalid_request" });
   const otherDigest = `sha256:${"9".repeat(64)}` as const;
-  const otherProject = "other" as ProjectId;
+  const otherProject = checked(validateProjectId, "other");
   for (const response of [
     validResult({ requestId: secretSentinel }),
     validResult({ projectId: otherProject, evidence: validEvidence({ projectId: otherProject }) }),
@@ -154,11 +157,12 @@ test("session.probe.v1 rejects substituted pins even in an internally consistent
   }
 });
 
+// Why: An unexpected property name can itself contain a secret.
 test("activity result errors redact unexpected property names and values", async () => {
   // Result errors from schema validation or cross-field rules must never repeat a result value
   // or an unexpected property name, for session.probe.v1 or any other activity.
   const secretInProjectId = implementActivity(activities["session.probe.v1"], async () =>
-    validResult({ evidence: validEvidence({ projectId: secretSentinel as ProjectId }) }),
+    validResult({ evidence: validEvidence({ projectId: checked(validateProjectId, secretSentinel) }) }),
   );
   await expect((() => secretInProjectId.run(validRequest()))()).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
@@ -176,7 +180,7 @@ test("activity result errors redact unexpected property names and values", async
 
   const secretAsUnexpectedProp = implementActivity(activities["session.probe.v1"], async () =>
     validResult({
-      evidence: { ...validEvidence(), [secretSentinel]: "x" } as unknown as CredentialIsolationEvidence,
+      evidence: Object.assign(validEvidence(), { [secretSentinel]: "x" }),
     }),
   );
   await expect((() => secretAsUnexpectedProp.run(validRequest()))()).rejects.toThrow(
@@ -214,20 +218,20 @@ test("activity result errors redact unexpected property names and values", async
     }),
   );
 
-  const otherActivityBadResult = implementActivity("session.fenceAttempt.v1", (async () => ({
-    runId: "run-1",
-    attemptId: "att-1",
+  const otherActivityBadResult = implementActivity("session.fenceAttempt.v1", async () => ({
+    runId,
+    attemptId,
     generation: 1,
     [secretSentinel]: "leaked",
-  })) as unknown as Parameters<typeof implementActivity<"session.fenceAttempt.v1">>[1]);
+  }));
   await expect(
     (() =>
       otherActivityBadResult.run({
         variant: "new_attempt",
         requestId: "bump-1",
         projectId: PROJECT,
-        runId: "run-1" as RunId,
-        attemptId: "att-1" as AttemptId,
+        runId,
+        attemptId,
       }))(),
   ).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
@@ -243,14 +247,12 @@ test("activity result errors redact unexpected property names and values", async
   );
   await expect(
     (() =>
-      otherActivityBadResult.run({
-        variant: "new_attempt",
-        requestId: "bump-1",
-        projectId: PROJECT,
-        runId: "run-1",
-        attemptId: "att-1",
-        [secretSentinel]: true,
-      } as unknown as Parameters<typeof otherActivityBadResult.run>[0]))(),
+      otherActivityBadResult.run(
+        Object.assign(
+          { variant: "new_attempt" as const, requestId: "bump-1", projectId: PROJECT, runId, attemptId },
+          { [secretSentinel]: true },
+        ),
+      ))(),
   ).rejects.toThrow(
     expect.toSatisfy((err: unknown) => {
       if (!(err instanceof ActivityContractError)) return false;

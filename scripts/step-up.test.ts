@@ -3,8 +3,11 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
 import { issueChallenge, stepUpTransition } from "../packages/domain/policy/src/index.ts";
+import { isInstant } from "../packages/domain/policy/src/input.ts";
 
-const at = 59_000 as Parameters<typeof issueChallenge>[0]["issuedAt"];
+const clock = 59_000;
+if (!isInstant(clock)) expect.unreachable();
+const at = clock;
 const aggregateDigest = "sha256:approval";
 const recovery = "fixture-recovery";
 function owner() {

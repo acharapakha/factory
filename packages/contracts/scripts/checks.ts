@@ -90,11 +90,11 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ],
   ["fixtures", fixtures],
   ["frozen", frozen],
-  ["events", eventsCheck],
-  ["tools", toolsCheck],
+  ["events", (root) => eventsCheck(root)],
+  ["tools", (root) => toolsCheck(root)],
   ["http", httpCheck],
   ["packs", packsCheck],
-  ["temporal", temporalCheck],
+  ["temporal", (root) => temporalCheck(root)],
   ["machines", machinesCheck],
 ]);
 

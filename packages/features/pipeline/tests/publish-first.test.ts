@@ -1,5 +1,5 @@
-// A change that gets its pull request before anybody decides about the merge. In a process of its own for the
-// reason that ship-stage.test.ts gives.
+// A change that gets its pull request before anybody decides about the merge.
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";

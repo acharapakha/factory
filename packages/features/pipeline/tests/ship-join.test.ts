@@ -1,9 +1,8 @@
-// A change whose target branch moved, from the first question to the end. In a process of its own for the
-// reason that ship-stage.test.ts gives.
+// A change whose target branch moved, from the first question to the end.
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { setTimeout as delay } from "node:timers/promises";
 import type { ApprovalScope, BaseJoinRequest, ReleaseRevoked } from "@acharapakha/factory-contracts";
-import { activityInfo, heartbeat } from "@temporalio/activity";
+import { activityInfo, CompleteAsyncError, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless, withdraw } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -99,9 +98,9 @@ describe("a target branch that moved", () => {
           await item.until("waiting for the target", (s) => s.shipPhase === "awaiting_ci");
           await item.sleep("2 minutes");
         }
-        if (merged)
+        if (merged) {
           if ((await item.result()).item.tag !== "closed") expect.unreachable();
-          else await endsWith(item, "base_moved_after_push");
+        } else await endsWith(item, "base_moved_after_push");
         const prior = [undefined, ...ids.slice(0, -1)];
         if (again === "gate") prior.push("appr-1");
         expect(previous(item)).toStrictEqual(prior);
@@ -242,7 +241,7 @@ describe("a target branch that moved", () => {
     await lab.item(given, { ...fakes, ...ANOTHER_RUNTIME }, async (item) => {
       await item.until("joining", (s) => s.shipPhase === "joining");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.sleep("2 seconds");
+      await lab.env.idle();
       const plans = item.inputs("gate.planShip.v1").length;
       working.resolve();
       if (plans !== 1) expect.unreachable();
@@ -254,39 +253,38 @@ describe("a target branch that moved", () => {
   });
 
   // Why: a join of a large repository takes minutes, and giving it up only starts it again. The owner of a killed one
-  // waits until somebody notices. Both take real time, so they run side by side.
+  // waits until somebody notices.
   test("a join longer than its heartbeat limit goes on, and one whose worker died is taken over", async () => {
     async function ships(tries: number, takes: number) {
       let attempt = 0;
-      const dead = Promise.withResolvers<{ variant: "unmoved" }>();
-      const joined = Promise.withResolvers<"joined">();
+      const joined = Promise.withResolvers<void>();
       const { host, fakes } = restless(1, "gate", async () => {
         attempt += 1;
         // A dead worker sends no heartbeat and never answers.
-        if (attempt < tries) return dead.promise;
+        if (attempt < tries) throw new CompleteAsyncError();
         if (activityInfo().heartbeatTimeoutMs !== 30_000) expect.unreachable();
         // The ship gate's own tests hold it to this pace.
-        const beats = setInterval(heartbeat, 10_000);
-        await delay(takes);
-        clearInterval(beats);
-        joined.resolve("joined");
+        for (let i = 0; i < takes; i += 10000) {
+          await lab.env.sleep(10000);
+          heartbeat();
+        }
+        joined.resolve();
         host.base = 2;
         return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
       });
       await lab.item(given, fakes, async (item) => {
-        try {
-          expect(await Promise.race([joined.promise, delay(50_000, "still waiting", { ref: false })])).toBe("joined");
-          await approve(item, "appr-1.2");
-          if ((await item.result()).item.tag !== "closed") expect.unreachable();
-          if (attempt !== tries) expect.unreachable();
-          if (host.sent.length !== 3) expect.unreachable();
-        } finally {
-          // The lab waits for every activity.
-          dead.resolve({ variant: "unmoved" });
-        }
+        await item.called("gate.joinBase.v1");
+
+        if (tries > 1) await lab.env.sleep(49000);
+        await joined.promise;
+        await approve(item, "appr-1.2");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (attempt !== tries) expect.unreachable();
+        if (host.sent.length !== 3) expect.unreachable();
       });
     }
-    await Promise.all([ships(1, 40_000), ships(2, 0)]);
+    await ships(1, 40000);
+    await ships(2, 0);
   });
 
   // Why: a join that failed by time can still be at work and store what it made. A new pass could then ship it unseen.
@@ -299,7 +297,7 @@ describe("a target branch that moved", () => {
     await lab.item(given, fakes, async (item) => {
       await item.until("joining", (s) => s.shipPhase === "joining");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.sleep("2 seconds");
+      await lab.env.idle();
       working.resolve();
       await endsWith(item, "join_failed");
       if (item.inputs("gate.planShip.v1").length !== 1) expect.unreachable();
@@ -347,7 +345,7 @@ describe("a target branch that moved", () => {
       await item.until("joining", (s) => s.shipPhase === "joining");
       const selected = item.inputs("releases.resolveRuntime.v1").length;
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.sleep("2 seconds");
+      await lab.env.idle();
       if (item.inputs("releases.resolveRuntime.v1").length !== selected) expect.unreachable();
       working.resolve();
       await approve(item, "appr-1-next");
@@ -407,7 +405,7 @@ describe("a target branch that moved", () => {
       await approve(item, "appr-1");
       await item.called("effect.dispatch.v1");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.sleep("2 seconds");
+      await lab.env.idle();
       pushing.resolve();
       if ((await item.result()).item.tag !== "closed") expect.unreachable();
       onePass(item);

@@ -54,15 +54,22 @@ const stdout: Sink<ReadableLogRecord[]> = {
 };
 let active: ReturnType<typeof setup> | undefined;
 
-export function initTelemetry(input: TelemetryConfig): Result<TelemetryHandle, TelemetryInitError> {
+type TraceExporter = (options: typeof TRANSPORT & { url: string }) => Sink<ReadableSpan[]>;
+export function initTelemetry(
+  input: TelemetryConfig,
+  exporter?: TraceExporter,
+): Result<TelemetryHandle, TelemetryInitError> {
   const config = configure(input);
   if (!config.ok) return config;
   if (active) return err({ kind: "already-initialized" });
-  active = setup(config.value);
+  active = setup(config.value, exporter);
   return ok(active.handle);
 }
 
-function setup(config: Required<TelemetryConfig>) {
+function setup(
+  config: Required<TelemetryConfig>,
+  exporter: TraceExporter = (options) => new OTLPTraceExporter(options),
+) {
   const { serviceName, servingBuild, deploymentEnv, traces, logs: destination } = config;
   const resource = resourceFromAttributes({
     "service.name": serviceName,
@@ -78,7 +85,7 @@ function setup(config: Required<TelemetryConfig>) {
   const metrics = instruments(config.metrics, resource, channel);
   const spanOut = channel<ReadableSpan, ReadableSpan[]>(
     "span",
-    traces.mode === "disabled" ? undefined : new OTLPTraceExporter({ url: traces.url, ...TRANSPORT }),
+    traces.mode === "disabled" ? undefined : exporter({ url: traces.url, ...TRANSPORT }),
     (items) => items,
   );
   const logOut = channel<ReadableLogRecord, ReadableLogRecord[]>(

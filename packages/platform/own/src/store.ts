@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -203,7 +204,7 @@ export async function lstatOrUndefined(path: string) {
   }
 }
 
-async function runGit(
+async function executeGit(
   root: string,
   args: readonly string[],
   stdin?: Buffer,
@@ -233,6 +234,14 @@ async function runGit(
     child.stdin.end(stdin);
   });
 }
+
+const commands = new AsyncLocalStorage<typeof executeGit>();
+
+export function withGit<T>(execute: typeof executeGit, fn: () => T): T {
+  return commands.run(execute, fn);
+}
+
+const runGit: typeof executeGit = (...args) => (commands.getStore() ?? executeGit)(...args);
 
 async function git(root: string, args: readonly string[], stdin?: Buffer): Promise<string> {
   const { code, stdout } = await runGit(root, args, stdin);
@@ -329,6 +338,7 @@ function openRepoLock(lockPath: string): DatabaseSync {
 }
 
 interface LockOptions {
+  execute?: typeof executeGit | undefined;
   waitForLock?: boolean;
   paths?: readonly string[];
 }
@@ -337,8 +347,10 @@ async function withRepoLock<T>(
   root: string,
   createRoot: boolean,
   fn: () => Promise<T>,
-  { waitForLock, paths: scope }: LockOptions = {},
+  { execute, ...options }: LockOptions = {},
 ): Promise<T | undefined> {
+  if (execute) return withGit(execute, () => withRepoLock(root, createRoot, fn, options));
+  const { waitForLock, paths: scope } = options;
   const rootStat = await lstatOrUndefined(root);
   if (!rootStat) {
     if (!createRoot) return undefined;
@@ -530,68 +542,73 @@ export async function readDiskFiles(base: string, strict: boolean): Promise<Norm
  * Writes the files of an own entry, replaces any earlier version and commits with `why` as the message. Creates the
  * private folder and its Git repository on the first write. Returns the new commit ID, or `undefined` when unchanged.
  */
-export async function addOwn(root: string, entry: OwnEntry): Promise<string | undefined> {
+export async function addOwn(root: string, entry: OwnEntry, execute?: typeof executeGit): Promise<string | undefined> {
   checkRootArg(root);
   const checked = validateEntry(entry);
   try {
-    return await withRepoLock(root, true, async () => {
-      const { folder, extension } = PLACES[checked.kind];
-      const categoryDir = join(root, folder);
-      const categoryStat = await lstatOrUndefined(categoryDir);
-      if (categoryStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
-      if (categoryStat && !categoryStat.isDirectory()) {
-        throw new Error("A file stands where the own folder expects a folder.");
-      }
-
-      const nextDigest = filesDigest(checked.files);
-      const currentDigest = await readDiskDigest(root, checked.kind, checked.name, false);
-      if (currentDigest === nextDigest) return undefined;
-
-      const hadCategoryDir = Boolean(categoryStat);
-      const entryPath = join(root, checked.relPath);
-      const hadEntry = Boolean(await lstatOrUndefined(entryPath));
-      const backupPath = join(root, ".git", "own.backup");
-      await rm(backupPath, { recursive: true, force: true });
-      if (hadEntry) await rename(entryPath, backupPath);
-
-      try {
-        if (extension !== undefined) {
-          const [single] = checked.files;
-          if (!single) throw new Error("An own entry needs at least one file.");
-          await mkdir(categoryDir, { recursive: true, mode: 0o700 });
-          await writeFile(entryPath, single.bytes, { mode: 0o600 });
-        } else {
-          await mkdir(entryPath, { recursive: true, mode: 0o700 });
-          for (const file of checked.files) {
-            const destination = join(entryPath, file.path);
-            const inside = relative(entryPath, destination);
-            if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
-              throw new Error("A file path leaves the own entry.");
-            }
-            await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-            await writeFile(destination, file.bytes, { mode: file.executable ? 0o700 : 0o600 });
-          }
+    return await withRepoLock(
+      root,
+      true,
+      async () => {
+        const { folder, extension } = PLACES[checked.kind];
+        const categoryDir = join(root, folder);
+        const categoryStat = await lstatOrUndefined(categoryDir);
+        if (categoryStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+        if (categoryStat && !categoryStat.isDirectory()) {
+          throw new Error("A file stands where the own folder expects a folder.");
         }
 
-        await git(root, ["add", "-f", "-A", "--", checked.relPath]);
-        if (!(await hasStagedChanges(root))) {
-          await rm(backupPath, { recursive: true, force: true });
-          return undefined;
-        }
-        const commit = await commitStaged(root, checked.why);
+        const nextDigest = filesDigest(checked.files);
+        const currentDigest = await readDiskDigest(root, checked.kind, checked.name, false);
+        if (currentDigest === nextDigest) return undefined;
+
+        const hadCategoryDir = Boolean(categoryStat);
+        const entryPath = join(root, checked.relPath);
+        const hadEntry = Boolean(await lstatOrUndefined(entryPath));
+        const backupPath = join(root, ".git", "own.backup");
         await rm(backupPath, { recursive: true, force: true });
-        return commit;
-      } catch (error) {
-        await rm(entryPath, { recursive: true, force: true }).catch(() => {});
-        if (hadEntry) {
-          await rename(backupPath, entryPath).catch(() => {});
-        } else if (!hadCategoryDir) {
-          await rmdir(categoryDir).catch(() => {});
+        if (hadEntry) await rename(entryPath, backupPath);
+
+        try {
+          if (extension !== undefined) {
+            const [single] = checked.files;
+            if (!single) throw new Error("An own entry needs at least one file.");
+            await mkdir(categoryDir, { recursive: true, mode: 0o700 });
+            await writeFile(entryPath, single.bytes, { mode: 0o600 });
+          } else {
+            await mkdir(entryPath, { recursive: true, mode: 0o700 });
+            for (const file of checked.files) {
+              const destination = join(entryPath, file.path);
+              const inside = relative(entryPath, destination);
+              if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
+                throw new Error("A file path leaves the own entry.");
+              }
+              await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+              await writeFile(destination, file.bytes, { mode: file.executable ? 0o700 : 0o600 });
+            }
+          }
+
+          await git(root, ["add", "-f", "-A", "--", checked.relPath]);
+          if (!(await hasStagedChanges(root))) {
+            await rm(backupPath, { recursive: true, force: true });
+            return undefined;
+          }
+          const commit = await commitStaged(root, checked.why);
+          await rm(backupPath, { recursive: true, force: true });
+          return commit;
+        } catch (error) {
+          await rm(entryPath, { recursive: true, force: true }).catch(() => {});
+          if (hadEntry) {
+            await rename(backupPath, entryPath).catch(() => {});
+          } else if (!hadCategoryDir) {
+            await rmdir(categoryDir).catch(() => {});
+          }
+          await resetIndex(root);
+          throw error;
         }
-        await resetIndex(root);
-        throw error;
-      }
-    });
+      },
+      { execute },
+    );
   } catch (error) {
     cleanError(error);
   }
@@ -623,14 +640,15 @@ async function lastChange(
  * Lists every own entry with its kind, name, digest and last change (`commit`, `time`, `why`). Commits any files
  * changed by hand first so every entry on disk has a recorded commit.
  */
-export async function listOwn(root: string): Promise<ListedOwn[]> {
-  return (await withOwnListing(root, async (entries) => entries)) ?? [];
+export async function listOwn(root: string, execute?: typeof executeGit): Promise<ListedOwn[]> {
+  return (await withOwnListing(root, async (entries) => entries, "all", execute)) ?? [];
 }
 
 export async function withOwnListing<T>(
   root: string,
   fn: (entries: ListedOwn[]) => Promise<T>,
   scope: "all" | "tools" = "all",
+  execute?: typeof executeGit,
 ): Promise<T | undefined> {
   const kinds: readonly OwnKind[] = scope === "tools" ? ["tool"] : OWN_KINDS;
   const list = async () => {
@@ -667,69 +685,74 @@ export async function withOwnListing<T>(
     }
     return fn(entries);
   };
-  if (scope === "all") return withOwnLock(root, list);
+  if (scope === "all") return withOwnLock(root, list, { execute });
   const paths = ["accepted.yaml", ...kinds.map((kind) => PLACES[kind].folder)];
-  return withOwnLock(root, list, { waitForLock: true, paths });
+  return withOwnLock(root, list, { waitForLock: true, paths, execute });
 }
 
 /**
  * Takes back one commit with a new commit. Commits files changed by hand first, and changes nothing if later changes
  * stand in the way.
  */
-export async function undoOwn(root: string, commit: string): Promise<string> {
+export async function undoOwn(root: string, commit: string, execute?: typeof executeGit): Promise<string> {
   checkRootArg(root);
   if (typeof commit !== "string" || !COMMIT_ID.test(commit)) {
     throw new Error("That commit is not in the own history.");
   }
   try {
-    const undone = await withRepoLock(root, false, async () => {
-      const head = await revParse(root, "HEAD");
-      const target = await revParse(root, commit);
-      if (!head || !target || (await runGit(root, ["merge-base", "--is-ancestor", target, head])).code !== 0) {
-        throw new Error("That commit is not in the own history.");
-      }
-
-      // Exclude approvals before applying a mixed change, even if they have changed again since then.
-      const approvals = await git(root, ["diff-tree", "--root", target, "--", ":(icase)accepted.yaml"]);
-      let patch: Buffer | undefined;
-      if (approvals) {
-        const diff = await runGit(root, [
-          "diff-tree",
-          "--root",
-          "--no-commit-id",
-          "--binary",
-          "--no-renames",
-          target,
-          "--",
-          ":(exclude,icase)accepted.yaml",
-        ]);
-        if (diff.code !== 0) throw new Error("Git failed on the own folder.");
-        if (!diff.bytes.length) throw new Error("A change to accepted.yaml alone cannot be undone.");
-        patch = diff.bytes;
-      }
-
-      const conflict = new Error("Later changes stand in the way of undoing that commit.");
-      try {
-        if (patch) {
-          const applied = await runGit(root, ["apply", "--reverse", "--3way", "--index"], patch);
-          if (applied.code !== 0 || !(await hasStagedChanges(root))) throw conflict;
-          const subject = await git(root, ["log", "-1", "--format=%s", target]);
-          return await commitStaged(root, `Revert "${subject.trim()}"\n\nThis reverts commit ${target}.`);
+    const undone = await withRepoLock(
+      root,
+      false,
+      async () => {
+        const head = await revParse(root, "HEAD");
+        const target = await revParse(root, commit);
+        if (!head || !target || (await runGit(root, ["merge-base", "--is-ancestor", target, head])).code !== 0) {
+          throw new Error("That commit is not in the own history.");
         }
-        // A later rename into accepted.yaml must not redirect an ordinary revert there.
-        const reverted = await runGit(root, ["revert", "--no-edit", "-Xno-renames", target]);
-        if (reverted.code !== 0) throw conflict;
-      } catch (error) {
-        await runGit(root, ["revert", "--abort"]).catch(() => {});
-        await runGit(root, ["read-tree", "--reset", "-u", head]).catch(() => {});
-        await runGit(root, ["clean", "-ffd", "--quiet"]).catch(() => {});
-        throw error;
-      }
 
-      const nextHead = await revParse(root, "HEAD");
-      if (!nextHead) throw new Error("Git failed on the own folder.");
-      return nextHead;
-    });
+        // Exclude approvals before applying a mixed change, even if they have changed again since then.
+        const approvals = await git(root, ["diff-tree", "--root", target, "--", ":(icase)accepted.yaml"]);
+        let patch: Buffer | undefined;
+        if (approvals) {
+          const diff = await runGit(root, [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--binary",
+            "--no-renames",
+            target,
+            "--",
+            ":(exclude,icase)accepted.yaml",
+          ]);
+          if (diff.code !== 0) throw new Error("Git failed on the own folder.");
+          if (!diff.bytes.length) throw new Error("A change to accepted.yaml alone cannot be undone.");
+          patch = diff.bytes;
+        }
+
+        const conflict = new Error("Later changes stand in the way of undoing that commit.");
+        try {
+          if (patch) {
+            const applied = await runGit(root, ["apply", "--reverse", "--3way", "--index"], patch);
+            if (applied.code !== 0 || !(await hasStagedChanges(root))) throw conflict;
+            const subject = await git(root, ["log", "-1", "--format=%s", target]);
+            return await commitStaged(root, `Revert "${subject.trim()}"\n\nThis reverts commit ${target}.`);
+          }
+          // A later rename into accepted.yaml must not redirect an ordinary revert there.
+          const reverted = await runGit(root, ["revert", "--no-edit", "-Xno-renames", target]);
+          if (reverted.code !== 0) throw conflict;
+        } catch (error) {
+          await runGit(root, ["revert", "--abort"]).catch(() => {});
+          await runGit(root, ["read-tree", "--reset", "-u", head]).catch(() => {});
+          await runGit(root, ["clean", "-ffd", "--quiet"]).catch(() => {});
+          throw error;
+        }
+
+        const nextHead = await revParse(root, "HEAD");
+        if (!nextHead) throw new Error("Git failed on the own folder.");
+        return nextHead;
+      },
+      { execute },
+    );
     if (undone === undefined) {
       throw new Error("That commit is not in the own history.");
     }

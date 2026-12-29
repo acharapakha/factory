@@ -1,11 +1,12 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import { main } from "../src/bindings/start.ts";
+import { incidentStandIn } from "./stand-ins/incident.ts";
 
 const detectionId = randomUUID();
 const entry = randomUUID();
@@ -14,7 +15,7 @@ const remove = ["confirm", detectionId, entry];
 const code = "287082";
 
 function incident(rotated = false, entryIds: string[] = [entry], projectId: string = randomUUID()) {
-  const home = mkdtempSync(join(tmpdir(), "incident-"));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "incident-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const path = join(home, "register.json");
   const installation = randomUUID();
@@ -27,96 +28,88 @@ function incident(rotated = false, entryIds: string[] = [entry], projectId: stri
     detectedAt: new Date().toISOString(),
     ...(rotated ? { tag: "rotated_verified", rotationEvidenceDigest: digest("revoked") } : { tag: "quarantined" }),
   };
-  return (args: string[], input: string, mode = "") => {
+  return async (args: string[], input: string, mode = "") => {
     writeFileSync(path, JSON.stringify({ installation, generation: 1, incident: "open", cases: [current] }));
-    const result = spawnSync(
-      process.execPath,
-      [
-        "--experimental-test-module-mocks",
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        "./tests/stand-ins/incident.ts",
-        "src/main.ts",
-        "incident",
-        ...args,
-      ],
+    const needsCode = mode === "require-code" || mode === "spent";
+    if (needsCode) {
+      const seedHex = Buffer.from("12345678901234567890").toString("hex");
+      const credentials = JSON.stringify({ version: 1, seedHex, recoveryHashes: ["a".repeat(64)] });
+      expect((await fileSecretStore({ root: home }).put("stepup/owner", credentials)).ok).toBe(true);
+    }
+    const { options, output } = await incidentStandIn(mode, projectId, path, input);
+    const errors: string[] = [];
+    const status = await main(
+      ["incident", ...args],
       {
-        cwd: new URL("../", import.meta.url),
-        input: `${input}\n`,
-        encoding: "utf8",
-        timeout: PROGRAM_LIMIT_MS,
-        env: {
-          HOME: home,
-          FACTORY_SECRETS_ROOT: home,
-          MODE: mode,
-          PROJECT: projectId,
-          FACTORY_TOKEN: "synthetic",
-          FACTORY_APPROVAL_CODE: String(mode === "require-code" || mode === "spent"),
-          FACTORY_INCIDENT_REGISTER: path,
-          FACTORY_INCIDENT_SCOPE: digest(["incident", installation, 1, current, args]),
-        },
+        FACTORY_SECRETS_ROOT: home,
+        FACTORY_TOKEN: "synthetic",
+        FACTORY_APPROVAL_CODE: String(needsCode),
+        FACTORY_INCIDENT_REGISTER: path,
+        FACTORY_INCIDENT_SCOPE: digest(["incident", installation, 1, current, args]),
       },
+      { out() {}, err: (text) => errors.push(text), onSignal() {} },
+      options,
     );
-    expect(result.stderr).toBe(result.status === 0 ? "" : "Incident confirmation refused.\n");
-    return result;
+    expect(errors.join("")).toBe(status === 0 ? "" : "Incident confirmation refused.\n");
+    return { status, stdout: output.join("") };
   };
 }
 
-test("a non-UUID in the register never reaches the confirmation prompt", () => {
-  const result = incident(false, [], "project-slug")(clear, "yes");
+test("a non-UUID in the register never reaches the confirmation prompt", async () => {
+  const result = await incident(false, [], "project-slug")(clear, "yes");
   expect(result.stdout).toBe("");
   expect(result.status).toBe(1);
 });
 
-test("only the owner's current session can answer for a known detection", () => {
+test("only the owner's current session can answer for a known detection", async () => {
   const run = incident();
   for (const mode of ["delegated", "member", "other-installation", "web"]) {
-    const denied = run(clear, "yes", mode);
+    const denied = await run(clear, "yes", mode);
     expect(denied.status).toBe(1);
     expect(denied.stdout).toBe("");
   }
-  expect(run(["false-positive", randomUUID()], "yes").status).toBe(1);
-  expect(run(clear, "yes", "renewed").status).toBe(1);
+  expect((await run(["false-positive", randomUUID()], "yes")).status).toBe(1);
+  expect((await run(clear, "yes", "renewed")).status).toBe(1);
 });
 
-test("incident confirmation requires an answer in a terminal", () => {
+test("incident confirmation requires an answer in a terminal", async () => {
   const run = incident();
-  expect(run(clear, "yes", "pipe").status).toBe(1);
-  expect(run([...clear, "--yes"], "", "pipe").status).toBe(1);
-  expect(run([...clear, "--yes"], "yes").status).toBe(1);
+  expect((await run(clear, "yes", "pipe")).status).toBe(1);
+  expect((await run([...clear, "--yes"], "", "pipe")).status).toBe(1);
+  expect((await run([...clear, "--yes"], "yes")).status).toBe(1);
 });
 
-test("a false positive needs the configured answer before the five-minute deadline", () => {
+test("a false positive needs the configured answer before the five-minute deadline", async () => {
   const run = incident();
-  expect(run(clear, "yes", "expired").status).toBe(1);
-  expect(run(clear, "yes", "require-code").status).toBe(1);
-  expect(run(clear, code, "require-code").status).toBe(0);
-  const accepted = run(clear, "yes");
+  expect((await run(clear, "yes", "expired")).status).toBe(1);
+  expect((await run(clear, "yes", "require-code")).status).toBe(1);
+  expect((await run(clear, code, "require-code")).status).toBe(0);
+  const accepted = await run(clear, "yes");
   expect(accepted.status).toBe(0);
   expect(accepted.stdout.includes(detectionId) && accepted.stdout.includes(entry)).toBeTruthy();
 });
 
-test("removal confirms one exact target with the installation’s chosen method after rotation", () => {
-  expect(incident()(remove, code).status).toBe(1);
+test("removal confirms one exact target with the installation’s chosen method after rotation", async () => {
+  expect((await incident()(remove, code)).status).toBe(1);
   const run = incident(true);
-  expect(run(clear, "yes").status).toBe(1);
+  expect((await run(clear, "yes")).status).toBe(1);
   for (const target of [randomUUID(), "empty"]) {
-    const wrong = run(["confirm", detectionId, target], code);
+    const wrong = await run(["confirm", detectionId, target], code);
     expect(wrong.status).toBe(1);
     expect(wrong.stdout).toBe("");
   }
-  expect(run(remove, "no").status).toBe(1);
-  expect(run(remove, "yes").status).toBe(0);
-  expect(run(remove, "yes", "require-code").status).toBe(1);
-  expect(run(remove, code, "spent").status).toBe(1);
-  expect(run(remove, code, "require-code").status).toBe(0);
+  expect((await run(remove, "no")).status).toBe(1);
+  expect((await run(remove, "yes")).status).toBe(0);
+  expect((await run(remove, "yes", "require-code")).status).toBe(1);
+  expect((await run(remove, code, "spent")).status).toBe(1);
+  expect((await run(remove, code, "require-code")).status).toBe(0);
 });
 
-test("an empty set has its own confirmation and a changed rotation invalidates the question", () => {
+test("an empty set has its own confirmation and a changed rotation invalidates the question", async () => {
   const run = incident(true, []);
   const empty = ["confirm", detectionId, "empty"];
-  expect(run(empty, "yes", "changed").status).toBe(1);
-  const accepted = run(empty, "yes");
+  expect((await run(empty, "yes", "changed")).status).toBe(1);
+  const accepted = await run(empty, "yes");
   expect(accepted.status).toBe(0);
   expect(accepted.stdout).toMatch(/no affected entries/);
 });

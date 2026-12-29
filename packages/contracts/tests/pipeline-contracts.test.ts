@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import * as contracts from "../src/index.ts";
 import {
-  type ActivityHandler,
   type CheckInInput,
   type CheckInReport,
   implementActivity,
@@ -10,6 +10,7 @@ import {
   validateToolInput,
 } from "../src/index.ts";
 import type { ActivityName } from "../src/temporal.ts";
+import { checked } from "./values.ts";
 
 // Why: resolving a sparse report must leave omitted answers unknown, including when another answer
 // is explicitly false. The assessed occurrence passes through history by ID only.
@@ -94,13 +95,36 @@ for (const [name, input, result, change, field] of [
     "offer",
   ],
 ] as const satisfies readonly [ActivityName, object, object, object, string][]) {
+  // Why: A valid result from a different request cannot authorize this one.
   test(`${name} rejects a mismatched ${field}`, async () => {
-    const handler = (async () => result) as unknown as ActivityHandler<typeof name>;
-    const run = implementActivity(name, handler).run as (value: unknown) => Promise<unknown>;
-    expect(await run(input)).toStrictEqual(result);
+    const run = (value: unknown) => {
+      switch (name) {
+        case "messaging.bindBatch.v1":
+          return implementActivity(name, async () => checked(contracts.validateBoundBatch, result)).run(
+            checked(contracts.validateBatchRequest, value),
+          );
+        case "messaging.present.v1":
+          return implementActivity(name, async () => checked(contracts.validatePresentationDisposition, result)).run(
+            checked(contracts.validatePresentationRequest, value),
+          );
+        case "messaging.publishOwner.v1":
+          return implementActivity(name, async () => checked(contracts.validatePublishOwnerDisposition, result)).run(
+            checked(contracts.validatePublishOwnerRequest, value),
+          );
+        case "messaging.resolveWait.v1":
+          return implementActivity(name, async () => checked(contracts.validateWaitDisposition, result)).run(
+            checked(contracts.validateResolveWaitRequest, value),
+          );
+        case "checkIn.prepare.v1":
+          return implementActivity(name, async () => checked(contracts.validateCheckInPreparation, result)).run(
+            checked(contracts.validateCheckInOccurrence, value),
+          );
+      }
+    };
+    expect<unknown>(await run(input)).toStrictEqual(result);
     await expect(run({ ...input, ...change })).rejects.toMatchObject({
       code: "contract_violation",
-      message: new RegExp(field),
+      message: expect.stringMatching(new RegExp(field)),
     });
   });
 }

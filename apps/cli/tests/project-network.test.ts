@@ -1,15 +1,9 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "00000000-0000-4000-8000-000000000001";
 const NOTE =
@@ -19,7 +13,7 @@ const ADD = ["project", "add", "octo/docs", "--team", "Docs"];
 /** A factory in which every request for a project comes to the given outcome. */
 async function factory(outcome: object) {
   let requestId: string | undefined;
-  const server = createServer(async (request, response) => {
+  const baseUrl = fakeApi(async (request, response) => {
     const send = (body: unknown, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const row = { name: "docs", since: "2026-01-02T03:04:05.000Z" };
@@ -40,22 +34,12 @@ async function factory(outcome: object) {
     const asked = { ...row, requestId, repository: "octo/docs", linearTeam: "Docs", ...outcome };
     return send({ acceptsProjects: true, projects: requestId ? [asked] : [] });
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   const login = join(env.FACTORY_STATE_DIR, "login");
   await writeFile(login, "synthetic-chat\n", { mode: 0o600 });
   return {
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, args),
     async add() {
       const client = await toolClient({ ...env, FACTORY_TOKEN_FILE: login });
       try {
@@ -77,6 +61,7 @@ test("a ready project is said to reach no network host yet, by the command and b
   expect([json.note, json.settled]).toStrictEqual([NOTE, true]);
 });
 
+// Why: A pending project has no usable network policy yet.
 test("a request that is still under way ends its message with the hosts", async () => {
   const { run } = await factory({ state: "setting_up", projectId: PROJECT });
   const { status, stdout, stderr } = await run(...ADD, "--json");
@@ -84,8 +69,9 @@ test("a request that is still under way ends its message with the hosts", async 
   const { message } = JSON.parse(stdout);
   // The command puts its advice on asking again after the message.
   expect(message.includes(` ${NOTE} To ask again,`), message).toBeTruthy();
-}, 60_000);
+});
 
+// Why: Network instructions for a refused project would imply that setup succeeded.
 test("a refused request says nothing about hosts", async () => {
   const problem = { step: "checking", code: "repository_empty" };
   const { run, add } = await factory({ state: "refused", problem });

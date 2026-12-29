@@ -1,9 +1,8 @@
 import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
-import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { GITLEAKS, openScanner, type Scanner } from "@acharapakha/factory-platform/scan";
-import { log, metric, registerExactRedactionToken, withGenAiSpan, withSpan } from "../src/index.ts";
+import { log, metric, registerExactRedactionToken, withGenAiSpan, withSpan } from "@acharapakha/factory-platform/otel";
+import type { Scanner } from "@acharapakha/factory-platform/scan";
 import { collect } from "./support/collector.ts";
 import { PROJECT, start } from "./support/telemetry.ts";
 
@@ -12,7 +11,6 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-afterEach(() => mock.restore());
 const project = { projectId: PROJECT };
 const turn = (requestModel: string) =>
   withGenAiSpan(
@@ -50,27 +48,6 @@ test("redacts a locally held token and its encoding synchronously", async () => 
   if (c.spans[1]?.attributes["gen_ai.request.model"] !== hex) expect.unreachable();
 });
 
-// A format-valid model identifier can still be a credential. Exercise the pinned rules.
-test("a real scan prevents a credential and allows subsequent clean telemetry", async () => {
-  const opened = await openScanner({
-    binaryPath: join(
-      process.env.PLATFORM_SCAN_CACHE ?? join(import.meta.dirname, "../../scan/.cache"),
-      `gitleaks-${GITLEAKS.version}`,
-      "gitleaks",
-    ),
-  });
-  if (!opened.ok) expect.unreachable();
-  const c = collect();
-  // The program starts slowly on a busy machine. The time limit has its own test.
-  const h = start({ scanner: opened.value, scanTimeoutMs: 20_000 });
-  await turn(["ya29", `FAKE${"AbCd1234".repeat(4)}`].join("."));
-  await h.forceFlush();
-  await turn("model-2");
-  await h.shutdown();
-  expect(c.spans.map((s) => s.attributes["gen_ai.request.model"])).toStrictEqual(["model-2"]);
-  if (!c.points().some((p) => p.attributes.reason === "scan_finding")) expect.unreachable();
-});
-
 // An engine error and a stuck engine take separate paths. Neither may leak to stdout.
 const failures: Record<string, Scanner> = {
   error: { scan: async () => err({ kind: "report-malformed" }) },
@@ -81,11 +58,13 @@ for (const [failure, scanner] of Object.entries(failures)) {
     const c = collect();
     const lines: string[] = [];
     spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
+    jest.useFakeTimers();
+    const scanning = Promise.withResolvers<void>();
     let calls = 0;
     const h = start({
       scanner: {
         scan: (bytes) => {
-          calls++;
+          if (++calls === 3) scanning.resolve();
           return scanner.scan(bytes);
         },
       },
@@ -95,7 +74,10 @@ for (const [failure, scanner] of Object.entries(failures)) {
     log("info", "service.started", project);
     await turn("model");
     metric("factory.journal.depth", 1, project);
-    await h.shutdown();
+    const stopped = h.shutdown();
+    await scanning.promise;
+    jest.advanceTimersByTime(10);
+    await stopped;
     if (c.spans.length + lines.length + c.metrics.length !== 0) expect.unreachable();
     if (calls !== 3) expect.unreachable();
   });

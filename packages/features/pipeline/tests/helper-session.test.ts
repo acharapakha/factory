@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import type { AssemblyRequest, DelegationProgress, Fence, RequestIdentity } from "@acharapakha/factory-contracts";
 import { CONTROL_QUEUE, hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { aLogicalTurn, aTurnCommit } from "@acharapakha/factory-testkit";
-import { Worker } from "@temporalio/worker";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
 import { AT, DIGEST, Lab, PROJECT, resolved, SETTINGS, stage, task } from "./harness.ts";
 
@@ -196,13 +195,12 @@ for (const exhausted of [false, true]) {
     async () => {
       const { control, host, assemblies, commits, refused } = sessions(exhausted);
       const worker = (taskQueue: string, activities: Fakes) =>
-        Worker.create({
+        lab.env.worker({
           taskQueue,
-          connection: lab.env.nativeConnection,
           activities: contractChecked(activities),
         });
-      const controlWorker = await worker(CONTROL_QUEUE, control);
-      const hostWorker = await worker(hostQueue(hostId), host);
+      const controlWorker = worker(CONTROL_QUEUE, control);
+      const hostWorker = worker(hostQueue(hostId), host);
       const parts: DelegationProgress["part"][] = [];
       const given = {
         helpers: () => true,
@@ -255,7 +253,6 @@ for (const exhausted of [false, true]) {
           expect(order).toStrictEqual(all.flatMap(() => ["start", "end"]));
           for (const { runId } of starts) {
             const id = `run/${runId}`;
-            await lab.replayChild(id);
             const outcome: unknown = await client.getHandle(id).result();
             expect(outcome).toMatchObject(
               runId === parts.at(-1)?.runId

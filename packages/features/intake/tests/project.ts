@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 
 const projectId = "demo";
-expect(validateProjectId(projectId)).toBeTruthy();
+if (!validateProjectId(projectId)) expect.unreachable();
 export const project = {
   projectId,
   connectorInstanceId: "tracker",

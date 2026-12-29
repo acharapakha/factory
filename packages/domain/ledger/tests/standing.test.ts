@@ -167,16 +167,32 @@ const standings: readonly EntryStanding[] = [
   "superseded",
 ];
 
+interface CheckedMatrixPages {
+  readonly valid: Set<string>;
+  readonly refused: Set<string>;
+}
+
 // No single-field exceptions here. Even when an off-page follow-up's basis is hidden,
 // changing its effect alone would contradict the standing or the aggregate dispute flag.
-function assertContradictions(page: EvidenceView, label: string): void {
+function assertContradictions(page: EvidenceView, label: string, checked?: CheckedMatrixPages): void {
+  // These fixtures are JSON values. Different standing scenarios can produce
+  // identical wire pages and identical mutations of those pages.
+  if (checked !== undefined) {
+    const key = JSON.stringify(page);
+    if (checked.valid.has(key)) return;
+    checked.valid.add(key);
+  }
   const result = validateToolOutput("evidence_read", page, { projectId: PROJECT_ID });
   if (!result.ok) expect.unreachable(`${label}: ${JSON.stringify(result)}`);
   for (const [index, view] of page.entries.entries()) {
     function refuse(changed: LedgerEntryView, field: string): void {
       const entries = page.entries.with(index, changed);
-      if (!checkRules({ ...page, entries }, { projectId: PROJECT_ID }).some((v) => v.rule === "entry-standing"))
+      const changedPage = { ...page, entries };
+      const key = checked === undefined ? undefined : JSON.stringify(changedPage);
+      if (key !== undefined && checked?.refused.has(key)) return;
+      if (!checkRules(changedPage, { projectId: PROJECT_ID }).some((v) => v.rule === "entry-standing"))
         expect.unreachable(`${label}: ${changed.ref.id} accepted ${field}`);
+      if (key !== undefined) checked?.refused.add(key);
     }
     for (const standing of standings) {
       if (standing !== view.standing) refuse({ ...view, standing }, `standing=${standing}`);
@@ -505,61 +521,62 @@ test("standing full matrix (relation x authority x basis x standing x check vali
     return { standing: targetStanding, disputed: true, effective: true };
   }
 
+  const pages: CheckedMatrixPages = { valid: new Set(), refused: new Set() };
+  const scenarios = RELATIONS.flatMap((relation) =>
+    PROFILES.map((profile) => ({ relation, profile, followUp: profile.build(relation) })),
+  );
   let checked = 0;
   for (const t of TARGETS) {
     const target = targetEntry(t.standing, t.authoredBy);
     const targetIsAgent = t.authoredBy === "agent";
-    for (const relation of RELATIONS) {
-      for (const profile of PROFILES) {
-        const label = `${t.standing}(${t.authoredBy}) <- ${relation} by ${profile.label}`;
-        const followUp = profile.build(relation);
-        const res = standing(target, [followUp]);
-        if (!res.ok) expect.unreachable(`${label}: unexpected error`);
+    for (const { relation, profile, followUp } of scenarios) {
+      const label = `${t.standing}(${t.authoredBy}) <- ${relation} by ${profile.label}`;
+      const res = standing(target, [followUp]);
+      if (!res.ok) expect.unreachable(`${label}: unexpected error`);
 
-        const want = expectedOutcome(t.standing, targetIsAgent, relation, profile);
-        expect(res.value.standing, `${label}: standing`).toBe(want.standing);
-        expect(res.value.disputed, `${label}: disputed`).toBe(want.disputed);
-        const evaluated = res.value.followUps[0];
-        if (!(evaluated !== undefined)) expect.unreachable(`${label}: missing evaluated follow-up`);
-        expect(evaluated.authority, `${label}: authority`).toBe(profile.expectedAuthority);
-        expect(evaluated.effective, `${label}: effective`).toBe(want.effective);
-        expect(evaluated.disputed, `${label}: followUp.disputed`).toBe(want.disputed ? true : undefined);
+      const want = expectedOutcome(t.standing, targetIsAgent, relation, profile);
+      expect(res.value.standing, `${label}: standing`).toBe(want.standing);
+      expect(res.value.disputed, `${label}: disputed`).toBe(want.disputed);
+      const evaluated = res.value.followUps[0];
+      if (!(evaluated !== undefined)) expect.unreachable(`${label}: missing evaluated follow-up`);
+      expect(evaluated.authority, `${label}: authority`).toBe(profile.expectedAuthority);
+      expect(evaluated.effective, `${label}: effective`).toBe(want.effective);
+      expect(evaluated.disputed, `${label}: followUp.disputed`).toBe(want.disputed ? true : undefined);
 
-        // Standalone LedgerEntryView must validate and pass contracts checkRules.
-        const view = toLedgerEntryView(target, res.value);
-        expect(validateLedgerEntryView(view), `${label}: LedgerEntryView schema`).toBe(true);
-        expect(checkRules(view, { projectId: PROJECT_ID }), `${label}: LedgerEntryView checkRules`).toStrictEqual([]);
+      // Standalone LedgerEntryView must validate and pass contracts checkRules.
+      const view = toLedgerEntryView(target, res.value);
+      expect(validateLedgerEntryView(view), `${label}: LedgerEntryView schema`).toBe(true);
+      expect(checkRules(view, { projectId: PROJECT_ID }), `${label}: LedgerEntryView checkRules`).toStrictEqual([]);
 
-        // Page-level EvidenceView with referenced citations and valid checks must also pass checkRules.
-        const pageEntries: LedgerEntryView[] = [view];
-        const pageCitations: Citation[] = [];
-        if (target.citation !== undefined) pageCitations.push(target.citation);
-        if (
-          evaluated.citationId !== undefined &&
-          followUp.citation !== undefined &&
-          !pageCitations.includes(followUp.citation)
-        ) {
-          pageCitations.push(followUp.citation);
-        }
-        if (target.check !== undefined) pageEntries.push(toCheckFactView(target.check));
-        if (evaluated.checkId !== undefined && followUp.check !== undefined) {
-          pageEntries.push(toCheckFactView(followUp.check));
-        }
-        const page: EvidenceView = { entries: pageEntries, citations: pageCitations };
-        assertContradictions(page, label);
-        // Coordinated edits can preserve the aggregate flag while hiding a mandatory transition.
-        if (view.standing === "refuted" && evaluated.checkId !== undefined) {
-          const forged = {
-            ...view,
-            standing: t.standing,
-            disputed: true,
-            followUps: [{ ...evaluated, disputed: true }],
-          };
-          if (!checkRules({ ...page, entries: pageEntries.with(0, forged) }).some((v) => v.rule === "entry-standing"))
-            expect.unreachable(label);
-        }
-        checked += 1;
+      // Page-level EvidenceView with referenced citations and valid checks must also pass checkRules.
+      const pageEntries: LedgerEntryView[] = [view];
+      const pageCitations: Citation[] = [];
+      if (target.citation !== undefined) pageCitations.push(target.citation);
+      if (
+        evaluated.citationId !== undefined &&
+        followUp.citation !== undefined &&
+        !pageCitations.includes(followUp.citation)
+      ) {
+        pageCitations.push(followUp.citation);
       }
+      if (target.check !== undefined) pageEntries.push(toCheckFactView(target.check));
+      if (evaluated.checkId !== undefined && followUp.check !== undefined) {
+        pageEntries.push(toCheckFactView(followUp.check));
+      }
+      const page: EvidenceView = { entries: pageEntries, citations: pageCitations };
+      assertContradictions(page, label, pages);
+      // Coordinated edits can preserve the aggregate flag while hiding a mandatory transition.
+      if (view.standing === "refuted" && evaluated.checkId !== undefined) {
+        const forged = {
+          ...view,
+          standing: t.standing,
+          disputed: true,
+          followUps: [{ ...evaluated, disputed: true }],
+        };
+        if (!checkRules({ ...page, entries: pageEntries.with(0, forged) }).some((v) => v.rule === "entry-standing"))
+          expect.unreachable(label);
+      }
+      checked += 1;
     }
   }
   expect(checked).toBe(TARGETS.length * RELATIONS.length * PROFILES.length);

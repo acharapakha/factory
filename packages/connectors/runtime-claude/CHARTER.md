@@ -52,7 +52,8 @@ Haiku 5.5 charges by total prompt input per request, including cache writes and 
 
 It is written to `servers.json` (mode 0600) in the turn's folder (mode 0700), and the program gets the path of that file. It is not in the arguments, the environment, the prompt or the program's session record. The folder is removed at the end, also after a stop. If this process itself is killed, the folder stays: the host must remove what it finds in the parent folder before it starts new runs.
 
-Run `node scripts/start-options.live.ts claude <absolute-program-path> <model>` from the repository root once for each new version, before a release. It uses the installed login for one turn.
+Run `node scripts/start-options.ts claude <absolute-program-path> <model>` from the repository root once for each new version, before a release.
+It uses the installed login for one turn.
 
 ## State
 
@@ -64,7 +65,11 @@ During an open turn, `thinking_tokens`, thinking and redacted thinking blocks, a
 
 ## Tokens
 
-The tokens of a turn come from its result. They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume. Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input. The calls that shorten a long conversation are not in the result, so their tokens are missing. `pnpm run live-claude-usage` proves all this with the installed program, without a login or a real model. Run it for every new version.
+The tokens of a turn come from its result.
+They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume.
+Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input.
+The calls that shorten a long conversation are not in the result, so their tokens are missing.
+`tests/usage.test.ts` checks how the connector reports usage with recorded and synthetic events.
 
 A failed turn's zeros count only when the provider refused the first request (no login, a refused login, a limit) and no line shows work or another try. Otherwise the turn reports no tokens: after a stop the program was seen to give zeros for an answer that had begun.
 
@@ -79,7 +84,10 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
-- A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name. Only letters, digits and `_` are taken over, never anything else of the line. A new program version may need a new adapter version. Run `pnpm run live-claude` for every new version.
+- A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name.
+  Only letters, digits and `_` are taken over, never anything else of the line.
+  A new program version may need a new adapter version.
+  `tests/claude.test.ts` checks the connector’s stream handling with a stand-in.
 - The weekly window of a single model, such as Fable, and the reset times in the answer to `/usage`.
 - A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.

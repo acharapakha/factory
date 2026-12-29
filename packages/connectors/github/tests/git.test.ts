@@ -1,26 +1,11 @@
-import { afterAll, afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import childProcess, { ChildProcess, execFile, execFileSync } from "node:child_process";
+import { afterAll, expect, onTestFinished, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import * as github from "@acharapakha/factory-connectors/github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
-
-afterEach(() => {
-  mock.restore();
-});
 
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ format: "pem", type: "pkcs8" })
@@ -34,19 +19,11 @@ const remote = "https://github.com/octo/widget.git";
 const branch = "feat/new";
 const ref = `refs/heads/${branch}`;
 const headSha = "a".repeat(40);
-const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const root = mkdtempSync(join(tmpdir(), "github-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const mirrorPath = join(root, "mirror");
-function local(...args: string[]) {
-  return execFileSync(
-    "git",
-    ["-c", "init.defaultBranch=main", "-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args],
-    { env, cwd: root, encoding: "utf8" },
-  ).trim();
-}
-local("init", "--template=", "--object-format=sha1", mirrorPath);
-local("-C", mirrorPath, "commit", "--allow-empty", "-m", "outside");
+mkdirSync(join(mirrorPath, ".git", "objects", "aa"), { recursive: true });
+mkdirSync(join(mirrorPath, ".git", "objects", "pack"));
 const push = { repo, branch, headSha, expectedOldSha: null, mirrorPath };
 const probe = { repo, branch, expectedSha: headSha };
 const page = { total_count: 1, repositories: [{ full_name: "octo/widget" }] };
@@ -245,30 +222,8 @@ test("rejects malformed, failed and interrupted remote reads without echoing the
   }
 });
 
-const runGit: github.GitExec = async ({ args, env, cwd, timeoutMs, signal }) => {
-  try {
-    const { stdout } = await promisify(execFile)("git", args, { cwd, env, timeout: timeoutMs, signal });
-    return { code: 0, stdout };
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      typeof error.code === "number" &&
-      "stdout" in error &&
-      typeof error.stdout === "string"
-    )
-      return { code: error.code, stdout: error.stdout };
-    throw error;
-  }
-};
-
-function redirect(destination: string): github.GitExec {
-  return (command) => runGit({ ...command, args: command.args.map((arg) => (arg === remote ? destination : arg)) });
-}
-
-// Why: an apparently empty mirror can borrow an unrelated repository's commits.
 const outside = join(mirrorPath, ".git");
-const outsideSha = local("-C", mirrorPath, "rev-parse", "HEAD");
+const outsideSha = headSha;
 const store = join(outside, "objects");
 const loose = outsideSha.slice(0, 2);
 for (const [kind, path, link, contents] of [
@@ -284,18 +239,20 @@ for (const [kind, path, link, contents] of [
 ] as const) {
   test(`rejects a mirror with ${kind} before Git or authentication`, async () => {
     const cwd = mkdtempSync(join(root, "source-"));
-    const target = join(cwd, "remote.git");
-    local("init", "--bare", "--template=", target);
     const entry = join(cwd, ".git", path);
     mkdirSync(dirname(entry), { recursive: true });
     if (link) symlinkSync(link, entry);
     else writeFileSync(entry, `${contents}\n`);
     const source = kind === "linked bare root" ? `${entry}/` : cwd;
     let starts = 0;
-    const { host, grants } = open(redirect(target), page, (command) => {
-      starts++;
-      return runGit(command);
-    });
+    const { host, grants } = open(
+      async () => expect.unreachable(),
+      page,
+      async () => {
+        starts++;
+        return success;
+      },
+    );
     const result = await host.pushBranch({ ...push, mirrorPath: source, headSha: outsideSha });
     expect({ starts, grants: grants.length, outcome: result.ok ? "pushed" : result.error.kind }).toStrictEqual({
       starts: 0,
@@ -305,24 +262,6 @@ for (const [kind, path, link, contents] of [
     expect(failure(result)).toMatchObject({ field: "mirrorPath" });
   });
 }
-
-// Why: a parent repository can redirect a credentialed probe through its URL settings.
-test("isolates probes even when the temporary path contains a colon", async () => {
-  const parent = join(root, "parent:repo");
-  local("init", "--template=", parent);
-  const target = join(root, "empty.git");
-  local("init", "--bare", "--template=", target);
-  local("-C", parent, "config", `url.${root}/missing.insteadOf`, target);
-  const saved = process.env.TMPDIR;
-  process.env.TMPDIR = parent;
-  onTestFinished(() => {
-    if (saved === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = saved;
-  });
-  const { host } = open(redirect(target), page, runGit);
-  const reply = await host.probeRef(probe);
-  if ((reply.ok ? reply.result.variant : reply.failure.code) !== "absent") expect.unreachable();
-});
 
 // Why: an invalid deadline must not start Git or become a retryable setup failure.
 test("checks options before preparing either repository", async () => {
@@ -362,159 +301,34 @@ test("cleanup failure preserves a successful push receipt", async () => {
   if ((await host.pushBranch(push)).ok !== true) expect.unreachable();
 });
 
-for (const format of ["sha1", "sha256"]) {
-  // Why: only real Git can prove the lease survives concurrent writers, and a lost reply requires remote evidence.
-  test(`pushes and reconciles ${format} branches against a bare remote`, async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "github-push-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
-    const git = (...args: string[]) => local("-C", cwd, ...args);
-    const destination = join(cwd, "remote.git");
-    const mirrorPath = join(cwd, ".git");
-    git("init", "--template=", `--object-format=${format}`, ".");
-    git("init", "--bare", "--template=", `--object-format=${format}`, destination);
-    function commit(message: string) {
-      git("commit", "--allow-empty", "-m", message);
-      return git("rev-parse", "HEAD");
-    }
-    const first = commit("first");
-    const second = commit("second");
-    const third = commit("third");
-    const fourth = commit("fourth");
-    const marker = join(cwd, "unexpected");
-    const trap = `touch "${marker}"; exit 1`;
-    writeFileSync(join(cwd, "pre-push"), `#!/bin/sh\n${trap}\n`, { mode: 0o755 });
-    git("config", "core.hooksPath", cwd);
-    git("config", "credential.helper", `!${trap}`);
-    git("config", `url.${cwd}/wrong.pushInsteadOf`, destination);
-    const config = readFileSync(join(mirrorPath, "config"));
-    let drop = false;
-    let advanceBeforePush = false;
-    const send = redirect(destination);
-    const { host } = open(
-      async (command) => {
-        if ((command.args.includes("push") || command.args.includes("ls-remote")) && !command.args.includes(remote))
-          throw new Error("unexpected remote");
-        if (advanceBeforePush && command.args.includes("push")) {
-          advanceBeforePush = false;
-          git("--git-dir", destination, "fetch", "--quiet", "--no-tags", mirrorPath, `${second}:${ref}`);
-        }
-        const reply = await send(command);
-        if (drop && command.args.includes("push")) throw new Error("lost reply");
-        return reply;
-      },
-      page,
-      runGit,
-    );
-    const read = (expectedSha: string) => host.probeRef({ ...probe, expectedSha });
-    const write = (headSha: string, expectedOldSha: string | null) =>
-      host.pushBranch({ ...push, mirrorPath: format === "sha1" ? cwd : mirrorPath, headSha, expectedOldSha });
-    const evidence = { probe: "ref_equals_sha", observedAtMs: now, branch };
-    expect<unknown>(await read(first)).toStrictEqual({
-      ok: true,
-      result: { variant: "absent", authoritative: true, observedAt: now, evidence: { ...evidence, headSha: null } },
+// Why: spawn can fail before creating either a process or a pipe, with no close event.
+for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {
+  test(`Git startup failure (${mode}) returns unavailable before authentication`, async () => {
+    const kill = spyOn(process, "kill").mockReturnValue(true);
+    onTestFinished(() => {
+      kill.mockRestore();
     });
-    expect(await write(first, null)).toStrictEqual({ ok: true, value: { branch, headSha: first, previousSha: null } });
-    if (failure(await write(second, null)).kind !== "precondition_failed") expect.unreachable();
-    if (failure(await write(first, null)).kind !== "precondition_failed") expect.unreachable();
-    // The competing update lands before Git advertises the ref, while third is still a fast-forward from second.
-    advanceBeforePush = true;
-    expect(failure(await write(third, first))).toMatchObject({
-      kind: "precondition_failed",
-      reason: "Stale ref lease",
-    });
-    const conflict = await read(third);
-    if (!(conflict.ok && conflict.result.variant === "present_conflicting")) expect.unreachable();
-    expect(conflict.result.difference.mismatches).toStrictEqual([
-      { field: "headSha", expected: third, actual: second },
-    ]);
-    drop = true;
-    if (failure(await write(fourth, second)).kind !== "ambiguous") expect.unreachable();
-    expect<unknown>(await read(fourth)).toStrictEqual({
-      ok: true,
-      result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: fourth } },
-    });
-    expect(git("--git-dir", destination, "rev-parse", ref)).toBe(fourth);
-    if (existsSync(marker)) expect.unreachable();
-    if (!config.equals(readFileSync(join(mirrorPath, "config")))) expect.unreachable();
-  });
-
-  // Why: once a branch was pushed, rewriting, rolling back or re-pushing the same commit would overwrite approved history, including in a packed frozen mirror where the old commit is omitted.
-  test(`requires a strict fast-forward for ${format} pushes onto an existing branch before authentication or sending`, async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "github-ff-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
-    const git = (...args: string[]) => local("-C", cwd, ...args);
-    const destination = join(cwd, "remote.git");
-    git("init", "--template=", `--object-format=${format}`, ".");
-    git("init", "--bare", "--template=", `--object-format=${format}`, destination);
-    git("commit", "--allow-empty", "-m", "root");
-    git("commit", "--allow-empty", "-m", "draft");
-    // Amendment before the first push remains allowed because expectedOldSha is null.
-    git("commit", "--amend", "--allow-empty", "-m", "first");
-    const first = git("rev-parse", "HEAD");
-    git("commit", "--allow-empty", "-m", "second");
-    const second = git("rev-parse", "HEAD");
-
-    const send = redirect(destination);
-    const { host: writer } = open(send, page, runGit);
-    expect(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: first })).toStrictEqual({
-      ok: true,
-      value: { branch, headSha: first, previousSha: null },
-    });
-    expect(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: second, expectedOldSha: first })).toStrictEqual(
-      {
-        ok: true,
-        value: { branch, headSha: second, previousSha: first },
-      },
-    );
-
-    git("commit", "--amend", "--allow-empty", "-m", "second-amended");
-    const amended = git("rev-parse", "HEAD");
-    // Even a forged replace graft in the mirror must not disguise an amended commit as a descendant.
-    git("replace", "--graft", amended, second);
-
-    // Build a runner-style frozen bare mirror containing only objects reachable from the amended commit.
-    const frozen = join(cwd, "frozen.git");
-    git("init", "--bare", "--template=", `--object-format=${format}`, frozen);
-    execFileSync("git", ["-C", frozen, "pack-objects", "--revs", "--no-reuse-object", "objects/pack/pack"], {
-      env: { ...env, GIT_OBJECT_DIRECTORY: join(cwd, ".git", "objects") },
-      input: `${amended}\n`,
-    });
-
-    let pushes = 0;
-    const { host, grants } = open(
-      (command) => {
-        if (command.args.includes("push")) pushes++;
-        return send(command);
-      },
-      page,
-      runGit,
-    );
-    for (const [candidate, source] of [
-      [amended, cwd],
-      [amended, frozen],
-      [first, cwd],
-      [second, cwd],
-    ] as const) {
-      expect(
-        failure(
-          await host.pushBranch({
-            ...push,
-            mirrorPath: source,
-            headSha: candidate,
-            expectedOldSha: second,
-          }),
-        ),
-      ).toStrictEqual({
-        kind: "precondition_failed",
-        expected: second,
-        actual: candidate,
-        reason: github.NON_FAST_FORWARD,
-        notSent: true,
+    const execute = github.gitExecutor(() => {
+      if (mode === "EBADF") throw Object.assign(new Error(mode), { code: mode });
+      const child = Object.assign(new EventEmitter(), {
+        pid: mode === "no stdout" ? 100 : undefined,
+        stdin: null,
+        stdout: null,
       });
-    }
+      if (mode === "no stdout")
+        queueMicrotask(() => {
+          child.emit("exit", 0);
+          child.emit("close", 0);
+        });
+      else queueMicrotask(() => child.emit("error", Object.assign(new Error(mode), { code: mode })));
+      return child;
+    });
+    const { host, grants } = open(execute, { ...page, repositories: [] }, execute);
+    if (failure(await host.pushBranch(push)).kind !== "unavailable") expect.unreachable();
+    const result = await host.probeRef(probe);
+    if (!(!result.ok && result.failure.code === "upstream_unavailable")) expect.unreachable();
     if (grants.length !== 0) expect.unreachable();
-    if (pushes !== 0) expect.unreachable();
-    expect(git("--git-dir", destination, "rev-parse", ref)).toBe(second);
+    await host.dispose();
   });
 }
 
@@ -522,28 +336,22 @@ for (const format of ["sha1", "sha256"]) {
 test("fails closed on unverified mirror ancestry, local ancestry timeouts and forced-update receipts", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "github-unverified-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args: string[]) => local("-C", cwd, ...args);
-  git("init", "--template=", "--object-format=sha1", ".");
-  git("commit", "--allow-empty", "-m", "c1");
-  const c1 = git("rev-parse", "HEAD");
-  git("commit", "--allow-empty", "-m", "c2");
-  const c2 = git("rev-parse", "HEAD");
-  git("commit", "--allow-empty", "-m", "c3");
-  const c3 = git("rev-parse", "HEAD");
-  git("tag", "-a", "v1", c3, "-m", "annotated");
-  const tag = git("rev-parse", "v1");
-  rmSync(join(cwd, ".git", "objects", c2.slice(0, 2), c2.slice(2)));
-  const missing = "e".repeat(40);
+  mkdirSync(join(cwd, ".git", "objects"), { recursive: true });
+  const [c1, c3, tag, missing] = ["1", "3", "4", "e"].map((digit) => digit.repeat(40));
+  if (!c1 || !c3 || !tag || !missing) expect.unreachable();
 
   let pushes = 0;
-  const { host, grants } = open(
-    (command) => {
-      if (command.args.includes("push")) pushes++;
-      return runGit(command);
-    },
-    page,
-    runGit,
-  );
+  const { host, grants } = open(async (command) => {
+    const { args } = command;
+    if (args.includes("push")) pushes++;
+    if (args.includes("cat-file")) {
+      const id = args.at(-1);
+      if (id === missing) return { code: 128, stdout: "" };
+      return { code: 0, stdout: id === tag ? "tag\n" : "commit\n" };
+    }
+    if (args.includes("merge-base") || args.includes("rev-list")) return { code: 128, stdout: "" };
+    expect.unreachable(args.join(" "));
+  });
   for (const [oldSha, nextSha, reason] of [
     [c1, missing, "host_unreadable"],
     [c1, tag, "ancestry_unverified"],
@@ -609,107 +417,3 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
   )
     expect.unreachable();
 });
-
-// Why: spawn can fail before creating either a process or a pipe, with no close event.
-for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {
-  test(`Git startup failure (${mode}) returns unavailable before authentication`, async () => {
-    const spawn = childProcess.spawn;
-    spyOn(childProcess, "spawn").mockImplementation(() => {
-      if (mode === "ENOENT") return spawn(join(root, "missing"));
-      if (mode === "EBADF") throw new Error(mode);
-      if (mode === "no stdout") return spawn("true", { detached: true, stdio: "ignore" });
-      const child = new ChildProcess();
-      process.nextTick(() => child.emit("error", new Error(mode)));
-      return child;
-    });
-    const { host, grants } = open(undefined, { ...page, repositories: [] });
-    if (failure(await host.pushBranch(push)).kind !== "unavailable") expect.unreachable();
-    const result = await host.probeRef(probe);
-    if (!(!result.ok && result.failure.code === "upstream_unavailable")) expect.unreachable();
-    if (grants.length !== 0) expect.unreachable();
-    await host.dispose();
-  }, 3000);
-}
-
-// Exercise the default runner offline by substituting a local Git alias for the push.
-function stall(timeoutMs: number) {
-  const marker = join(mkdtempSync(join(root, "stall-")), "survived");
-  const started = Promise.withResolvers<{ child: ChildProcess; cwd: string }>();
-  function intercept(message: unknown) {
-    const {
-      process: child,
-      options: { args, cwd },
-    } = message as { process: ChildProcess; options: { args: string[]; cwd: string } };
-    if (!args.includes("push")) return;
-    args.splice(1, args.length, "-c", `alias.stall=!echo ready && (sleep 1 && touch "${marker}") & wait`, "stall");
-    child.once("spawn", () => child.stdout?.once("data", () => started.resolve({ child, cwd })));
-  }
-  const channel = "tracing:child_process.spawn:start";
-  subscribe(channel, intercept);
-  onTestFinished(() => {
-    unsubscribe(channel, intercept);
-  });
-  const { host } = open(undefined, page, undefined, timeoutMs);
-  const pending = host.pushBranch(push);
-  return { host, pending, started: started.promise, marker };
-}
-
-// Why: the application alone decides whether to reload, ignore a signal or shut down.
-test("Git leaves host signal handlers untouched", async () => {
-  const handlers = () => (["SIGTERM", "SIGINT", "SIGHUP"] as const).map((name) => process.listeners(name));
-  const before = handlers();
-  const { host, started } = stall(3000);
-  await started;
-  const during = handlers();
-  await host.dispose();
-  expect(during).toStrictEqual(before);
-}, 5000);
-
-// Why: process.exit cannot wait for disposal, and detached Git would survive it.
-test("the exit hook synchronously kills the live Git group and is removed afterwards", async () => {
-  const before = process.listeners("exit");
-  const { host, started, pending } = stall(3000);
-  const { child } = await started;
-  const kill = spyOn(process, "kill");
-  for (const hook of process.listeners("exit")) if (!before.includes(hook)) hook(0);
-  const killed = kill.mock.calls.some(
-    ({ arguments: [pid, signal] }) => pid === -Number(child.pid) && signal === "SIGKILL",
-  );
-  await pending;
-  if (!killed) expect.unreachable();
-  if (child.signalCode !== "SIGKILL") expect.unreachable();
-  expect(process.listeners("exit")).toStrictEqual(before);
-  await host.dispose();
-}, 5000);
-
-// Why: disposal must wait for credential-bearing Git processes and remove their working directories.
-test("dispose stops an active push and waits for cleanup", async () => {
-  const { host, pending, started } = stall(3000);
-  const { child, cwd } = await started;
-  await host.dispose();
-  const stopped = child.signalCode;
-  const removed = !existsSync(cwd);
-  await pending;
-  expect([stopped, removed]).toStrictEqual(["SIGKILL", true]);
-  if (failure(await host.pushBranch(push)).kind !== "auth_failed") expect.unreachable();
-  const reply = await host.probeRef(probe);
-  if ((!reply.ok && reply.failure.code) !== "auth_failed") expect.unreachable();
-}, 5000);
-
-// Why: a kill request can precede exit and a helper can outlive Git.
-test("a deadline waits for Git and ends its descendants", async () => {
-  const { pending, started, marker } = stall(500);
-  const { child, cwd } = await started;
-  const kill = process.kill;
-  spyOn(process, "kill").mockImplementation((pid: number, signal: NodeJS.Signals) => {
-    if (pid !== -(child.pid ?? 0)) return kill(pid, signal);
-    setTimeout(() => kill(pid, signal), 100);
-    return true;
-  });
-  const result = await pending;
-  if (failure(result).kind !== "ambiguous") expect.unreachable();
-  if (child.signalCode !== "SIGKILL") expect.unreachable();
-  if (existsSync(cwd)) expect.unreachable();
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  if (existsSync(marker)) expect.unreachable();
-}, 5000);

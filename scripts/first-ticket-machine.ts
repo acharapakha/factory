@@ -7,55 +7,21 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
-import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import {
-  type Machine,
-  type Places,
-  places,
-  plan,
-  readProject,
-  readStack,
-  type startLogins,
-} from "../deploy/local/factory.ts";
+import { seedRepository } from "../apps/worker/tests/stand-ins/real-code-host.ts";
+import { type Machine, type Places, plan, readProject, readStack, type startLogins } from "../deploy/local/factory.ts";
 import type { Program } from "../deploy/local/supervisor.ts";
-import { freePorts } from "../deploy/local/test/free-ports.ts";
 import type { Helpers } from "../packages/connectors/runtime-claude/tests/acting-claude.ts";
+import { emptyHome } from "./first-ticket-home.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, ".."));
 export const inRepository = (path: string) => join(repository, path);
 export const ACCOUNT = "owner@example.invalid";
 
-/** An empty home, and variables that keep the local stack apart from every other one. */
-export async function emptyHome() {
-  const user = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-")));
-  // At the end of the process, because a hook would come before the ones that stop the stack and the programs.
-  process.once("exit", () => rmSync(user, { recursive: true, force: true }));
-  const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
-  // The factory uses four ports from its first one on.
-  const first = await freePorts(names.length + 4);
-  const ports = Object.fromEntries(names.map((name, index) => [`${name}_PORT`, String(first + index)]));
-  const env = {
-    ...process.env,
-    ...ports,
-    HOME: user,
-    FACTORY_HOME: join(user, ".factory"),
-    // The stand-ins are found first, so no part can start the real programs.
-    PATH: `${user}:${process.env.PATH}`,
-    COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
-    COMPOSE_ENV_FILES: "/dev/null",
-    FACTORY_PORT: String(first + names.length),
-    // No board is installed in an empty home, so the live runs would do without one.
-    FACTORY_BOARD_APP: inRepository("scripts/stand-in-board"),
-  };
-  const outside = join(user, "outside");
-  mkdirSync(outside);
-  return { user, env, outside, at: places(env.FACTORY_HOME) };
-}
+export { emptyHome };
 
 const write = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600 });
 

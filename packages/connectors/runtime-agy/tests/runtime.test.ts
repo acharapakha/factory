@@ -5,7 +5,6 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { AgyRuntime, AgyValues } from "@acharapakha/factory-connectors/runtime-agy";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import {
@@ -230,11 +229,13 @@ test("a program that changes during the wait for the token isn't started", async
 // Why: this check of the host starts the program. The turn would else end while that one still runs.
 test("a stop waits for the host's own check before it releases the token", async () => {
   const begun = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let released = false;
   let checks = 0;
   const runtime = fake.runtime({
     runToken: async () => async () => {
       begun.resolve();
-      await delay(700);
+      await finish.promise;
       checks += 1;
       return TOKEN;
     },
@@ -243,7 +244,13 @@ test("a stop waits for the host's own check before it releases the token", async
   const handle = await runtime.start(spec);
   const events = read(handle.turn(input));
   await begun.promise;
-  await handle.interrupt("stop");
+  const stopping = handle.interrupt("stop").then(() => {
+    released = true;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(released).toBe(false);
+  finish.resolve();
+  await stopping;
   await events;
   if (checks !== 1) expect.unreachable();
 });

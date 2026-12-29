@@ -52,7 +52,7 @@ function client(url: string, token: string) {
     );
     const { result } = JSON.parse(await reply.text());
     const text: unknown = result.content[0].text;
-    expect(typeof text === "string" && typeof result.isError === "boolean").toBeTruthy();
+    if (!(typeof text === "string" && typeof result.isError === "boolean")) expect.unreachable();
     return { text, isError: Boolean(result.isError) };
   }
   /** What the frame holds, for a call that must succeed. */
@@ -60,7 +60,7 @@ function client(url: string, token: string) {
     const { text, isError } = await call(name, args);
     expect(isError, text).toBe(false);
     const inner = /<untrusted-output id="(\w+)">\n([\s\S]*)\n<\/untrusted-output id="\1">$/.exec(text)?.[2];
-    expect(inner !== undefined, text).toBeTruthy();
+    if (!(inner !== undefined)) expect.unreachable(text);
     return inner;
   }
   async function refused(name: string, args: object, reason: RegExp) {
@@ -188,7 +188,7 @@ test("a reviewer can read a large change in full one literal path at a time", as
   const stat = await run.output("run", { command: `git diff --stat ${pins}` });
   let change = "";
   for (const path of paths) {
-    expect(stat.includes(path), stat).toBeTruthy();
+    if (!stat.includes(path)) expect.unreachable(stat);
     change += await run.output("run", { command: `${diff} -- ${path}` });
   }
   expect(change).toBe(`${git("diff", baseRevision, headRevision)}\n`);
@@ -234,7 +234,8 @@ test("a reviewer sees changes despite attributes, binary bytes and unusual paths
 test("an agent works on its files through the tools and gets clear errors", async () => {
   const { output, call, refused } = await engine().start("r");
   expect(await output("read_file", { path: "a.txt" })).toBe("one\ntwo\nthree\n");
-  expect((await call("write_file", { path: "new/deep/b.ts", content: "const a = 1;\n" })).text).toBe("Written.");
+  if ((await call("write_file", { path: "new/deep/b.ts", content: "const a = 1;\n" })).text !== "Written.")
+    expect.unreachable();
   // Replacement patterns such as $& must stay as they are.
   await call("edit_file", { path: "/workspace/new/deep/b.ts", old_text: "1", new_text: "'$&$1'" });
   expect(await output("run", { command: "cat new/deep/b.ts; git status --porcelain" })).toBe(
@@ -244,7 +245,7 @@ test("an agent works on its files through the tools and gets clear errors", asyn
   expect(await output("search", { pattern: "a", files: "*.ts", path: "new" })).toBe(
     "./deep/b.ts:1:const a = '$&$1';\n",
   );
-  expect((await call("search", { pattern: "nowhere" })).text).toBe("No line matches.");
+  if ((await call("search", { pattern: "nowhere" })).text !== "No line matches.") expect.unreachable();
   await refused("search", { pattern: "(" }, /not a valid/);
   await refused("read_file", { path: "gone.txt" }, /no such file/);
   await refused("read_file", { path: "new" }, /not a regular file/);
@@ -252,7 +253,7 @@ test("an agent works on its files through the tools and gets clear errors", asyn
   await refused("edit_file", { path: "a.txt", old_text: "o", new_text: "" }, /more than once/);
   expect(await output("run", { command: "cat a.txt" })).toBe("one\ntwo\nthree\n");
   const failed = await call("run", { command: "echo out; echo err >&2; exit 3" });
-  expect(failed.isError).toBe(true);
+  if (failed.isError !== true) expect.unreachable();
   expect((await call("run", { command: "-v" })).text.includes("option requires an argument")).toBe(false);
   expect(failed.text).toMatch(/^Exit code 3\.[\s\S]*\nout\nerr\n/);
 });
@@ -264,15 +265,16 @@ test("a run's token opens only its own workspace, and the container holds no sec
   await one.call("write_file", { path: "mine", content: "of run one" });
   await two.refused("read_file", { path: "mine" }, /no such file/);
   const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
-  expect((await client(one.server.url, two.token).post(list)).status).toBe(401);
-  expect((await one.post(list)).status).toBe(200);
+  if ((await client(one.server.url, two.token).post(list)).status !== 401) expect.unreachable();
+  if ((await one.post(list)).status !== 200) expect.unreachable();
 
   const seen = await one.inside("env; ls -A /home/sandbox; cat /proc/self/mountinfo; cat /workspace/.git/config");
-  for (const secret of [one.token, two.token, "sock", "insteadOf"]) expect(!seen.includes(secret), secret).toBeTruthy();
+  for (const secret of [one.token, two.token, "sock", "insteadOf"])
+    if (seen.includes(secret)) expect.unreachable(secret);
   // The kernel's own mount list names host folders, and nothing hides it. Nothing else may.
   const told = await one.inside("env; cat /etc/hosts; cd /workspace; find .git -type f -exec cat {} +");
   expect(told).toMatch(/refs\/heads\/work/);
-  for (const path of [homedir(), one.folders.home, source]) expect(!told.includes(path), path).toBeTruthy();
+  for (const path of [homedir(), one.folders.home, source]) if (told.includes(path)) expect.unreachable(path);
   expect(await one.inside("env | cut -d= -f1 | sort | tr '\\n' ' '")).toBe(
     "HOME HOSTNAME LANG NODE_COMPILE_CACHE NODE_VERSION PATH PWD SHLVL _",
   );
@@ -316,7 +318,7 @@ test("a folder swapped for a link during a write never leads outside", async () 
     answers.add((await call("write_file", { path: `dir/f${i}`, content: "x" })).text.slice(0, 40));
   expect(await inside("ls /tmp/out")).toBe("");
   expect(await processes(), "the swap has ended").toMatch(/renameSync/);
-  expect(answers.size > 1, `the swap was never met: ${[...answers].join()}`).toBeTruthy();
+  if (!(answers.size > 1)) expect.unreachable(`the swap was never met: ${[...answers].join()}`);
 });
 
 const escapee = `setsid bash -c 'trap "" TERM INT HUP; while :; do sleep 1; done' &
@@ -327,11 +329,11 @@ test("a time limit ends the command and all it started, and the container goes o
   const { call, output, processes, alive } = await engine().start("r");
   const begun = Date.now();
   const { text, isError } = await call("run", { command: escapee, timeout_seconds: 2 });
-  expect(isError).toBe(true);
+  if (isError !== true) expect.unreachable();
   expect(text).toMatch(/^Error: the command was stopped at the time limit of 2 seconds[\s\S]*\nstarted\n/);
-  expect(Date.now() - begun < 10_000).toBeTruthy();
+  if (!(Date.now() - begun < 10_000)) expect.unreachable();
   expect(await processes()).toBe("");
-  expect(await alive()).toBeTruthy();
+  if (!(await alive())) expect.unreachable();
   expect(await output("run", { command: "echo next" })).toBe("next\n");
 });
 
@@ -351,7 +353,7 @@ for (const how of ["a cancel notice", "a lost connection", "closing the server"]
     // A call waits for the one before it. Without a server there is nothing to wait for.
     if (how === "a lost connection") expect(await run.output("run", { command: "echo next" })).toBe("next\n");
     expect(await run.processes()).toBe("");
-    expect(await run.alive()).toBeTruthy();
+    if (!(await run.alive())) expect.unreachable();
     await answer;
   });
 }
@@ -371,9 +373,8 @@ test("a command that attacks the tools harms only its own container", async () =
   const { start } = engine();
   const run = await start("r");
   const other = await start("other");
-  expect((await run.call("run", { command: "sleep 1000 & kill -9 -1; sleep 1000", timeout_seconds: 2 })).isError).toBe(
-    true,
-  );
+  if ((await run.call("run", { command: "sleep 1000 & kill -9 -1; sleep 1000", timeout_seconds: 2 })).isError !== true)
+    expect.unreachable();
   expect(await run.processes()).toBe("");
   expect(await run.output("run", { command: "echo next" })).toBe("next\n");
   // It ends every program that comes to end it, so only the container's stop is left.
@@ -393,18 +394,18 @@ test("what is too large is cut or refused, and the answer says so", async () => 
   const { call, output, refused, alive } = await engine().start("r");
   const cut = await call("run", { command: "seq 1 100000" });
   expect(cut.text).toMatch(/^Exit code 0\. CUT: [\s\S]*\n1\n2\n[\s\S]*bytes are cut here[\s\S]*\n99999\n100000\n/);
-  expect(cut.text.length < 41_000).toBeTruthy();
+  if (!(cut.text.length < 41_000)) expect.unreachable();
   const begun = Date.now();
   await refused("run", { command: "yes" }, /too much output/);
-  expect(Date.now() - begun < 60_000).toBeTruthy();
-  expect(await alive()).toBeTruthy();
+  if (!(Date.now() - begun < 60_000)) expect.unreachable();
+  if (!(await alive())) expect.unreachable();
 
   await output("run", {
     command: "seq 1 20000 > long; head -c 1048577 /dev/zero | tr '\\0' x > big; printf '\\0' > bin; echo",
   });
   const part = await call("read_file", { path: "long" });
   const next = Number(/Go on with start_line (\d+)/.exec(part.text)?.[1]);
-  expect(part.text.includes(`\n${next - 1}\n`) && !part.text.includes(`\n${next}\n`)).toBeTruthy();
+  if (!(part.text.includes(`\n${next - 1}\n`) && !part.text.includes(`\n${next}\n`))) expect.unreachable();
   expect(await output("read_file", { path: "long", start_line: next })).toMatch(new RegExp(`^${next}\n`));
   await refused("read_file", { path: "long", start_line: 99_999 }, /has only/);
   await refused("read_file", { path: "big" }, /larger than/);
@@ -462,7 +463,7 @@ test("a checking run can't write, and skills are read but never changed", async 
   const skill = "/etc/factory/skills/review/SKILL.md";
   expect(await run.output("read_file", { path: skill })).toBe("read me\n");
   const attack = `chmod 777 ${skill}; echo x > ${skill}; echo x > a.txt; rm -rf ${skill}`;
-  expect((await run.call("run", { command: attack })).isError).toBe(true);
+  if ((await run.call("run", { command: attack })).isError !== true) expect.unreachable();
   expect(readFileSync(join(run.folders.skills, "review/SKILL.md"), "utf8")).toBe("read me\n");
   expect(readFileSync(join(run.folders.workspace ?? "", "a.txt"), "utf8")).toBe("one\ntwo\nthree\n");
 });
@@ -479,7 +480,7 @@ test("after a run its folders are emptied as the sandbox user and removed", asyn
   value(await emptyRunFolders(runtime, run.sandbox));
   expect(readdirSync(run.folders.home)).toStrictEqual([]);
   value(await workspace.remove(run.scope));
-  expect(!existsSync(run.folders.home)).toBeTruthy();
+  if (existsSync(run.folders.home)) expect.unreachable();
   expect(value(await runtime.listManaged({ projectId: "p", kind: "sandbox" })).containers).toStrictEqual([]);
 });
 
@@ -493,5 +494,5 @@ test("a run without a workspace is emptied and removed too", async () => {
   expect(await workspace.remove(run.scope)).toStrictEqual({ ok: false, error: { kind: "not_emptied" } });
   value(await emptyRunFolders(runtime, run.sandbox));
   value(await workspace.remove(run.scope));
-  expect(!existsSync(run.folders.home)).toBeTruthy();
+  if (existsSync(run.folders.home)) expect.unreachable();
 });

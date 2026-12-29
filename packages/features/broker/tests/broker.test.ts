@@ -1543,9 +1543,8 @@ test("a lost enqueue answer cannot leave a change queued without approval", asyn
     if (cause === "held") Object.assign(f.store.access, { approverEligible: false });
     if (cause === "edited") f.remote.bodyDigest = digest("edit");
     const answer = await f.ask();
-    if (cause === "held")
-      if (answer.recoveryRef !== "approval_held") expect.unreachable();
-      else if (answer.receiptState !== "denied") expect.unreachable();
+    if (cause === "held") expect(answer.recoveryRef).toBe("approval_held");
+    else expect(answer.receiptState).toBe("denied");
     expect(f.calls, cause).toStrictEqual(["main", head, "entry"]);
   }
 });

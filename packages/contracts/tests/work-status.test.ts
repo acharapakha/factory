@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
+import { formatFinding } from "../scripts/checks.ts";
+import { workStates } from "../scripts/work-states.ts";
 import { checkRules, validateContract } from "../src/index.ts";
 
 const schemaId = "urn:factory:work:WorkStatus:1";
@@ -16,6 +17,7 @@ const steer = openSteers.items[0];
 if (!task) expect.unreachable();
 if (!steer) expect.unreachable();
 
+// Why: Older readers need bounded machine codes for states they do not recognize.
 test("future machine states decode and free text is rejected", () => {
   if (
     !valid({
@@ -28,6 +30,7 @@ test("future machine states decode and free text is rejected", () => {
     expect.unreachable();
 });
 
+// Why: A short list has room for every visible row.
 test("short lists cannot report omitted rows", () => {
   for (const section of ["tasks", "openSteers"] as const) {
     const list = snapshot[section];
@@ -37,6 +40,7 @@ test("short lists cannot report omitted rows", () => {
   }
 });
 
+// Why: A nested object with similar keys may belong to another schema.
 test("work status rules only apply to the root of their own contract", () => {
   const duplicate = { ...snapshot, tasks: { ...tasks, items: [task, task] } };
   if (valid(duplicate)) expect.unreachable();
@@ -56,6 +60,7 @@ function snapshotFact(value: unknown) {
   };
 }
 
+// Why: Wrapping status in a fact must preserve its own validation rules.
 test("a fact enforces work status rules at the payload path", () => {
   const fact = snapshotFact({ ...snapshot, tasks: { ...tasks, omitted: 1 } });
   const result = validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId });
@@ -65,6 +70,7 @@ test("a fact enforces work status rules at the payload path", () => {
   ]);
 });
 
+// Why: Nested evidence cannot escape the containing project.
 test("a fact payload is checked against the outer project", () => {
   const fact = snapshotFact(snapshot);
   if (!validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId }).ok) expect.unreachable();
@@ -72,19 +78,23 @@ test("a fact payload is checked against the outer project", () => {
   expect(result.violations.map(({ rule, path }) => [rule, path])).toStrictEqual([["ref-in-project", "/data/value"]]);
 });
 
+// Why: The owner cannot have reviewed a steer that arrived later.
 test("an open steer cannot be newer than reviewedThrough", () => {
   if (valid({ ...snapshot, openSteers: { ...openSteers, reviewedThrough: steer.sequence - 1 } })) expect.unreachable();
 });
 
+// Why: A sequence must identify a single intervention.
 test("distinct open steers cannot share a sequence", () => {
   const items = [steer, { ...steer, messageId: "msg-2" }];
   if (valid({ ...snapshot, openSteers: { ...openSteers, items } })) expect.unreachable();
 });
 
+// Why: A revision would imply knowledge of a state the producer could not observe.
 test("an unknown item status cannot carry a revision", () => {
   if (valid({ ...snapshot, status: "unknown" })) expect.unreachable();
 });
 
+// Why: The owner needs a consistent snapshot before issuing commands.
 test("a snapshot carries command revision, steer sequence, and machine reasons", () => {
   if (
     !valid({
@@ -141,6 +151,7 @@ test("a snapshot carries command revision, steer sequence, and machine reasons",
   }
 });
 
+// Why: An unmeasured cost must never appear free.
 test("spend distinguishes measured zero from unknown", () => {
   if (!valid({ ...snapshot, spend: { variant: "known", totalsByCurrency: [] } })) expect.unreachable();
   if (!valid({ ...snapshot, spend: { variant: "unknown" } })) expect.unreachable();
@@ -200,6 +211,7 @@ test("a status keeps one item's typed metadata and measured totals only", () => 
     if (valid({ ...snapshot, ...override })) expect.unreachable(JSON.stringify(override));
 });
 
+// Why: A stale generated enum can misreport a newly added machine state.
 test("contracts freshness refuses a stale generated state list", () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-work-status-"));
   const pkg = join(import.meta.dirname, "..");
@@ -214,13 +226,9 @@ test("contracts freshness refuses a stale generated state list", () => {
     const fresh = readFileSync(item, "utf8");
     if (!fresh.includes("- running\n")) expect.unreachable();
     writeFileSync(item, fresh.replace("- running\n", "- stale_running\n"));
-    const result = spawnSync(
-      process.execPath,
-      [join(pkg, "scripts/cli.ts"), "check", "--only", "freshness", "--root", dir],
-      { encoding: "utf8" },
+    expect(workStates(dir).map(formatFinding).join("\n")).toMatch(
+      /^freshness work-states schemas\/work\/ItemStatus\.schema\.yaml: [^\n]+$/,
     );
-    expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stdout.trim()).toMatch(/^freshness work-states schemas\/work\/ItemStatus\.schema\.yaml: [^\n]+$/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

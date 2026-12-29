@@ -329,7 +329,8 @@ test("a cancelled try takes neither an automatic try nor the finished change fro
   await enable();
   const start = async (id: string, n: number) => {
     const { resultingRef } = await manual(id, `start-${id}-${n}`);
-    expect(resultingRef?.id).toBe(`item-${id}-${n}`);
+    if (!resultingRef) expect.unreachable();
+    expect(resultingRef.id).toBe(`item-${id}-${n}`);
     return resultingRef.provenanceRef;
   };
   const ends = (item: string, status: string, reason: string) =>

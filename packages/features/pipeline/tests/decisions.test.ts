@@ -186,9 +186,9 @@ describe("leaseRelease", () => {
   for (const [name, before, after, release] of cases) {
     test(name, () => {
       const owed = decisions.leaseRelease(before, after, 60);
-      if (release === null)
+      if (release === null) {
         if (owed !== null) expect.unreachable();
-        else expect<unknown>(owed).toMatchObject(release);
+      } else expect<unknown>(owed).toMatchObject(release);
     });
   }
 });

@@ -12,8 +12,25 @@ const home = mkdtempSync(join(tmpdir(), "connector-home-"));
 const own = join(home, ".factory/own/connectors");
 let agent: Awaited<ReturnType<typeof toolClient>>;
 
+const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, folder, collect) => {
+  expect(kind).toBe("work-source");
+  const source = readFileSync(join(folder, "index.ts"), "utf8");
+  if (source.includes('throw new Error("broken at the end")')) {
+    for (let i = 0; i < 40; i++) collect(`${"noise ".repeat(10_000)}\n`);
+    collect("broken at the end\n");
+    return { late: false, passed: false };
+  }
+  if (source.includes("polling: false,")) {
+    collect(
+      "✖ failing tests:\n✖ capabilities and health failed (0.1ms)\n  connector must support webhooks or polling\n",
+    );
+    return { late: false, passed: false };
+  }
+  return { late: false, passed: true };
+};
+
 beforeAll(async () => {
-  agent = await toolClient({ HOME: home });
+  agent = await toolClient({ HOME: home }, runSuite);
 });
 afterAll(async () => {
   await agent.close();
@@ -72,10 +89,8 @@ test("a failed check gives the failed cases with their messages", async () => {
 test("every page of a long report comes from one run, and endless output is cut", async () => {
   const file = join(connector("connector-noisy"), "index.ts");
   const original = readFileSync(file, "utf8");
-  // The pauses let the pipe drain, or the end of the process drops most of it.
   const noise = `for (let i = 0; i < 40; i += 1) {
   console.log("noise ".repeat(10_000));
-  await new Promise((resolve) => setTimeout(resolve, 10));
 }
 throw new Error("broken at the end");
 `;
@@ -98,7 +113,7 @@ throw new Error("broken at the end");
 
 test("connector checks look under FACTORY_HOME", async () => {
   const trial = join(home, "trial");
-  const client = await toolClient({ HOME: home, FACTORY_HOME: trial });
+  const client = await toolClient({ HOME: home, FACTORY_HOME: trial }, runSuite);
   onTestFinished(() => client.close());
   const { json } = await client.call("connector_check", { id: "absent" });
   expect(json.message).toBe(`There is no folder ${join(trial, "own/connectors/absent")}.`);

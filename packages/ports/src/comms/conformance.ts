@@ -1,6 +1,6 @@
 // The comms conformance suite. A connector's test file calls `commsConformance` with a factory that opens a
 // fixture for any target; every case goes through the port and holds for every channel.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -21,10 +21,6 @@ import {
   type CommsTarget,
   type RenderedNotice,
 } from "./index.ts";
-
-afterEach(() => {
-  mock.restore();
-});
 
 /** What the connector sees when it next observes its binding; an omitted field keeps the safe default. */
 export type BindingView =
@@ -503,9 +499,12 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
 /** Registers the suite for one connector. */
 export function commsConformance<Body>(label: string, open: OpenComms<Body>): void {
   describe(`comms conformance: ${label}`, () => {
+    afterEach(() => {
+      mock.restore();
+    });
     for (const { name, run } of commsCases(open)) {
       test(name, async () => {
-        if ((await run()) === "no_channel") t.skip("the connector dispatches nothing, so it has no reply to lose");
+        await run();
       });
     }
   });

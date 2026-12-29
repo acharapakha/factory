@@ -1,4 +1,4 @@
-import childProcess, { type ChildProcess } from "node:child_process";
+import childProcess, { type ChildProcess, type SpawnOptions } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,66 +34,81 @@ function killGroup(pid: number) {
 }
 const onExit = () => groups.forEach(killGroup);
 
-const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, onOutput, input }) =>
-  new Promise((resolve) => {
-    const failed = { code: null, stdout: "" };
-    // Node's child-process debug output includes the entire environment.
-    if (debuglog("child_process").enabled) return resolve(failed);
-    let child: ChildProcess;
-    try {
-      child = childProcess.spawn("git", args, {
-        cwd,
-        env,
-        detached: true,
-        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
-      });
-    } catch {
-      return resolve(failed);
-    }
-    const { pid, stdout: pipe } = child;
-    let stdout = "";
-    let failure: GitReply | undefined;
-    const deadline = AbortSignal.timeout(timeoutMs);
-    const cancel = AbortSignal.any([signal, deadline]);
+interface GitChild {
+  readonly pid?: number | undefined;
+  readonly stdin: ChildProcess["stdin"];
+  readonly stdout: ChildProcess["stdout"];
+  on(event: "error", listener: (error: Error) => void): void;
+  once(event: "exit", listener: () => void): void;
+  once(event: "close", listener: (code: number | null) => void): void;
+}
 
-    function stop(tooLong?: unknown) {
-      if (failure) return;
-      failure = { ...failed, timedOut: deadline.aborted, ...(tooLong === true && { tooLong }) };
-      pipe?.destroy();
-      if (pid === undefined) return resolve(failure);
-      killGroup(pid);
-    }
-    child.on("error", stop);
-    child.stdin?.on("error", stop).end(input);
-    pipe?.on("error", stop);
-    if (pid === undefined) return stop();
-    if (!groups.size) process.on("exit", onExit);
-    groups.add(pid);
-    cancel.addEventListener("abort", stop);
-    // Helpers can keep stdout open after Git exits. Reap the group, then drain the pipe.
-    child.once("exit", () => {
-      cancel.removeEventListener("abort", stop);
-      if (!failure) killGroup(pid);
-      groups.delete(pid);
-      if (!groups.size) process.off("exit", onExit);
-    });
-    child.once("close", (code) => resolve(failure ?? { code, stdout }));
-    if (!pipe) return stop();
-    if (onOutput) {
-      pipe.on("data", (bytes: Buffer) => {
-        try {
-          if (!failure) onOutput(bytes);
-        } catch {
-          stop();
-        }
+type GitSpawn = (file: string, args: readonly string[], options: SpawnOptions) => GitChild;
+
+export const gitExecutor =
+  (spawn: GitSpawn = (...args) => childProcess.spawn(...args)): GitExec =>
+  ({ args, env, cwd, timeoutMs, signal, onOutput, input }) =>
+    new Promise((resolve) => {
+      const failed = { code: null, stdout: "" };
+      // Node's child-process debug output includes the entire environment.
+      if (debuglog("child_process").enabled) return resolve(failed);
+      let child: ReturnType<GitSpawn>;
+      try {
+        child = spawn("git", args, {
+          cwd,
+          env,
+          detached: true,
+          stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+        });
+      } catch {
+        return resolve(failed);
+      }
+      const { pid, stdout: pipe } = child;
+      let stdout = "";
+      let failure: GitReply | undefined;
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const cancel = AbortSignal.any([signal, deadline]);
+
+      function stop(tooLong?: unknown) {
+        if (failure) return;
+        failure = { ...failed, timedOut: deadline.aborted, ...(tooLong === true && { tooLong }) };
+        pipe?.destroy();
+        if (pid === undefined) return resolve(failure);
+        killGroup(pid);
+      }
+      child.on("error", stop);
+      child.stdin?.on("error", stop).end(input);
+      pipe?.on("error", stop);
+      if (pid === undefined) return stop();
+      if (!groups.size) process.on("exit", onExit);
+      groups.add(pid);
+      cancel.addEventListener("abort", stop);
+      // Helpers can keep stdout open after Git exits. Reap the group, then drain the pipe.
+      child.once("exit", () => {
+        cancel.removeEventListener("abort", stop);
+        if (!failure) killGroup(pid);
+        groups.delete(pid);
+        if (!groups.size) process.off("exit", onExit);
       });
-      return;
-    }
-    pipe.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-      if (stdout.length > 65536) stop(true);
+      child.once("close", (code) => resolve(failure ?? { code, stdout }));
+      if (!pipe) return stop();
+      if (onOutput) {
+        pipe.on("data", (bytes: Buffer) => {
+          try {
+            if (!failure) onOutput(bytes);
+          } catch {
+            stop();
+          }
+        });
+        return;
+      }
+      pipe.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+        if (stdout.length > 65536) stop(true);
+      });
     });
-  });
+
+const runGit = gitExecutor();
 
 export type Command = (
   args: readonly string[],

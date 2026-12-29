@@ -1,7 +1,7 @@
 // Run the service with a synthetic tracker and database, and move its clock minute by minute.
-import { afterEach, jest, mock } from "bun:test";
+import { jest, mock, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
-import { setTimeout as pause, setImmediate as settle } from "node:timers/promises";
+import { setImmediate as settle } from "node:timers/promises";
 import * as artifacts from "@acharapakha/factory-connectors/artifacts-fs";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
@@ -12,203 +12,244 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as database from "@acharapakha/factory-platform-db";
 import type { QueueTicket, WorkSource } from "@acharapakha/factory-ports/work-source";
+import type { serve } from "../../src/bindings/serve.ts";
 import { principal } from "../fixtures/client-sessions.ts";
-
-afterEach(() => {
-  mock.restore();
-  jest.useRealTimers();
-});
+import { baseUrl, serveSdk } from "../fixtures/http.ts";
 
 const first = "11111111-aaaa-4111-8111-111111111111";
 const second = "22222222-aaaa-4222-8222-222222222222";
-const record = (line: string) => process.stdout.write(`event ${line}\n`);
-const mode = process.env.MODE;
-const connectorInstanceId = mode === "folder" ? "folder:NOTES" : "linear:agent:org:address";
-const teamId = mode === "folder" ? "NOTES" : "team";
+const realArtifacts = { ...artifacts };
+const realAuth = { ...auth };
+const realLinear = { ...linear };
+const realScan = { ...scan };
+const realDatabase = { ...database };
 const { shippedPacks } = await loadPacks();
 
-jest.useFakeTimers({ now: Date.parse("2026-01-05T12:00:00Z") });
+// The admission binding retains these functions when it loads.
+let currentMode: string;
 
-/** A lower number is more urgent. `EX-9` is what an open dependency waits for. */
-const queued = (key: string, priority: number, blocked = false): QueueTicket => ({
-  key,
-  sourceId: `id-${key}`,
-  sourceRevision: "1",
-  title: "Secret title",
-  url: `https://tracker.example/${key}`,
-  category: "unstarted",
-  priority,
-  createdAtMs: priority,
-  dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
-});
-let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
-const retroMode = mode?.startsWith("retro") === true;
-if (retroMode) tickets = [queued("EX-1", 1)];
-const past = {
-  itemId: "past",
-  work: {
-    item: { status: "failed", endReason: "spend_limit", route: [] },
-    movedAt: new Date(Date.now() - (mode === "retro-no-new-end" ? 24 : 1) * 3_600_000),
-    intake: {
-      workType: "ticket_without_validation",
-      record: {
-        sourceObject: { connectorInstanceId, sourceObjectId: "id-EX-0" },
-        sourceEvent: { observedAt: new Date(Date.now() - 7_200_000).toISOString() },
-      },
-      ticket: {
-        identifier: "EX-0",
-        objective: { labels: { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] } },
+async function readRuntimeRelease() {
+  const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
+  return {
+    releaseId: "release",
+    manifest: {
+      profiles:
+        currentMode === "retro"
+          ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
+              profileId,
+              provider: "codex",
+              adapter,
+              cli: adapter,
+            }))
+          : [],
+      components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
+    },
+  };
+}
+
+async function readCapacityPools(_context: database.ProjectContext, id: string) {
+  return [
+    currentMode === "retro"
+      ? id === "main"
+        ? { provider: "any", providerAccountRef: "any-host-login" }
+        : { provider: "codex", providerAccountRef: "codex-host-login" }
+      : { provider: "claude", providerAccountRef: "account" },
+  ];
+}
+
+export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
+  currentMode = mode;
+  const events: string[] = [];
+  const errors: string[] = [];
+  const record = (line: string) => events.push(line);
+  const closed = Promise.withResolvers<void>();
+  let stop: () => void = () => {
+    throw new Error("Shutdown handler is missing");
+  };
+  const connectorInstanceId = mode === "folder" ? "folder:NOTES" : "linear:agent:org:address";
+  const teamId = mode === "folder" ? "NOTES" : "team";
+  jest.useFakeTimers({ now: Date.parse("2026-01-05T12:00:00Z") });
+
+  /** A lower number is more urgent. `EX-9` is what an open dependency waits for. */
+  const queued = (key: string, priority: number, blocked = false): QueueTicket => ({
+    key,
+    sourceId: `id-${key}`,
+    sourceRevision: "1",
+    title: "Secret title",
+    url: `https://tracker.example/${key}`,
+    category: "unstarted",
+    priority,
+    createdAtMs: priority,
+    dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
+  });
+  let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+  const retroMode = mode?.startsWith("retro") === true;
+  if (retroMode) tickets = [queued("EX-1", 1)];
+  const past = {
+    itemId: "past",
+    work: {
+      item: { status: "failed", endReason: "spend_limit", route: [] },
+      movedAt: new Date(Date.now() - (mode === "retro-no-new-end" ? 24 : 1) * 3_600_000),
+      intake: {
+        workType: "ticket_without_validation",
+        record: {
+          sourceObject: { connectorInstanceId, sourceObjectId: "id-EX-0" },
+          sourceEvent: { observedAt: new Date(Date.now() - 7_200_000).toISOString() },
+        },
+        ticket: {
+          identifier: "EX-0",
+          objective: { labels: { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] } },
+        },
       },
     },
-  },
-};
-let retroStarted = mode === "retro-existing" || mode === "retro-no-new-end";
-const retryMode = mode === "retro-retry";
-let olderStarted = false;
-const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
-const measurementMode = mode === "retro-measurement";
-const day = 24 * 3_600_000;
-const deliveredAt = new Date(Date.now() - 7 * day);
-const suggestion = {
-  title: "Shorten checks",
-  happened: ["EX-0"],
-  cost: "Two runs",
-  change: "Reuse checks",
-  expect: "One run",
-  number: "returns",
-  kind: "change",
-};
-const labels = { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] };
-const reports = ["newer", "older"].map((itemId, index) => {
-  const change = mode === "retro-suggestion" || retryMode;
-  const suggestions = measurementMode
-    ? [suggestion, suggestion, { ...suggestion, number: "tokens" }]
-    : change
-      ? [suggestion]
-      : index === 0
-        ? [suggestion, suggestion]
-        : [
-            { ...suggestion, kind: "setting" },
-            { ...suggestion, kind: "factory" },
-          ];
-  const runId = "run-1";
-  const traversalId = "visit";
-  const findings = ["```json", JSON.stringify({ version: 1, suggestions }), "```"].join("\n");
-  const file = Buffer.from(
-    canonicalJson({
-      itemId,
-      projectId: first,
-      kind: "report",
-      runId,
-      traversalId,
-      sourceRevision: "a".repeat(40),
-      body: {
-        findings,
-        references: [{ path: "app.ts", line: 2 }],
-        unverified: "No measurements",
-        recommendations: "Measure",
-        followUps: "Time checks",
-      },
-    }),
-  );
-  const resultDigest = digestBytes(file);
-  const answer = (number: number, choice: string) => ({
-    number,
-    choice,
-    resultDigest,
-    answeredAt: Date.now() - (2 - index) * 1000,
+  };
+  let retroStarted = mode === "retro-existing" || mode === "retro-no-new-end";
+  const retryMode = mode === "retro-retry";
+  let olderStarted = false;
+  const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
+  const measurementMode = mode === "retro-measurement";
+  const day = 24 * 3_600_000;
+  const deliveredAt = new Date(Date.now() - 7 * day);
+  const suggestion = {
+    title: "Shorten checks",
+    happened: ["EX-0"],
+    cost: "Two runs",
+    change: "Reuse checks",
+    expect: "One run",
+    number: "returns",
+    kind: "change",
+  };
+  const labels = { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] };
+  const reports = ["newer", "older"].map((itemId, index) => {
+    const change = mode === "retro-suggestion" || retryMode;
+    const suggestions = measurementMode
+      ? [suggestion, suggestion, { ...suggestion, number: "tokens" }]
+      : change
+        ? [suggestion]
+        : index === 0
+          ? [suggestion, suggestion]
+          : [
+              { ...suggestion, kind: "setting" },
+              { ...suggestion, kind: "factory" },
+            ];
+    const runId = "run-1";
+    const traversalId = "visit";
+    const findings = ["```json", JSON.stringify({ version: 1, suggestions }), "```"].join("\n");
+    const file = Buffer.from(
+      canonicalJson({
+        itemId,
+        projectId: first,
+        kind: "report",
+        runId,
+        traversalId,
+        sourceRevision: "a".repeat(40),
+        body: {
+          findings,
+          references: [{ path: "app.ts", line: 2 }],
+          unverified: "No measurements",
+          recommendations: "Measure",
+          followUps: "Time checks",
+        },
+      }),
+    );
+    const resultDigest = digestBytes(file);
+    const answer = (number: number, choice: string) => ({
+      number,
+      choice,
+      resultDigest,
+      answeredAt: Date.now() - (2 - index) * 1000,
+    });
+    const answers = measurementMode
+      ? [answer(1, "accept"), answer(2, "accept"), answer(3, "accept")]
+      : change
+        ? [answer(1, "accept")]
+        : index === 0
+          ? [answer(2, "decline")]
+          : [answer(1, "accept"), answer(2, "accept")];
+    return { itemId, file, stored: { resultDigest, labels, runId, traversalId }, answers };
   });
-  const answers = measurementMode
-    ? [answer(1, "accept"), answer(2, "accept"), answer(3, "accept")]
-    : change
-      ? [answer(1, "accept")]
-      : index === 0
-        ? [answer(2, "decline")]
-        : [answer(1, "accept"), answer(2, "accept")];
-  return { itemId, file, stored: { resultDigest, labels, runId, traversalId }, answers };
-});
-mock.module("@acharapakha/factory-connectors/artifacts-fs", {
-  exports: {
-    ...artifacts,
+  mock.module("@acharapakha/factory-connectors/artifacts-fs", () => ({
+    ...realArtifacts,
     fsArtifactStore: () => ({
       get: async (_: string, digest: string) => {
         const report = reports.find(({ stored }) => stored.resultDigest === digest);
         return report && { ok: true, value: report.file };
       },
     }),
-  },
-});
-if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
-if (mode === "urgent") tickets.push(queued("EX-3", 1));
-if (mode === "clashed") tickets = [queued("EX-3", 1), queued("EX-2", 3), { ...queued("EX-1", 3), createdAtMs: 9 }];
-if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
-if (mode === "nothing" || mode === "slow") tickets = [];
-// The plan modes: one title asks for a plan, and one only mentions it.
-const planned = mode?.startsWith("plan") === true;
-const labeled = mode === "labeled";
-const refusedLabel = mode === "label-unchecked";
-const queueLabels = mode === "queue-labels";
-if (queueLabels)
-  tickets = [
-    { ...queued("EX-1", 1), labels: ["research", "retro", "Secret"] },
-    { ...queued("EX-2", 2), labels: ["ticket_without_validation"] },
-    { ...queued("EX-3", 3), labels: ["research"] },
-  ];
-const titleOf = (key: string) => {
-  if ((planned && key === "EX-1") || (labeled && key === "EX-2")) return "Plan: Secret";
-  return planned ? "A plan: Secret" : "Secret title";
-};
-if (labeled) tickets.push({ ...queued("EX-3", 1), labels: ["research", "ticket_without_validation", "Secret"] });
-tickets = tickets.map((ticket) => ({
-  ...ticket,
-  title: titleOf(ticket.key),
-  ...(labeled && ticket.key !== "EX-3" && { labels: [ticket.key === "EX-1" ? "research" : "retro"] }),
-  ...(refusedLabel && ticket.key === "EX-1" && { labels: ["retro"] }),
-}));
-
-const admission = {
-  mode: "auto" as "auto" | "manual",
-  draining: false,
-  maxOpen: width === 3 || planned ? 3 : Math.max(2, tickets.length),
-  revision: 1,
-};
-// In one mode a ticket is at work already, although the tracker still lists it as not started.
-const atWork = new Map<string, Map<string, string>>([
-  [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
-  [second, new Map()],
-]);
-let agents = 0;
-let broken = mode === "failure";
-const connectors: Record<string, string> = { "no-tracker": "connector-other", folder: "connector-tickets-folder" };
-const connector = connectors[mode ?? ""] ?? "connector-linear";
-/** Storage refuses a second automatic try of a delivered ticket. */
-let delivered = false;
-let submitted = Promise.withResolvers<void>();
-const gate = Promise.withResolvers<void>();
-
-/** What the start hands to storage. */
-interface Claim {
-  readonly source: {
-    readonly connectorInstanceId: string;
-    readonly sourceObjectId: string;
-    readonly ticket: { readonly identifier: string; readonly tracker?: unknown; readonly objective: unknown };
-    readonly setupDigest: string;
-    readonly releaseId: string;
-    readonly workType: string;
+  }));
+  if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
+  if (mode === "urgent") tickets.push(queued("EX-3", 1));
+  if (mode === "clashed") tickets = [queued("EX-3", 1), queued("EX-2", 3), { ...queued("EX-1", 3), createdAtMs: 9 }];
+  if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
+  if (mode === "nothing" || mode === "slow") tickets = [];
+  // The plan modes: one title asks for a plan, and one only mentions it.
+  const planned = mode?.startsWith("plan") === true;
+  const labeled = mode === "labeled";
+  const refusedLabel = mode === "label-unchecked";
+  const queueLabels = mode === "queue-labels";
+  if (queueLabels)
+    tickets = [
+      { ...queued("EX-1", 1), labels: ["research", "retro", "Secret"] },
+      { ...queued("EX-2", 2), labels: ["ticket_without_validation"] },
+      { ...queued("EX-3", 3), labels: ["research"] },
+    ];
+  const titleOf = (key: string) => {
+    if ((planned && key === "EX-1") || (labeled && key === "EX-2")) return "Plan: Secret";
+    return planned ? "A plan: Secret" : "Secret title";
   };
-  readonly blockerIds: readonly string[];
-  readonly account: unknown;
-  readonly build: (tryNumber: number) => { ok: boolean; error?: string };
-}
+  if (labeled) tickets.push({ ...queued("EX-3", 1), labels: ["research", "ticket_without_validation", "Secret"] });
+  tickets = tickets.map((ticket) => ({
+    ...ticket,
+    title: titleOf(ticket.key),
+    ...(labeled && ticket.key !== "EX-3" && { labels: [ticket.key === "EX-1" ? "research" : "retro"] }),
+    ...(refusedLabel && ticket.key === "EX-1" && { labels: ["retro"] }),
+  }));
 
-mock.module("@acharapakha/factory-platform-db", {
-  exports: {
-    ...database,
+  const admission = {
+    mode: "auto" as "auto" | "manual",
+    draining: false,
+    maxOpen: width === 3 || planned ? 3 : Math.max(2, tickets.length),
+    revision: 1,
+  };
+  // In one mode a ticket is at work already, although the tracker still lists it as not started.
+  const atWork = new Map<string, Map<string, string>>([
+    [first, new Map(mode === "urgent" ? [["id-EX-3", "EX-3"]] : [])],
+    [second, new Map()],
+  ]);
+  let agents = 0;
+  let broken = mode === "failure";
+  const connectors: Record<string, string> = { "no-tracker": "connector-other", folder: "connector-tickets-folder" };
+  const connector = connectors[mode ?? ""] ?? "connector-linear";
+  /** Storage refuses a second automatic try of a delivered ticket. */
+  let delivered = false;
+  let submitted = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+
+  /** What the start hands to storage. */
+  interface Claim {
+    readonly source: {
+      readonly connectorInstanceId: string;
+      readonly sourceObjectId: string;
+      readonly ticket: { readonly identifier: string; readonly tracker?: unknown; readonly objective: unknown };
+      readonly setupDigest: string;
+      readonly releaseId: string;
+      readonly workType: string;
+    };
+    readonly blockerIds: readonly string[];
+    readonly account: unknown;
+    readonly build: (tryNumber: number) => { ok: boolean; error?: string };
+  }
+
+  mock.module("@acharapakha/factory-platform-db", () => ({
+    ...realDatabase,
     readiness: () => ({ selfCheck: () => true, close() {} }),
     keepReady: () => () => {},
     openRepositories: () => ({
       resolveScope: async (_: unknown, projectId: string) => ({ ok: true, value: { projectId } }),
-      close: () => record("closed"),
+      close: async () => {
+        record("closed");
+        closed.resolve();
+      },
     }),
     isProjectActive: async () => true,
     isOwner: () => true,
@@ -314,32 +355,9 @@ mock.module("@acharapakha/factory-platform-db", {
         },
       };
     },
-    readRuntimeRelease: async () => {
-      const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
-      return {
-        releaseId: "release",
-        manifest: {
-          profiles:
-            mode === "retro"
-              ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
-                  profileId,
-                  provider: "codex",
-                  adapter,
-                  cli: adapter,
-                }))
-              : [],
-          components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
-        },
-      };
-    },
+    readRuntimeRelease,
     readTrackerVersion: async () => 0,
-    readCapacityPools: async (_: unknown, id: string) => [
-      mode === "retro"
-        ? id === "main"
-          ? { provider: "any", providerAccountRef: "any-host-login" }
-          : { provider: "codex", providerAccountRef: "codex-host-login" }
-        : { provider: "claude", providerAccountRef: "account" },
-    ],
+    readCapacityPools,
     submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account, build }: Claim) => {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
@@ -394,50 +412,47 @@ mock.module("@acharapakha/factory-platform-db", {
       if (refused.includes(identifier)) return { variant: "refused", reason: "earlier_try" };
       if (mode === "urgent") record(JSON.stringify({ sourceObjectId, setupDigest, releaseId, blockerIds, account }));
       if (mode === "stop") {
-        process.emit("SIGTERM", "SIGTERM");
-        await pause(200);
+        stop();
+        await settle();
         record("committed");
       }
       atWork.get(projectId)?.set(sourceObjectId, identifier);
       return { variant: "applied", resultingRef: { id: `item-${identifier}` } };
     },
-  },
-});
-mock.module("@acharapakha/factory-platform/scan", {
-  exports: { ...scan, openScanner: async () => ({ ok: true, value: { scan: async () => ({ ok: true, value: [] }) } }) },
-});
-mock.module("@acharapakha/factory-connectors/client-auth-file", {
-  exports: {
-    ...auth,
+  }));
+  mock.module("@acharapakha/factory-platform/scan", () => ({
+    ...realScan,
+    openScanner: async () => ({ ok: true, value: { scan: async () => ({ ok: true, value: [] }) } }),
+  }));
+  mock.module("@acharapakha/factory-connectors/client-auth-file", () => ({
+    ...realAuth,
     deviceLogins: () => ({
       owner: async () => undefined,
       clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal("owner") }) }),
     }),
-  },
-});
-const revealText = () => "synthetic@example.com";
-const fileSecretStore = () => ({
-  get: async () => ({ ok: true, value: { revealText, reveal: () => Buffer.from(revealText()) } }),
-});
-mock.module("@acharapakha/factory-connectors/secrets-file", { exports: { fileSecretStore } });
+  }));
+  const revealText = () => "synthetic@example.com";
+  const fileSecretStore = () => ({
+    get: async () => ({ ok: true, value: { revealText, reveal: () => Buffer.from(revealText()) } }),
+  });
+  mock.module("@acharapakha/factory-connectors/secrets-file", () => ({ fileSecretStore }));
 
-const issue = (id: string) => {
-  const identifier = id.replace("id-", "");
-  return {
-    id: `id-${identifier}`,
-    identifier,
-    teamId,
-    archived: false,
-    sourceRevision: "1",
-    relations: [],
-    category: "unstarted" as const,
+  const issue = (id: string) => {
+    const identifier = id.replace("id-", "");
+    return {
+      id: `id-${identifier}`,
+      identifier,
+      teamId,
+      archived: false,
+      sourceRevision: "1",
+      relations: [],
+      category: "unstarted" as const,
+    };
   };
-};
-// The first project's tracker is the first one to be opened.
-let readers = 0;
-mock.module("@acharapakha/factory-connectors/linear-agent", {
-  exports: {
-    ...linear,
+  // The first project's tracker is the first one to be opened.
+  let readers = 0;
+  mock.module("@acharapakha/factory-connectors/linear-agent", () => ({
+    ...realLinear,
     linearAgentWorkSource: () => {
       const project = ++readers;
       return {
@@ -482,102 +497,135 @@ mock.module("@acharapakha/factory-connectors/linear-agent", {
         },
       };
     },
-  },
-});
+  }));
 
-Object.assign(process.env, {
-  PGHOST: "unused",
-  FACTORY_ACCOUNT_FILE: "/unused/account",
-  FACTORY_SECRETS_ROOT: "/unused",
-  FACTORY_INSTANCE_ID: "instance",
-  FACTORY_API_PORT: "0",
-  FACTORY_CLAUDE_PROGRAM: "/unused",
-});
+  async function minutes(count: number) {
+    for (let i = 0; i < count; i++) {
+      record("minute");
+      jest.advanceTimersByTime(60_000);
+      await settle();
+    }
+  }
 
-async function minutes(count: number) {
-  for (let i = 0; i < count; i++) {
-    record("minute");
-    jest.advanceTimersByTime(60_000);
-    await settle();
+  /** The owner's command, over HTTP as a client sends it. */
+  async function switchOn(baseUrl: string) {
+    const commandId = "switch-on";
+    if (!validateCommandId(commandId)) throw new Error("Invalid command ID");
+    await createClient({ baseUrl, token: "synthetic-owner", projectId: first }).setAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:SetAdmission:1",
+      payload: { mode: "auto", maxOpen: 1 },
+    });
+  }
+
+  async function play(baseUrl: string) {
+    if (queueLabels) {
+      const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
+        headers: { Authorization: "Bearer synthetic-owner" },
+      });
+      record(`queue response ${response.status} ${response.headers.get("Factory-Ticket-Label-Refusals")}`);
+      await response.body?.cancel();
+    } else if (mode === "switched") {
+      Object.assign(admission, { mode: "manual" });
+      await minutes(1);
+      await switchOn(baseUrl);
+      await minutes(1);
+    } else if (mode === "closed") {
+      jest.advanceTimersByTime(59_999);
+      await settle();
+      admission.mode = "manual";
+      await minutes(1);
+      Object.assign(admission, { mode: "auto", draining: true });
+      await minutes(1);
+      Object.assign(admission, { draining: false, maxOpen: 0 });
+      await minutes(1);
+      admission.maxOpen = 1;
+      agents = 1;
+      await minutes(1);
+      agents = 0;
+      await minutes(1);
+    } else if (measurementMode) {
+      const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
+      for (const { id, state, itemId, measurement } of (await client.listSuggestionWork()).suggestions)
+        record(JSON.stringify({ id, state, itemId, measurement }));
+    } else if (mode === "retro-suggestion" || mode === "retro-ineligible") {
+      await minutes(1);
+    } else if (retroMode) {
+      await minutes(1);
+      if (mode === "retro-refused") tickets = [queued("EX-2", 1)];
+      atWork.get(first)?.clear();
+      await minutes(5);
+    } else if (mode === "nothing" || mode === "all-earlier" || mode === "incomplete") await minutes(11);
+    else if (mode === "folder") {
+      // The files are read from the disk, which takes longer than a turn of the clock.
+      await minutes(1);
+      await submitted.promise;
+      await settle();
+      atWork.get(first)?.clear();
+      delivered = true;
+      submitted = Promise.withResolvers<void>();
+      await minutes(5);
+      await submitted.promise;
+      await settle();
+    } else if (mode === "failure") {
+      await minutes(11);
+      broken = false;
+      await minutes(5);
+    } else if (mode === "slow") {
+      await minutes(7);
+      gate.resolve();
+      await settle();
+      await minutes(5);
+    } else await minutes(1);
+  }
+
+  const outside = {
+    async listen({ host, port: _port, headersTimeout: _timeout, ...options }, bindings) {
+      serveSdk(options, bindings);
+      jest.setSystemTime(new Date("2026-01-05T12:00:00Z"));
+      return {
+        address: () => ({ address: host, family: "IPv4", port: 8080 }),
+        close(done) {
+          done();
+        },
+        closeIdleConnections() {},
+        closeAllConnections() {},
+      };
+    },
+  } satisfies NonNullable<Parameters<typeof serve>[1]>;
+
+  const recordError = (text: string) => errors.push(text);
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    recordError(String(chunk));
+    return true;
+  });
+  try {
+    const { serve } = await import("../../src/bindings/serve.ts");
+    await serve(
+      {
+        PGHOST: "unused",
+        FACTORY_ACCOUNT_FILE: "/unused/account",
+        FACTORY_SECRETS_ROOT: "/unused",
+        FACTORY_INSTANCE_ID: "instance",
+        FACTORY_API_PORT: "0",
+        FACTORY_CLAUDE_PROGRAM: "/unused",
+        ...env,
+      },
+      outside,
+      {
+        out() {},
+        err: recordError,
+        onSignal(_signal, handler) {
+          stop = handler;
+        },
+      },
+    );
+    await play(baseUrl);
+    stop();
+    await closed.promise;
+    return { events, stderr: errors.join("") };
+  } finally {
+    stderr.mockRestore();
+    jest.useRealTimers();
   }
 }
-
-/** The owner's command, over HTTP as a client sends it. */
-async function switchOn(baseUrl: string) {
-  const commandId = "switch-on";
-  if (!validateCommandId(commandId)) throw new Error("Invalid command ID");
-  await createClient({ baseUrl, token: "synthetic-owner", projectId: first }).setAdmission({
-    commandId,
-    schemaId: "urn:factory:intake:SetAdmission:1",
-    payload: { mode: "auto", maxOpen: 1 },
-  });
-}
-
-async function play(baseUrl: string) {
-  if (queueLabels) {
-    const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
-      headers: { Authorization: "Bearer synthetic-owner" },
-    });
-    record(`queue response ${response.status} ${response.headers.get("Factory-Ticket-Label-Refusals")}`);
-    await response.body?.cancel();
-  } else if (mode === "switched") {
-    Object.assign(admission, { mode: "manual" });
-    await minutes(1);
-    await switchOn(baseUrl);
-    await minutes(1);
-  } else if (mode === "closed") {
-    jest.advanceTimersByTime(59_999);
-    await settle();
-    admission.mode = "manual";
-    await minutes(1);
-    Object.assign(admission, { mode: "auto", draining: true });
-    await minutes(1);
-    Object.assign(admission, { draining: false, maxOpen: 0 });
-    await minutes(1);
-    admission.maxOpen = 1;
-    agents = 1;
-    await minutes(1);
-    agents = 0;
-    await minutes(1);
-  } else if (measurementMode) {
-    const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
-    for (const { id, state, itemId, measurement } of (await client.listSuggestionWork()).suggestions)
-      record(JSON.stringify({ id, state, itemId, measurement }));
-  } else if (mode === "retro-suggestion" || mode === "retro-ineligible") {
-    await minutes(1);
-  } else if (retroMode) {
-    await minutes(1);
-    if (mode === "retro-refused") tickets = [queued("EX-2", 1)];
-    atWork.get(first)?.clear();
-    await minutes(5);
-  } else if (mode === "nothing" || mode === "all-earlier" || mode === "incomplete") await minutes(11);
-  else if (mode === "folder") {
-    // The files are read from the disk, which takes longer than a turn of the clock.
-    await minutes(1);
-    await submitted.promise;
-    await settle();
-    atWork.get(first)?.clear();
-    delivered = true;
-    submitted = Promise.withResolvers<void>();
-    await minutes(5);
-    await submitted.promise;
-    await settle();
-  } else if (mode === "failure") {
-    await minutes(11);
-    broken = false;
-    await minutes(5);
-  } else if (mode === "slow") {
-    await minutes(7);
-    gate.resolve();
-    await settle();
-    await minutes(5);
-  } else await minutes(1);
-  if (mode !== "stop") process.emit("SIGTERM", "SIGTERM");
-}
-
-const write = process.stdout.write.bind(process.stdout);
-process.stdout.write = ((...args: Parameters<typeof write>) => {
-  const [, baseUrl] = /^Listening on (\S+)/.exec(String(args[0])) ?? [];
-  if (baseUrl) setImmediate(play, baseUrl);
-  return write(...args);
-}) as typeof write;

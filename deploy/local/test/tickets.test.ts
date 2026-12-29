@@ -106,6 +106,7 @@ async function home(teams: readonly string[] = [TEAM]) {
   return { at, env, logins, fake, reads, opened, run, digest };
 }
 
+// A chat login cannot authorize ticket creation on behalf of the owner.
 test("only the owner's own terminal login reaches the report", async () => {
   const { env, logins, reads, run } = await home();
   const chat = (await logins.create("chat", undefined, undefined, true))();
@@ -125,6 +126,7 @@ test("only the owner's own terminal login reaches the report", async () => {
   if (reads.length !== 0) expect.unreachable();
 });
 
+// A malformed request should fail before touching a tracker.
 test("wrong options end with one line and 2", async () => {
   const { reads, run } = await home();
   for (const argv of [[], ["a.b"], ["../x"], [ITEM, "more"], [ITEM, "--unknown"], [ITEM, "--seen"]]) {
@@ -135,6 +137,7 @@ test("wrong options end with one line and 2", async () => {
   if (reads.length !== 0) expect.unreachable();
 });
 
+// Ticket creation must use exactly the report the owner previewed.
 test("the list is shown, and only its digest creates it", async () => {
   const { env, fake, reads, opened, run, digest } = await home();
   const shown = await run([ITEM]);
@@ -168,6 +171,7 @@ test("the list is shown, and only its digest creates it", async () => {
   ]);
 });
 
+// A guessed team could receive another team's work.
 test("with two teams one of them must be named", async () => {
   const { run, digest, opened } = await home([TEAM, OTHER_TEAM]);
   const needed = { code: 1, out: `Name the team with --team: ${TEAM}, ${OTHER_TEAM}` };
@@ -180,6 +184,7 @@ test("with two teams one of them must be named", async () => {
   if (opened.length !== 0) expect.unreachable();
 });
 
+// A changed project file can redirect a previously reviewed request.
 test("the preview names the project file's Linear project, and its digest covers it", async () => {
   const { at, fake, opened, run, digest } = await home();
   const without = await run([ITEM]);
@@ -216,6 +221,7 @@ test("a project that names another tracker after the preview gets no ticket in L
   if (fake.mutations !== 0) expect.unreachable();
 });
 
+// Retrying a lost response must not duplicate tickets.
 test("a second call finds the saved report and its journal in the same place", async () => {
   const { at, fake, run, digest } = await home();
   const file = join(at.home, "plans", `${ITEM}.json`);
@@ -232,6 +238,7 @@ test("a second call finds the saved report and its journal in the same place", a
   if (fake.mutations !== written) expect.unreachable();
 });
 
+// The owner needs to distinguish unfinished research from a failed lookup.
 test("an item without a result is said to have none", async () => {
   const { at, run } = await home();
   const none = JSON.stringify(contract("ResearchResult/none.json"));

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { setup } from "./terminal-fixture.ts";
+import { setup } from "./scenario.ts";
 
 const minutes = (count: number) => count * 60_000;
 const timing = {
@@ -21,8 +21,8 @@ const timing = {
   gaps: ["missing_sample"],
 };
 
-async function status(t: Parameters<typeof setup>[0], answer: Parameters<typeof setup>[3]) {
-  const { run } = await setup(t, "closed", undefined, answer);
+async function status(answer: Parameters<typeof setup>[2]) {
+  const { run } = await setup("closed", undefined, answer);
   const text = await run("status", "item-1");
   expect(text.status, text.stderr).toBe(0);
   const json = await run("status", "item-1", "--json");
@@ -32,6 +32,7 @@ async function status(t: Parameters<typeof setup>[0], answer: Parameters<typeof 
 
 const told = (lines: readonly string[]) => `\n${lines.join("\n")}\n`;
 
+// Why: Elapsed time needs to be attributed to the stages that consumed it.
 test("status says where the time of a ticket went", async () => {
   const { text, data } = await status(timing);
   const expected = told([
@@ -49,6 +50,7 @@ test("status says where the time of a ticket went", async () => {
   expect(data.timing).toStrictEqual(timing);
 });
 
+// Why: A measured zero differs from an interval nobody measured.
 test("a measured zero is none, and a kind that this program doesn't know is everything else", async () => {
   const { text } = await status({
     ...timing,
@@ -69,6 +71,7 @@ test("a measured zero is none, and a kind that this program doesn't know is ever
   expect(text).not.toMatch(/could not be assigned/);
 });
 
+// Why: A missing end time cannot establish a completed duration.
 test("status names an end that was never recorded and a division that wasn't measured", async () => {
   const unended = { ...timing, endedAt: null, totalMs: null };
   const buckets = [...timing.buckets.slice(0, -1), { kind: "other", ms: null }];
@@ -82,6 +85,7 @@ test("status names an end that was never recorded and a division that wasn't mea
   expect(undivided).not.toMatch(/Not measured|Everything else|could not be assigned/);
 });
 
+// Why: A failed timing read must not hide the status itself.
 test("without the read, after a refusal or a lost connection the rest of status stands", async () => {
   const old = await status(undefined);
   expect(old.text).not.toMatch(/^Time/m);

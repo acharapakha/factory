@@ -1,18 +1,19 @@
 // Keep the named cases below so deleting a fixture cannot silently narrow coverage.
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
-
-const cli = join(import.meta.dirname, "../src/cli.ts");
+import { boundaries } from "./gate.ts";
 
 // Why: a check that lets a forbidden form through looks the same as a clean repository.
-test("the program rejects every forbidden form and accepts every allowed one", () => {
-  const { stdout, stderr, status, error } = spawnSync(process.execPath, [cli, "fixtures"], { encoding: "utf8" });
-  if (error) throw error;
-  process.stdout.write(stdout);
+test("the program rejects every forbidden form and accepts every allowed one", async () => {
+  const { stdout, stderr, status } = await boundaries("fixtures");
   expect(stderr).toBe("");
-  expect(status).toBe(0);
+  expect(
+    status,
+    stdout
+      .split("\n")
+      .filter((line) => line.startsWith("FAIL"))
+      .join("\n"),
+  ).toBe(0);
   expect(stdout).toMatch(/^ok {3}clean \[clean\] passes every check$/m);
   expect(stdout).toMatch(/^fixtures passed$/m);
   for (const name of readdirSync(new URL("../fixtures/", import.meta.url))) {
@@ -250,4 +251,4 @@ test("the program rejects every forbidden form and accepts every allowed one", (
   expect(stdout).toMatch(/^ok {3}ok-test-helper-own-use \[isolated\] C3 alone: passed$/m);
   // Every generated function, called with declared names, passes C5.
   expect(stdout).toMatch(/^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
-});
+}, 120_000);

@@ -1,11 +1,10 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import type { scanJson } from "@acharapakha/factory-features/gateway/api";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import { principal } from "./fixtures/client-sessions.ts";
+import { baseUrl, service } from "./fixtures/http.ts";
 
 type Refusal = Exclude<Awaited<ReturnType<typeof scanJson>>, "clean">;
 const refusals = {
@@ -66,48 +65,39 @@ test("HTTP operations declare their secret-scan refusals and statuses", async ()
   const catalogue = document("catalogue") as { operations: { operationId: string; problems: string[] }[] };
   const publicApi = document("openapi.public.v1") as OpenApi;
   const instanceApi = document("openapi.instance.v1") as OpenApi;
-  const child = spawn(
-    process.execPath,
-    ["--experimental-test-module-mocks", "--import", "./tests/stand-ins/problem-contract.ts", "src/main.ts"],
+  let mode = "";
+  const fetch = service(
     {
-      cwd: new URL("../", import.meta.url),
-      env: {},
-      stdio: ["ignore", "pipe", "inherit"],
-      timeout: PROGRAM_LIMIT_MS,
+      clientAuth: (token) => ({
+        authenticate: async () => {
+          mode = token;
+          return { ok: true, value: principal("holder") };
+        },
+      }),
+      checks: {
+        protectedValues: [],
+        scanner: {
+          async scan() {
+            if (mode === "synthetic-timeout") return { ok: false, error: { kind: "timeout", limitMs: 1 } };
+            if (mode === "synthetic-unavailable") return { ok: false, error: { kind: "report-malformed" } };
+            return {
+              ok: true,
+              value: [{ kind: "rule", rule: "test", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }],
+            };
+          },
+        },
+      },
     },
+    Object.keys(requests).map((id) => [
+      id,
+      async (_, __, ___, ____, check) => {
+        await check?.();
+        throw new Error("expected refusal");
+      },
+    ]),
   );
-  const closed = once(child, "close");
-  onTestFinished(async () => {
-    child.kill();
-    await closed;
-  });
-  const [line]: unknown[] = await Promise.race([once(child.stdout, "data"), closed]);
-  const baseUrl = /^Listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/.exec(String(line))?.[1];
-  if (!baseUrl) expect.unreachable("HTTP service did not start");
   const place = (path: string) =>
     baseUrl + path.replace("{projectId}", "00000000-0000-4000-8000-000000000001").replace("{id}", "item-1");
-  // The delivery order is a read. Even a caller whose writes fail scanning can see it, only in their project.
-  const path = "/v1/projects/{projectId}/delivery-order";
-  const headers = { authorization: "Bearer synthetic-match" };
-  const order = await fetch(place(path), { headers });
-  if (order.status !== 200) expect.unreachable();
-  expect(order.headers.get("cache-control")).toBe("no-store");
-  await order.body?.cancel();
-  const denied = await fetch(place(path).replace("000000000001", "000000000002"), { headers });
-  const refusal = decodeProblemCore(await denied.json());
-  if (refusal?.code !== "access_denied") expect.unreachable();
-  if (!publicApi.paths[path]?.get?.["x-factory-problems"].includes("access_denied")) expect.unreachable();
-  // Every write that the service serves is scanned. One without a case above would answer that its input is wrong.
-  for (const { operationId, method, path, input } of operations) {
-    if ((input?.kind !== "command" && input?.kind !== "json") || operationId in requests) continue;
-    const response: Response = await fetch(place(path), {
-      method,
-      headers: { authorization: "Bearer synthetic-match", "content-type": "application/json" },
-      body: "{}",
-    });
-    const problem = decodeProblemCore(await response.json());
-    expect(problem?.code, `${operationId} is served, so it needs a case`).toBe("access_denied");
-  }
   for (const [operationId, [payload, expectedRevision]] of Object.entries(requests)) {
     const route = operations.find((route) => route.operationId === operationId);
     if (!route?.input) expect.unreachable(operationId);

@@ -16,6 +16,8 @@ import {
   validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { validateApprovalScope } from "../src/index.ts";
+import { checked, itemId, projectId } from "./values.ts";
 
 const DIGEST_A = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const DIGEST_B = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
@@ -824,9 +826,9 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
   const input: GateAssessmentInput = {
     gateKind: "ship",
     scope: {
-      projectId: "proj-1" as unknown as never,
-      itemId: "item-1" as unknown as never,
-      traversalId: "trav-1" as unknown as never,
+      projectId,
+      itemId,
+      traversalId: "trav-1",
     },
     operationKey: "op-1",
     previousApprovalId: "appr-prev",
@@ -835,12 +837,7 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
     variant: "owner_required",
     assessmentRef: "assess-1",
     reasons: ["policy_always_ask"],
-    approvalScope: GATE_APPROVAL_SCOPE as unknown as GateVerdict extends {
-      variant: "owner_required";
-      approvalScope: infer S;
-    }
-      ? S
-      : never,
+    approvalScope: checked(validateApprovalScope, GATE_APPROVAL_SCOPE),
   };
   expect(checkGateVerdict(input, validVerdict)).toStrictEqual([]);
 
@@ -864,7 +861,7 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
   // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
   const deployInput: GateAssessmentInput = {
     gateKind: "deploy",
-    scope: { projectId: "proj-1" as unknown as never },
+    scope: { projectId },
     operationKey: "op-1",
   };
   expect(

@@ -1,5 +1,5 @@
+import { dlopen, ptr } from "bun:ffi";
 import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
 import fs, {
   chmodSync,
   linkSync,
@@ -99,9 +99,9 @@ test("the launcher can read a published request before the writer cleans up", as
   const folder = directory();
   const publish = linkSync;
   let observed: ProjectRequest | undefined;
-  spyOn(fs, "linkSync").mockImplementation((from: string, to: string) => {
+  spyOn(fs, "linkSync").mockImplementation((from, to) => {
     publish(from, to);
-    observed = readRequest(to);
+    if (typeof to === "string") observed = readRequest(to);
   });
   syncBuiltinESMExports();
   onTestFinished(() => {
@@ -120,8 +120,8 @@ test("a state that is replaced while it is read counts as it was a moment ago", 
   record(file, before);
   record(`${file}.new`, after);
   const open = openSync;
-  spyOn(fs, "openSync").mockImplementation((path: string, flags: number) => {
-    const fd = open(path, flags);
+  spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+    const fd = open(path, flags, mode);
     if (path === file && fs.existsSync(`${file}.new`)) renameSync(`${file}.new`, file);
     return fd;
   });
@@ -189,21 +189,15 @@ for (const [kind, prepare] of [
 
 test("the reader refuses a pipe without waiting for a writer", () => {
   const file = requestPaths(directory(), requestKey(request)).request;
-  execFileSync("mkfifo", ["-m", "600", file]);
-  const moduleUrl = new URL("../../../apps/api/src/bindings/project-requests.ts", import.meta.url);
-  const checked = spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      "const { readRequest } = await import(process.argv[1]); try { readRequest(process.argv[2]); } catch { process.exit(0); } process.exit(1);",
-      moduleUrl.href,
-      file,
-    ],
-    { encoding: "utf8", timeout: 5000 },
-  );
-  expect(checked.error).toBeFalsy();
-  expect(checked.status, checked.stderr).toBe(0);
+  const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+    mkfifo: { args: ["ptr", "u32"], returns: "i32" },
+  });
+  try {
+    expect(libc.symbols.mkfifo(ptr(Buffer.from(`${file}\0`)), 0o600)).toBe(0);
+    expect(() => readRequest(file)).toThrow(/Unsafe project request record/);
+  } finally {
+    libc.close();
+  }
 });
 
 test("readers reject malformed paths even when the file is absent", () => {
@@ -302,7 +296,7 @@ test("discovery rejects blank values, unsafe branches and invalid identifiers", 
     { team: { ...found.team, key: "DOC.S" } },
   ]) {
     record(file, { ...checking, found: { ...discovery, ...change } });
-    expect<unknown>(() => readState(file)).toThrow(expect.objectContaining(JSON.stringify(change)));
+    expect(() => readState(file), JSON.stringify(change)).toThrow(/Invalid project request record/);
   }
   record(file, { ...checking, problem: { step: "Not.A.Step", code: "setup_failed" } });
   expect(() => readState(file)).toThrow();

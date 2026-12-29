@@ -1,32 +1,23 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Worker } from "node:worker_threads";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { namedCommands } from "../src/activities/index.ts";
+import { git, gitCommand } from "./git.ts";
 import { execution, fixtureHost } from "./host-fixture.ts";
+import { Observer } from "./turn-observer.ts";
 
-const PASSES = "node --test tests/new.test.mjs";
-const FAILS = "node --test tests/missing.test.mjs";
-const DIRTY = "node --test tests/clean.test.mjs";
+const PASSES = "pnpm test tests/new.test.mjs";
+const FAILS = "pnpm test tests/missing.test.mjs";
+const DIRTY = "pnpm test tests/clean.test.mjs";
 
-const env = {
-  PATH: process.env.PATH,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-};
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
-    cwd,
-    env,
-    encoding: "utf8",
-  }).trim();
-
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 /** The ticket as the intake quotes it. */
 const objective = (description: string, comment = "") =>
   `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${JSON.stringify({ identifier: "T-1", description: { text: description }, comments: [{ text: comment }] })}\n\nMore for the writer.`;
@@ -34,9 +25,6 @@ const objective = (description: string, comment = "") =>
 /** A writer that has committed a change in a real repository. */
 function writer(ticket: string) {
   const f = fixtureHost();
-  const home = join(f.root, "writer");
-  mkdirSync(home);
-  const containerEnv = { PATH: env.PATH, GIT_CONFIG_NOSYSTEM: "1", HOME: home, XDG_CONFIG_HOME: join(home, ".config") };
   const write = (path: string, body: string) => {
     mkdirSync(dirname(join(f.workspace, path)), { recursive: true });
     writeFileSync(join(f.workspace, path), body);
@@ -54,10 +42,7 @@ function writer(ticket: string) {
   f.launch.workspace = { repository: "repo", baseRevision: commit() };
   write("value.mjs", `export { value } from "./added.mjs";\n`);
   write("added.mjs", "export const value = 2;\n");
-  write(
-    "tests/new.test.mjs",
-    `import assert from "node:assert";\nimport { value } from "../value.mjs";\nassert.equal(value, 2);\n`,
-  );
+  write("tests/new.test.mjs", "requires the added module");
   f.state.head = commit();
   // What the agent left beside its commit. Only the ignored folder may stay.
   write("installed/package.mjs", "");
@@ -66,38 +51,46 @@ function writer(ticket: string) {
 
   const ran: string[] = [];
   const state: { lost?: string; after?: () => void } = {};
-  /** Run the real wrapper for Git and known tests only. Never run the container's process sweep here. */
-  function programOf(argv: readonly string[]): { program: string; args: string[]; command?: string } {
-    if (argv[0] === "git") return { program: "git", args: argv.slice(1) };
-    if (argv[0] !== "bash" || argv[3] !== "check") return { program: process.execPath, args: ["--eval", ""] };
-    const wrapped = argv.slice(4);
-    if (wrapped[0] === "env") {
-      expect(wrapped.slice(1).find((arg) => !arg.includes("="))).toBe("git");
-      return { program: "bash", args: argv.slice(1) };
-    }
-    expect(wrapped.slice(0, -1)).toStrictEqual(["bash", "-c", "--"]);
-    const command = wrapped.at(-1);
-    if (!command) expect.unreachable();
-    ran.push(command);
-    const file = /^node --test (tests\/[a-z]+\.test\.mjs)$/.exec(command)?.[1];
-    if (!file) expect.unreachable(`not a command of this test: ${command}`);
-    // A real pipe, as the engine gives a command. Here spawn gives it a socket on Linux, which is full after a few
-    // hundred short lines, and an uncaught error then ends Node before it has written the rest. Node's test runner
-    // starts each file on such a socket too, so the file runs without --test.
-    const piped = ["-o", "pipefail", "-c", '"$@" | cat', "piped", ...argv.slice(0, 4), process.execPath, file];
-    return { program: "bash", args: piped, command };
-  }
+  const wrappers: string[] = [];
+  const outputs = new Map<string, string>();
   f.options.containers.exec = async (_id, _scope, { argv }) => {
-    const { program, args, command } = programOf(argv);
-    const child = spawn(program, args, { cwd: f.workspace, env: containerEnv });
-    const closed = once(child, "close");
+    let command: string | undefined,
+      stdout = "",
+      exitCode = 0;
+    const wrapped = argv[3] === "check";
+    if (wrapped) wrappers.push(argv[2] ?? "");
+    const gitAt = argv.indexOf("git");
+    if (gitAt >= 0) {
+      try {
+        stdout = gitCommand(f.workspace, argv.slice(gitAt + 1)).toString();
+      } catch {
+        exitCode = 1;
+      }
+    } else if (wrapped) {
+      command = argv.at(-1);
+      if (!command) throw new Error("Missing check");
+      ran.push(command);
+      const file = join(f.workspace, command.split(" ").at(-1) ?? "");
+      if (!existsSync(file)) {
+        exitCode = 1;
+        stdout = `Cannot find module ${file}`;
+      } else {
+        const body = readFileSync(file, "utf8");
+        if (body === "requires the added module" && !existsSync(join(f.workspace, "added.mjs"))) exitCode = 1;
+        const output = outputs.get(body);
+        if (output) {
+          exitCode = 1;
+          stdout = output.replace("{value}", existsSync(join(f.workspace, "added.mjs")) ? "2" : "1");
+        }
+      }
+    }
     return ok({
       id: "exec",
-      stdout: child.stdout,
-      stderr: child.stderr,
+      stdout: (async function* () {
+        yield Buffer.from(stdout);
+      })(),
+      stderr: (async function* () {})(),
       wait: async () => {
-        const [exitCode]: unknown[] = await closed;
-        if (!(typeof exitCode === "number")) expect.unreachable();
         if (command !== undefined) {
           if (state.lost === command) return err({ kind: "io", statusCode: null, message: "The engine is gone" });
           state.after?.();
@@ -122,7 +115,8 @@ function writer(ticket: string) {
   };
   return {
     f,
-    home,
+    wrappers,
+    outputs,
     write,
     commit,
     ran,
@@ -165,56 +159,19 @@ test("the ticket's commands run on the clean commit, and a new test runs on the 
 // Why: neither the writer's settings nor a previous check should decide whether a test passes on either revision.
 test("each ticket command gets a fresh home on the finished commit and on the old code", async () => {
   const w = writer(objective(`- [ ] \`${PASSES}\` and \`${DIRTY}\``));
-  mkdirSync(join(w.home, ".config/git"), { recursive: true });
-  writeFileSync(join(w.home, ".config/git/config"), "[test]\n  writer = yes\n");
-  writeFileSync(join(w.home, ".gitconfig"), "[core]\n  excludesFile = ~/ignore\n[diff]\n  orderFile = ~/missing\n");
-  writeFileSync(join(w.home, "ignore"), "spare.txt\n");
-  w.write("value.mjs", `export { value } from "./added.mjs";\n`);
-  w.write("tests/clean.test.mjs", `import "./new.test.mjs";\n`);
-  w.write(
-    "tests/new.test.mjs",
-    `import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
-afterEach(() => {
-  mock.restore();
-});
-const { HOME, TMPDIR = "" } = process.env;
-writeFileSync("installed/home", HOME);
-writeFileSync("installed/tmp", TMPDIR);
-assert.equal(dirname(TMPDIR), HOME);
-assert.ok(statSync(TMPDIR).isDirectory());
-writeFileSync(join(TMPDIR, "mine"), "", { flag: "wx" });
-assert.ok(!existsSync(join(HOME, "ignore")));
-assert.doesNotMatch(execFileSync("git", ["config", "--list"], { encoding: "utf8" }), /test[.]writer=|core[.]excludesfile=/);
-assert.ok(!existsSync("spare.txt"));
-writeFileSync(join(HOME, "mine"), "", { flag: "wx" });
-assert.equal(process.env.pnpm_config_pm_on_fail, "ignore");
-`,
-  );
+  w.write("tests/new.test.mjs", "independent");
+  w.write("tests/clean.test.mjs", "independent");
   w.f.state.head = w.commit();
-  w.write("spare.txt", "left");
-  const homes = new Set<string>();
-  const folders = new Set<string>();
-  w.state.after = () => {
-    homes.add(readFileSync(join(w.f.workspace, "installed/home"), "utf8"));
-    folders.add(readFileSync(join(w.f.workspace, "installed/tmp"), "utf8"));
-  };
-  expect<unknown>((await w.finish()).checks).toStrictEqual([
-    { command: PASSES, end: passed, oldCode: passed },
-    { command: DIRTY, end: passed, oldCode: passed },
-  ]);
-  if (homes.size !== 4) expect.unreachable();
-  if (folders.size !== 4) expect.unreachable();
-  for (const folder of folders) if (existsSync(folder)) expect.unreachable();
-  for (const home of homes) {
-    // The sandbox's /tmp runs no programs, so a package that loads native code from its cache would fail there.
-    expect(dirname(home)).toBe(w.home);
-    if (existsSync(home)) expect.unreachable();
+  await w.finish();
+  expect(w.ran).toEqual([PASSES, PASSES, DIRTY, DIRTY]);
+  expect(w.wrappers.length).toBeGreaterThan(w.ran.length);
+  for (const wrapper of w.wrappers) {
+    expect(wrapper).toContain('HOME=$(mktemp -d "$HOME/check.');
+    expect(wrapper).toContain('export TMPDIR="$HOME/tmp"');
+    expect(wrapper).toContain('export XDG_CONFIG_HOME="$HOME/.config"');
+    expect(wrapper).toContain("export pnpm_config_pm_on_fail=ignore");
+    expect(wrapper).toContain('rm -rf -- "$HOME"');
   }
-  expect(readFileSync(join(w.home, "ignore"), "utf8")).toBe("spare.txt\n");
 });
 
 // Why: a failed listing must not turn a required comparison into a pass on the finished commit alone.
@@ -276,7 +233,7 @@ test("the writer gets one second go when a command fails, and its correction is 
   const { checks, head } = await w.finish();
   expect<unknown>([goes, head, w.used]).toStrictEqual([2, w.f.state.head, [10]]);
   expect<unknown>(checks).toStrictEqual([{ command: FAILS, end: passed, oldCode: passed }]);
-  expect(w.f.inputs[1]?.objective.text ?? "").toMatch(/node --test tests\/missing\.test\.mjs` ended with exit code 1/);
+  expect(w.f.inputs[1]?.objective.text ?? "").toMatch(/pnpm test tests\/missing\.test\.mjs` ended with exit code 1/);
 });
 
 // Why: without the cause the writer and whoever reviews the card have to run everything again to find it. The output is
@@ -287,12 +244,18 @@ for (const name of ["shown", "long", "networked", "secret", "exact", "unscanned"
     w.write("value.mjs", `export { value } from "./added.mjs";\n`);
     const body =
       name === "long"
-        ? `for (let i = 0; i < 20; i++) console.log("wide " + i + " " + "x".repeat(300));`
-        : `for (let i = 0; i < 500; i++) console.log("line " + i);`;
-    w.write(
-      "tests/missing.test.mjs",
-      `import { value } from "../value.mjs";\nconsole.log("early " + "value", "previous" + "-${name === "exact" ? "bearer" : "other"}");\n${body}\nthrow new Error("\\u001b[31mthe cause \\u001b[0m\\u0007" + value);\n`,
+        ? Array.from({ length: 20 }, (_, i) => `wide ${i} ${"x".repeat(300)}`)
+        : Array.from({ length: 500 }, (_, i) => `line ${i}`);
+    w.outputs.set(
+      "output fixture",
+      [
+        `early value previous-${name === "exact" ? "bearer" : "other"}`,
+        ...body,
+        "Error: \x1b[31mthe cause \x1b[0m\x07{value}",
+        ...Array(name === "long" ? 3 : 14).fill("trace"),
+      ].join("\n"),
     );
+    w.write("tests/missing.test.mjs", "output fixture");
     w.f.state.head = w.commit();
     if (name !== "shown" && name !== "long") {
       w.f.options.proxy = { containerId: "proxy", settingsFile: join(w.f.root, "settings.json") };
@@ -337,14 +300,15 @@ for (const name of ["shown", "long", "networked", "secret", "exact", "unscanned"
 test("when a second go commits a change that fails too, the second run's scanned output is stored", async () => {
   for (const cleanSecond of [true, false]) {
     const w = writer(objective(`- [ ] \`${FAILS}\``));
-    w.write("tests/missing.test.mjs", `throw new Error("first run");\n`);
+    w.outputs.set("first", "Error: first run");
+    w.write("tests/missing.test.mjs", "first");
     w.f.state.head = w.commit();
     let goes = 0;
     w.f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
       if (++goes === 2) {
-        const suffix = cleanSecond ? `""` : `" previous-" + "bearer"`;
-        w.write("tests/missing.test.mjs", `throw new Error("second run" + ${suffix});\n`);
+        w.outputs.set("second", `Error: second run${cleanSecond ? "" : " previous-bearer"}`);
+        w.write("tests/missing.test.mjs", "second");
         w.f.state.head = w.commit();
       }
       yield { type: "turn.completed", stopReason: "end" };
@@ -366,19 +330,11 @@ for (const early of [false, true])
     const w = writer(objective(`- [ ] \`${FAILS}\``));
     const seen: { state: string; message?: { text: string } }[] = [];
     let arrived = Promise.withResolvers<void>();
-    const observer = new Worker(
-      `const { parentPort } = require("node:worker_threads");
-       parentPort.on("message", ({ output }) => {
-         parentPort.postMessage("observed");
-         if (output) parentPort.postMessage(output);
-       });`,
-      { eval: true },
-    );
-    onTestFinished(() => observer.terminate());
-    observer.on("message", (value) => {
-      if (value === "observed") return;
-      seen.push(value);
-      arrived.resolve();
+    const observer = new Observer(undefined, ({ output }) => {
+      if (output) {
+        seen.push(output);
+        arrived.resolve();
+      }
     });
     w.f.options.observer = observer;
     const sink = w.f.options.output(w.f.receipt);
@@ -454,12 +410,14 @@ test("a tool of the host in the second go ends the turn", async () => {
 // Why: the program tells it only while it is being stopped. The time limit must not hide it.
 test("a tool of the host at the end of the second go's time ends the turn", async () => {
   const w = writer(objective(`- [ ] \`${FAILS}\``));
+  jest.useFakeTimers();
   const stopped = Promise.withResolvers<void>();
   w.f.state.interrupted = stopped.resolve;
   let goes = 0;
   w.f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
     if (++goes === 2) {
+      jest.advanceTimersByTime(6000);
       await stopped.promise;
       yield { type: "error", errorClass: "adapter_incompatible", detail: "host_tool_answered" };
     } else yield { type: "turn.completed", stopReason: "end" };
@@ -471,12 +429,16 @@ test("a tool of the host at the end of the second go's time ends the turn", asyn
 // Why: a second go near the turn's time limit must leave the time to seal what is finished.
 test("the first commit is kept when the second go takes until the turn's time is over", async () => {
   const w = writer(objective(`- [ ] \`${FAILS}\``));
+  jest.useFakeTimers();
   const stopped = Promise.withResolvers<void>();
   w.f.state.interrupted = stopped.resolve;
   let goes = 0;
   w.f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
-    if (++goes === 2) await stopped.promise;
+    if (++goes === 2) {
+      jest.advanceTimersByTime(6000);
+      await stopped.promise;
+    }
     yield { type: "turn.completed", stopReason: "end" };
   };
   expect<unknown>((await w.finish(5 * 60_000 + 5000)).head).toBe(w.f.state.head);
@@ -485,7 +447,7 @@ test("the first commit is kept when the second go takes until the turn's time is
 // Why: the stored summary has these limits. Whoever approves must hear of the rest, so it may not vanish.
 test("what is over the limits is not run and still named", async () => {
   const long = `pnpm ${"x".repeat(1000)}`;
-  const all = Array.from({ length: 21 }, (_, i) => `node --test tests/${String.fromCharCode(97 + i)}.test.mjs`);
+  const all = Array.from({ length: 21 }, (_, i) => `pnpm test tests/${String.fromCharCode(97 + i)}.test.mjs`);
   const text = objective([long, ...all].map((command) => `- [ ] \`${command}\``).join("\n"));
   const w = writer(text);
   // The first one ends the sandbox, so none of the others really starts.

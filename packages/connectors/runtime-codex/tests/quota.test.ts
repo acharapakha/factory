@@ -1,5 +1,6 @@
 // The installed app server's schema, with made-up account data. Only the two subscription windows may come back.
-import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
+import "@acharapakha/factory-testkit-processes";
+import { afterAll, beforeAll, expect, onTestFinished, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkRules, validateQuotaObservation } from "@acharapakha/factory-contracts";
@@ -109,8 +110,14 @@ test("a failed, ambiguous or malformed read gives no windows", async () => {
 });
 
 test("a silent server that ignores the interrupt is gone before the poll returns", async () => {
-  const copy = install();
-  onTestFinished(() => copy.dispose());
+  const expired = new AbortController();
+  const copy = install(() => expired.abort(new DOMException("Timed out", "TimeoutError")));
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 1500 ? expired.signal : timeout(ms)));
+  onTestFinished(() => {
+    clock.mockRestore();
+    copy.dispose();
+  });
   const runtime = copy.open({ askTimeoutMs: 1500 });
   copy.set({ scenario: "silent" });
   if ((await runtime.pollQuota(account)).variant !== "unavailable") expect.unreachable();
@@ -118,7 +125,7 @@ test("a silent server that ignores the interrupt is gone before the poll returns
   if (!server) expect.unreachable();
   expect(alive(server.pid)).toBe(false);
   expect(existsSync(server.cwd)).toBe(false);
-}, 10000);
+});
 
 // Codex creates skills itself. A poll starts no thread, even if rules appeared.
 test("a private home with settings, skills, hooks and rules still gives a quota", async () => {

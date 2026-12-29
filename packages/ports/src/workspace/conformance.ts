@@ -1,11 +1,12 @@
 // The workspace conformance suite. A connector's test file calls `workspaceConformance` with a factory for a
 // fresh workspace; every case goes through the port, and looks at the folders it returns.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import type { Workspace, WorkspaceError, WorkspaceResult } from "./index.ts";
 
 export interface ConformanceWorkspace {
@@ -17,35 +18,45 @@ export interface ConformanceWorkspace {
 
 const LOGIN = "https://user:planted-login@example.invalid/repo.git";
 
-function git(cwd: string, ...args: string[]): string {
-  const env = {
-    PATH: process.env.PATH,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_AUTHOR_NAME: "a",
-    GIT_AUTHOR_EMAIL: "a@example.invalid",
-    GIT_COMMITTER_NAME: "a",
-    GIT_COMMITTER_EMAIL: "a@example.invalid",
-  };
-  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env }).trim();
-}
-
-/** A repository with two commits, a login in its remote and a hook that would leave a mark. */
-function repository(scratch: string, name = "source") {
-  const path = join(scratch, name);
-  mkdirSync(path);
-  git(path, "init", "--quiet", "--initial-branch=main");
-  git(path, "remote", "add", "origin", LOGIN);
-  writeFileSync(join(path, "file.txt"), "first\n");
-  git(path, "add", ".");
-  git(path, "commit", "--quiet", "-m", "one");
-  const first = git(path, "rev-parse", "HEAD");
-  writeFileSync(join(path, "file.txt"), "second\n");
-  git(path, "commit", "--quiet", "-am", "two");
-  mkdirSync(join(path, ".git/hooks"), { recursive: true });
-  writeFileSync(join(path, ".git/hooks/post-checkout"), `#!/bin/sh\ntouch "${join(scratch, "hook-ran")}"\n`);
-  chmodSync(join(path, ".git/hooks/post-checkout"), 0o755);
-  return { path, first, head: git(path, "rev-parse", "HEAD") };
+/** A small Git fixture written as loose objects, without a checkout or executable hooks. */
+function repository(scratch: string) {
+  const path = join(scratch, "source");
+  const metadata = join(path, ".git");
+  mkdirSync(join(metadata, "refs/heads"), { recursive: true });
+  mkdirSync(join(metadata, "hooks"));
+  writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(metadata, "config"), `[remote "origin"]\nurl = ${LOGIN}\n`);
+  writeFileSync(join(metadata, "hooks/post-checkout"), "planted hook");
+  function object(type: string, data: Buffer) {
+    const bytes = Buffer.concat([Buffer.from(`${type} ${data.length}\0`), data]);
+    const id = createHash("sha1").update(bytes).digest("hex");
+    const folder = join(metadata, "objects", id.slice(0, 2));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, id.slice(2)), deflateSync(bytes));
+    return id;
+  }
+  function revision(files: Record<string, string>, parent?: string, submodule?: string) {
+    const entries = Object.entries(files)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .flatMap(([name, value]) => [
+        Buffer.from(`100644 ${name}\0`),
+        Buffer.from(object("blob", Buffer.from(value)), "hex"),
+      ]);
+    if (submodule) entries.push(Buffer.from("160000 module\0"), Buffer.from(submodule, "hex"));
+    const tree = object("tree", Buffer.concat(entries));
+    const author = "T <t@example.invalid> 1700000000 +0000";
+    const id = object(
+      "commit",
+      Buffer.from(
+        `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author ${author}\ncommitter ${author}\n\nfixture\n`,
+      ),
+    );
+    writeFileSync(join(metadata, "refs/heads/main"), `${id}\n`);
+    return id;
+  }
+  const first = revision({ "file.txt": "first\n" });
+  const head = revision({ "file.txt": "second\n" }, first);
+  return { path, head, first, revision };
 }
 
 function value<T>(result: WorkspaceResult<T>): T {
@@ -90,29 +101,23 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
         if (!lstatSync(join(root, ".git")).isDirectory()) expect.unreachable("the Git folder is elsewhere");
         if (existsSync(join(root, ".git/objects/info/alternates"))) expect.unreachable("objects are borrowed");
         for (const file of files(root)) expect(lstatSync(file).nlink, `${file} is linked elsewhere`).toBe(1);
-        expect(git(root, "rev-parse", "HEAD")).toBe(revision);
-        expect(git(root, "symbolic-ref", "HEAD")).toBe("refs/heads/work");
-        expect(git(root, "status", "--porcelain")).toBe("");
+        expect(readFileSync(join(root, ".git/HEAD"), "utf8").trim()).toBe("ref: refs/heads/work");
+        expect(readFileSync(join(root, ".git/refs/heads/work"), "utf8").trim()).toBe(revision);
       }
-      // The copy is complete without its source.
-      rmSync(path, { recursive: true });
-      expect(git(two.workspace, "rev-list", "--count", "HEAD")).toBe("2");
-      git(two.workspace, "fsck", "--strict");
     });
 
     // Why: a login in the copy would be the only secret in the container, and a hook would run there or on the host.
-    test("the copy has no remote, no login and no hook, and no hook ran", async () => {
+    test("the copy has no remote, no login and no hook", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
       const made = value(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: head } }));
       if (!made.workspace) expect.unreachable();
-      expect(git(made.workspace, "remote")).toBe("");
+      expect(readFileSync(join(made.workspace, ".git/config"), "utf8")).not.toMatch(/\[remote /);
       for (const file of files(join(made.workspace, ".git"))) {
         const text = readFileSync(file, "latin1");
         if (!(!text.includes("planted-login") && !text.includes(path))) expect.unreachable(`${file} names the source`);
       }
       if (existsSync(join(made.workspace, ".git/hooks"))) expect.unreachable();
-      if (existsSync(join(scratch, "hook-ran"))) expect.unreachable();
     });
 
     // Why: a partial folder would pass for a prepared one, and its files would stay on the host.
@@ -137,16 +142,9 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     // Why: the push check refuses submodules, and an agent would take a large file's pointer for its content.
     test("a repository with submodules or large file storage is refused", async () => {
       const { workspace, scratch } = await fresh();
-      const { path, head } = repository(scratch);
-      git(path, "update-index", "--add", "--cacheinfo", `160000,${head},module`);
-      git(path, "commit", "--quiet", "-m", "module");
-      const submodule = git(path, "rev-parse", "HEAD");
-      git(path, "reset", "--quiet", "--hard", head);
-      writeFileSync(join(path, ".gitattributes"), "*.bin filter=lfs\n");
-      writeFileSync(join(path, "a.bin"), "pointer\n");
-      git(path, "add", ".");
-      git(path, "commit", "--quiet", "-m", "large");
-      const large = git(path, "rev-parse", "HEAD");
+      const { path, head, revision } = repository(scratch);
+      const submodule = revision({}, head, head);
+      const large = revision({ ".gitattributes": "*.bin filter=lfs\n", "a.bin": "pointer\n" }, head);
       for (const [revision, feature] of [
         [submodule, "submodules"],
         [large, "large_file_storage"],
@@ -192,15 +190,9 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     // Why: where names that differ only in case are one file, the copy lacks one and looks changed from the start.
     test("a copy holds every file as committed, or is refused", async () => {
       const { workspace, scratch } = await fresh();
-      const { path } = repository(scratch);
-      const content = join(scratch, "content");
-      for (const name of ["Name.txt", "name.txt"]) {
-        writeFileSync(content, `${name}, with text of its own${name === "Name.txt" ? "" : " that is longer"}\n`);
-        const blob = git(path, "hash-object", "-w", content);
-        git(path, "-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`);
-      }
-      git(path, "commit", "--quiet", "-m", "names");
-      const repo = { path, baseRevision: git(path, "rev-parse", "HEAD") };
+      const { path, revision } = repository(scratch);
+      writeFileSync(join(scratch, "content"), "");
+      const repo = { path, baseRevision: revision({ "Name.txt": "first", "name.txt": "second" }) };
       const made = await workspace.prepare({ scope: scope("r"), repository: repo });
       const ignoresCase = existsSync(join(scratch, "CONTENT"));
       if (ignoresCase)

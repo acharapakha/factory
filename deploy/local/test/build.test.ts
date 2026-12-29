@@ -1,10 +1,8 @@
 import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -16,12 +14,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GITLEAKS } from "../../../packages/platform/scan/src/pin.ts";
 import { readBuild, sameBuild, writeBuild } from "../build.ts";
+import { offline, startCommand } from "./start-command.ts";
 
 afterEach(() => {
   mock.restore();
 });
 
-const repository = join(import.meta.dirname, "../../..");
 const commit = "a".repeat(40);
 const clean = { commit, build: commit.slice(0, 12) };
 
@@ -35,14 +33,38 @@ function folder() {
     writeFileSync(file(name), text);
   };
   const env = { HOME, PATH: process.env.PATH };
-  const read = () => readBuild(env, root);
+  const read = () => readBuild(env, root, async () => undefined);
   return { HOME, root, file, put, read, env };
 }
 
 // Why: an open ticket must keep its build name when the same files are installed without Git.
 test("a clean checkout and its release agree, and only the release ignores the parent repository", async () => {
-  const { HOME, root, file, read, env } = folder();
-  execFileSync("git", ["clone", "--quiet", "--shared", "--sparse", repository, root], { env });
+  const { HOME, root, file, put, env } = folder();
+  put(".git/HEAD", commit);
+  const read = () =>
+    readBuild(env, root, async (command, args, settings, raw) => {
+      expect(command).toBe("git");
+      expect(args.slice(0, 2)).toStrictEqual(["-C", root]);
+      if (args[2] === "rev-parse") return settings.GIT_CEILING_DIRECTORIES && statHead() ? commit : undefined;
+      if (args[2] === "ls-files") {
+        expect(raw).toBe(true);
+        try {
+          readFileSync(file("build.json"));
+          return "build.json\0";
+        } catch {
+          return "";
+        }
+      }
+      expect(args.slice(2)).toStrictEqual(["diff", "HEAD"]);
+      return "";
+    });
+  const statHead = () => {
+    try {
+      return readFileSync(file(".git/HEAD"), "utf8") === commit;
+    } catch {
+      return false;
+    }
+  };
   const checkout = await read();
   if (!checkout) expect.unreachable();
   expect(checkout.build).toBe(checkout.commit.slice(0, 12));
@@ -170,36 +192,12 @@ test("the installed lock, package names and workspace links count together", asy
 });
 
 // Why: the operator needs the offending filename from up itself, even without Git or a running stack.
-test("up refuses a changed release by name", () => {
-  const { HOME, root, file, put } = folder();
+test("up refuses a changed release by name", async () => {
+  const { HOME, root, put } = folder();
   put("entry.ts");
-  // Only the programs: a path of the whole folder would make this test a reader of its guide.
-  const launcher = join(import.meta.dirname, "..");
-  for (const name of readdirSync(launcher))
-    if (name.endsWith(".ts")) put(join("deploy", "local", name), readFileSync(join(launcher, name), "utf8"));
-  put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("scanner")');
-  for (const name of [
-    "apps",
-    "packages/connectors",
-    "packages/contracts",
-    "packages/domain",
-    "packages/features",
-    "packages/ports",
-    "packages/platform/host-program",
-    "packages/platform/own",
-    "packages/platform/temporal",
-    "packages/platform/packs",
-    "packages/platform/scan/src",
-  ])
-    symlinkSync(join(repository, name), file(name));
   writeBuild(root, commit);
   put("entry.ts", "edited");
-  const result = spawnSync(process.execPath, ["deploy/local/factory.ts", "up"], {
-    cwd: root,
-    env: { HOME, PATH: HOME },
-    encoding: "utf8",
-    timeout: 15_000,
-  });
+  const result = await startCommand(["up"], { HOME, PATH: HOME }, { ...offline, repository: root });
   expect(result.status, result.stderr).toBe(1);
   expect(result.stderr).toMatch(/entry\.ts.*changed/);
 });

@@ -1,26 +1,22 @@
-// Asking for a project and listing projects, over HTTP. The database is a stand-in, the files are real.
-import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { CommandId, InstanceProjects } from "@acharapakha/factory-contracts";
+  type ClientPrincipal,
+  type InstanceProjects,
+  validateCommandId,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { endsWithTest } from "@acharapakha/factory-testkit/leftovers";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-import { boot } from "./fixtures/readiness.ts";
+import { instanceProjects } from "../src/bindings/instance-projects.ts";
+import { projectReadiness } from "../src/bindings/readiness.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { privateRoot } from "./fixtures/folder.ts";
+import { baseUrl, serveSdk } from "./fixtures/http.ts";
+
+// Asking for a project and listing projects, over HTTP. The database is a stand-in, the files are real.
 
 const [first, second] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
 const docs = { repository: "octo/docs", linearTeam: "Docs" };
@@ -39,59 +35,6 @@ const found = {
   skippedPaths: ["tools/release/**"],
 };
 
-const SERVICE = `
-  ${endsWithTest}
-  import { readdirSync, renameSync } from "node:fs";
-  import { dirname, join } from "node:path";
-  import { startHttp } from "./src/bindings/http.ts";
-  import { instanceProjects } from "./src/bindings/instance-projects.ts";
-  import { projectReadiness } from "./src/bindings/readiness.ts";
-  import { chatOf, principal } from "./tests/fixtures/client-sessions.ts";
-  const person = principal("holder");
-  const chat = chatOf(person);
-  const program = { ...chat, origin: "connector" };
-  const elsewhere = { ...chat, actor: { ...chat.actor, instanceId: "elsewhere" } };
-  const callers = {
-    owner: person, chat, program, elsewhere,
-    "second-chat": { ...chat, principalScopeId: "second-chat" },
-    stranger: principal("stranger"),
-    "chat-of-stranger": chatOf(principal("stranger")),
-    leaving: person, "leaving-chat": chat,
-    unverified: { ...person, origin: "connector", verifiedOwnerChannel: false, channel: undefined },
-  };
-  delete callers.unverified.channel;
-  const readiness = projectReadiness(process.env);
-  // Such a login is withdrawn as soon as its first request has begun.
-  const known = (who) => {
-    const caller = callers[who];
-    if (who.startsWith("leaving")) delete callers[who];
-    return caller ? { ok: true, value: caller } : { ok: false, error: "unauthenticated" };
-  };
-  const server = await startHttp({
-    host: "127.0.0.1", port: 0,
-    clientAuth: (token) => ({ authenticate: async () => known(token.slice(6)) }),
-    checks: { protectedValues: ["protected-value"], scanner: { scan: async (bytes) =>
-      ({ ok: true, value: Buffer.from(bytes).includes("synthetic-secret") ? [{ kind: "rule" }] : [] }) } },
-  }, instanceProjects({
-    owner: async () => person.actor, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
-    ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
-    listProjects: async () => {
-      // What the launcher writes while the database is asked.
-      for (const folder of [dirname(process.env.FACTORY_READINESS_FILE), process.env.FACTORY_PROJECT_REQUESTS])
-        for (const name of folder ? readdirSync(folder) : [])
-          if (name.endsWith(".next")) renameSync(join(folder, name), join(folder, name.slice(0, -5)));
-      return process.env.VISIBLE?.split(",") ?? readiness.served().filter((id) => id !== process.env.HIDDEN);
-    },
-  }));
-  console.log("http://127.0.0.1:" + server.address().port);
-`;
-// The launcher is the parent process of the service. This one ends when it is killed, and the service lives on.
-const LAUNCHER = `
-  const { spawn } = require("node:child_process");
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", process.env.SERVICE], { stdio: ["ignore", "inherit", "inherit"] });
-  process.send(child.pid);
-`;
-
 interface Queue {
   readonly open: boolean;
   readonly because?: string;
@@ -99,11 +42,10 @@ interface Queue {
 }
 
 async function setup(extra: NodeJS.ProcessEnv = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "instance-projects-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const root = privateRoot();
   const folder = join(root, "project-requests");
   mkdirSync(folder, { mode: 0o700 });
-  const { env } = boot();
+  const env = { FACTORY_READINESS_FILE: join(root, "ready"), FACTORY_BOOT_ID: randomUUID() };
   const publish = (
     additions: Queue | undefined,
     {
@@ -125,27 +67,66 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
       { mode: 0o600 },
     );
   publish({ open: true });
-  const launcher = spawn(process.execPath, ["--eval", LAUNCHER], {
-    cwd: new URL("../", import.meta.url),
-    env: { ...env, FACTORY_PROJECT_REQUESTS: folder, SERVICE, ...extra },
-    stdio: ["ignore", "pipe", "inherit", "ipc"],
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  const ended = once(launcher, "exit");
-  const [service]: unknown[] = await once(launcher, "message");
-  if (!(typeof service === "number")) expect.unreachable();
-  onTestFinished(async () => {
-    launcher.kill();
-    await ended;
-    // The service is no child of this process. It lives on without its launcher, unless it never started.
-    try {
-      process.kill(service);
-    } catch {}
-  });
-  if (!launcher.stdout) expect.unreachable();
-  const [line]: unknown[] = await Promise.race([once(launcher.stdout, "data"), ended]);
-  const baseUrl = String(line).trim();
-  expect(baseUrl, "the service did not start").toMatch(/^http:/);
+  const person = principal("holder");
+  if (!person.verifiedOwnerChannel) throw new Error();
+  const chat = chatOf(person);
+  const program: ClientPrincipal = { ...chat, origin: "connector" };
+  const { channel, ...unverified } = person;
+  const elsewhere = { ...chat, actor: { ...chat.actor, instanceId: "elsewhere" } };
+  const callers: Record<string, ClientPrincipal> = {
+    owner: person,
+    chat,
+    program,
+    elsewhere,
+    "second-chat": { ...chat, principalScopeId: "second-chat" },
+    stranger: principal("stranger"),
+    "chat-of-stranger": chatOf(principal("stranger")),
+    leaving: person,
+    "leaving-chat": chat,
+    unverified: { ...unverified, origin: "connector", verifiedOwnerChannel: false },
+  };
+  let gone = false;
+  const settings = { FACTORY_PROJECT_REQUESTS: folder, ...extra };
+  const readiness = projectReadiness(env);
+  // Such a login is withdrawn as soon as its first request has begun.
+  const known = (who: string) => {
+    const caller = callers[who];
+    if (who.startsWith("leaving")) delete callers[who];
+    return caller ? ({ ok: true, value: caller } as const) : ({ ok: false, error: "unauthenticated" } as const);
+  };
+  serveSdk(
+    {
+      clientAuth: (token) => ({ authenticate: async () => known(token.slice(6)) }),
+      checks: {
+        protectedValues: ["protected-value"],
+        scanner: {
+          scan: async (bytes) => ({
+            ok: true,
+            value: Buffer.from(bytes).includes("synthetic-secret")
+              ? [{ kind: "rule", rule: "synthetic", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }]
+              : [],
+          }),
+        },
+      },
+    },
+    instanceProjects({
+      owner: async () => person.actor,
+      readiness: { ...readiness, launcherGone: () => gone },
+      folder: settings.FACTORY_PROJECT_REQUESTS,
+      ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
+      listProjects: async () => {
+        // What the launcher writes while the database is asked.
+        for (const folder of [dirname(env.FACTORY_READINESS_FILE), settings.FACTORY_PROJECT_REQUESTS])
+          for (const name of folder ? readdirSync(folder) : [])
+            if (name.endsWith(".next")) renameSync(join(folder, name), join(folder, name.slice(0, -5)));
+        return (
+          extra.VISIBLE?.split(",").filter(validateProjectId) ??
+          readiness.served?.().filter((id) => id !== extra.HIDDEN) ??
+          []
+        );
+      },
+    }),
+  );
   const as = (who: string, projectId = first) => createClient({ baseUrl, token: `token-${who}`, projectId });
   const files = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
   return {
@@ -167,8 +148,7 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
       expect.unreachable(`no request for ${name}`);
     },
     async endLauncher() {
-      launcher.kill("SIGKILL");
-      await ended;
+      gone = true;
     },
   };
 }
@@ -180,10 +160,10 @@ const row = (list: InstanceProjects, name: string) => list.projects.filter((proj
 test("the owner and their chat ask for a project, and nobody else can", async () => {
   const { ask, as, files, folder } = await setup();
   for (const who of ["program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
-    await expect(ask(who), who).rejects.toMatchObject(problem("access_denied"));
-    await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject(problem("access_denied"));
+    await expect(ask(who), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
+    await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
   }
-  await expect(ask("revoked")).rejects.toMatchObject(problem("unauthenticated"));
+  await expect(ask("revoked")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
   expect(files()).toStrictEqual([]);
 
   const requestId = randomUUID();
@@ -199,6 +179,7 @@ test("the owner and their chat ask for a project, and nobody else can", async ()
   ]);
 });
 
+// Retrying after a lost reply must not enqueue a second setup.
 test("the same request gives the same answer, also while the queue is closed, and other content is a conflict", async () => {
   const { ask, files, publish, endLauncher } = await setup();
   const requestId = randomUUID();
@@ -208,7 +189,9 @@ test("the same request gives the same answer, also while the queue is closed, an
   publish({ open: false, because: "maintenance", busy: false });
   expect(await ask("chat", { requestId })).toStrictEqual(answer);
   for (const change of [{ repository: "octo/site" }, { linearTeam: "Site" }, { name: "site" }])
-    await expect(ask("chat", { requestId, ...change })).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
+    await expect(ask("chat", { requestId, ...change })).rejects.toMatchObject({
+      problem: { code: "IDEMPOTENCY_CONFLICT" },
+    });
   await endLauncher();
   expect(await ask("chat", { requestId })).toStrictEqual(answer);
   if (files().length !== 1) expect.unreachable();
@@ -224,33 +207,35 @@ test("a finished request isn't called down while the launcher's word is missing"
   publish({ open: true }, { served: [first, second] });
   if ((await ask("chat", { requestId })).state !== "ready") expect.unreachable();
   unpublish();
-  await expect(ask("chat", { requestId })).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+  await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
   // How far an unfinished one has come is in its own file.
   progress("docs", { state: "setting_up", projectId: second });
   if ((await ask("chat", { requestId })).state !== "setting_up") expect.unreachable();
   // What the launcher started can outlive it.
   progress("docs", { state: "ready", projectId: second });
   await endLauncher();
-  await expect(ask("chat", { requestId })).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+  await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
   publish({ open: true });
   if ((await ask("chat", { requestId })).state !== "down") expect.unreachable();
 });
 
+// A login can end while the request waits for the queue.
 test("a login withdrawn after its request began asks for nothing and learns nothing", async () => {
   const { ask, files } = await setup();
-  await expect(ask("leaving")).rejects.toMatchObject(problem("unauthenticated"));
+  await expect(ask("leaving")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
   expect(files()).toStrictEqual([]);
   // A repeat would tell it how far the project has come.
   const requestId = randomUUID();
   await ask("chat", { requestId });
-  await expect(ask("leaving-chat", { requestId })).rejects.toMatchObject(problem("unauthenticated"));
+  await expect(ask("leaving-chat", { requestId })).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
 });
 
+// Neither a secret nor an invalid repository may reach the launcher.
 test("a secret or an unusable name stores nothing", async () => {
   const { ask, files } = await setup();
   for (const linearTeam of ["synthetic-secret", "protected-value", "token-chat"])
-    await expect(ask("chat", { linearTeam }), linearTeam).rejects.toMatchObject(problem("quarantined"));
-  await expect(ask("chat", { repository: "octo/123" })).rejects.toMatchObject(problem("invalid_request"));
+    await expect(ask("chat", { linearTeam }), linearTeam).rejects.toMatchObject({ problem: { code: "quarantined" } });
+  await expect(ask("chat", { repository: "octo/123" })).rejects.toMatchObject({ problem: { code: "invalid_request" } });
   if ((await ask("chat", { repository: "octo/123", name: "numbers" })).name !== "numbers") expect.unreachable();
   if (files().length !== 1) expect.unreachable();
 });
@@ -261,7 +246,7 @@ test("a closed queue says why and takes nothing", async () => {
   const closed = async (because: string) => {
     const { acceptsProjects, closedBecause } = await as("chat").listInstanceProjects();
     expect([acceptsProjects, closedBecause]).toStrictEqual([false, because]);
-    await expect(ask("owner"), because).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+    await expect(ask("owner"), because).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
   };
   for (const because of ["maintenance", "restart_needed"]) {
     publish({ open: false, because, busy: true });
@@ -284,6 +269,7 @@ test("a closed queue says why and takes nothing", async () => {
   expect(files()).toStrictEqual([]);
 });
 
+// Project discovery remains useful when the launcher is offline.
 test("without a folder for requests the list still works and says that nobody takes them", async () => {
   const { as, ask } = await setup({ FACTORY_PROJECT_REQUESTS: undefined });
   expect<unknown>(await as("owner").listInstanceProjects()).toStrictEqual({
@@ -291,9 +277,10 @@ test("without a folder for requests the list still works and says that nobody ta
     closedBecause: "launcher_gone",
     projects: [{ name: "factory", projectId: first, state: "ready" }],
   });
-  await expect(ask("owner")).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+  await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
 });
 
+// Concurrent additions must respect the same queue limit.
 test("at most ten requests are unfinished, also when they come at once", async () => {
   const { ask, files, progress } = await setup();
   const all = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => ask("chat", { name: `docs-${i}` })));
@@ -305,7 +292,7 @@ test("at most ten requests are unfinished, also when they come at once", async (
   const [one, two] = taken;
   if (!(one && two)) expect.unreachable();
   progress(one, { projectId: second, state: "setting_up" });
-  await expect(ask("owner")).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+  await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
   progress(two, { projectId: second, state: "refused", problem: { step: "checking", code: "team_not_found" } });
   await ask("owner");
 });
@@ -364,6 +351,7 @@ test("a project that becomes ready while the list is read is not down", async ()
   expect(await state()).toBe("ready");
 });
 
+// Even a project name can disclose a private repository.
 test("a project the caller can't open isn't named", async () => {
   const { ask, as, publish, progress } = await setup({ HIDDEN: second });
   publish({ open: true }, { served: [first, second] });
@@ -374,6 +362,7 @@ test("a project the caller can't open isn't named", async () => {
   expect(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([]);
 });
 
+// A conflict must not reveal a project outside the caller's grants.
 test("a refusal names the project in the way only to a login that can open it", async () => {
   // The second project isn't served, as after it was archived. The login's own list decides, not the launcher's.
   for (const [visible, subject] of [
@@ -461,9 +450,12 @@ test("the list stays readable when files and launcher disagree", async () => {
   expect<unknown>(row(other, "docs")).toStrictEqual([{ name: "docs", projectId: second, state: "starting" }]);
 
   chmodSync(folder, 0o755);
-  await expect(as("chat").listInstanceProjects()).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+  await expect(as("chat").listInstanceProjects()).rejects.toMatchObject({
+    problem: { code: "POLICY_STORE_UNAVAILABLE" },
+  });
 });
 
+// Only verified launcher data can explain a refusal.
 test("a refusal gives its reason, and a file that can't be read gives nothing away", async () => {
   const { ask, as, folder, files, progress, publish } = await setup();
   await ask("chat");
@@ -551,6 +543,7 @@ test("a chat doesn't take the owner's change of the project it added for its own
   if ((await listed())[0]?.requestId !== requestId) expect.unreachable();
 });
 
+// A failed change must not replace the identity of the last successful one.
 test("a finished change leaves its ID on the project, and a refused one is a row of its own", async () => {
   const { as, publish, folder } = await setup();
   const change = changes(folder);
@@ -575,8 +568,10 @@ test("a chat that asks for a change learns nothing about the project it names", 
   const { as, publish, files } = await setup({ VISIBLE: first });
   publish({ open: true }, { served: [first, second] });
   const refusal = async (projectId: string) => {
+    const commandId = randomUUID();
+    if (!validateCommandId(commandId)) throw new Error();
     const command = {
-      commandId: randomUUID() as string as CommandId,
+      commandId,
       schemaId: "urn:factory:projects:ChangeProjectCommand:1",
       expectedRevision: "1",
       payload: { effort: "low" },

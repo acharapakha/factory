@@ -1,5 +1,4 @@
-// A stage whose agent only reads the finished change, between the work and its shipping. In a file and so a process of its
-// own, because the SDK keeps memory for every worker.
+// A stage whose agent only reads the finished change, between the work and its shipping.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -276,7 +275,8 @@ describe("the shipped type with a review", () => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       const paused = item.command({ variant: "pause" });
-      while (refusals === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await lab.env.idle();
+      expect(refusals).toBeGreaterThan(0);
       await item.sleep("29 minutes");
       expect(await item.child(`run/${runId}`)).toBe("RUNNING");
       await item.sleep("3 minutes");
@@ -310,7 +310,8 @@ describe("the shipped type with a review", () => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       const paused = item.command({ variant: "pause" });
-      while (pauses === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await lab.env.idle();
+      expect(pauses).toBeGreaterThan(0);
       const of = { projectId: PROJECT, assignmentId: "review-1" };
       await item.signal("pipeline.successorRequested.v1", { ...of, runId, commandKey: crypto.randomUUID() });
       await item.signal("pipeline.humanStepRequested.v1", { ...of, stepId: "hs_1" });

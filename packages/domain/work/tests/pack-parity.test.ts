@@ -29,7 +29,7 @@ test("core ends unsuccessfully on every exhausted cap", () => {
     if (!(result.ok && result.value.decision === "take")) expect.unreachable(edgeId);
     expect(result.value.capped, edgeId).toStrictEqual([edgeId]);
     const end = result.value.edge.to;
-    expect(end.variant, edgeId).toBe("terminate");
+    if (end.variant !== "terminate") expect.unreachable(edgeId);
     const outcome = def.definition.terminationOutcomes.find((o) => o.outcomeId === end.outcomeId);
     expect(outcome?.successful, edgeId).toBe(false);
   }

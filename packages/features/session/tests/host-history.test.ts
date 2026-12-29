@@ -36,6 +36,7 @@ test("replayed workflow history carries the binding hash and no bearer, login, p
   });
   const { histories, result } = await lab.run(f);
   if (result.variant !== "completed") expect.unreachable();
+  await lab.env.replay(`run/${f.start.runId}`);
   const token = host.state.token;
   if (!token) expect.unreachable();
   const bytes: string[] = [];

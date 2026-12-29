@@ -2,15 +2,16 @@
 import { createHash } from "node:crypto";
 import { type LocalStepUpOptions, localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
-import { stepUpConformance } from "@acharapakha/factory-ports/step-up/conformance";
+import { stepUpCases } from "@acharapakha/factory-ports/step-up/conformance";
 
 const otherCode = "fixture-recovery-one";
 const code = "081804";
 const seed = Buffer.from("12345678901234567890");
 
+export const bindings: { label: string; cases: ReturnType<typeof stepUpCases> }[] = [];
+
 function defect(label: string, wrap: (port: StepUp, config: LocalStepUpOptions) => Partial<StepUp>) {
-  stepUpConformance(
-    label,
+  const cases = stepUpCases(
     async (now) => {
       const config = {
         seed,
@@ -24,6 +25,7 @@ function defect(label: string, wrap: (port: StepUp, config: LocalStepUpOptions) 
     },
     { validCode: code, otherCode, seed },
   );
+  bindings.push({ label, cases });
 }
 
 defect("control", () => ({}));

@@ -425,7 +425,7 @@ test("unbound facts are named in the stored failure", async () => {
     const f = await fixture();
     alter(f);
     const result = await f.assess();
-    expect(result.variant, name).toBe("failed");
+    if (result.variant !== "failed") expect.unreachable(name);
     expect(result.reasonCode, name).toBe("inputs_unbound");
     const record = f.store.records.get(result.assessmentRef);
     expect(record?.assessment.findings[0]?.subjects).toStrictEqual([name]);
@@ -895,7 +895,7 @@ test("remarks stay open for O6 and an answer alone also needs review", async () 
     const steer = record?.assessment.findings.find(({ rule }) => rule === "O6");
     if (input.some(({ kind }) => kind === "remark")) {
       expect(steer?.subjects).toStrictEqual([remark.id]);
-      expect(steer.evidenceRefs).toStrictEqual([remark.id]);
+      expect(steer?.evidenceRefs).toStrictEqual([remark.id]);
     } else if (steer !== undefined) expect.unreachable();
     const hits = record?.mark?.hits;
     if (hits?.length !== 1) expect.unreachable();
@@ -1209,7 +1209,7 @@ test("a join that takes long shows every ten seconds that it is alive", async ()
   const answer = activity.run(() => store.run["gate.joinBase.v1"]({ ...stage, number: 1 }));
   await began.promise;
   for (let beat = 0; beat < 3; beat += 1) {
-    const heard = once(activity, "heartbeat", { signal: AbortSignal.timeout(1000) });
+    const heard = once(activity, "heartbeat");
     jest.advanceTimersByTime(10_000);
     await heard;
   }

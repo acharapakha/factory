@@ -1,6 +1,4 @@
-// Runs WorkItemWorkflow on a time-skipping server with contract-checked fakes. `finish` checks and replays
-// every run of the item, so each test proves that beside its own point.
-
+// Runs WorkItemWorkflow with virtual time and checks the payload contracts in every run.
 import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -22,11 +20,8 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
-import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
-import { forReplay } from "@acharapakha/factory-testkit/replay";
-import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
-import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
+import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/memory-temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";
 import {
@@ -364,65 +359,31 @@ export const intakeSignal = (intakeId = "intake-1"): BoundIntakeSignal => ({
   sourceEvent: { connectorInstanceId: "ci-1", sourceEventId: "evt-1", observedAt: AT, provenanceRef: "prov-1" },
 });
 
-/** A call given up at its deadline, which gRPC reports as CANCELLED (1) or DEADLINE_EXCEEDED (4). */
-function timedOut(error: unknown): boolean {
-  return (
-    error instanceof Error && (("code" in error && (error.code === 1 || error.code === 4)) || timedOut(error.cause))
-  );
-}
-
 type Command = OwnerCommand extends infer C
   ? C extends OwnerCommand
     ? Omit<C, "commandKey" | "projectId" | "itemId">
     : never
   : never;
 
-let bundling: Promise<WorkflowBundleWithSourceMap> | undefined;
-function bundle(): Promise<WorkflowBundleWithSourceMap> {
-  // Every worker parses the bundle and its source map. A map without the sources' text takes half the time, and an
-  // error still names its file and line.
-  bundling ??= bundleWorkflowCode({
-    logger: temporalLog,
-    workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
-    webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
-  });
-  return bundling;
-}
-
 const sinks = { timing: { run: { fn: () => {} } } };
 
 export class Lab {
-  readonly env: TestWorkflowEnvironment;
-  readonly #bundle: WorkflowBundleWithSourceMap;
-  readonly #replayed: ReturnType<typeof forReplay>;
+  readonly env: MemoryTemporal;
   #count = 0;
-
-  private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
+  private constructor(env: MemoryTemporal) {
     this.env = env;
-    this.#bundle = bundle;
-    this.#replayed = forReplay(bundle);
   }
-
-  static async open(workflowsPath?: string): Promise<Lab> {
-    const code = workflowsPath ? await bundleWorkflowCode({ workflowsPath, logger: temporalLog }) : await bundle();
-    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
+  static async open(path?: string) {
+    const bundle = await workflowBundle(path ?? fileURLToPath(new URL("./test-workflows.ts", import.meta.url)));
+    return new Lab(new MemoryTemporal(bundle, activityNames));
   }
-
-  async replayChild(workflowId: string) {
-    const history = await this.env.client.workflow.getHandle(workflowId).fetchHistory();
-    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);
+  /** An older history without the patch must keep its decisions under the new definition. */
+  replayWithDefinition(item: Item, workDefinition: WorkDefinition) {
+    return this.env.replay(`wi/${item.itemId}`, (input) => {
+      if (!input || typeof input !== "object") expect.unreachable();
+      return { ...input, workDefinition };
+    });
   }
-
-  /** Replay the same decisions without a patch marker, even if the definition now offers the new edge. */
-  async replayWithDefinition(item: Item, workDefinition: WorkDefinition) {
-    const history = await this.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
-    const input = history.events?.[0]?.workflowExecutionStartedEventAttributes?.input?.payloads?.[0];
-    if (!input?.data) expect.unreachable();
-    const start = JSON.parse(Buffer.from(input.data).toString());
-    input.data = Buffer.from(JSON.stringify({ ...start, workDefinition }));
-    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
-  }
-
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
   async item(
     { helpers, ...given }: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans"> & { helpers?: () => boolean },
@@ -453,13 +414,7 @@ export class Lab {
         const value = (await resolveRuntime(input)) as RuntimeResolution;
         return helpers() && value.variant === "resolved" ? { ...value, helpers: true } : value;
       };
-    const worker = await Worker.create({
-      connection: this.env.nativeConnection,
-      taskQueue: itemId,
-      workflowBundle: this.#bundle,
-      sinks,
-      activities,
-    });
+    const worker = this.env.worker({ taskQueue: itemId, sinks, activities });
     const start: WorkItemStart = {
       kind: "start",
       projectId: PROJECT,
@@ -483,15 +438,8 @@ export class Lab {
         signalArgs: [intakeSignal()],
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
-      try {
-        await script(item);
-      } catch (error) {
-        // An activity that is on its way when the worker stops is never finished. The shared server would then skip no
-        // more time, and the next test that sleeps would hang.
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        throw error;
-      }
-      await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
+      await script(item);
+      await checkHistories(this.env.client.workflow, handle.workflowId, handle.signaledRunId);
     });
   }
 }
@@ -505,12 +453,12 @@ export class Item {
   readonly itemId: ItemId;
   readonly calls: readonly Call[];
   readonly firstRunId: string;
-  readonly #env: TestWorkflowEnvironment;
+  readonly #env: MemoryTemporal;
   readonly #handle;
   readonly #answers: Map<string, PipelineApprovalResolved>;
 
   constructor(
-    env: TestWorkflowEnvironment,
+    env: MemoryTemporal,
     itemId: ItemId,
     calls: readonly Call[],
     firstRunId: string,
@@ -536,34 +484,18 @@ export class Item {
     return this.#handle.query<T>(name);
   }
 
-  /**
-   * Waits for the item's call number `times` of an activity, without asking the item. The test server can lose events
-   * and stop skipping time when a query arrives while a run continues as new, so wait here for a call of the next run.
-   */
   async called(name: ActivityName, times = 1): Promise<void> {
-    for (let tries = 0; tries < 2000; tries += 1) {
-      if (this.inputs(name).length >= times) return;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect.unreachable(`the item never called ${name} ${times} times`);
+    await this.#env.idle();
+    if (this.inputs(name).length < times) expect.unreachable(`the item never called ${name} ${times} times`);
   }
-
-  /** Waits in real time, so no timer of the workflow fires, until its state is as `ready` says. */
   async until(what: string, ready: (state: WorkItemSnapshot) => boolean): Promise<WorkItemSnapshot> {
-    for (let tries = 0; tries < 400; tries += 1) {
-      // The test server drops a query that arrives while a run continues as new, so a silent one is asked again.
-      const state = await this.#env.client
-        .withDeadline(Date.now() + 1000, () => this.state())
-        .catch((error: unknown) => {
-          if (timedOut(error)) return null;
-          throw error;
-        });
-      if (state !== null && ready(state)) return state;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect.unreachable(`the item never got to: ${what}; ${JSON.stringify(await this.state())}`);
+    let state = await this.state();
+    // An activity that reaches a real database takes real time.
+    for (const end = Date.now() + 4000; !ready(state) && Date.now() < end; state = await this.state())
+      await new Promise((resolve) => setImmediate(resolve));
+    if (!ready(state)) expect.unreachable(`the item never got to ${what} ${JSON.stringify(state)}`);
+    return state;
   }
-
   signal(name: string, payload: unknown): Promise<void> {
     return this.#handle.signal(name, payload);
   }
@@ -629,7 +561,7 @@ export class Item {
     });
   }
 
-  /** Ends the step's own workflow; while one is open the shared test server skips no time. */
+  /** Ends the step's own workflow. */
   endStep(stepId: string): Promise<void> {
     return this.#env.client.workflow.getHandle(`hs/${stepId}`).signal("test.finish");
   }
@@ -646,13 +578,11 @@ export class Item {
 
   /** Waits until the item withdrew from the step and the step's workflow, having no other waiter, ended. */
   async withdrawn(stepId: string): Promise<void> {
-    for (let tries = 0; tries < 100; tries += 1) {
-      const told = (await this.sent()).some(
-        ({ to, name }) => to === `hs/${stepId}` && name === "humanDesk.stepWithdrawn.v1",
-      );
-      if (told && (await this.child(`hs/${stepId}`)) === "COMPLETED") return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await this.#env.idle();
+    const told = (await this.sent()).some(
+      ({ to, name }) => to === `hs/${stepId}` && name === "humanDesk.stepWithdrawn.v1",
+    );
+    if (told && (await this.child(`hs/${stepId}`)) === "COMPLETED") return;
     expect.unreachable(`the item never withdrew from ${stepId}`);
   }
 
@@ -682,6 +612,6 @@ export class Item {
   }
 
   result(): Promise<WorkItemResult> {
-    return this.#handle.result() as Promise<WorkItemResult>;
+    return this.#handle.result<WorkItemResult>();
   }
 }

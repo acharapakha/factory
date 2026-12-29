@@ -29,68 +29,15 @@ has() {
   [[ "$body" == *"$1"* ]]
 }
 
-# Host address of a published container port, e.g. 127.0.0.1:8080 (follows overrides).
-addr() {
-  local a line
-  if ! a="$(docker compose port "$1" "$2" 2>/dev/null)" || [[ -z "$a" ]]; then
-    fail "port_bindings: $1 port $2 is not published"
-  fi
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    [[ "$line" =~ ^127\.0\.0\.1:[0-9]+$ ]] ||
-      fail "port_bindings: $1:$2 must bind 127.0.0.1 only (got '$line')"
-  done <<<"$a"
-  printf '%s' "${a%%$'\n'*}"
-}
+# The stack command checks rendered settings and live bindings first.
+(( $# == 7 )) || fail "expected seven checked service addresses"
+for address in "$@"; do
+  [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || fail "expected a loopback service address"
+done
+pg=$1 grpc=$2 ui=$3 client=$4 otlp_grpc=$5 otlp=$6 jaeger=$7
 
 # True when a TCP connection to host:port opens (the ports clients will use).
 tcp() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
-
-# 1. The rendered config keeps the isolation, hardening and limit rules. It holds
-# passwords: it goes straight into the checker and nowhere else. Compose's own errors can
-# quote a value, so they are dropped.
-reason="$(docker compose config --format json 2>/dev/null | node "$here/check-compose.ts" 2>&1)" ||
-  fail "compose_config: $reason"
-pass "compose_config: pinned images, hardening, loopback publishes, networks and limits"
-
-# 2. stack.sh passes every active service from the rendered project.
-for required in postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
-  [[ " $* " == *" $required "* ]] || fail "containers: missing required service '$required'"
-done
-for svc in "$@"; do
-  case "$svc" in
-    postgres-bootstrap|temporal-schema|temporal-namespace|nats-bootstrap|migrate)
-      code=$(docker compose ps -a --format '{{.ExitCode}} {{.State}}' "$svc")
-      [[ "$code" == "0 exited" ]] || fail "containers: $svc did not finish cleanly (got '${code:-missing}'). See pnpm stack:logs $svc"
-      ;;
-    *)
-      state=$(docker compose ps -a --format '{{.Health}}' "$svc")
-      [[ "$state" == healthy ]] || fail "containers: $svc is not healthy (got '${state:-not running}'). Run pnpm stack:up"
-      ;;
-  esac
-done
-pass "containers healthy, setup jobs exited 0"
-
-# 3. Live published ports: every published port must resolve to 127.0.0.1:<port> only.
-pg="$(addr postgres 5432)"
-grpc="$(addr temporal 7233)"
-ui="$(addr temporal-ui 8080)"
-client="$(addr nats 4222)"
-otlp_grpc="$(addr jaeger 4317)"
-otlp="$(addr jaeger 4318)"
-jaeger="$(addr jaeger 16686)"
-
-running_ids=$(docker compose ps -q)
-[[ -n "$running_ids" ]] || fail "port_bindings: no running containers"
-while IFS= read -r cid; do
-  bindings=$(docker inspect -f '{{range .NetworkSettings.Ports}}{{range .}}{{println .HostIp .HostPort}}{{end}}{{end}}' "$cid") ||
-    fail "port_bindings: could not inspect $cid"
-  while read -r ip port; do
-    [[ -n "$ip" ]] || continue
-    [[ "$ip" == 127.0.0.1 && "$port" =~ ^[0-9]+$ ]] || fail "port_bindings: $cid published $ip:$port"
-  done <<<"$bindings"
-done <<<"$running_ids"
-pass "port_bindings: all published ports bind 127.0.0.1 only"
 
 # 4. Postgres answers a query, and Temporal's databases live in it.
 tcp "$pg" || fail "postgres: no TCP connection on $pg"

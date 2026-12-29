@@ -1,12 +1,11 @@
 import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import type { TurnObservation } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, raw, turn } from "./host-fixture.ts";
+import { Observer } from "./turn-observer.ts";
 
 afterEach(() => {
   mock.restore();
@@ -14,7 +13,7 @@ afterEach(() => {
 
 function watching(mode?: "broken" | "crash" | "pending" | "resume") {
   const f = fixtureHost();
-  const worker = new Worker(new URL("./turn-observer.ts", import.meta.url), { workerData: mode });
+  const worker = new Observer(mode);
   onTestFinished(async () => {
     await worker.terminate();
   });
@@ -32,11 +31,11 @@ function watching(mode?: "broken" | "crash" | "pending" | "resume") {
   const start = { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion } as const;
   async function ready() {
     const host = await f.open();
-    worker.ref();
+
     await host.ready();
     return host;
   }
-  return { ...f, seen, start, done: done.promise, ready };
+  return { ...f, worker, seen, start, done: done.promise, ready };
 }
 
 const tool = "mcp__factory__record_evidence";
@@ -115,7 +114,6 @@ test(
       // The end of the transcript stops the live text, so it comes after that scan.
       release: async () => {
         await timed.promise;
-        await setTimeout(20);
       },
     });
     f.state.turn = async function* () {
@@ -246,7 +244,7 @@ for (const mode of ["crash", undefined] as const)
       if (!observer) expect.unreachable();
       // events.once would listen for the error, too, and hide that the host does not.
       const gone = new Promise((resolve) => observer.once("exit", resolve));
-      if (!mode) await observer.terminate();
+      if (!mode) f.worker.terminate();
       f.state.turn = async function* () {
         yield f.start;
         await gone;
@@ -293,6 +291,7 @@ test("a failed launch holds the run token, digest and proxy token until the span
   const ready = await host.ready();
   await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
   const proxy = new URL(f.sandboxes[0]?.env?.HTTPS_PROXY ?? "");
+  if (!f.state.token) expect.unreachable();
   expect(ends).toStrictEqual([[true, [proxy.username, f.state.token, ready.tokenHash.slice(7)]]]);
   if (held.size !== 0) expect.unreachable();
 });

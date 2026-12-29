@@ -2,8 +2,12 @@
 // returns only fields that the real Linear tools return: no history authors, edit times or integrations.
 
 import { expect } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import {
+  type AgentCommand,
+  type AgentReply,
+  type LinearAgentOptions,
+  linearAgentWorkSource,
+} from "@acharapakha/factory-connectors/linear-agent";
 import type {
   ObjectAuthorshipEvidence,
   UnattributedAuthorshipReason,
@@ -18,7 +22,6 @@ import type {
   WorkSourceFaultMode,
   WorkSourceSecretCanaries,
 } from "@acharapakha/factory-ports/work-source/conformance";
-import { type AgentCommand, type AgentReply, type LinearAgentOptions, linearAgentWorkSource } from "../src/index.ts";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 type Obj = { [key: string]: Json };
@@ -121,7 +124,7 @@ export class FakeLinear {
   tamper: Tamper = () => ({});
   /** Lets a test change what Linear stores, as its own formatting does. */
   store = (written: string) => written;
-  /** Set to the calls the agent tries to make for one task. Each then goes through the real hook command. */
+  /** Set to the calls the agent tries to make for one task. Each then goes through the gate. */
   attempts: ((given: Call) => readonly Call[]) | null = null;
   /** Makes lists return the tickets of every team, whatever the filter says. */
   ignoreTeams = false;
@@ -364,7 +367,7 @@ export class FakeLinear {
     const exchange: Exchange = { tool, calledArgs: args, answer: null, events: (all) => all, reply: null };
     let refused = false;
     for (const attempt of this.attempts?.({ tool, args }) ?? [{ tool, args }]) {
-      if (!passes(command, attempt, this.attempts !== null)) refused = true;
+      if (!passes(command, attempt)) refused = true;
       else {
         this.admitted.push(attempt);
         exchange.answer = partial ? { entities: [{}], issues: [{}] } : this.#tool(attempt.tool, obj(attempt.args));
@@ -400,19 +403,18 @@ export class FakeLinear {
   };
 }
 
-/** Allows only what the command's rules or its hook allow, as Claude Code does. Without `real` the hook is not run. */
-function passes(command: AgentCommand, { tool, args }: Call, real: boolean): boolean {
+/** Allows only what the command's rules or its hook allow, as Claude Code does. */
+function passes(command: AgentCommand, { tool, args }: Call): boolean {
   const settings = obj(JSON.parse(command.args[command.args.indexOf("--settings") + 1] ?? "{}"));
   if (settings.hooks === undefined) return command.args.includes("--allowedTools");
-  const hook = obj(arr(obj(arr(obj(settings.hooks).PreToolUse)[0]).hooks)[0]);
-  const hookArgs = arr(hook.args).map(text);
-  if (real) {
-    const input = JSON.stringify({ tool_name: TOOL_PREFIX + tool, tool_input: args });
-    const { status, stdout } = spawnSync(text(hook.command), hookArgs, { input, encoding: "utf8" });
-    return status === 0 && stdout.includes('"permissionDecision":"allow"');
+  if (!command.preToolUse) return false;
+
+  const input = JSON.stringify({ tool_name: TOOL_PREFIX + tool, tool_input: args });
+  try {
+    return command.preToolUse(input).includes('"permissionDecision":"allow"');
+  } catch {
+    return false;
   }
-  writeFileSync(hookArgs.at(-1) ?? "", "");
-  return true;
 }
 
 export const agentOptions = (fake: FakeLinear, more: Partial<LinearAgentOptions> = {}): LinearAgentOptions => ({

@@ -3,29 +3,25 @@
 // fixture cannot hold: the generated file against the real SDK and TypeScript, and symlinks.
 
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { collectBundleModules } from "@acharapakha/factory-tooling/boundaries";
+import { boundaries, invoke } from "./gate.ts";
+import { typecheck } from "./typescript.ts";
+
 const PACKAGE = join(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "src/cli.ts");
 const FIXTURES = join(PACKAGE, "fixtures");
-const TSC = join(PACKAGE, "../../../node_modules/.bin/tsc");
 const ZONE = "packages/features/flow/src/workflows";
 
-function run(command: string, args: readonly string[], cwd?: string): { status: number | null; stdout: string } {
-  const result = spawnSync(command, args, { encoding: "utf8", cwd });
-  return { status: result.status, stdout: `${result.stdout}${result.stderr}` };
-}
-
 /** The clean fixture tree with one fixture's overlay, in a temporary folder. */
-function withTree(fixture: string | undefined, body: (dir: string) => void): void {
+async function withTree(fixture: string | undefined, body: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-calls-"));
   try {
     cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
     if (fixture !== undefined) cpSync(join(FIXTURES, fixture, "tree"), dir, { recursive: true });
-    body(dir);
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -34,12 +30,12 @@ function withTree(fixture: string | undefined, body: (dir: string) => void): voi
 // Why: the generated file is code every workflow runs. It must compile against the real SDK
 // under the repo's strict settings, pass the purity and bundle checks, and make an
 // undeclared name a type error too, so the typecheck backs C5 up.
-test("a calls.ts with every kind of call typechecks, bundles and passes C4 and C5; an undeclared name or a child's own signal does not compile", () => {
-  withTree("ok-calls-every-kind", (dir) => {
-    expect(run(process.execPath, [CLI, "generate", "--root", dir]).stdout).toMatch(/generated: up to date/);
-    const gate = run(process.execPath, [CLI, "check", "--only", "C4", "--only", "C5", "--root", dir]);
+test("a calls.ts with every kind of call typechecks, bundles and passes C4 and C5; an undeclared name or a child's own signal does not compile", async () => {
+  await withTree("ok-calls-every-kind", async (dir) => {
+    expect((await boundaries("generate", "--root", dir)).stdout).toMatch(/generated: up to date/);
+    const gate = await boundaries("check", "--only", "C4", "--only", "C5", "--root", dir);
     expect(gate.status, gate.stdout).toBe(0);
-    const bundle = run(process.execPath, [CLI, "bundle", "--root", dir]);
+    const bundle = await invoke({ bundle: collectBundleModules }, undefined, "bundle", "--root", dir);
     expect(bundle.status, bundle.stdout).toBe(0);
 
     // Typecheck the zone as an ES module against the SDK this package installs.
@@ -53,7 +49,7 @@ test("a calls.ts with every kind of call typechecks, bundles and passes C4 and C
       include: [`${ZONE}/**/*.ts`],
     };
     writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(config));
-    const typed = run(TSC, ["-p", join(dir, "tsconfig.json")]);
+    const typed = typecheck(join(dir, "tsconfig.json"));
     expect(typed.status, typed.stdout).toBe(0);
 
     const index = join(dir, ZONE, "index.ts");
@@ -63,20 +59,20 @@ test("a calls.ts with every kind of call typechecks, bundles and passes C4 and C
         .replace('callActivity("flow.greet.v1"', 'callActivity("flow.nope.v1"')
         .replace("await cancelExternal(", 'await child.signal("flow.any.v1");\n  await cancelExternal('),
     );
-    const untyped = run(TSC, ["-p", join(dir, "tsconfig.json")]);
+    const untyped = typecheck(join(dir, "tsconfig.json"));
     expect(untyped.status).not.toBe(0);
     expect(untyped.stdout).toMatch(/"flow\.nope\.v1"' is not assignable/);
     // A started child offers no signal of its own: signals go through signalExternal, by declared name.
     expect(untyped.stdout).toMatch(/Property 'signal' does not exist/);
   });
-});
+}, 10_000);
 
 // Why: a symlink could lead C5 to read code outside the unit, or hide the zone's real code;
 // the fixture runner refuses symlinks, so this is the only place the refusal is proved.
-test("C5 reports a symlinked zone file and a symlinked src folder without following them", () => {
-  withTree(undefined, (dir) => {
+test("C5 reports a symlinked zone file and a symlinked src folder without following them", async () => {
+  await withTree(undefined, async (dir) => {
     symlinkSync(join(dir, ZONE, "index.ts"), join(dir, ZONE, "linked.ts"));
-    const file = run(process.execPath, [CLI, "check", "--only", "C5", "--root", dir]);
+    const file = await boundaries("check", "--only", "C5", "--root", dir);
     expect(file.status).toBe(1);
     expect(file.stdout).toMatch(
       /^C5 calls-unanalysable packages\/features\/flow\/src\/workflows\/linked\.ts: is a symlink/m,
@@ -88,12 +84,12 @@ test("C5 reports a symlinked zone file and a symlinked src folder without follow
       cpSync(join(dir, "packages/features/flow/src"), outside, { recursive: true });
       rmSync(join(dir, "packages/features/flow/src"), { recursive: true });
       symlinkSync(outside, join(dir, "packages/features/flow/src"));
-      const folder = run(process.execPath, [CLI, "check", "--only", "C5", "--root", dir]);
+      const folder = await boundaries("check", "--only", "C5", "--root", dir);
       expect(folder.status).toBe(1);
       expect(folder.stdout).toMatch(/^C5 calls-unanalysable packages\/features\/flow\/src: is a symlink/m);
-      const generate = run(process.execPath, [CLI, "generate", "--root", dir]);
+      const generate = await boundaries("generate", "--root", dir);
       expect(generate.status).toBe(1);
-      expect(generate.stdout).toMatch(/packages\/features\/flow\/src is a symlink/);
+      expect(generate.stdout + generate.stderr).toMatch(/packages\/features\/flow\/src is a symlink/);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }

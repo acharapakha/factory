@@ -20,6 +20,11 @@ export interface WorkspaceCloneOptions {
 }
 
 const run = promisify(execFile);
+type Execute = (
+  file: string,
+  args: string[],
+  options: { env: typeof env; timeout: number; signal?: AbortSignal | undefined; maxBuffer?: number },
+) => Promise<{ stdout: string }>;
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const timeout = 10 * 60_000;
@@ -52,7 +57,7 @@ const codeOf = (error: unknown) =>
   error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
 
 /** On Linux the sandbox user is another user of the same files, so it gets access by name and nobody else does. */
-async function privateFolder(path: string) {
+async function privateFolder(path: string, run: Execute) {
   await mkdir(path, { mode: 0o700 });
   if (process.platform !== "linux") return;
   const acl = `u:10001:rwX,d:u:10001:rwX,d:u:${process.getuid?.()}:rwX,d:g::---,d:o::---`;
@@ -60,6 +65,7 @@ async function privateFolder(path: string) {
 }
 
 async function clone(
+  run: Execute,
   target: string,
   { path, baseRevision: revision }: WorkspaceRepository,
   signal?: AbortSignal,
@@ -96,7 +102,7 @@ async function clone(
   }
 }
 
-export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
+export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Execute = run): Workspace {
   if (!isAbsolute(dataRoot)) throw new TypeError("dataRoot must be an absolute path");
 
   /** The run's folder and what this connector owns in it. Other parts of the run, such as its journal, stay. */
@@ -146,10 +152,10 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
         await mkdir(root, { recursive: true, mode: 0o700 });
         // Each of these fails if the folder appeared meanwhile, so two callers never share one.
         await mkdir(homes, { mode: 0o700 });
-        for (const path of [folders.home, folders.skills]) await privateFolder(path);
+        for (const path of [folders.home, folders.skills]) await privateFolder(path, execute);
         if (!repository) return { ok: true, value: { ...folders, workspace: null } };
-        await privateFolder(folders.workspace);
-        const cloned = await clone(folders.workspace, repository, signal);
+        await privateFolder(folders.workspace, execute);
+        const cloned = await clone(execute, folders.workspace, repository, signal);
         if (cloned.ok) return { ok: true, value: folders };
         failed = cloned;
       } catch (error) {

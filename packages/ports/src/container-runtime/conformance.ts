@@ -1,7 +1,7 @@
 // The container-runtime conformance suite. A connector's test file calls
 // `containerRuntimeConformance` with a factory for a fresh runtime fixture; every case goes
 // through the engine-neutral port interface and nothing else.
-// Dev-only: it registers node:test cases, so it runs only inside a test process.
+// Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { inspect } from "node:util";
@@ -397,7 +397,8 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
 
       const health = await runtime.health();
       expect(health.status, `expected healthy runtime, got ${JSON.stringify(health)}`).toBe("ok");
-      if (!(health.engineVersion.length > 0)) expect.unreachable("engineVersion must be non-empty");
+      if (health.status !== "ok" || !(health.engineVersion.length > 0))
+        expect.unreachable("engineVersion must be non-empty");
       if (!(health.apiVersion.length > 0)) expect.unreachable("apiVersion must be non-empty");
       if (
         !(
@@ -1603,6 +1604,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         unavailErr.kind,
         "rule scanner-fail-closed-unavailable: unavailable scanner must fail closed with scan_unavailable",
       ).toBe("scan_unavailable");
+      if (unavailErr.kind !== "scan_unavailable") expect.unreachable();
       expect(
         unavailErr.reason,
         "rule scanner-unavailable-reason-fixed: scan_unavailable must use the port's fixed text, never the scanner's reason",

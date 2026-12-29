@@ -138,7 +138,7 @@ let containersReady = false;
 let containersStarted = false;
 const prepareContainers = () => {
   if (containersReady) return;
-  expect(!containersStarted, "the container setup failed").toBeTruthy();
+  if (containersStarted) expect.unreachable("the container setup failed");
   containersStarted = true;
   // The parent this test runs in is hostile: proxy credentials in its environment and in
   // its docker client config (whose `proxies` the docker CLI copies into every container).
@@ -185,10 +185,8 @@ const prepareContainers = () => {
     sleep(200);
     ready = observerEvents().find((e) => e.event === "ready");
   }
-  expect(
-    ready?.addresses !== undefined && ready.addresses.length > 0,
-    "the host-side observer did not start",
-  ).toBeTruthy();
+  if (!(ready?.addresses !== undefined && ready.addresses.length > 0))
+    expect.unreachable("the host-side observer did not start");
   expect(
     observerEvents().filter((e) => e.event !== "ready"),
     "the observer could not bind",
@@ -229,10 +227,8 @@ const prepareContainers = () => {
   const control = `const s = require("node:net").connect(${TCP_PORT}, ${JSON.stringify(controlGateway)}); s.on("connect", () => s.end()); s.on("error", (e) => { console.error(e.code); process.exit(1); });`;
   docker(["run", "--rm", "--network", controlNetwork, "--entrypoint", "node", "sandbox-base:local", "-e", control]);
   sleep(300);
-  expect(
-    observerEvents().some((e) => e.event === "tcp"),
-    "the observer saw nothing from the control container",
-  ).toBeTruthy();
+  if (!observerEvents().some((e) => e.event === "tcp"))
+    expect.unreachable("the observer saw nothing from the control container");
   baseline = observerEvents().length;
   containersReady = true;
 };
@@ -293,22 +289,24 @@ test("the profile schema rejects an unknown network option", () => {
     network: { ...profile.network, create: { ...profile.network.create, interal: true } },
   };
   expect(validateProfile(malformed)).toBe(false);
-  expect(
-    validateProfile.errors?.some(
+  if (
+    !validateProfile.errors?.some(
       (error) => error.instancePath === "/network/create" && error.keyword === "additionalProperties",
-    ),
-  ).toBeTruthy();
+    )
+  )
+    expect.unreachable();
 });
 
 // Why: silently filling a missing security setting could make a sandbox run with weaker defaults.
 test("the profile schema requires the privilege setting", () => {
   const { noNewPrivileges: _missing, ...malformed } = profile;
   expect(validateProfile(malformed)).toBe(false);
-  expect(
-    validateProfile.errors?.some(
+  if (
+    !validateProfile.errors?.some(
       (error) => error.keyword === "required" && error.message === "must have required property 'noNewPrivileges'",
-    ),
-  ).toBeTruthy();
+    )
+  )
+    expect.unreachable();
 });
 
 // Why: the probe must report mismatches and unexpected keys without writing their values.
@@ -325,11 +323,12 @@ test("the probe reports environment matches without leaking values", () => {
     input: `const EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`,
   });
   expect(run.status, run.stderr).toBe(0);
-  expect(Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value))).toBeTruthy();
+  if (!Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value)))
+    expect.unreachable();
   const report: Readonly<Record<string, unknown>> = JSON.parse(run.stdout);
-  expect(report.CLAUDE_CODE_OAUTH_TOKEN).toBe(true);
-  expect(report.HTTPS_PROXY).toBe(false);
-  expect(report.UNEXPECTED).toBe(false);
+  if (report.CLAUDE_CODE_OAUTH_TOKEN !== true) expect.unreachable();
+  if (report.HTTPS_PROXY !== false) expect.unreachable();
+  if (report.UNEXPECTED !== false) expect.unreachable();
 });
 
 describe("sandbox-base", () => {
@@ -394,9 +393,9 @@ describe("sandbox-base", () => {
     writeFileSync(decoy, "planted by the agent\n", { mode: 0o666 });
     const top = join(home, ".agent");
     docker(runArgs(values, ["sh", "-c", "rm -r ~/.agent && ln -s /workspace/decoy ~/.agent"]));
-    expect(lstatSync(top).isSymbolicLink()).toBeTruthy();
+    if (!lstatSync(top).isSymbolicLink()) expect.unreachable();
     expect(start()).toBe("template\n");
-    expect(lstatSync(top).isDirectory(), "a planted symlink survived").toBeTruthy();
+    if (!lstatSync(top).isDirectory()) expect.unreachable("a planted symlink survived");
     expect(readFileSync(decoy, "utf8"), "the hook wrote through a symlink").toBe("planted by the agent\n");
   });
 

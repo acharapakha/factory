@@ -1,17 +1,18 @@
 // Exercise the client only through its public entry and fetch.
-import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { validateCommandId } from "@acharapakha/factory-contracts";
+import * as sdk from "@acharapakha/factory-contracts/sdk";
 import watch from "../fixtures/clients/watch.json" with { type: "json" };
 import spend from "../fixtures/valid/usage/ProjectSpend/estimate.json" with { type: "json" };
 import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
-import { lintedSchemas } from "../scripts/generate.ts";
 import { catalogueOperations } from "../scripts/http.ts";
 import { renderSdk } from "../scripts/sdk.ts";
-import { validateCommandId } from "../src/index.ts";
-import * as sdk from "../src/sdk.ts";
+import { inputs } from "./document-fixture.ts";
+import { deadlines, expire, fakeFetch } from "./network.ts";
 
 afterEach(() => {
   mock.restore();
@@ -30,7 +31,7 @@ const baseUrl = "https://factory.example";
 const options = { baseUrl, token: "example", projectId: "proj-1" };
 function replies(...responses: Response[]) {
   const requests: Request[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+  fakeFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push(new Request(input, init));
     const next = responses.shift();
     if (!next) expect.unreachable("unexpected fetch");
@@ -39,9 +40,10 @@ function replies(...responses: Response[]) {
   return requests;
 }
 
+// Why: Every generated request must validate its response against the declared shape.
 test("the generator passes every operation's response schema with its transport options", () => {
   const root = join(import.meta.dirname, "..");
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = inputs;
   if (!schemas) expect.unreachable();
   // The binary upload has its own transport and checks its receipt there.
   const operations = catalogueOperations(root, new Map()).filter(({ binaryUpload }) => !binaryUpload);
@@ -72,6 +74,7 @@ test("the ticket preview requires no-store and the requested key", async () => {
   await expect(client.getTicket("EX-1")).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: A conversation must never show stale messages or messages from another item.
 test("the conversation is uncached, bound to one item and limited to 32 entries", async () => {
   const thread = fixture("human-desk/WriterConversation/empty");
   const reply = (count: number) => {
@@ -97,6 +100,7 @@ test("the conversation is uncached, bound to one item and limited to 32 entries"
   await expect(client.getWriterConversation("item")).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: Intake must send only the caller's permitted choices.
 test("intake posts only a ticket reference and optional work type inside the project command", async () => {
   const schemaId = "urn:factory:intake:SubmitIntake:1";
   const commandId = "cmd-1";
@@ -133,6 +137,7 @@ test("the work status client binds the result to the requested project and item"
   await expect(client.getWorkStatus("item-1")).rejects.toThrow(/invalid/i);
 });
 
+// Why: An unrelated spend total could lead to the wrong budget decision.
 test("the spend report is bound to the project and rejects floating-point money", async () => {
   const report = spend.value;
   const requests = replies(
@@ -147,6 +152,7 @@ test("the spend report is bound to the project and rejects floating-point money"
   await expect(client.getProjectSpend()).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: Older clients must tolerate newly published limit vocabulary.
 test("the spend client accepts future limit units and states with valid names", async () => {
   const first = spend.value.tickets[0]?.starts[0];
   if (!first) expect.unreachable();
@@ -162,6 +168,7 @@ test("the spend client accepts future limit units and states with valid names", 
   await expect(client.getProjectSpend()).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: A complete spend response must fit the documented list bounds.
 test("the spend client bounds both lists and accepts a whole omission count", async () => {
   const { tickets } = spend.value;
   const first = tickets[0]?.starts[0];
@@ -185,6 +192,7 @@ test("the spend client bounds both lists and accepts a whole omission count", as
   if ((await client.getProjectSpend()).omitted !== 2) expect.unreachable();
 });
 
+// Why: Clients must tolerate new states while rejecting inconsistent progress.
 test("the work status client accepts new states and enforces omission rules", async () => {
   const status = { ...waiting.value, status: "waiting_review" };
   replies(Response.json(status), Response.json({ ...status, tasks: { ...status.tasks, omitted: 1 } }));
@@ -400,9 +408,15 @@ test("awaitDisposition polls the selected namespace through application or decli
       "MachineCommandReceipt/declined",
     ].map((n) => Response.json(fixture(`commands/${n}`))),
   );
-  if ((await sdk.createClient(options).awaitDisposition("cmd-1")).disposition !== "applied") expect.unreachable();
-  if ((await sdk.createClient({ baseUrl, token: "example" }).awaitDisposition("cmd-1")).disposition !== "declined")
-    expect.unreachable();
+  jest.useFakeTimers();
+  for (const [settings, disposition] of [
+    [options, "applied"],
+    [{ baseUrl, token: "example" }, "declined"],
+  ] as const) {
+    const pending = sdk.createClient(settings).awaitDisposition("cmd-1");
+    await jest.advanceTimersByTimeAsync(500);
+    expect((await pending).disposition).toBe(disposition);
+  }
   expect(requests.map((r) => r.url)).toStrictEqual(
     ["projects/proj-1", "projects/proj-1", "instance", "instance"].map((s) => `${baseUrl}/v1/${s}/commands/cmd-1`),
   );
@@ -414,7 +428,7 @@ test("a stalled versions lookup keeps the original problem unless the caller abo
   const core = fixture("bootstrap/BootstrapProblem/client-too-old");
   const controller = new AbortController();
   let abortOnLookup = false;
-  spyOn(globalThis, "fetch").mockImplementation((url: unknown, init: RequestInit) => {
+  fakeFetch((url: unknown, init: RequestInit) => {
     if (!String(url).endsWith("/versions"))
       return Promise.resolve(
         Response.json(core, { status: 410, headers: { "Content-Type": "application/problem+json" } }),
@@ -424,12 +438,15 @@ test("a stalled versions lookup keeps the original problem unless the caller abo
       if (abortOnLookup) controller.abort();
     });
   });
-  const isProblem = (error: unknown) => error instanceof sdk.ApiError && error.versions === undefined;
-  // A real timer keeps the process alive while the time limit, which does not, runs out.
-  const alive = setTimeout(() => undefined, 5_000);
-  onTestFinished(() => clearTimeout(alive));
-  await expect(client.getCommand("cmd-1", { timeoutMs: 20 })).rejects.toMatchObject(isProblem);
-  await expect(client.awaitDisposition("cmd-1", { timeoutMs: 20 })).rejects.toMatchObject(isProblem);
+  deadlines();
+  for (const call of [
+    () => client.getCommand("cmd-1", { timeoutMs: 20 }),
+    () => client.awaitDisposition("cmd-1", { timeoutMs: 20 }),
+  ]) {
+    const error = await expire(call());
+    expect(error).toBeInstanceOf(sdk.ApiError);
+    expect(error).toMatchObject({ versions: undefined });
+  }
   abortOnLookup = true;
   await expect(client.getCommand("cmd-1", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
 });
@@ -501,6 +518,7 @@ test("status and media mismatches cancel the body before parsing", async () => {
   }
 });
 
+// Why: Callers need the same error handling for all unreadable responses.
 test("empty or unreadable bodies use the SDK response errors", async () => {
   const client = sdk.createClient(options);
   replies(
@@ -512,6 +530,7 @@ test("empty or unreadable bodies use the SDK response errors", async () => {
     await expect(client.getCommand("cmd-1")).rejects.toMatchObject({ message: `Invalid ${kind} response` });
 });
 
+// Why: A response for another target cannot be trusted even after successful decoding.
 test("only a validated response for the requested target consumes the notice", async () => {
   const notices: string[] = [];
   const client = sdk.createClient({ ...options, onDeprecation: (notice) => notices.push(notice) });
@@ -526,31 +545,20 @@ test("only a validated response for the requested target consumes the notice", a
 // Why: the poll deadline must reach a stalled read and also interrupt the pause between reads.
 test("requests and polling have finite defaults and accept shorter deadlines", async () => {
   const client = sdk.createClient(options);
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const deadlines = spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => timeout(Math.min(ms, 50)));
-  const stalled = spyOn(globalThis, "fetch").mockImplementation(
-    (_url: unknown, init: RequestInit) =>
-      new Promise<Response>((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("no deadline")), 500);
-        init.signal?.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            reject(init.signal?.reason);
-          },
-          { once: true },
-        );
-      }),
+  const clock = deadlines();
+  const stalled = fakeFetch(
+    (_, init) => new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
   );
-  await expect(client.getCommand("cmd-1")).rejects.toMatchObject({ name: "TimeoutError" });
-  await expect(client.awaitDisposition("cmd-1", { timeoutMs: 10 })).rejects.toMatchObject({ name: "TimeoutError" });
+  expect(await expire(client.getCommand("cmd-1"))).toMatchObject({ name: "TimeoutError" });
+  expect(await expire(client.awaitDisposition("cmd-1", { timeoutMs: 10 }))).toMatchObject({ name: "TimeoutError" });
   stalled.mockRestore();
   const requests = replies(Response.json(fixture("commands/CommandReceipt/accepted-pending")));
-  await expect(client.awaitDisposition("cmd-1")).rejects.toMatchObject({ name: "TimeoutError" });
+  expect(await expire(client.awaitDisposition("cmd-1"))).toMatchObject({ name: "TimeoutError" });
   if (requests.length !== 1) expect.unreachable();
-  if (!deadlines.mock.calls.some((c) => c.arguments[0] === 10)) expect.unreachable();
+  if (!clock.mock.calls.some((c) => c[0] === 10)) expect.unreachable();
 });
 
+// Why: One cancelled request must not disable a shared client.
 test("per-call cancellation leaves other calls usable", async () => {
   const client = sdk.createClient(options);
   const requests = replies(Response.json(fixture("commands/CommandReceipt/applied")));
@@ -564,6 +572,7 @@ test("per-call cancellation leaves other calls usable", async () => {
   if ((await client.getCommand("cmd-1")).disposition !== "applied") expect.unreachable();
 });
 
+// Why: Cancellation during receipt processing must release listeners.
 test("aborting as an accepted receipt arrives leaves no listener", async () => {
   const controller = new AbortController();
   const { signal } = controller;
@@ -575,6 +584,7 @@ test("aborting as an accepted receipt arrives leaves no listener", async () => {
 
 const uncached = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
 
+// Why: A cached response could expose another run's output.
 test("live output requires the requested run and an uncached answer", async () => {
   const output = fixture("session/RunOutput/live");
   const requests = replies(uncached(output), uncached(output), Response.json(output));
@@ -586,6 +596,7 @@ test("live output requires the requested run and an uncached answer", async () =
   await expect(client.getRunOutput("run-1")).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: The owner must be able to tell silence from a missing interval.
 test("activity snapshots carry silence, gaps and replacement until access is denied", async () => {
   const { silence, gap, replacement, denial } = watch;
   const snapshots = [watch.beforeAttempt, silence, gap, watch.overlap, replacement];
@@ -600,6 +611,7 @@ test("activity snapshots carry silence, gaps and replacement until access is den
   await expect(client.getRunActivity("run-1")).rejects.toMatchObject({ name: "ApiError", problem: denial });
 });
 
+// Why: Malformed activity cannot become evidence of progress.
 test("activity rejects another run, cacheable answers, extra text and oversized windows", async () => {
   const { gap } = watch;
   const row = gap.rows[1];
@@ -669,6 +681,7 @@ test("watch replays the window, reports gaps and starts over on the next turn", 
   if (!(await stream.next()).done) expect.unreachable();
 });
 
+// Why: A gap must stay visible even when the producer resumes.
 test("watch marks a break in observation when the same producer recovers", async () => {
   jest.useFakeTimers();
   const first = { ...watch.gap, rows: watch.gap.rows.slice(0, 1) };
@@ -689,6 +702,7 @@ test("watch marks a break in observation when the same producer recovers", async
 });
 
 for (const field of ["generation", "attemptId"] as const) {
+  // Why: A viewer must stop when the identity of the observed stream changes.
   test(`watch closes before displaying a changed ${field}`, async () => {
     jest.useFakeTimers();
     const changed = { ...watch.gap, [field]: watch.replacement[field] };
@@ -700,6 +714,7 @@ for (const field of ["generation", "attemptId"] as const) {
   });
 }
 
+// Why: Discovery must prevent requests to an unavailable operation.
 test("watch skips an unavailable operation and ends on lost access", async () => {
   jest.useFakeTimers();
   const denied = Response.json(watch.denial, { status: 404, headers: { "Content-Type": "application/problem+json" } });
@@ -715,20 +730,19 @@ test("watch skips an unavailable operation and ends on lost access", async () =>
   if (!(await stream.next()).done) expect.unreachable();
 });
 
+// Why: A stalled read must remain cancellable during discovery and streaming.
 test("watch applies the read deadline to stalled activity and cancels during discovery", async () => {
   const controller = new AbortController();
   const opening = Promise.withResolvers<AbortSignal>();
   let requests = 0;
-  spyOn(globalThis, "fetch").mockImplementation(async (_input: unknown, init: RequestInit) => {
+  fakeFetch(async (_input: unknown, init: RequestInit) => {
     if (++requests === 1) return capabilities();
     if (!init.signal) expect.unreachable();
     if (requests === 3) opening.resolve(init.signal);
     return new Promise<Response>((_, reject) => {
-      const timer = setTimeout(() => reject(new Error("still waiting")), 500);
       init.signal?.addEventListener(
         "abort",
         () => {
-          clearTimeout(timer);
           reject(init.signal?.reason);
         },
         { once: true },
@@ -736,8 +750,9 @@ test("watch applies the read deadline to stalled activity and cancels during dis
     });
   });
   const client = sdk.createClient(options);
+  deadlines();
   const stalled = client.watchRunActivity("run-1", { timeoutMs: 20 });
-  expect((await stalled.next()).value).toStrictEqual({ kind: "end", reason: "timeout" });
+  expect(await expire(stalled.next().then((result) => result.value))).toStrictEqual({ kind: "end", reason: "timeout" });
   if (!(await stalled.next()).done) expect.unreachable();
   const pending = client.watchRunActivity("run-1", { signal: controller.signal }).next();
   const request = await opening.promise;
@@ -747,6 +762,7 @@ test("watch applies the read deadline to stalled activity and cancels during dis
   if (requests !== 3) expect.unreachable();
 });
 
+// Why: A cancelled watcher must not publish a later snapshot.
 test("cancelling the client interrupts the delay and discards buffered rows", async () => {
   jest.useFakeTimers();
   const controller = new AbortController();
@@ -763,17 +779,19 @@ test("cancelling the client interrupts the delay and discards buffered rows", as
   if (requests.length !== 4) expect.unreachable();
 });
 
+// Why: A stage history must describe the requested item.
 test("the work path binds the item and checks stage visits", async () => {
   const snapshot = fixture("work/WorkPath/step");
   const invalid = { ...snapshot, passes: [{ checkpoints: [] }] };
   const requests = replies(uncached(snapshot), uncached(snapshot), uncached(invalid));
   const client = sdk.createClient(options);
   expect<unknown>(await client.getWorkPath("item-1")).toStrictEqual(snapshot);
-  expect(requests[0]?.url).toBe(baseUrl + "/v1/projects/proj-1/work/item-1/path");
+  expect(requests[0]?.url).toBe(`${baseUrl}/v1/projects/proj-1/work/item-1/path`);
   await expect(client.getWorkPath("other")).rejects.toThrow(/Invalid response target/);
   await expect(client.getWorkPath("item-1")).rejects.toThrow(/Invalid API response/);
 });
 
+// Why: Missing measurements must not be reported as elapsed time.
 test("work timing distinguishes missing measurements and binds the item", async () => {
   const missing = fixture("work/WorkTiming/unrecorded");
   const complete = fixture("work/WorkTiming/complete");
@@ -784,6 +802,7 @@ test("work timing distinguishes missing measurements and binds the item", async 
   await expect(client.getWorkTiming("other")).rejects.toThrow(/Invalid response target/);
 });
 
+// Why: Combining different snapshots can invent a duration.
 test("timing requires the same snapshot's status, bounds and consistent measurements", async () => {
   const { running, failed } = watch;
   const invalid = [
@@ -919,7 +938,8 @@ test("beforeSend runs once per valid call, and its failure, deadline or abort st
   };
   await expect(client.getCommand("cmd-1")).rejects.toThrow(/store failed/);
   hook = () => new Promise(() => {});
-  await expect(client.getCommand("cmd-1", { timeoutMs: 5 })).rejects.toMatchObject({ name: "TimeoutError" });
+  deadlines();
+  expect(await expire(client.getCommand("cmd-1", { timeoutMs: 5 }))).toMatchObject({ name: "TimeoutError" });
   const controller = new AbortController();
   const stopped = client.getCommand("cmd-1", { signal: controller.signal });
   controller.abort(new Error("stopped by the caller"));
@@ -949,7 +969,7 @@ test("the SDK submits project creation through the instance command route", asyn
     causationRef: { variant: "root", correlationId: "corr-1" },
     servingBuild: "build-1",
   };
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (url: string, init?: RequestInit) => {
+  const fetch = fakeFetch(async (url: string, init?: RequestInit) => {
     const request = new Request(url, init);
     if (request.url !== "https://factory.example/v1/instance/projects") expect.unreachable();
     if (request.method !== "POST") expect.unreachable();
@@ -967,7 +987,7 @@ test("the SDK submits project creation through the instance command route", asyn
 // Why: an additional plain JSON operation must inherit the same checks from its schemas.
 test("plain JSON client generation checks input rules and binds a renamed operation's result", () => {
   const root = join(import.meta.dirname, "..");
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = inputs;
   const operation = catalogueOperations(root, new Map()).find(({ operationId }) => operationId === "RequestProject");
   if (!(schemas && operation)) expect.unreachable();
   const source = renderSdk([{ ...operation, operationId: "AddProject" }], schemas);
@@ -975,6 +995,7 @@ test("plain JSON client generation checks input rules and binds a renamed operat
   expect(source).toMatch(/result\.requestId === body\.requestId/);
 });
 
+// Why: A successful submission must refer to the request the client sent.
 test("the SDK validates and sends a plain project request and binds the accepted request ID", async () => {
   const body = {
     requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
@@ -1025,6 +1046,7 @@ test("the SDK validates and sends a plain project request and binds the accepted
   }
 });
 
+// Why: The caller needs both active projects and outstanding requests.
 test("the SDK lists projects and requests", async () => {
   const view = fixture("projects/InstanceProjects/projects-and-requests");
   const paused = {
@@ -1111,7 +1133,7 @@ test("enrollment upload uses one binary request and drops failure and deprecatio
     originalSchemaId: "urn:factory:settings:EnrollmentSecretUpload:1",
   };
   let attempts = 0;
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (url: string, init?: RequestInit) => {
+  const fetch = fakeFetch(async (url: string, init?: RequestInit) => {
     const request = new Request(url, init);
     expect(request.url).toBe(`${baseUrl}/v1/projects/proj-1/enrollments/enr-1/secrets/private-key`);
     if (request.method !== "POST") expect.unreachable();

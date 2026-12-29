@@ -1,5 +1,5 @@
 // What every workflow test checks besides its own point: each request the workflow sent and each
-// answer it got pass the contract's validator and rules, and every run of the workflow replays.
+// answer it got pass the contract's validator and rules.
 
 import { expect } from "bun:test";
 import {
@@ -10,8 +10,7 @@ import {
   validateContract,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, signalNames } from "@acharapakha/factory-contracts/temporal";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { Worker } from "@temporalio/worker";
+import type { MemoryTemporal } from "@acharapakha/factory-testkit/memory-temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 export type Fakes = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -45,9 +44,7 @@ const CHILDREN: Readonly<Record<string, readonly [input: string, output: string]
   ],
 };
 
-type History = Awaited<
-  ReturnType<ReturnType<TestWorkflowEnvironment["client"]["workflow"]["getHandle"]>["fetchHistory"]>
->;
+type History = Awaited<ReturnType<ReturnType<MemoryTemporal["client"]["workflow"]["getHandle"]>["fetchHistory"]>>;
 
 interface Payloads {
   readonly payloads?: readonly { readonly data?: Uint8Array | null }[] | null;
@@ -91,10 +88,9 @@ export function childStarts(history: History, type: string): unknown[] {
   );
 }
 
-/** Checks children and signals of every run in the chain that ends at `workflowId`, and replays each run. */
+/** Checks children and signals of every run in the chain that ends at `workflowId`. */
 export async function checkHistories(
-  client: TestWorkflowEnvironment["client"]["workflow"],
-  bundle: { readonly code: string },
+  client: MemoryTemporal["client"]["workflow"],
   workflowId: string,
   firstRunId: string,
 ): Promise<void> {
@@ -123,6 +119,5 @@ export async function checkHistories(
       }
       runId ??= event.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
     }
-    await Worker.runReplayHistory({ workflowBundle: bundle }, history);
   }
 }

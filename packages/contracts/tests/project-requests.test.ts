@@ -39,6 +39,7 @@ test("instance inventory rules also apply without a schema context and inside fa
   expect(violations(fact(invalid))).toStrictEqual(paths.map((path) => `/data/value${path}`));
 });
 
+// Why: The queue reason tells the caller whether to wait or act.
 test("only a closed queue gives a reason and it must give one", () => {
   expect(list([])).toBeTruthy();
   for (const closedBecause of ["maintenance", "restart_needed", "launcher_gone"]) {
@@ -48,6 +49,7 @@ test("only a closed queue gives a reason and it must give one", () => {
   expect(!list([], { acceptsProjects: false })).toBeTruthy();
 });
 
+// Why: A repository accepted at intake must still be discoverable.
 test("requests and discovery accept the same repository and Linear team spellings", () => {
   const repository = `https://github.com/${"a".repeat(37)}-b/${"b".repeat(100)}.GiT/`;
   const linearTeam = `👩‍💻${"🛠".repeat(97)}`;
@@ -65,6 +67,7 @@ test("requests and discovery accept the same repository and Linear team spelling
   }
 });
 
+// Why: The owner needs the selected configuration without private credentials.
 test("discovery reports copied effort and work type and no network hosts", () => {
   const accepts = (fields: object) => list([{ ...row, ...requested, found: { ...found, ...fields } }]);
   expect(accepts({ workType: "ticket", effort: "medium" })).toBeTruthy();
@@ -86,6 +89,7 @@ test("discovery reports copied effort and work type and no network hosts", () =>
   expect(invalid.filter(accepts)).toStrictEqual([]);
 });
 
+// Why: The owner needs to know which existing project blocks the request.
 test("conflicts identify the other project by name", () => {
   for (const code of ["name_in_use", "repository_in_use", "team_in_use"]) {
     const refused = { ...request, state: "refused" };
@@ -97,6 +101,7 @@ test("conflicts identify the other project by name", () => {
   }
 });
 
+// Why: A problem on an unrelated state would mislead the caller.
 test("only refused, down and setting-up rows can carry their applicable problem", () => {
   const accepts = (state: string, code: string, step = "checking", extra = {}) =>
     list([{ ...row, ...requested, state, problem: { step, code, ...extra } }]);
@@ -123,6 +128,7 @@ test("a ticket in the way is named by its key only", () => {
   expect(!accepts(projectId)).toBeTruthy();
 });
 
+// Why: The client must be able to address each project unambiguously.
 test("addressable projects require UUIDs and the list cannot repeat either ID", () => {
   for (const state of ["setting_up", "starting", "ready", "down", "paused", "archived"]) {
     expect(!list([{ ...request, state }]), state).toBeTruthy();
@@ -159,6 +165,7 @@ test("a request gives both its submitted repository and team, or only the projec
   expect(!list([{ ...row, found }])).toBeTruthy();
 });
 
+// Why: A choice is actionable only if it identifies distinct teams.
 test("ambiguity provides at least two distinct team keys and only team lookup problems can carry matches", () => {
   const docs = { key: "DOC", name: "Docs" };
   const other = { key: "DOCS", name: "Other Docs" };
@@ -188,6 +195,7 @@ test("discovery patterns bound the length they accept", () => {
   expect(validateInstanceProjects.errors?.some(({ keyword }) => keyword === "pattern")).toBeTruthy();
 });
 
+// Why: An older client must keep listing projects after a server upgrade.
 test("the list includes later lifecycle states and a refusal names its problem", () => {
   for (const state of ["paused", "archived"]) expect(list([{ ...row, state }])).toBeTruthy();
   expect(!list([{ ...row, projectId: "project-1" }])).toBeTruthy();

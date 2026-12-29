@@ -1,11 +1,8 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
-import "@acharapakha/factory-testkit/leftovers";
+import { playAutoStart } from "./stand-ins/auto-start.ts";
 
 const first = "11111111-aaaa-4111-8111-111111111111";
 const second = "22222222-aaaa-4222-8222-222222222222";
@@ -24,36 +21,18 @@ async function run(mode: string, projects = [first], data = false) {
   }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
-  const child = spawn(
-    process.execPath,
-    ["--experimental-test-module-mocks", "--import", "./tests/stand-ins/auto-start.ts", "src/main.ts"],
-    {
-      cwd: new URL("../", import.meta.url),
-      env: {
-        MODE: mode,
-        FACTORY_LINEAR_PLUGIN: folder,
-        FACTORY_BOOT_ID: boot,
-        FACTORY_READINESS_FILE: readiness,
-        // The launcher names its projects here. The check at the start needs it.
-        ...(mode === "no-tracker" && { FACTORY_PROJECTS: first }),
-        // Without a folder for results, research can't run.
-        ...(data && { FACTORY_DATA_ROOT: folder }),
-      },
-      timeout: PROGRAM_LIMIT_MS,
-      killSignal: "SIGKILL",
-    },
-  );
-  const closed = once(child, "close");
-  const output = child.stdout.setEncoding("utf8").toArray();
-  const errors = child.stderr.setEncoding("utf8").toArray();
-  expect(await closed, (await errors).join("")).toStrictEqual([0, null]);
-  const stderr = (await errors).join("");
+  const { events, stderr } = await playAutoStart(mode, {
+    FACTORY_LINEAR_PLUGIN: folder,
+    FACTORY_BOOT_ID: boot,
+    FACTORY_READINESS_FILE: readiness,
+    // The launcher names its projects here. The check at the start needs it.
+    ...(mode === "no-tracker" && { FACTORY_PROJECTS: first }),
+    // Without a folder for results, research can't run.
+    ...(data && { FACTORY_DATA_ROOT: folder }),
+  });
   expect(stderr).not.toMatch(/Secret/);
   return {
-    events: (await output)
-      .join("")
-      .split("\n")
-      .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : [])),
+    events,
     lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself|No tickets for/.test(line)),
   };
 }

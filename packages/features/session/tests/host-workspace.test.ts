@@ -1,32 +1,16 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
+import { git } from "./git.ts";
 import { askTools, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 afterEach(() => {
   mock.restore();
 });
-
-export function git(cwd: string, ...args: string[]) {
-  return execFileSync(
-    "git",
-    ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
-    {
-      cwd,
-      encoding: "utf8",
-      env: {
-        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-      },
-    },
-  ).trim();
-}
 
 /** A run whose agent committed one change. */
 function changed(second = "second") {

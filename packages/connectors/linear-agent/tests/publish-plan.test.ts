@@ -4,8 +4,12 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  linearAgentWorkSource,
+  type PublishPlanInput,
+  publishPlan,
+} from "@acharapakha/factory-connectors/linear-agent";
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
-import { linearAgentWorkSource, type PublishPlanInput, publishPlan } from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
 
 const ticket = (key: string, blockedBy: string[] = []) => ({

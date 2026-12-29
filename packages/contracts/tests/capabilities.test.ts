@@ -1,10 +1,11 @@
 // Exercise discovery through the published OpenAPI document and the SDK.
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { checkRules } from "../src/index.ts";
 import { createClient } from "../src/sdk.ts";
+import { fakeFetch } from "./network.ts";
 
 afterEach(() => {
   mock.restore();
@@ -44,7 +45,7 @@ function decoder(path: string) {
 }
 
 function reply(value: unknown, path: string) {
-  spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+  fakeFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     expect(request.url).toBe(baseUrl + path);
     if (request.method !== "GET") expect.unreachable();

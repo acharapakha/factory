@@ -118,7 +118,7 @@ async function serve({ db, actor }: Pick<LiveProject, "db" | "actor">) {
 
 /** Only this test's connections carry this name, even when other files wait on the same table. */
 function raceProject() {
-  Object.assign(process, { ["env"]: { ...process.env, PGAPPNAME: randomUUID() } });
+  Object.assign(process, { env: { ...process.env, PGAPPNAME: randomUUID() } });
   return openProject();
 }
 

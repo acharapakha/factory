@@ -2,7 +2,6 @@
 // steps whose failures no input schema can reach (the ESM rewrite and the bundle).
 
 import { expect, onTestFinished, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -16,35 +15,54 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ProjectId, TurnSeq } from "@acharapakha/factory-contracts/kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
 import type { Content } from "../fixtures/generator/src/generics.ts";
-import { bundle, expand, toEsm } from "../scripts/generate.ts";
+import { DOCUMENT_SOURCES } from "../scripts/checks.ts";
+import { writeDocuments } from "../scripts/documents.ts";
+import { bundle, expand, freshness, toEsm, writeGenerated } from "../scripts/generate.ts";
 import { isTemplate, profile } from "../scripts/profile.ts";
 import { type Authored, isObject, loadSchemas } from "../scripts/schemas.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
 const SET = join(PACKAGE, "fixtures", "generator");
 const NEGATIVE = join(PACKAGE, "fixtures", "negative", "profile");
 
-function run(args: readonly string[]) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
-  return { code: r.status, out: r.stdout, err: r.stderr };
+const raw = (files: ReadonlyMap<string, string>) => new Map(files);
+
+async function generate(root: string) {
+  try {
+    await writeGenerated(root, raw);
+    writeDocuments(root, DOCUMENT_SOURCES, (text) => text);
+    return { code: 0, err: "" };
+  } catch (error) {
+    return { code: 2, err: String(error) };
+  }
 }
 
-function findings(args: readonly string[]): { code: number | null; rules: string[]; files: string[] } {
-  const r = run([...args, "--json"]);
-  const parsed: { findings: { rule: string; file: string }[] } = JSON.parse(r.out);
-  return { code: r.code, rules: parsed.findings.map((f) => f.rule), files: parsed.findings.map((f) => f.file) };
+async function findings(root: string, check: "profile" | "freshness") {
+  const found = check === "profile" ? profile(root) : await freshness(root, raw);
+  return { code: Number(found.length > 0), rules: found.map((f) => f.rule), files: found.map((f) => f.file) };
 }
 
-function withCopyOfSet(body: (dir: string) => void): void {
+function generatedFiles(root: string) {
+  const dir = join(root, "generated");
+  return new Map(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [relative(dir, path), readFileSync(path, "utf8")];
+      }),
+  );
+}
+
+async function withCopyOfSet(body: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "contracts-set-"));
   try {
     cpSync(SET, dir, { recursive: true });
-    body(dir);
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -89,8 +107,8 @@ test("each profile rule fails its own fixture and nothing else", () => {
   }
 });
 
-test("the profile refuses an unknown digest annotation value on a Digest reference", () => {
-  withCopyOfSet((dir) => {
+test("the profile refuses an unknown digest annotation value on a Digest reference", async () => {
+  await withCopyOfSet(async (dir) => {
     const file = "schemas/sample/Envelope.schema.yaml";
     const path = join(dir, file);
     const schema = readFileSync(path, "utf8");
@@ -98,7 +116,7 @@ test("the profile refuses an unknown digest annotation value on a Digest referen
     expect(invalid).not.toBe(schema);
     writeFileSync(path, invalid);
 
-    expect(findings(["check", "--only", "profile", "--root", dir])).toStrictEqual({
+    expect(await findings(dir, "profile")).toStrictEqual({
       code: 1,
       rules: ["meta-schema"],
       files: [file],
@@ -107,7 +125,7 @@ test("the profile refuses an unknown digest annotation value on a Digest referen
 });
 
 // Why: a new set must be sorted for pack digests, while ordered arrays must stay ordered.
-test("the generator collects set fields from pack schemas and WorkDefinition", () => {
+test("the generator collects set fields from pack schemas and WorkDefinition", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-pack-sets-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   for (const [family, name] of [
@@ -135,7 +153,7 @@ properties:
 `,
     );
   }
-  const generated = run(["generate", "--root", dir]);
+  const generated = await generate(dir);
   expect(generated.code, generated.err).toBe(0);
   const fields = readFileSync(join(dir, "documents/pack-sets.ts"), "utf8");
   expect(fields).toMatch(/"packsSet"/);
@@ -144,9 +162,9 @@ properties:
 });
 
 // Why: the wire key pattern is checked at runtime, but callers must not be able to mutate a map.
-test("a declared map generates a readonly record", () => {
-  withCopyOfSet((dir) => {
-    const generated = run(["generate", "--root", dir]);
+test("a declared map generates a readonly record", async () => {
+  await withCopyOfSet(async (dir) => {
+    const generated = await generate(dir);
     expect(generated.code, generated.err).toBe(0);
     const source = readFileSync(join(dir, "generated/types/sample/Envelope.ts"), "utf8");
     expect(source).toMatch(/labels: Readonly<Record<string, string>>/);
@@ -154,7 +172,7 @@ test("a declared map generates a readonly record", () => {
 });
 
 /** A one-schema root with one declared property, for single-defect checks. */
-function withProperty(property: string, body: (dir: string) => void): void {
+async function withProperty(property: string, body: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "contracts-one-"));
   try {
     mkdirSync(join(dir, "schemas", "t"), { recursive: true });
@@ -171,16 +189,16 @@ function withProperty(property: string, body: (dir: string) => void): void {
         "",
       ].join("\n"),
     );
-    body(dir);
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 // Why: a map of free values has no value schema keyword; the generator must type it unknown, not crash.
-test("a map whose value schema is empty generates unknown values", () => {
-  withProperty('{ type: object, x-factory-map: { key: "^[a-z]+$" }, additionalProperties: {} }', (dir) => {
-    const generated = run(["generate", "--root", dir]);
+test("a map whose value schema is empty generates unknown values", async () => {
+  await withProperty('{ type: object, x-factory-map: { key: "^[a-z]+$" }, additionalProperties: {} }', async (dir) => {
+    const generated = await generate(dir);
     expect(generated.code, generated.err).toBe(0);
     expect(readFileSync(join(dir, "generated/types/t/Shape.ts"), "utf8")).toMatch(
       /p: Readonly<Record<string, unknown>>/,
@@ -189,14 +207,14 @@ test("a map whose value schema is empty generates unknown values", () => {
 });
 
 // Why: a literal that already pins the value to safe integers needs no range beside it.
-test("typed integer literals that are all safe need no minimum and maximum", () => {
+test("typed integer literals that are all safe need no minimum and maximum", async () => {
   for (const property of [
     "{ type: integer, const: 1 }",
     "{ type: integer, enum: [1, 2, 3] }",
     '{ type: [integer, "null"], enum: [1, 2, null] }',
   ]) {
-    withProperty(property, (dir) => {
-      expect(findings(["check", "--only", "profile", "--root", dir]), property).toStrictEqual({
+    await withProperty(property, async (dir) => {
+      expect(await findings(dir, "profile"), property).toStrictEqual({
         code: 0,
         rules: [],
         files: [],
@@ -206,16 +224,16 @@ test("typed integer literals that are all safe need no minimum and maximum", () 
 });
 
 // Why: a typed integer literal outside the safe range is still unsafe, range or no range.
-test("a typed integer enum with an unsafe member fails integer-bounds", () => {
-  withProperty("{ type: integer, enum: [1, 9007199254740992] }", (dir) => {
-    expect(findings(["check", "--only", "profile", "--root", dir]).rules).toStrictEqual(["integer-bounds"]);
+test("a typed integer enum with an unsafe member fails integer-bounds", async () => {
+  await withProperty("{ type: integer, enum: [1, 9007199254740992] }", async (dir) => {
+    expect((await findings(dir, "profile")).rules).toStrictEqual(["integer-bounds"]);
   });
 });
 
 // Why: the shared set uses every construct the profile allows; a false positive would block real schemas.
-test("the test schema set passes the profile and its committed output is fresh", () => {
-  expect(findings(["check", "--only", "profile", "--root", SET])).toStrictEqual({ code: 0, rules: [], files: [] });
-  expect(findings(["check", "--only", "freshness", "--root", SET])).toStrictEqual({ code: 0, rules: [], files: [] });
+test("the test schema set passes the profile and its committed output is fresh", async () => {
+  expect(await findings(SET, "profile")).toStrictEqual({ code: 0, rules: [], files: [] });
+  expect(await findings(SET, "freshness")).toStrictEqual({ code: 0, rules: [], files: [] });
 });
 
 // Why: the generated validators are the runtime gate; each case is a profile construct the standalone
@@ -327,24 +345,24 @@ test("every template of this package publishes instances with a required schemaI
 
 // Why: the Digest type is spelled by hand beside its schema's pattern; if the pattern changes alone,
 // the type would silently describe another wire format, so generation must refuse.
-test("generate refuses a Digest schema whose pattern no longer matches its spelled type", () => {
-  withCopyOfSet((dir) => {
+test("generate refuses a Digest schema whose pattern no longer matches its spelled type", async () => {
+  await withCopyOfSet(async (dir) => {
     const file = join(dir, "schemas", "common", "Digest.schema.yaml");
     writeFileSync(file, readFileSync(file, "utf8").replace("^sha256:[0-9a-f]{64}$", "^sha512:[0-9a-f]{128}$"));
-    const generated = run(["generate", "--root", dir]);
+    const generated = await generate(dir);
     if (generated.code !== 2) expect.unreachable();
     expect(generated.err).toMatch(/its TS type spells the pattern \^sha256:\[0-9a-f\]\{64\}\$; change both together/);
   });
 });
 
 // Why: freshness is the CI gate that stops hand edits and forgotten regenerations.
-test("a hand-edited, a missing and a stray generated file each fail freshness; generate repairs them", () => {
-  withCopyOfSet((dir) => {
+test("a hand-edited, a missing and a stray generated file each fail freshness; generate repairs them", async () => {
+  await withCopyOfSet(async (dir) => {
     appendFileSync(join(dir, "generated", "types", "sample", "Probe.ts"), "// edited by hand\n");
     rmSync(join(dir, "generated", "validators", "common.d.ts"));
     writeFileSync(join(dir, "generated", "stray.ts"), "export {};\n");
 
-    const r = findings(["check", "--only", "freshness", "--root", dir]);
+    const r = await findings(dir, "freshness");
     if (r.code !== 1) expect.unreachable();
     expect(r.rules.map((rule, i) => `${rule} ${r.files[i]}`)).toStrictEqual([
       "extra generated/stray.ts",
@@ -352,18 +370,18 @@ test("a hand-edited, a missing and a stray generated file each fail freshness; g
       "missing generated/validators/common.d.ts",
     ]);
 
-    const generated = run(["generate", "--root", dir]);
+    const generated = await generate(dir);
     expect(generated.code, generated.err).toBe(0);
-    expect(findings(["check", "--only", "freshness", "--root", dir]).rules).toStrictEqual([]);
+    expect((await findings(dir, "freshness")).rules).toStrictEqual([]);
   });
 });
 
 // Why: freshness compares generator output, so it must not run on schemas the profile rejects.
-test("freshness reports blocked, and generate refuses, while the profile has findings", () => {
-  withCopyOfSet((dir) => {
+test("freshness reports blocked, and generate refuses, while the profile has findings", async () => {
+  await withCopyOfSet(async (dir) => {
     cpSync(join(NEGATIVE, "closed-objects", "schemas", "t"), join(dir, "schemas", "t"), { recursive: true });
-    expect(findings(["check", "--only", "freshness", "--root", dir]).rules).toStrictEqual(["blocked"]);
-    const generated = run(["generate", "--root", dir]);
+    expect((await findings(dir, "freshness")).rules).toStrictEqual(["blocked"]);
+    const generated = await generate(dir);
     if (generated.code !== 2) expect.unreachable();
     expect(generated.err).toMatch(/the profile has 1 finding/);
   });
@@ -371,53 +389,49 @@ test("freshness reports blocked, and generate refuses, while the profile has fin
 
 // Why: one family's validator module must not change when another family gains a schema, or
 // unrelated PRs churn each other's generated files; and Finder's dotfiles are not schemas.
-test("adding a schema to one family leaves the other family's validators unchanged; dotfiles are ignored", () => {
-  withCopyOfSet((dir) => {
+test("adding a schema to one family leaves the other family's validators unchanged; dotfiles are ignored", async () => {
+  await withCopyOfSet(async (dir) => {
     writeFileSync(join(dir, "schemas", ".DS_Store"), "");
     writeFileSync(join(dir, "schemas", "sample", ".DS_Store"), "");
     writeFileSync(
       join(dir, "schemas", "common", "Note.schema.yaml"),
       "$schema: https://json-schema.org/draft/2020-12/schema\n$id: urn:factory:common:Note:1\ntype: string\nmaxLength: 8\n",
     );
-    const generated = run(["generate", "--root", dir]);
+    const generated = await generate(dir);
     expect(generated.code, generated.err).toBe(0);
-    const r = findings(["check", "--only", "freshness", "--root", dir]);
+    const r = await findings(dir, "freshness");
     expect(r.rules).toStrictEqual([]);
-    const changed = spawnSync("diff", ["-rq", join(SET, "generated"), join(dir, "generated")], { encoding: "utf8" });
-    expect(
-      changed.stdout
-        .trim()
-        .split("\n")
-        .map((l) => l.replace(dir, "<copy>").replace(SET, "<set>"))
-        .sort(),
-    ).toStrictEqual([
-      "Files <set>/generated/index.ts and <copy>/generated/index.ts differ",
-      "Files <set>/generated/validators/common.d.ts and <copy>/generated/validators/common.d.ts differ",
-      "Files <set>/generated/validators/common.js and <copy>/generated/validators/common.js differ",
-      "Only in <copy>/generated/types/common: Note.ts",
+    const before = generatedFiles(SET);
+    const after = generatedFiles(dir);
+    expect([...before.keys()].filter((file) => !after.has(file))).toStrictEqual([]);
+    expect([...after.keys()].filter((file) => !before.has(file)).sort()).toStrictEqual(["types/common/Note.ts"]);
+    expect([...before.keys()].filter((file) => before.get(file) !== after.get(file)).sort()).toStrictEqual([
+      "index.ts",
+      "validators/common.d.ts",
+      "validators/common.js",
     ]);
   });
 });
 
 // Why: freshness must not pass a generated/ that holds something other than generated regular files.
-test("a symlink inside generated/, or a symlinked generated/, fails freshness", () => {
-  withCopyOfSet((dir) => {
+test("a symlink inside generated/, or a symlinked generated/, fails freshness", async () => {
+  await withCopyOfSet(async (dir) => {
     symlinkSync("index.ts", join(dir, "generated", "link.ts"));
-    expect(findings(["check", "--only", "freshness", "--root", dir]).rules).toStrictEqual(["not-a-file"]);
+    expect((await findings(dir, "freshness")).rules).toStrictEqual(["not-a-file"]);
     rmSync(join(dir, "generated", "link.ts"));
     renameSync(join(dir, "generated"), join(dir, "real"));
     symlinkSync("real", join(dir, "generated"));
-    expect(findings(["check", "--only", "freshness", "--root", dir]).rules).toStrictEqual(["not-a-file"]);
+    expect((await findings(dir, "freshness")).rules).toStrictEqual(["not-a-file"]);
   });
 });
 
 // Why: a wrong --root must not wipe committed output and report success.
-test("generate refuses a root without a schemas folder", () => {
+test("generate refuses a root without a schemas folder", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-empty-"));
   try {
     mkdirSync(join(dir, "generated"));
     writeFileSync(join(dir, "generated", "keep.ts"), "export {};\n");
-    const generated = run(["generate", "--root", dir]);
+    const generated = await generate(dir);
     if (generated.code !== 2) expect.unreachable();
     expect(generated.err).toMatch(/has no schemas\/ folder/);
   } finally {
@@ -427,13 +441,13 @@ test("generate refuses a root without a schemas folder", () => {
 
 // Why: an instance's name is derived from its template and argument; a clash with an authored shape
 // would silently merge two meanings, so generate must refuse it.
-test("generate refuses a generic instance whose name an authored schema already has", () => {
-  withCopyOfSet((dir) => {
+test("generate refuses a generic instance whose name an authored schema already has", async () => {
+  await withCopyOfSet(async (dir) => {
     writeFileSync(
       join(dir, "schemas", "common", "ContentOfInstant.schema.yaml"),
       "$schema: https://json-schema.org/draft/2020-12/schema\n$id: urn:factory:common:ContentOfInstant:1\ntype: string\n",
     );
-    const generated = run(["generate", "--root", dir]);
+    const generated = await generate(dir);
     if (generated.code !== 2) expect.unreachable();
     expect(generated.err).toMatch(/the instance ContentOfInstant clashes with an authored schema/);
   });

@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "pg": "8.23.1"
   }
 }

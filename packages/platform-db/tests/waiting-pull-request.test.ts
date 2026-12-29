@@ -80,7 +80,15 @@ async function session() {
       return Array.from(waits, ([item_id, requested_at]) => ({ item_id, requested_at }));
     return [];
   }
-  spyOn(Pool.prototype, "connect").mockImplementation(async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -205,7 +213,7 @@ test("a wait for the target branch needs no publication, only settled writes", a
 test("missing publication evidence fails the read", async () => {
   const { wait, effects } = await session();
   effects.published = null;
-  await expect(wait()).rejects.toMatchObject(db.TransactionError);
+  await expect(wait()).rejects.toBeInstanceOf(db.TransactionError);
 });
 
 // The next place must survive the gap between a departure and the next poll.

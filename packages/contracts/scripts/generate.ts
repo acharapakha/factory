@@ -540,6 +540,7 @@ export function settingsCheck(root: string): readonly Finding[] {
 async function generateFrom(
   schemas: readonly Authored[],
   extra: ReadonlyMap<string, string>,
+  formatFiles: typeof format,
 ): Promise<Map<string, string>> {
   const sorted = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
   const published = expand(sorted);
@@ -551,11 +552,11 @@ async function generateFrom(
     ...emitIndex(authored),
     ...extra,
   ]);
-  return format(files);
+  return formatFiles(files);
 }
 
 /** `contracts generate`: replaces <root>/generated with fresh output. */
-export async function writeGenerated(root: string): Promise<number> {
+export async function writeGenerated(root: string, formatFiles: typeof format = format): Promise<number> {
   if (!existsSync(join(root, "schemas"))) {
     throw new GenerationError(`${root} has no schemas/ folder; refusing to clear generated/`);
   }
@@ -567,7 +568,7 @@ export async function writeGenerated(root: string): Promise<number> {
         : `the settings catalogue has ${settingsCount} finding(s); run "contracts check --only settings"`,
     );
   }
-  const files = await generateFrom(schemas, extra);
+  const files = await generateFrom(schemas, extra, formatFiles);
   rmSync(join(root, "generated"), { recursive: true, force: true });
   writeTree(join(root, "generated"), files);
   return files.size;
@@ -577,7 +578,7 @@ const REGENERATE =
   'Run "pnpm --filter @acharapakha/factory-contracts run generate"; never edit generated files by hand';
 
 /** The `freshness` check: the committed generated/ equals what the generator writes now. */
-export async function freshness(root: string): Promise<readonly Finding[]> {
+export async function freshness(root: string, formatFiles: typeof format = format): Promise<readonly Finding[]> {
   const { schemas, files: extra } = lintedSchemas(root);
   if (schemas === undefined) {
     return [
@@ -590,7 +591,7 @@ export async function freshness(root: string): Promise<readonly Finding[]> {
       },
     ];
   }
-  const want = await generateFrom(schemas, extra);
+  const want = await generateFrom(schemas, extra, formatFiles);
   const out = join(root, "generated");
   const notAFile = (file: string): Finding => ({
     check: "freshness",

@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import { type CheckLogs, githubCodeHost, type ObserveAttempts } from "@acharapakha/factory-connectors/github";
 import type { CheckEntry } from "@acharapakha/factory-ports/code-host";
+
+afterEach(() => jest.useRealTimers());
 
 const repo = { owner: "octo", name: "widget" };
 const root = "https://api.github.com/repos/octo/widget";
@@ -276,6 +278,18 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
   const setup = "##[group]Run tests\nshell: bash\n##[endgroup]\n";
   const raw = `\ufeff${setup}\u001b[31mwrong\u001b[m\u202e\u0007\r\n##[error]failed\ncleanup`;
   answers.set(signed, () => new Response(raw));
+  // Bun's Request getter always reports "include", so capture the constructor's credential mode.
+  const NativeRequest = globalThis.Request;
+  const credentials = new WeakMap<Request, RequestCredentials>();
+  globalThis.Request = class extends NativeRequest {
+    constructor(input: ConstructorParameters<typeof NativeRequest>[0], init?: RequestInit) {
+      super(input, init);
+      if (init?.credentials) credentials.set(this, init.credentials);
+    }
+  };
+  onTestFinished(() => {
+    globalThis.Request = NativeRequest;
+  });
   const result = await read([aggregate, entry]);
   if (result.kind !== "available") expect.unreachable();
   expect(result.failed).toStrictEqual({
@@ -309,7 +323,7 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
   expect(first?.headers.get("authorization")).toBe(`Bearer ${token}`);
   const last = calls.at(-1);
   if (last?.url !== signed) expect.unreachable();
-  if (last?.credentials !== "omit") expect.unreachable();
+  if (!last || credentials.get(last) !== "omit") expect.unreachable();
   if (last?.redirect !== "error") expect.unreachable();
   if (last?.headers.has("authorization") !== false) expect.unreachable();
   if (last?.headers.has("cookie") !== false) expect.unreachable();
@@ -518,9 +532,8 @@ test("keeps at most 200 lines and 16 KiB including JSON escaping without splitti
     if (result.kind !== "available") expect.unreachable();
     const { log }: { log: string } = JSON.parse(result.extract);
     if (!(log.isWellFormed() && log.endsWith(line))) expect.unreachable();
-    if (line === "x")
-      if (log.split("\n").length !== 200) expect.unreachable();
-      else if (!(Buffer.byteLength(result.extract) > 16379)) expect.unreachable();
+    if (line === "x") expect(log.split("\n")).toHaveLength(200);
+    else expect(Buffer.byteLength(result.extract)).toBeGreaterThan(16379);
     if (!(Buffer.byteLength(result.extract) <= 16384)) expect.unreachable();
   }
 });
@@ -879,20 +892,28 @@ test("verifies every failure before selecting an ordered candidate and counts na
 });
 
 test("one deadline covers the first access proof and every subsequent request", async () => {
+  jest.useFakeTimers();
   const f = fixture(20);
   const user = "https://api.github.com/user";
   const respond = f.answers.get(user);
   if (!respond) expect.unreachable();
+  const started = Promise.withResolvers<void>();
   f.answers.set(user, async () => {
+    started.resolve();
     await new Promise((resolve) => setTimeout(resolve, 120));
     return respond();
   });
-  if ((await f.read()).kind !== "unavailable") expect.unreachable();
+  const result = f.read();
+  await started.promise;
+  jest.advanceTimersByTime(80);
+  if ((await result).kind !== "unavailable") expect.unreachable();
+  await jest.advanceTimersByTimeAsync(40);
   if (!f.calls[0]?.signal.aborted) expect.unreachable();
   expect(f.calls.map((c) => c.url)).toStrictEqual([user]);
 });
 
 test("does not start a second login after the deadline", async () => {
+  jest.useFakeTimers();
   const f = fixture(50);
   const started = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
@@ -906,6 +927,7 @@ test("does not start a second login after the deadline", async () => {
     await Promise.race([started.promise, result]);
     if (!f.calls.some((c) => c.url === f.head.path)) expect.unreachable();
     f.clock.late += 60_000;
+    jest.advanceTimersByTime(200);
     expect(await result).toStrictEqual({ kind: "unavailable", reason: "log_unavailable" });
     response.resolve(new Response(null, { status: 404 }));
     await setImmediate();
@@ -927,10 +949,16 @@ test("a non-auth scan refusal is returned even if the login expired", async () =
 });
 
 test("the whole read may take longer than one request", async () => {
+  jest.useFakeTimers();
   const f = fixture(1000);
+  const started = Promise.withResolvers<void>();
   f.answers.set(signed, async () => {
+    started.resolve();
     await new Promise((resolve) => setTimeout(resolve, 1200));
     return new Response("failure");
   });
-  if ((await f.read()).kind !== "available") expect.unreachable();
+  const result = f.read();
+  await started.promise;
+  await jest.advanceTimersByTimeAsync(1200);
+  if ((await result).kind !== "available") expect.unreachable();
 });

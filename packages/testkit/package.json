@@ -6,6 +6,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
+    "./memory-temporal": "./src/memory-temporal.ts",
     ".": "./src/index.ts",
     "./isolation-manifest": "./src/isolation-manifest.ts",
     "./leftovers": "./src/leftovers.ts",
@@ -25,5 +26,12 @@
     "@acharapakha/factory-ports": "workspace:*",
     "@temporalio/worker": "^1.28.0",
     "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@acharapakha/factory-testkit-processes": "workspace:*",
+    "@temporalio/activity": "^1.28.0",
+    "@temporalio/client": "^1.28.0",
+    "@temporalio/workflow": "^1.28.0",
+    "yaml": "2.9.1"
   }
 }

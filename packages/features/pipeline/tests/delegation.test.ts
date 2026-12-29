@@ -198,15 +198,15 @@ for (const part of [false, true])
         commandKey: crypto.randomUUID(),
       });
       const result = await item.result();
-      if (part)
+      if (part) {
         if (calls(item)[1]?.part?.outcome !== "failed") expect.unreachable();
-        else {
-          expect(result.item).toMatchObject({ tag: "failed", reasonRef: "run_needs_another_provider" });
-          expect((await item.sent()).at(-1)?.payload).toMatchObject({
-            kind: "cancel",
-            causeRef: "unfinishable",
-          });
-        }
+      } else {
+        expect(result.item).toMatchObject({ tag: "failed", reasonRef: "run_needs_another_provider" });
+        expect((await item.sent()).at(-1)?.payload).toMatchObject({
+          kind: "cancel",
+          causeRef: "unfinishable",
+        });
+      }
     });
   });
 
@@ -306,7 +306,7 @@ test("a second revocation while draining still ends the split as revoked", async
     await revoke(item);
     await item.command({ variant: "pause" });
     await revoke(item, "again");
-    await lab.env.client.withDeadline(Date.now() + 5000, () => item.command({ variant: "resume" }));
+    await item.command({ variant: "resume" });
     await item.finishRun(assignmentId);
     expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
   });

@@ -7,6 +7,7 @@ import {
 import { DIGEST_A, DIGEST_B, OWNER_ACTOR, PROJECT_ID } from "../packages/domain/ledger/tests/fixtures.ts";
 import { incident } from "../packages/domain/work/tests/pack.ts";
 
+// An approved empty case must still finish after a restart.
 test("the incident work type routes an approved empty case to close after rebuilding", () => {
   const rotation = {
     projectId: PROJECT_ID,

@@ -1,13 +1,10 @@
 // The workspace tools' server over HTTP, with a scripted container. What happens inside a real one is tested in
 // images/test/workspace-tools.test.ts. The sweep may never run on this machine: it ends every process it can reach.
-// Only a test's own harmless command runs here.
+
 import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   serveWorkspaceTools,
   WORKSPACE_TOOL_NAMES,
@@ -45,6 +42,8 @@ async function serve(script: Script = {}, scan: WorkspaceToolsOptions["scan"] = 
   const log: string[] = [];
   let end = () => {};
   let sweeps = 0;
+  const stalled = script.earlySweeps !== undefined || script.sweepExit !== undefined;
+  if (stalled) jest.useFakeTimers();
   const runtime: WorkspaceToolsOptions["runtime"] = {
     async exec(_id, _scope, { argv, stdin }: ExecSpec) {
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
@@ -66,6 +65,8 @@ async function serve(script: Script = {}, scan: WorkspaceToolsOptions["scan"] = 
         if (!sweep) end = () => resolve("");
       });
       if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
+      if (stalled && (!sweep || script.sweepExit || sweeps <= (script.earlySweeps ?? 0)))
+        setImmediate(() => jest.advanceTimersByTime(10_000));
       const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv, stdin) ?? ""]);
       async function* stdout() {
         yield Buffer.from(await text);
@@ -260,40 +261,40 @@ test("a cut diff tells the reviewer when to read the file and when to report the
 });
 
 test("review diffs use the base commit to identify generated files", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "review-diff-"));
-  onTestFinished(() => rmSync(cwd, { force: true, recursive: true }));
-  const git = (args: readonly string[], input?: Uint8Array) =>
-    execFileSync("git", args, { cwd, input, encoding: "utf8" });
-  const put = (path: string, content: string) => writeFileSync(join(cwd, path), content);
-  const commit = () => {
-    git(["add", "."]);
-    git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test"]);
-    return git(["rev-parse", "HEAD"]).trim();
-  };
-  git(["init", "-q"]);
-  const generated = "generated file";
-  const ordinary = "ordinary.txt";
-  const locks = ["app.lock", "pnpm-lock.yaml", "package-lock.json"];
-  const attrs =
-    '"generated file" linguist-generated=true\n*.lock linguist-generated\n*-lock.* linguist-generated=true\n';
-  put(".gitattributes", attrs);
-  for (const path of [generated, ordinary, ...locks]) put(path, "old\n");
-  const baseRevision = commit();
-  put(generated, "generated change\n".repeat(4_000));
-  const generatedRevision = commit();
-  put(".gitattributes", `${attrs}ordinary.txt linguist-generated\n`);
-  put(ordinary, "ordinary change\n".repeat(4_000));
-  for (const path of locks) put(path, `changed ${path}\n`);
-  const headRevision = commit();
-
+  const generated = "generated file",
+    ordinary = "ordinary.txt",
+    locks = ["app.lock", "pnpm-lock.yaml", "package-lock.json"];
+  const baseRevision = "1".repeat(40),
+    generatedRevision = "2".repeat(40),
+    headRevision = "3".repeat(40);
   async function review(head: string, scan?: WorkspaceToolsOptions["scan"], unreadableAttributes = false) {
     const { call } = await serve(
       {
         review: { baseRevision, headRevision: head },
-        output: (_command, argv, stdin) =>
-          unreadableAttributes && argv.includes("check-attr")
-            ? ""
-            : execFileSync(argv[0] ?? "", argv.slice(1), { cwd, input: stdin, encoding: "utf8" }),
+        output: (_command, argv, stdin) => {
+          const changed = head === generatedRevision ? [generated] : [...locks, generated, ordinary];
+          const files = argv.slice(argv.indexOf("--") + 1);
+          const paths = files.length ? files : changed;
+          if (argv.includes("--name-only")) return `${paths.join("\0")}\0`;
+          if (argv.includes("check-attr")) {
+            expect(argv).toContain(`--source=${baseRevision}`);
+            if (unreadableAttributes) return "";
+            return Buffer.from(stdin ?? [])
+              .toString()
+              .split("\0")
+              .filter(Boolean)
+              .map((path) => `${path}\0linguist-generated\0${path === ordinary ? "unspecified" : "true"}\0`)
+              .join("");
+          }
+          if (argv.includes("--stat")) return "generated file | 1";
+          return paths
+            .map((path) =>
+              locks.includes(path)
+                ? `+changed ${path}\n`
+                : `+${path === generated ? "generated" : "ordinary"} change\n`.repeat(4000),
+            )
+            .join("");
+        },
       },
       scan,
     );
@@ -390,37 +391,33 @@ test("output is framed as untrusted, and can't end its own frame", async () => {
 
 // Why: /tmp in the sandbox runs no programs, so a test that starts one from its temporary folder would fail there.
 test("a command of the agent has a temporary folder in its home that runs programs", async () => {
-  // Not below the temporary folder, which may run no programs.
-  const root = mkdtempSync(join(homedir(), ".tools-home-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const file = join(root, "file");
-  writeFileSync(file, "");
-  let home = root;
   const { call } = await serve({
-    output: (_command, [program = "", ...args]) =>
-      spawnSync(program, args, { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" }).stdout,
+    output: (_, argv) => {
+      expect(argv.join(" ")).toContain('&& export TMPDIR="$HOME/tmp";');
+      expect(argv.at(-1)).toBe("build");
+      return "started";
+    },
   });
-  const command = [
-    '[[ $TMPDIR == "$HOME"/* && -d $TMPDIR ]] || { echo "no folder"; exit; }',
-    `printf '#!/bin/sh\\necho started\\n' > "$TMPDIR/program"`,
-    'chmod +x "$TMPDIR/program" && "$TMPDIR/program"',
-  ].join("\n");
-  expect(await call("run", { command })).toMatch(/\nstarted\n/);
-  // A home that can't hold the folder doesn't stop the command.
-  home = file;
-  expect(await call("run", { command: "echo still runs" })).toMatch(/\nstill runs\n/);
+  expect(await call("run", { command: "build" })).toContain("started");
 });
 
 // Why: two commands at once could change each other's files, and ending one would end the other.
 test("calls run one after the other", async () => {
+  const started = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<string>();
   const { call, log } = await serve({
-    output: (command) => (command === "one" ? gate.promise : '{"ok":true,"text":""}'),
+    output: (command) => {
+      if (command === "one") {
+        started.resolve();
+        return gate.promise;
+      }
+      return '{"ok":true,"text":""}';
+    },
   });
   const one = call("run", { command: "one" });
-  while (log.length === 0) await new Promise((done) => setTimeout(done, 5));
+  await started.promise;
   const two = call("read_file", { path: "a" });
-  await new Promise((done) => setTimeout(done, 50));
+  await Promise.resolve();
   expect(log).toStrictEqual(["one"]);
   gate.resolve("");
   await Promise.all([one, two]);

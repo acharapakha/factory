@@ -29,7 +29,7 @@ const gemini = (...buckets: object[]) => answer({ name: "Gemini Models", buckets
 
 async function read(usage: unknown) {
   fake.set({ usage });
-  const seen = await readQuota("account-1", await fake.program(), fake.home, 20_000);
+  const seen = await readQuota("account-1", await fake.program(), fake.home, 20_000, undefined, fake.host);
   if (!validateQuotaObservation(seen)) expect.unreachable();
   expect(checkRules(seen)).toStrictEqual([]);
   if (seen.providerAccountRef !== "account-1") expect.unreachable();

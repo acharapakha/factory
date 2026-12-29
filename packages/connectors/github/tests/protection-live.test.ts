@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { auditProtection, readConfig } from "./protection.live.ts";
+import { auditProtection, readConfig } from "./protection-audit.ts";
 
 // Why: the test timer cannot interrupt a synchronous command, and CLI errors may contain local details.
 test("live guard configuration bounds both CLI commands and redacts their failures", () => {
@@ -20,11 +20,14 @@ test("live guard configuration bounds both CLI commands and redacts their failur
 
 // Why: the absent-check probe must see the branch rules to prove that the name is absent.
 test("live guard audit refuses an unreadable branch rules response for the absent check", async () => {
-  const config = readConfig({
-    GITHUB_ACCOUNT: "octo",
-    GITHUB_REPO: "octo/widget",
-    GITHUB_EXPECT_GUARD: "not_enforced",
-  });
+  const config = readConfig(
+    {
+      GITHUB_ACCOUNT: "octo",
+      GITHUB_REPO: "octo/widget",
+      GITHUB_EXPECT_GUARD: "not_enforced",
+    },
+    () => expect.unreachable(),
+  );
   let rulesReads = 0;
   const sha = "a".repeat(40);
   const fetchPage = async (request: Request) => {

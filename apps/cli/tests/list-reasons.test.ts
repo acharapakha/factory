@@ -1,13 +1,7 @@
-import { expect, onTestFinished, test } from "bun:test";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const EXAMPLE = new URL("../../../packages/contracts/fixtures/valid/work/WorkList/two-items.json", import.meta.url);
@@ -33,7 +27,7 @@ async function listOf(rows: readonly Ended[]) {
     progress: { projectId: "proj-1", itemId, pullRequest: { variant: "none" } },
   }));
   const page = { projectId: "proj-1", items };
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -45,19 +39,9 @@ async function listOf(rows: readonly Ended[]) {
     if (pathname === `${PROJECT}/work`) return send(page);
     return response.writeHead(404).end();
   });
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-  const run = (...args: string[]) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      execFile(process.execPath, [MAIN, "list", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-        resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-    });
+
+  const env = await factoryEnvironment(baseUrl);
+  const run = (...args: string[]) => cli(env, ["list", ...args]);
   return { page, run };
 }
 
@@ -74,6 +58,7 @@ test("list says why a ticket failed", async () => {
   });
 });
 
+// Why: An unfamiliar cancellation code can still help diagnose a failure.
 test("list shows a reason code of a cancelled ticket that it doesn't know", async () => {
   const { run } = await listOf([["item-1", "cancelled", "new_reason"]]);
   expect((await run()).stdout).toBe(`Ended:
@@ -82,6 +67,7 @@ test("list shows a reason code of a cancelled ticket that it doesn't know", asyn
 `);
 });
 
+// Why: A missing reason must not hide the rest of the list.
 test("list gives one line without a reason, and to a ticket that did not fail", async () => {
   const { run } = await listOf([
     ["item-failed", "failed"],
@@ -95,6 +81,7 @@ test("list gives one line without a reason, and to a ticket that did not fail", 
 `);
 });
 
+// Why: An item must never inherit another item's reason.
 test("list --json keeps each row's own reason", async () => {
   const { page, run } = await listOf([["item-1", "failed", "ci_failed"]]);
   const [item] = JSON.parse((await run("--json")).stdout).items;
