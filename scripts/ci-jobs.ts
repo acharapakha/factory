@@ -3,9 +3,10 @@
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
-// Only pull_request, draft and merge_group need the changed paths, each ended by NUL.
+// Only pull_request, draft and merge_group need the changed paths, each ended by NUL. BASE names the commit they are
+// compared with.
 // A proven push needs the release packages. Other pushes and dispatches run everything.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -497,7 +498,7 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
       [SHELL, "scripts/isolation-reporter.ts", "packages/testkit/src/isolation-manifest.ts"].includes(path)
     )
       return path;
-    if (isText(path) || deleted(path)) continue;
+    if (isText(path) || deleted(path) || exported(path)) continue;
     if (!existsSync(path) || isUnexplained(path)) return `${path} (nothing shows who reads it)`;
   }
   return undefined;
@@ -561,9 +562,33 @@ type Needs = Record<string, { result: string; outputs: Record<string, string> }>
 /** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
 const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
 export const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
+/** Subpaths that each lead to one source file, and nothing else that Node allows. */
+const isPlain = (exports: unknown): exports is Record<string, string> =>
+  typeof exports === "object" &&
+  exports !== null &&
+  !Array.isArray(exports) &&
+  Object.entries(exports).every(
+    ([name, file]) => /^\.(\/[^*]+)?$/.test(name) && typeof file === "string" && /^\.\/[^*]+\.ts$/.test(file),
+  );
+/**
+ * The newly exported files, when that is all that differs between a package's manifest and BASE. They stand for the
+ * manifest then. A redirected or lost export can change what others get, so it isn't one. discover decides the same way.
+ */
+function exported(path: string): string[] | undefined {
+  const { BASE: base } = process.env;
+  if (!base || !/^(apps|packages)\/[^/]+\/package\.json$/.test(path) || !existsSync(path)) return;
+  const { status, stdout } = spawnSync("git", ["show", `${base}:${path}`], { encoding: "utf8" });
+  if (status !== 0) return;
+  const { exports: before = {}, ...rest } = JSON.parse(stdout);
+  const { exports: after = {}, ...now } = JSON.parse(readFileSync(path, "utf8"));
+  if (!isDeepStrictEqual(rest, now) || !isPlain(before) || !isPlain(after)) return;
+  const added = Object.keys(after).filter((name) => !Object.hasOwn(before, name));
+  if (added.length === 0 || !isDeepStrictEqual({ ...after, ...before }, after)) return;
+  return added.map((name) => join(dirname(path), after[name] ?? ""));
+}
 const globalChange = (path: string) =>
   path === "scripts/ci-jobs.ts" ||
-  /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
+  (/(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) && !exported(path)) ||
   !/^(?:apps\/|packages\/|docs\/|deploy\/local\/|images\/|scripts\/|[^/]+\.md$|\.github\/dependabot\.yml$)/.test(path);
 
 /** Packages whose full scripts discover must request. */
@@ -575,21 +600,6 @@ function packagesOf(event: string, changed: readonly string[]): string[] {
     .filter((path) => /^(apps|packages)\/[^/]+\/package\.json$/.test(path))
     .map((path) => dirname(path))
     .filter((dir) => all || touched.has(dir));
-}
-
-/** The packages that depend on these, directly or through others. Their types can break. */
-function dependentsOf(folders: readonly string[]): string[] {
-  const all = packagesOf("push", []).map((dir) => {
-    const { name, dependencies, devDependencies } = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
-    return { dir, name, needs: Object.keys({ ...dependencies, ...devDependencies }) };
-  });
-  const found = new Set(folders);
-  // The set grows while it is read.
-  for (const folder of found) {
-    const name = all.find(({ dir }) => dir === folder)?.name;
-    for (const { dir, needs } of all) if (needs.includes(name)) found.add(dir);
-  }
-  return [...found].filter((dir) => !folders.includes(dir));
 }
 
 /** Tests that need other packages in a way that their text doesn't show. */
@@ -650,7 +660,6 @@ export function affected(files: string[]) {
     ),
   );
   const full = packagesOf("pull_request", files);
-  const typed = dependentsOf(full);
   return (name: string) => {
     if (name === "audit")
       return files.some((path) =>
@@ -664,11 +673,9 @@ export function affected(files: string[]) {
           ".github/workflows/ci.yml",
         ].includes(path),
       );
-    const match = /^package \(([^)]+)\) \/ (.+)$/.exec(name);
-    if (match) {
-      const folders = match[2] === "typecheck" ? [...full, ...typed] : full;
-      return folders.some((dir) => dir.endsWith(`/${match[1]}`));
-    }
+    const match = /^package \(([^)]+)\) \/ /.exec(name);
+    if (match) return full.some((dir) => dir.endsWith(`/${match[1]}`));
+    if (name === "typecheck") return full.length > 0;
     if (name.startsWith("launcher-tests (")) return names.has("launcher-tests");
     return long.includes(name.split(" ")[0] ?? "") ? names.has(name) : true;
   };
@@ -697,11 +704,11 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   });
   if (proven && (!packages || packages.length !== full.length || prepare.outputs.packages !== prepare.outputs.releases))
     return ["the release packages do not match"];
-  const left = (proven ? full : [...full, ...dependentsOf(full)]).filter((folder) => {
+  const left = full.filter((folder) => {
     const entry = packages?.find(({ dir }) => dir === folder);
     const { scripts = {}, ci } = JSON.parse(readFileSync(`${folder}/package.json`, "utf8"));
     if (proven && !entry?.publishable) return true;
-    const wanted = full.includes(folder) ? Object.keys(scripts) : scripts.typecheck ? ["typecheck"] : [];
+    const wanted = Object.keys(scripts);
     if (!wanted.every((script) => entry?.scripts?.includes(script))) return true;
     const count = ci?.testShards ?? 1;
     const shards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
@@ -709,7 +716,7 @@ export function problems(needs: Needs, event: string, changed: readonly string[]
   });
   if (left.length > 0) return [`prepare left out ${left.join(", ")}`];
   const asked: Record<string, unknown[] | null | undefined> = { ...jobs, package: packages };
-  const always = ["prepare", "audit", "lint", "boundaries", "security", "cross-package"];
+  const always = ["prepare", "audit", "lint", "typecheck", "boundaries", "security", "cross-package"];
   const chosen = ["package", ...long];
   const missing = [...always, ...chosen].filter((name) => !needs[name]).map((name) => `${name} is not a part of ci-ok`);
   return [
@@ -728,7 +735,7 @@ function changedFiles(event: string, file: string): string[] {
   const text = readFileSync(file, "utf8");
   const changed = text.split("\0");
   if (changed.pop() !== "") throw new Error("The list of changed files is cut off");
-  return changed;
+  return unique([...changed, ...changed.flatMap((path) => exported(path) ?? [])]);
 }
 
 if (process.argv[1] === import.meta.filename) {

@@ -71,5 +71,6 @@ export {
   type WorkEdge,
 } from "./routing.ts";
 export { type StageEvent, type StageState, stageTransition, type TraversalOutcome } from "./stage-traversal.ts";
+export { readSuggestions, type Suggestion } from "./suggestions.ts";
 export { type TaskEvent, type TaskFailure, type TaskOutcome, type TaskState, taskTransition } from "./task.ts";
 export { type DeepReadonly, type DefinitionError, type ValidWorkType, validateWorkType } from "./work-type.ts";

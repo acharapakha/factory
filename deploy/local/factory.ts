@@ -1548,11 +1548,21 @@ export async function up(
   }
 }
 
+/** Ends the board of a running factory. Its supervisor then starts it again. */
+async function endBoard(at: Places) {
+  const running = await leftOver(at);
+  const board = running.find(({ name }) => name === "board");
+  if (!board || !(await Promise.all(running.map(liveLauncher))).includes(true)) return false;
+  process.kill(board.pid, "SIGTERM");
+  return true;
+}
+
 /** The board's own program makes the code, whether the factory runs or not. */
 async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
   const problem = folderProblem(at.home);
   if (problem !== undefined) throw new Error(problem);
-  if (args[0] === "install" && args.length <= 2) return installBoard(at.home, args[1]);
+  if (args[0] === "install" && args.length <= 2)
+    return installBoard(at.home, args[1], env.FACTORY_BOARD_APP ? undefined : () => endBoard(at));
   if (args.length) throw new Error("Usage: pnpm factory:board [install [version]]");
   const board = findBoard(at.home, env);
   if ("problem" in board) throw new Error(board.problem);
