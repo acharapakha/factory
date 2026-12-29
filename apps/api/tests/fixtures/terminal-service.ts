@@ -468,6 +468,15 @@ export function terminalFixture(scenario: string) {
       },
     ],
     [
+      "GetWorkPath",
+      () => ({
+        projectId: "proj-1",
+        itemId: "item-1",
+        ...(scenario === "slot-wait" && { earlierChange: true }),
+        passes: [],
+      }),
+    ],
+    [
       "GetTicketQueue",
       (_principal, input) => {
         const at = new Date(Date.now() - 3 * 3_600_000).toISOString();

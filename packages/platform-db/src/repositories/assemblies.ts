@@ -8,7 +8,7 @@ import type { StoredTurn } from "../statements/runs.ts";
 import { runSnapshot, tokenAndPolicy } from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
-import { labelCursor } from "./evidence.ts";
+import { labelCursor, raise } from "./evidence.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { assertFence, bytes, execution, isLive, json, type LabelRules } from "./runs.ts";
 import { checkedLayer } from "./settings.ts";
@@ -96,6 +96,9 @@ export async function recordAssembly(
     await tx.query(sql.saveRun, projectId, ...identity);
     if (!(await tx.query(sql.matchingRun, ...identity))[0]) conflict();
     if ("assembly" in data && "assemblyDigest" in result) {
+      // Stored with the launch, so no run sees the earlier change without its labels.
+      const earlier = data.content.workspace?.earlier;
+      if (earlier) await raise(tx, { kind: "run", id: fence.runId }, earlier.labels, "earlier_try");
       if (request.resumeFromDigest) {
         const [original] = await tx.query(sql.session, sessionId);
         if (!original || !isDeepStrictEqual(original, data) || original.assembly.attemptId === fence.attemptId)

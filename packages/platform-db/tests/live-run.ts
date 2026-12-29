@@ -85,11 +85,7 @@ export async function openProject(t: TestContext) {
 export type LiveProject = Awaited<ReturnType<typeof openProject>>;
 
 /** Words of the owner about an item. As in a real installation, their login names another instance than the services. */
-export async function openOwner({
-  db,
-  asOwner,
-  projectId,
-}: Pick<LiveProject, "db" | "asOwner" | "projectId" | "provenance">) {
+export async function openOwner({ db, asOwner, projectId }: Pick<LiveProject, "db" | "asOwner" | "projectId">) {
   const actor = { instanceId: "owners-login", actorId: "owner", kind: "human" } as const;
   const key = digest(actor).slice(7);
   await asOwner("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);

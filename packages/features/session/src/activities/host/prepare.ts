@@ -124,7 +124,10 @@ export async function prepare(
     if (resources.plan.workspace === "isolated_clone") await author(box);
     const revision = source.repository?.baseRevision;
     const writer = content.writer && resources.plan.workspace === "isolated_clone";
-    const note = await fresh.take(receipt, revision, writer ? box : undefined);
+    const earlier = writer && revision && workspace?.earlier;
+    const note =
+      (await fresh.take(receipt, revision, writer ? box : undefined)) ??
+      (earlier ? await fresh.goOn(box, revision, earlier.diffDigest) : undefined);
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");

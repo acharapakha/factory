@@ -1511,6 +1511,8 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "draftRevision",
   "drainedRequestCount",
   "draining",
+  "earlier",
+  "earlierChange",
   "edgeId",
   "edgeMappings",
   "edges",
