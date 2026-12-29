@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type {
   BaseJoinRequest,
+  RoundSettlementRequest,
   RoundState,
   StepDispatchRequest,
   TransitionRecordRequest,
@@ -81,11 +82,31 @@ describe("a change that is published first", () => {
         const { host, fakes } = publishing();
         const store = healthy();
         const { "pipeline.readRound.v1": read, "pipeline.recordTransition.v1": record } = store;
-        const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+        const { "effect.dispatch.v1": dispatch, "effect.settleRound.v1": probe } = fakes;
         if (!read || !record || !dispatch || !probe) expect.unreachable();
         let shipment: RoundState["shipment"];
         let sentPush: StepDispatchRequest | undefined;
         let completedPublication: RoundState["completedPublication"];
+        const probePublication = async (input: RoundSettlementRequest) => {
+          const result = await probe(input);
+          if (shipment && sentPush && input.stepId === "push") {
+            const { operationKey, approval } = sentPush;
+            if (!approval) expect.unreachable();
+            shipment = {
+              ...shipment,
+              stepId: "pr",
+              publication: {
+                operationKey,
+                approval: { ...approval, stepScopeDigest: stepDigest("pr", operationKey) },
+              },
+            };
+          } else if (input.stepId === "pr") {
+            if (!legacy && sentPush && shipment)
+              completedPublication = { operationKey: sentPush.operationKey, traversalId: shipment.traversalId };
+            shipment = undefined;
+          }
+          return result;
+        };
         await lab.item(
           given,
           {
@@ -121,26 +142,8 @@ describe("a change that is published first", () => {
               }
               return result;
             },
-            "effect.probe.v1": async (input) => {
-              const result = await probe(input);
-              if (shipment && sentPush && input.stepId === "push") {
-                const { operationKey, approval } = sentPush;
-                if (!approval) expect.unreachable();
-                shipment = {
-                  ...shipment,
-                  stepId: "pr",
-                  publication: {
-                    operationKey,
-                    approval: { ...approval, stepScopeDigest: stepDigest("pr", operationKey) },
-                  },
-                };
-              } else if (input.stepId === "pr") {
-                if (!legacy && sentPush && shipment)
-                  completedPublication = { operationKey: sentPush.operationKey, traversalId: shipment.traversalId };
-                shipment = undefined;
-              }
-              return result;
-            },
+            "effect.probe.v1": probePublication,
+            "effect.settleRound.v1": probePublication,
           },
           async (item) => {
             await approve(item, "publish-1");

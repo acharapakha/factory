@@ -347,6 +347,11 @@ export function healthy(denied = () => false): Fakes {
       targetRef: targetOf(stepId),
       evidenceRef: "ev-probe",
     }),
+    "effect.settleRound.v1": async ({ stepId }) => ({
+      variant: "present_matching",
+      targetRef: targetOf(stepId),
+      evidenceRef: "ev-probe",
+    }),
     "effect.reconcile.v1": async ({ operationId, stepId }) => ({
       operationId,
       stepId,

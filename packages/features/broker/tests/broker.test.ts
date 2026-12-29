@@ -1446,11 +1446,10 @@ describe("broker", () => {
     expect(await f.ask()).toMatchObject({ receiptState: "proposed", recoveryRef: "in_merge_queue" });
     const { operationId } = f.store.op;
     const probe = () =>
-      f.api["effect.probe.v1"]({
+      f.api["effect.settleRound.v1"]({
         operationId,
         stepId: "merge",
         scope: f.proposal.scope,
-        from: "round",
       });
     await expect(probe()).resolves.toMatchObject({ code: "pending" });
     f.merged();

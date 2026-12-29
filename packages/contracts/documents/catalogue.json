@@ -409,6 +409,12 @@
       "major": 1,
       "digest": "sha256:3053e68fb88422878a99114936264df3bc3a9580a692f211b11ada16878c9be5"
     },
+    "urn:factory:effects:RoundSettlementRequest:1": {
+      "family": "effects",
+      "name": "RoundSettlementRequest",
+      "major": 1,
+      "digest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34"
+    },
     "urn:factory:effects:StepDispatchRequest:1": {
       "family": "effects",
       "name": "StepDispatchRequest",
@@ -425,7 +431,7 @@
       "family": "effects",
       "name": "StepProbeRequest",
       "major": 1,
-      "digest": "sha256:df349964cd1ae60c3c03d348846709643ee3520f18c0f44a1dc14e780ac58070"
+      "digest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd"
     },
     "urn:factory:effects:StepReconciliation:1": {
       "family": "effects",
@@ -3653,7 +3659,7 @@
       "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:effects:StepProbeRequest:1",
-      "inputDigest": "sha256:df349964cd1ae60c3c03d348846709643ee3520f18c0f44a1dc14e780ac58070",
+      "inputDigest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd",
       "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
       "outputDigests": {
         "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
@@ -3709,6 +3715,27 @@
       "evidence": ["StepReconciled"],
       "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE"],
       "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.settleRound.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:effects:RoundSettlementRequest:1",
+      "inputDigest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34",
+      "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
+      "outputDigests": {
+        "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
+        "urn:factory:effects:ProbeFailure:1": "sha256:7192bd7ea3e6c3c8eb3025c6a5944433232a7d23ba93e325e5df74eb6ae92d0e"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepProbed"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
       "version": "1.0.0"
     },
     {

@@ -46,6 +46,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "effect.probe.v1": { workflows: ["work_item", "promotion", "reconciler"], ...SCOPE },
   "effect.propose.v1": { workflows: ["work_item", "human_step", "promotion"], ...SCOPE },
   "effect.reconcile.v1": { workflows: ["work_item", "human_step", "promotion", "reconciler"], ...SCOPE },
+  "effect.settleRound.v1": { ...itemOnly, ...SCOPE },
   "gate.assess.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
   "gate.joinBase.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.outsideReview.v1": { ...itemOnly, ...SCOPE },

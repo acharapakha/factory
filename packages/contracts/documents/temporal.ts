@@ -13,6 +13,7 @@ import type { RecordSummaryResult } from "../generated/types/context/RecordSumma
 import type { EffectProposal } from "../generated/types/effects/EffectProposal.ts";
 import type { ProbeFailure } from "../generated/types/effects/ProbeFailure.ts";
 import type { ProbeResult } from "../generated/types/effects/ProbeResult.ts";
+import type { RoundSettlementRequest } from "../generated/types/effects/RoundSettlementRequest.ts";
 import type { StepDispatchRequest } from "../generated/types/effects/StepDispatchRequest.ts";
 import type { StepDisposition } from "../generated/types/effects/StepDisposition.ts";
 import type { StepProbeRequest } from "../generated/types/effects/StepProbeRequest.ts";
@@ -243,6 +244,7 @@ export const activityNames = [
   "effect.probe.v1",
   "effect.propose.v1",
   "effect.reconcile.v1",
+  "effect.settleRound.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
   "gate.outsideReview.v1",
@@ -359,6 +361,7 @@ export const activities = {
   "effect.probe.v1": { kind: "activity", name: "effect.probe.v1", execution: "control" } as const,
   "effect.propose.v1": { kind: "activity", name: "effect.propose.v1", execution: "control" } as const,
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
+  "effect.settleRound.v1": { kind: "activity", name: "effect.settleRound.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
   "gate.outsideReview.v1": { kind: "activity", name: "gate.outsideReview.v1", execution: "control" } as const,
@@ -544,6 +547,7 @@ export interface AllActivities {
   readonly "effect.probe.v1": (input: StepProbeRequest) => Promise<ProbeResult | ProbeFailure>;
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
+  readonly "effect.settleRound.v1": (input: RoundSettlementRequest) => Promise<ProbeResult | ProbeFailure>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
   readonly "gate.outsideReview.v1": (input: RecordAcceptedInput) => Promise<OutsideReview>;

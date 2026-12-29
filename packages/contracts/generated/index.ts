@@ -66,6 +66,7 @@ export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
 export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
+export type { RoundSettlementRequest } from "./types/effects/RoundSettlementRequest.ts";
 export type { StepDispatchRequest } from "./types/effects/StepDispatchRequest.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { StepProbeRequest } from "./types/effects/StepProbeRequest.ts";
@@ -662,6 +663,7 @@ export {
   validateProbeFailure,
   validateProbeResult,
   validateReceiptState,
+  validateRoundSettlementRequest,
   validateStepDispatchRequest,
   validateStepDisposition,
   validateStepProbeRequest,
