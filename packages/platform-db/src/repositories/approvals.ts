@@ -12,6 +12,7 @@ import { type FindingReturnRecord, type SentBack, save } from "../statements/shi
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
+import { carriedApproval } from "./carried.ts";
 import { appendEntries, labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type Reads, reads } from "./reads.ts";
@@ -495,18 +496,21 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const approval = await read.approval(approvalId);
         const effect = await read.effect(operationId);
         if (
+          !approval ||
           effect?.state !== "superseded_by_route" ||
-          effect.bindingDigest !== approval?.bindingDigest ||
-          !isDeepStrictEqual(effect.proposal.scope, { projectId: project, itemId, traversalId }) ||
-          !state.scope.steps.every((step) => step.operationKey === effect.proposal.operationKey)
+          !isDeepStrictEqual(effect.proposal.scope, { projectId: project, itemId, traversalId })
         )
           return changed;
+        const covered = state.scope.steps.every((step) => step.operationKey === effect.proposal.operationKey)
+          ? { scope: state.scope, bindingDigest: approval.bindingDigest }
+          : await carriedApproval(read, approval, effect, undefined);
+        if (!covered || effect.bindingDigest !== covered.bindingDigest) return changed;
         // An early refusal never reserves the merge. A late one must have given its use back.
         const uses = await tx.query(effects.invocations, approvalId);
-        const merge = state.scope.steps.find((step) => step.action === "merge");
+        const merge = covered.scope.steps.find((step) => step.action === "merge");
         if (
           !merge ||
-          !state.scope.steps.every((step) => {
+          !covered.scope.steps.every((step) => {
             const use = uses.find((row) => row.stepScopeDigest === step.stepScopeDigest);
             return step === merge ? !use || use.state === "released" : use?.state === "consumed";
           })

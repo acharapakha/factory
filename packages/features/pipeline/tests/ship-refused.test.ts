@@ -1,18 +1,18 @@
-// What never ships or never counts as delivered. In a process of its own for the reason that ship-stage.test.ts gives.
+// What never ships or never counts as delivered.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
+import type { WorkItemResult } from "../src/workflows/index.ts";
 import { approvalPending } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ACCEPTED, Lab, SHIP, shipPlan, stage, targetOf, task } from "./harness.ts";
 
-describe("the ends of the ship stage without a delivery", () => {
+describe("replaying histories that ended before same-item rounds", () => {
   let lab: Lab;
-  before(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  after(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const stagePlans = { build: stage(task("t1")), ship: SHIP };
 
@@ -21,20 +21,24 @@ describe("the ends of the ship stage without a delivery", () => {
     ["denied", "rejected"],
     ["expired", "approval_expired"],
   ] as const) {
-    test(`an approval that is ${state} ships nothing`, async () => {
+    it(`an approval that is ${state} ships nothing`, async () => {
       await lab.item({ stagePlans }, {}, async (item) => {
         await item.until("approval pending", approvalPending);
         await item.resolveApproval(state);
         await item.resolveApproval("approved");
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
-        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
+        expect(item.inputs("effect.dispatch.v1").length).toBe(0);
       });
     });
   }
 
   // Why: a plan that is refused or cannot be carried out must stop the item before anything is proposed.
-  const badPlans: readonly { name: string; plan: NonNullable<Fakes["gate.planShip.v1"]>; reason: string }[] = [
+  const badPlans: readonly {
+    name: string;
+    plan: NonNullable<Fakes["gate.planShip.v1"]>;
+    reason: NonNullable<WorkItemResult["lastEscalation"]>;
+  }[] = [
     {
       name: "is refused",
       plan: () => Promise.reject(ApplicationFailure.nonRetryable("no", "access_denied")),
@@ -50,17 +54,17 @@ describe("the ends of the ship stage without a delivery", () => {
     },
   ];
   for (const { name, plan, reason } of badPlans) {
-    test(`a plan that ${name} stops the item`, async () => {
+    it(`a plan that ${name} stops the item`, async () => {
       await lab.item({ stagePlans }, { "gate.planShip.v1": plan }, async (item) => {
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
-        assert.equal(item.inputs("effect.propose.v1").length, 0);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
+        expect(item.inputs("effect.propose.v1").length).toBe(0);
       });
     });
   }
 
   // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
-  const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
+  const missing: readonly { name: string; fakes: Fakes; reason: NonNullable<WorkItemResult["lastEscalation"]> }[] = [
     {
       name: "the gate passes without an owner",
       fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },
@@ -166,20 +170,20 @@ describe("the ends of the ship stage without a delivery", () => {
     },
   ];
   for (const { name, fakes, reason } of missing) {
-    test(`does not deliver when ${name}`, async () => {
+    it(`does not deliver when ${name}`, async () => {
       await lab.item({ stagePlans }, fakes, async (item) => {
         if (reason !== "no_approval") {
           await item.until("approval pending", approvalPending);
           await item.resolveApproval("approved");
         }
         const { item: end, lastEscalation } = await item.result();
-        assert.equal(end.tag, "failed");
-        assert.equal(lastEscalation, reason);
+        expect(end.tag).toBe("failed");
+        expect(lastEscalation).toBe(reason);
         // A step nobody knows to be sent is not probed, and its request keeps its attempt ID.
-        if (reason.startsWith("dispatch_")) assert.equal(item.inputs("effect.probe.v1").length, 0);
+        if (reason.startsWith("dispatch_")) expect(item.inputs("effect.probe.v1").length).toBe(0);
         const asks = item.inputs("effect.dispatch.v1");
-        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(125).fill(asks[0]));
-        if (reason === "dispatch_access_denied") assert.equal(asks.length, 1);
+        if (reason === "dispatch_unanswered") expect(asks).toStrictEqual(Array(125).fill(asks[0]));
+        if (reason === "dispatch_access_denied") expect(asks.length).toBe(1);
       });
     });
   }

@@ -11,12 +11,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
+import { type ChangeChecks, correctionForCheck, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
 import { leanLook } from "./lean-look.ts";
 import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
-import { failedChecks, type NamedChecks, runNamedChecks } from "./named-checks.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush, type PushInput } from "./push.ts";
@@ -180,7 +180,7 @@ async function freeze(
   id: string,
   revision: string,
   scope: PushInput["scope"] | undefined,
-  checks: NamedChecks | undefined,
+  checks: ChangeChecks | undefined,
   signal: AbortSignal,
 ) {
   const { resources, content, folders } = p;
@@ -289,7 +289,7 @@ export async function finish(
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
     final && revision && content.workspace && !isHelper && !delegating
-      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
+      ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
   const ran = await check(now);
   let checks = ran?.checks;
@@ -297,7 +297,7 @@ export async function finish(
   const { baseRevision, start } = content.workspace ?? {};
   const looks = now.final && !now.isHelper && !now.delegating && !start;
   const notes = [
-    ran && failedChecks(ran),
+    ran && correctionForCheck(ran),
     looks &&
       baseRevision &&
       now.wipCommit &&

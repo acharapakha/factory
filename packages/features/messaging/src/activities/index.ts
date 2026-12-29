@@ -246,7 +246,15 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content");
-    const content = objectiveContent(work, reason, words, returned, remarks, messages, delegationObjective);
+    const content = objectiveContent(
+      work,
+      reason,
+      words,
+      { ...returned, carryOmitted: found.carryOmitted === true },
+      remarks,
+      messages,
+      delegationObjective,
+    );
     return recordTurnObjective(
       context,
       request,

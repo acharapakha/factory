@@ -13,8 +13,10 @@
     "public-text": "node scripts/public-text.ts",
     "format": "biome check --write .",
     "typecheck": "tsc -p scripts && tsc -p deploy/local && turbo run typecheck",
-    "test": "turbo run test",
-    "test:changed": "node scripts/test-changed.ts",
+    "test": "turbo run test --concurrency=1 --continue=always && turbo_status=0 || turbo_status=$?; pnpm run test:scripts && exit \"$turbo_status\"",
+    "test:changed": "bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test",
+    "check:changed": "status=0; for check in test:changed typecheck boundaries boundaries:bundle lint public-text; do pnpm run \"$check\" || status=1; done; exit \"$status\"",
+    "test:scripts": "bun test --parallel ./scripts/*.test.ts ./deploy/local/test/*.test.ts",
     "build": "turbo run build",
     "boundaries": "node packages/tooling/boundaries/src/cli.ts check",
     "boundaries:bundle": "node packages/tooling/boundaries/src/cli.ts bundle",
@@ -35,9 +37,12 @@
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "@biomejs/biome": "^2.6.12",
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "ajv": "8.20.0",
+    "bun": "^1.5.0",
     "turbo": "^2.11.17",
     "typescript": "^7.1.2"
   }

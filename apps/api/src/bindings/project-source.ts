@@ -39,7 +39,7 @@ const unsupported = (capability: string) => async (): Promise<WorkSourceResult<n
 });
 
 /** Locks a plan publisher to the plan's own team and checks both ends of every blocking link before it is made. */
-function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
+export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
   return {
     capabilities: () => ({
       port: "work-source",

@@ -13,10 +13,11 @@ export const askClaude = (
   { rules, text }: { readonly rules: string; readonly text: string },
   timeoutMs: number,
   signal: AbortSignal,
+  run = runBounded,
 ): Promise<string | undefined> =>
   faultsOf(RuntimeFault).outward(async () => {
     const env = sessionEnvironment(process.env, tmpdir());
     const command = { path, args: questionArguments(rules), env, cwd: "/", input: text };
-    const said = await runBounded(command, timeoutMs, ANSWER_BYTES, signal);
+    const said = await run(command, timeoutMs, ANSWER_BYTES, signal);
     return said.code === 0 ? said.stdout : undefined;
   });

@@ -6,6 +6,7 @@ import {
   type ItemId,
   implementActivity,
   type Labels,
+  type RoundState,
   registerActivities,
   type StageAssessment,
   type StageRequest,
@@ -16,6 +17,7 @@ import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/f
 import {
   endDeliveryWait,
   type ProjectContext,
+  type Reads,
   readReceipt,
   readTogether,
   recordItemTransition,
@@ -25,14 +27,14 @@ import {
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { stageChange } from "./change.ts";
+import { assessChangeCheck, failedChangeCheck, stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
 export { isBigChange } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { stageChange };
+export { assessChangeCheck, failedChangeCheck, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -41,12 +43,13 @@ export interface PipelineOptions {
   readonly producer: ActorRef;
   readonly servingBuild: string;
   /**
-   * Closes the approvals an item left open when it was cancelled or ended. It runs after that is stored, and again when
-   * that is repeated.
+   * Closes any approvals left open at the end of the item or before entering another round.
    */
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
+  readonly lastChange?: (itemId: ItemId, read: Reads) => Promise<string | undefined>;
+  readonly refresh?: () => Promise<{ repository: string; baseRevision: string } | undefined>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
   readonly joinLabels?: (left: Labels, right: Labels) => Labels;
@@ -84,6 +87,8 @@ export function pipelineActivities({
   producer,
   servingBuild,
   closeApprovals,
+  lastChange,
+  refresh,
   isAccepted,
   hostId,
   readResult,
@@ -100,6 +105,78 @@ export function pipelineActivities({
     return { variant: "command", commandId, correlationId: causation.correlationId };
   }
 
+  async function denied(read: Reads, itemId: ItemId) {
+    if ((await read.direction(itemId))?.choice === "decline") return true;
+    const id = await read.latestApprovalId(itemId);
+    return (
+      !!id &&
+      (await read.approval(id))?.state.tag === "denied" &&
+      !(await read.sentBack(itemId)).some((entry) => entry.approvalId === id)
+    );
+  }
+
+  function readRound(itemId: ItemId): Promise<RoundState> {
+    return readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      const traversalId = item?.route.at(-1)?.traversalId;
+      const delivery = traversalId ? await read.roundShipment(itemId, traversalId) : null;
+      const position = {
+        status: item?.status ?? "received",
+        revision: item?.revision ?? 0,
+        denied: await denied(read, itemId),
+        implemented: item?.route.some(({ stageId }) => stageId === "implement") ?? false,
+      } satisfies RoundState;
+      if (delivery?.merged) {
+        const { operationId, operationKey, approvalId, traversalId, stepId } = delivery;
+        return {
+          ...position,
+          mergedOperationId: operationId,
+          ...(approvalId && {
+            mergedAcceptance: {
+              scope: { projectId: context.projectId, itemId, traversalId },
+              operationKey,
+              approvalId,
+              mergeStepId: stepId,
+            },
+          }),
+        };
+      }
+      const headRevision = await lastChange?.(itemId, read);
+      const round = { ...position, ...(headRevision && { headRevision }) };
+      if (!delivery) return round;
+      const { operationId, traversalId: oldTraversal, stepId, operationKey } = delivery;
+      if (delivery.published) return { ...round, completedPublication: { traversalId: oldTraversal, operationKey } };
+      const approvalId = delivery.dispatchable && traversalId === oldTraversal && delivery.approvalId;
+      const approval = approvalId ? (await read.approval(approvalId))?.state : undefined;
+      const step = approval?.scope.steps.find((step) => step.operationKey === operationKey && step.stepId === stepId);
+      const publication = approvalId &&
+        step && { operationKey, approval: { approvalId, stepScopeDigest: step.stepScopeDigest } };
+      return {
+        ...round,
+        shipment: { operationId, traversalId: oldTraversal, stepId, ...(publication && { publication }) },
+      };
+    });
+  }
+
+  async function restart(itemId: ItemId, traversalId: string, reason: string) {
+    const saved = await readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      return item?.route.find((step) => step.traversalId === traversalId)?.round;
+    });
+    if (saved) return saved;
+    const intake = await readTogether(context, (read) => read.intake(itemId));
+    if (!intake?.repository) return undefined;
+    if (!refresh) return fail("invalid_request", "Missing repository binding");
+    const refreshed = await refresh().catch(() => undefined);
+    if (!refreshed) return fail("stale_revision", "Cannot refresh the target branch");
+    const { repository, baseRevision } = refreshed;
+    if (repository !== intake.repository) return fail("invalid_request", "Repository changed during work");
+    await closeApprovals(itemId);
+    const { headRevision, denied } = await readRound(itemId);
+    if (denied) return fail("stale_revision", "The owner declined the work");
+    return { traversalId, reason, baseRevision, ...(headRevision && { headRevision }) };
+  }
+
   async function record(request: TransitionRecordRequest) {
     const { workflowId, effectSeq, itemId, commandKey } = request;
     // Without it a late record could undo a newer one.
@@ -111,12 +188,36 @@ export function pipelineActivities({
     if (!causation) return fail("invalid_request", "the transition names no cause");
     // Keep the queue decision out of the stored route.
     const entry = request.enteredStage;
+    if (
+      causation.variant === "request" &&
+      (request.toState === "stopping" || request.toState === "cancelled") &&
+      (causation.requestId !== itemId || !(await readTogether(context, (read) => denied(read, itemId))))
+    )
+      return fail("invalid_request", "No stored refusal for this item");
+    if (request.toState === "delivered" && !request.stageEvidence) {
+      if (causation.variant !== "operation") return fail("invalid_request", "Missing merge proof");
+      const merged = await readTogether(context, async (read) => {
+        const effect = await read.effect(causation.operationId);
+        return (
+          effect?.state === "complete" &&
+          effect.proposal.effectClass === "merge" &&
+          effect.proposal.scope.itemId === itemId &&
+          effect.proposal.scope.traversalId === (await read.item(itemId))?.route.at(-1)?.traversalId
+        );
+      });
+      if (!merged) return fail("invalid_request", "Missing completed merge");
+    }
+    const round = entry && request.reasonRef && (await restart(itemId, entry.traversalId, request.reasonRef));
     const receipt = await recordItemTransition(
       context,
       request,
       entry?.turnKind === undefined
         ? {}
-        : { turnKind: entry.turnKind, enter: { stageId: entry.stageId, traversalId: entry.traversalId } },
+        : {
+            ...(round && { round }),
+            turnKind: entry.turnKind,
+            enter: { stageId: entry.stageId, traversalId: entry.traversalId },
+          },
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],
@@ -140,7 +241,7 @@ export function pipelineActivities({
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
-    const { work, change, type } = await readTogether(context, async (read) => {
+    const { work, change, red, type } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
         return fail("stale_revision", "the item is not in this traversal");
@@ -149,7 +250,12 @@ export function pipelineActivities({
         stageId === "implement" && acceptedRevisionRef === undefined
           ? await stageChange(read, itemId, traversalId, work.runs, type)
           : undefined;
-      return { work, change, type };
+      const candidates = change ? [change.run] : [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
+      const red =
+        acceptedRevisionRef === undefined && writes(work.item?.workType, stageId, type)
+          ? await assessChangeCheck(read, itemId, requestId, candidates)
+          : undefined;
+      return { work, change, red, type };
     });
     const evidence = {
       projectId,
@@ -268,6 +374,7 @@ export function pipelineActivities({
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
+    if (red) return red;
     if (change) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
@@ -281,6 +388,11 @@ export function pipelineActivities({
     if (projectId !== context.projectId) fail("invalid_request", "the item belongs to another project");
   };
   return registerActivities([
+    implementActivity("pipeline.readRound.v1", (request) => {
+      own(request);
+      if (!request.itemId) return fail("invalid_request", "Missing item");
+      return settle(readRound(request.itemId));
+    }),
     implementActivity("pipeline.recordTransition.v1", (request) => {
       own(request);
       return settle(record(request));

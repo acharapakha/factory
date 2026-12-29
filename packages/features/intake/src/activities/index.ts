@@ -32,7 +32,7 @@ export interface IntakeOptions {
   readonly files: Pick<ArtifactStore, "put">;
   /**
    * Fetches the project's repository and answers with its head. An access error holds the start.
-   * Other errors refuse it. A thrown failure is tried again. A prior revision is never returned.
+   * Other failures leave the same intake open. A prior revision is never returned.
    */
   readonly updateSource: () => Promise<Result<{ readonly repository: string; readonly baseRevision: string }, string>>;
 }
@@ -117,7 +117,7 @@ export function intakeActivities({ context, producer, files, updateSource, readF
     if (!source.ok) {
       if (source.error === "auth_failed" || source.error === "permission_denied")
         return { variant: "held", reasonRef: "repository_read" };
-      return dismiss(SOURCE_UPDATE_FAILED);
+      throw ApplicationFailure.nonRetryable(SOURCE_UPDATE_FAILED, "unroutable");
     }
     if (!(await storeObjective(intake))) return dismiss(TICKET_NOT_STORED);
     return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));

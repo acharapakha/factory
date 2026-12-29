@@ -32,38 +32,53 @@ function git(repository: string, ...args: string[]): string {
   }).trim();
 }
 
-export async function judge(repository: string, base: string, head: string, criticalPaths: readonly string[] = []) {
-  const commit = (name: string) => git(repository, "rev-parse", "--verify", "--end-of-options", `${name}^{commit}`);
+export async function judge(
+  repository: string,
+  base: string,
+  head: string,
+  criticalPaths: readonly string[] = [],
+  system: { git: typeof git; changedFiles: typeof changedFiles } = { git, changedFiles },
+) {
+  const commit = (name: string) =>
+    system.git(repository, "rev-parse", "--verify", "--end-of-options", `${name}^{commit}`);
   const headSha = commit(head);
   // What the target branch got in the meantime is not part of the change.
-  const [baseSha = "", ...others] = git(repository, "merge-base", "--all", commit(base), headSha).split("\n");
+  const [baseSha = "", ...others] = system.git(repository, "merge-base", "--all", commit(base), headSha).split("\n");
   if (others.length > 0) throw new Error("The two commits have several common bases");
-  const mirrorPath = resolve(repository, git(repository, "rev-parse", "--git-common-dir"));
-  const files = await changedFiles({ mirrorPath, baseSha, headSha }, contentMatters);
+  const mirrorPath = resolve(repository, system.git(repository, "rev-parse", "--git-common-dir"));
+  const files = await system.changedFiles({ mirrorPath, baseSha, headSha }, contentMatters);
   if (!files.ok) throw new Error("The changed files can't be read");
   if (files.value.length === 0) throw new Error("There is no change between the two commits, or it is merged already");
   return { baseSha, headSha, files: files.value.length, hits: criticalChange(files.value, criticalPaths) };
 }
 
-if (import.meta.main) {
+export async function criticalChanges(
+  args: readonly string[],
+  write = console.log,
+  report = console.error,
+  system?: Parameters<typeof judge>[4],
+) {
   try {
     const { values, positionals } = parseArgs({
+      args: [...args],
       allowPositionals: true,
       options: { repo: { type: "string", default: "." }, path: { type: "string", multiple: true, default: [] } },
     });
     const [base, head, ...more] = positionals;
     if (!base || !head || more.length > 0) throw new Error("Give two commits: <base> <head>");
-    const { baseSha, headSha, files, hits } = await judge(values.repo, base, head, values.path);
-    console.log(`${hits.length > 0 ? "critical" : "not critical"}: ${files} files, ${baseSha}..${headSha}`);
+    const { baseSha, headSha, files, hits } = await judge(values.repo, base, head, values.path, system);
+    write(`${hits.length > 0 ? "critical" : "not critical"}: ${files} files, ${baseSha}..${headSha}`);
     for (const { rule, reason, subjects, subjectCount } of hits) {
-      console.log(`${rule}: ${reason}`);
-      for (const subject of subjects) console.log(`  ${quoted(subject)}`);
-      if (subjectCount > subjects.length) console.log(`  and ${subjectCount - subjects.length} more`);
+      write(`${rule}: ${reason}`);
+      for (const subject of subjects) write(`  ${quoted(subject)}`);
+      if (subjectCount > subjects.length) write(`  and ${subjectCount - subjects.length} more`);
     }
-    console.log(NOT_CHECKED);
-    process.exitCode = hits.length > 0 ? 1 : 0;
+    write(NOT_CHECKED);
+    return hits.length > 0 ? 1 : 0;
   } catch (error) {
-    console.error(`unknown: ${error instanceof Error ? error.message.split("\n")[0] : "failed"}`);
-    process.exitCode = 2;
+    report(`unknown: ${error instanceof Error ? error.message.split("\n")[0] : "failed"}`);
+    return 2;
   }
 }
+
+if (import.meta.main) process.exitCode = await criticalChanges(process.argv.slice(2));

@@ -153,9 +153,34 @@ function quoted(path: string) {
   return `"${path.replace(/[^ !#-[\]-\uffff]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
 }
 
+export type RunGit = (
+  request: { cwd: string; args: string[]; env: NodeJS.ProcessEnv; input: Buffer | undefined; maxBuffer: number },
+  done: (
+    error: Pick<childProcess.ExecFileException, "code" | "killed" | "signal"> | null,
+    stdout: Buffer,
+    stderr: Buffer,
+    writeFailed?: boolean,
+  ) => void,
+) => void;
+const execute: RunGit = ({ cwd, args, env, input, maxBuffer }, done) => {
+  let writeFailed = false;
+  const child = childProcess.execFile(
+    "git",
+    args,
+    { cwd, env, encoding: "buffer", timeout: 30000, killSignal: "SIGKILL", maxBuffer },
+    (error, stdout, stderr) => done(error, stdout, stderr, writeFailed),
+  );
+  child.stdin
+    ?.on("error", () => {
+      writeFailed = true;
+      child.kill("SIGKILL");
+    })
+    .end(input);
+};
+
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
-export function mirror(cwd: string, length: number) {
+export function mirror(cwd: string, length: number, run: RunGit = execute) {
   function git(
     args: readonly [string, ...string[]],
     input?: Buffer,
@@ -165,19 +190,9 @@ export function mirror(cwd: string, length: number) {
     const [step] = args;
     return new Promise<Buffer>((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
-      let writeFailed = false;
-      const child = childProcess.execFile(
-        "git",
-        [...flags, ...args],
-        {
-          cwd,
-          env: { ...env, GIT_DIR: cwd },
-          encoding: "buffer",
-          timeout: 30000,
-          killSignal: "SIGKILL",
-          maxBuffer: EXACT_LIMITS.maxInputBytes,
-        },
-        (error, stdout, stderr) => {
+      run(
+        { cwd, args: [...flags, ...args], env: { ...env, GIT_DIR: cwd }, input, maxBuffer: EXACT_LIMITS.maxInputBytes },
+        (error, stdout, stderr, writeFailed) => {
           // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
             reject(stdout.length === EXACT_LIMITS.maxInputBytes ? new ScanOverflow(stdout) : new GitFailed(step));
@@ -201,12 +216,6 @@ export function mirror(cwd: string, length: number) {
           else resolve(stdout);
         },
       );
-      child.stdin
-        ?.on("error", () => {
-          writeFailed = true;
-          child.kill("SIGKILL");
-        })
-        .end(input);
     }).catch((error: unknown) => {
       // A failure to start can arrive through the callback or be thrown by execFile itself.
       if (error instanceof Error && "code" in error && typeof error.code === "string")
@@ -382,6 +391,10 @@ export function mirror(cwd: string, length: number) {
     return id;
   }
 
+  /** Each changed path with both modes and both blob IDs. */
+  const changedEntries = async (base: string, head: string) =>
+    text(await git([...diff, "--no-abbrev", "--raw", "-z", base, head, "--"]));
+
   async function ancestry(head: string) {
     const ids = text(await git(["rev-list", head, "--"]))
       .trim()
@@ -448,6 +461,7 @@ export function mirror(cwd: string, length: number) {
     changes,
     readBlobs,
     patchId,
+    changedEntries,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),
   };

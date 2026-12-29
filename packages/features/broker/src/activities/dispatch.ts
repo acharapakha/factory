@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
-import { operationTransition } from "@acharapakha/factory-domain/effects";
+import { operationTransition, partialState } from "@acharapakha/factory-domain/effects";
 import {
   BASE_MOVED,
   baseMoved,
@@ -38,6 +38,7 @@ import {
   waitingFor,
 } from "./authority.ts";
 import { bindingOf, snapshotOf, sourceProblem } from "./facts.ts";
+import { closeShipment } from "./probe.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
   Attempt,
@@ -242,19 +243,35 @@ async function reserve(
   const sameSource = resolved && !problem && isDeepStrictEqual(op.source, source);
   let waiting: string | null = null;
   let observed: MergeTarget | undefined;
-  if (sameSource && resolved && planned.action !== "merge") {
+  if (sameSource && resolved && planned.action === "git_push") {
+    const { repo, baseBranch, baseRevision } = op.source;
+    const read = await deps.host.probeRef({ repo, branch: baseBranch, expectedSha: baseRevision }).catch(() => null);
+    if (!read?.ok || read.result.evidence.headSha === undefined) waiting = HOST_UNREADABLE;
+    else {
+      const { headSha, observedAtMs } = read.result.evidence;
+      attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, {
+        checkedAtMs: observedAtMs,
+        base_ref:
+          headSha === null ? { status: "known", state: "absent" } : { status: "known", state: "present", sha: headSha },
+        checks_on_head: { status: "not_applicable" },
+        pr_state: { status: "not_applicable" },
+      });
+    }
+  } else if (sameSource && resolved && planned.action !== "merge") {
     attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, null);
   } else if (sameSource && resolved && mirror) {
     const { repo, headRevision, baseRevision, previousBaseSha, baseBranch, requiredChecks } = op.source;
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
     // A queued or previously lost merge may already be done, even if a rerun is red.
     const recovering = op.queued || state.attempts > 0;
-    const readQueue = () => deps.host.readQueue({ repo, prNumber }).catch(() => null);
-    const queued = op.queued ? await readQueue() : null;
+    const readTarget = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
+    if (readTarget?.ok) observed = readTarget.value;
     // A lost enqueue may never have reached the host. A retry needs fresh checks.
-    const needsChecks = !op.queued || (queued?.ok && queued.value.current.status === "not_queued");
+    const needsChecks = !op.queued || observed?.current.status === "not_queued";
     let poll: Attempt["waiting"];
-    if (needsChecks) {
+    // A conflicting pull request may never get checks.
+    if (!observed) waiting = HOST_UNREADABLE;
+    else if (needsChecks && !observed.pr.conflict) {
       const read = await deps.host.getChecks(repo, headRevision, requiredChecks, baseBranch).catch(() => null);
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
@@ -268,19 +285,17 @@ async function reserve(
       }
     }
     if (!waiting || recovering) {
-      const read = op.queued ? queued : await readQueue();
-      if (read?.ok) {
-        observed = read.value;
+      if (observed) {
         const { pr, baseTip, enabled, current } = observed;
         // Preserve the route of an outstanding write for its proof.
         if (!recovering || op.viaQueue === undefined) op.viaQueue = enabled;
-        if (!needsChecks) {
+        if (!needsChecks && !pr.conflict) {
           // No new write is permitted. Retain the head evidence for a failed queue group.
           const checked = op.attempts.findLast((a) => a.request.stepId === stepId && a.check?.result === "allowed")
             ?.snapshot?.live;
           if (checked) poll = { checkedAtMs: current.observedAtMs, checks_on_head: checked.checks_on_head };
         }
-        const direct = !op.viaQueue && baseTip === baseRevision && !pr.merged;
+        const direct = !pr.conflict && !op.viaQueue && baseTip === baseRevision && !pr.merged;
         const includesBase = direct
           ? await deps.host.mirrorIncludes(mirror.path, baseRevision, headRevision).catch(() => null)
           : null;
@@ -315,7 +330,7 @@ async function reserve(
   }
 
   const current = attempt.snapshot;
-  const grant = await tx.lockApproval(key.approvalId);
+  const grant = await tx.lockApproval(key.approvalId, key.stepScopeDigest);
   if (grant?.state.tag === "voided" && grant.state.cause === "revoked" && op.approvalId === undefined)
     return refuse("approval_not_usable", APPROVAL_WITHDRAWN);
   if (grant?.state.tag !== "approved") return refuse("approval_not_usable");
@@ -379,13 +394,14 @@ async function reserve(
     const moved =
       reason === "final_check_reassessment_required" &&
       live &&
-      (!op.viaQueue || target === CI_BASE_FAILED) &&
-      baseMoved(live, op.source.baseRevision);
+      (observed?.pr.conflict ||
+        ((!op.viaQueue || target === CI_BASE_FAILED) && baseMoved(live, op.source.baseRevision)));
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
     if (failed) op.approvalId = key.approvalId;
-    // The item joins and goes on, and nothing else would close a merge alone that was tried before.
-    if (moved && op.steps.length === 1) return rejectWrite(op, attempt, reason, BASE_MOVED);
+    // A join leaves behind the old merge or a push released before it was sent.
+    if (moved && (op.steps.length === 1 || (planned.action === "git_push" && state.attempts === 0)))
+      return rejectWrite(op, attempt, reason, BASE_MOVED);
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path, observed);
@@ -496,6 +512,18 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const own =
       op.approvalId === request.approval?.approvalId &&
       op.attempts.at(-1)?.request.dispatchAttemptId === request.dispatchAttemptId;
+    // A definitive pre-send refusal can close a partial shipment only for its own approval, with no earlier call in doubt.
+    if (
+      own &&
+      "receiptState" in reserved &&
+      reserved.receiptState === "denied" &&
+      (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner") &&
+      (step(op, stepId).action === "open_pr" || step(op, stepId).action === "update_pr") &&
+      !partialState(op.plan.steps).unresolved.length &&
+      receipt(op, stepId).attempts === 0 &&
+      !op.attempts.some((a) => a.request.stepId === stepId && (a.receipt || a.check?.result === "allowed"))
+    )
+      await closeShipment(tx, op, request.dispatchAttemptId);
     return {
       reserved,
       queue:

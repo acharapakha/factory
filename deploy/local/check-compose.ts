@@ -1,5 +1,5 @@
-// The isolation, hardening and limit rules a rendered stack must keep. check.sh pipes
-// `docker compose config --format json` into it; the tests import it. The input holds
+// The isolation, hardening and limit rules a rendered stack must keep.
+// The stack command passes its rendered Compose config. The input holds
 // passwords, so a refusal is a sentence built from field names, never from a value.
 import { readFileSync } from "node:fs";
 
@@ -48,7 +48,7 @@ const published: Record<string, number[]> = {
 };
 
 // An assertion library would append the values it compared, so this throws its own error.
-class Drift extends Error {}
+export class Drift extends Error {}
 function rule(holds: boolean, reason: string): asserts holds {
   if (!holds) throw new Drift(reason);
 }

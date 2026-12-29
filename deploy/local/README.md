@@ -161,9 +161,14 @@ With this login a program can read the inbox, the card of an approval, its exact
 
 It can't decide what the card marks as `owner`: a change you refused, took back or sent back with your own words, an open question of the agent, and private text that would be published, also when a reviewer found it. The first line of the card says whose decision it is. A card from before this version stays yours if it is critical. The program can't read your conversation with the agent or a reviewer's full text, only the kinds of objection.
 
-A change is critical, too, when a command that its ticket names failed, did not finish or was not run on the agent's finished commit. The factory finds a command only in a line of the ticket's description that begins with `- [ ] ` or `* [ ] ` (or a ticked box), in single backticks, and starting with `pnpm ` or `node --test `. It runs the first 20, each of up to 1,000 characters. One beyond that counts as not run. Everything else is refused by the service, not only by the program: an unclear change, an incomplete list, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+Before shipping, the factory runs `pnpm run check:changed` if the pinned base revision defines it.
+If the check exits nonzero, the writer gets a correction turn.
+A result that is still red starts another round of the same ticket with the scanned output.
+If the check cannot finish, the pull request records that outcome.
 
-When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the ticket's commands don't run again on the joined commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
+Everything else is refused by the service, not only by the program: an unclear change, an incomplete list, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+
+When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the sandbox check ran on the writer's commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
 - To end the mode, write `passthrough: false` and start again. What a program approved and what was not merged yet no longer counts. If the factory has not begun to push, it asks you again. Once it has begun, the merge is held, and `status` says so. Write `passthrough: true` again and restart, or cancel the ticket. If its pull request is open, you can also merge it yourself. A held merge is looked at every hour, after the first day once a day, and at once when you pause and resume the ticket. As long as it is held, no other ticket of the project is merged. If the target branch or the change moves in the meantime, the approval ends and the ticket goes on as it would without the hold.
@@ -523,4 +528,6 @@ An earlier version of the factory can't read any login once this one exists, and
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
-`scripts/factory-up.live.ts` proves this page from an empty home, and `scripts/factory-up-tickets.live.ts` with open tickets, with stand-ins for Claude, GitHub and Linear.
+`scripts/factory-up.test.ts` covers setup from an empty home, and `scripts/factory-up-tickets.test.ts` covers open tickets through restarts and updates. Both use stand-ins.
+
+Use `scripts/find-project.ts` by hand to verify a known GitHub repository and Linear team. Use `scripts/check-log.ts` to verify that the scanner can read a known failed GitHub check.

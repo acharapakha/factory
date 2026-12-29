@@ -40,11 +40,11 @@ export async function Inbox(count: number) {
   return messages;
 }
 
-// The test server waits in real time for unpolled queues. Compress only the dead-host fixture.
 export const interceptors: WorkflowInterceptorsFactory = () => ({
   outbound: [
     {
       scheduleActivity(input, next) {
+        // Keep cleanup of the dead host short so elapsed time measures the journal deadline.
         if (workflowInfo().workflowId === "run/unreachable" && input.options.scheduleToStartTimeout === "60s")
           return next({ ...input, options: { ...input.options, scheduleToStartTimeout: "1s" } });
         // Reach the slot deadline without recording a thousand polls.

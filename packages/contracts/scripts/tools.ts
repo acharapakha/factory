@@ -9,7 +9,7 @@ import formats from "../src/formats.ts";
 import { checkRules } from "../src/rules.ts";
 import { authorityFields } from "./authority.ts";
 import type { Finding } from "./checks.ts";
-import { DOCUMENTS, type DocumentSource, formatJson } from "./documents.ts";
+import { DOCUMENTS, type DocumentSource } from "./documents.ts";
 import { expand, lintedSchemas, validatorAjv } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
 import { isJson, isObject, type JsonObject } from "./schemas.ts";
@@ -129,14 +129,17 @@ function lintTools(tools: readonly Tool[], schemas: Parameters<typeof expand>[0]
 }
 
 /** The catalogue's findings and, when it has none, the generated catalogue keyed by its path. */
-export function buildTools(root: string): {
+export function buildTools(
+  root: string,
+  input?: ReturnType<typeof lintedSchemas>,
+): {
   readonly findings: readonly Finding[];
   readonly documents: ReadonlyMap<string, string>;
 } {
   const none = { findings: [], documents: new Map<string, string>() };
   const tools = loadTools(root);
   if (!Array.isArray(tools)) return { ...none, findings: [tools] };
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = input ?? lintedSchemas(root);
   if (schemas === undefined) {
     return {
       ...none,
@@ -157,7 +160,7 @@ export function buildTools(root: string): {
     .map((t) => t.entry)
     .sort((a, b) => (String(a.name) < String(b.name) ? -1 : 1));
   const catalogue = { major: 1, tools: served };
-  return { findings: [], documents: new Map([[CATALOGUE_FILE, formatJson(catalogue, CATALOGUE_FILE)]]) };
+  return { findings: [], documents: new Map([[CATALOGUE_FILE, JSON.stringify(catalogue)]]) };
 }
 
 /** The catalogue the MCP tool catalogue document is built from. */
@@ -167,7 +170,7 @@ export const TOOLS_DOCUMENTS: DocumentSource = { source: TOOLS_FILE, build: buil
  * The `tools` check: the catalogue lint. A package with schemas must have its tool catalogue, so deleting it
  * (with or without the generated catalogue) fails; the generated catalogue's freshness is the `freshness` check's.
  */
-export function toolsCheck(root: string): readonly Finding[] {
+export function toolsCheck(root: string, input?: ReturnType<typeof lintedSchemas>): readonly Finding[] {
   if (!existsSync(join(root, TOOLS_FILE))) {
     if (!existsSync(join(root, "schemas"))) return [];
     return [
@@ -178,5 +181,5 @@ export function toolsCheck(root: string): readonly Finding[] {
       ),
     ];
   }
-  return buildTools(root).findings;
+  return buildTools(root, input).findings;
 }

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -14,15 +14,42 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { databaseLogin } from "../../../apps/api/src/bindings/database.ts";
 import { readState, requestKey, requestPaths, store } from "../../../apps/api/src/bindings/project-requests.ts";
+import { projectCommand } from "../../../apps/api/src/bindings/projects.ts";
 import { runnerKey } from "../../../apps/api/src/bindings/scan.ts";
 import { readApprovalCode } from "../../../apps/api/src/bindings/step-up.ts";
+import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
+import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { digestBytes } from "../../../packages/contracts/src/digest.ts";
+import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { localProjectDefaults, makeSecrets, places, plan, prepare, readProject, writePrivate } from "../factory.ts";
+import { additionEffects } from "../addition-effects.ts";
+import {
+  localProjectDefaults,
+  makeSecrets,
+  places,
+  plan,
+  prepare,
+  programs,
+  providerRequirements,
+  readLocal,
+  readProject,
+  readStack,
+  setProblems,
+  writePrivate,
+} from "../factory.ts";
+import { compatible, launch } from "../launch.ts";
 import { checkConflicts, ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
+import { installation as installationRecord } from "../recovery.ts";
+import type { Program } from "../supervisor.ts";
+import { compose } from "./compose.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const { common, presets } = await loadPacks();
 const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
@@ -37,9 +64,9 @@ const file = (n: number) =>
     .replace("<organization ID>:<organization name>", "org:address")
     .replace("<team ID>", `team${n}`);
 
-function installation(t: TestContext) {
+function installation() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "project-files-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(home, { recursive: true, force: true }));
   const folder = join(home, "projects");
   const write = (name: string, text: string) => {
     const path = join(home, name);
@@ -49,459 +76,671 @@ function installation(t: TestContext) {
   return { home, folder, write };
 }
 
-test("project discovery skips only the project that uses a broken own work type", async (t) => {
-  const { home, folder, write } = installation(t);
+function localMachine() {
+  const { home, write, folder } = installation();
   mkdirSync(folder, { mode: 0o700 });
-  mkdirSync(join(home, "own", "work-types"), { recursive: true, mode: 0o700 });
-  write("own/work-types/broken.yaml", "[");
-  write("projects/broken.yaml", file(1).replace(/^workType: .*/m, "workType: broken"));
-  write("projects/working.yaml", file(2));
+  write("projects/a.yaml", file(1));
+  write("projects/b.yaml", file(2));
+  const image = `local@sha256:${"a".repeat(64)}`;
+  const machine = {
+    build: "build",
+    image,
+    apiEnv: { FACTORY_CLAUDE_PROGRAM: "/program", FACTORY_LINEAR_PLUGIN: "/plugin" },
+    dockerSocket: "/socket",
+    scanner: "/scan",
+  };
+  return { home, at: places(home), machine };
+}
 
-  const { projects, notices } = readProjects(home, await localProjectDefaults(places(home)));
-  assert.deepEqual(
-    projects.map(({ label }) => label),
-    ["working"],
-  );
-  assert.deepEqual(notices, [
-    'Project "broken" can\'t start. Own work type "broken" can\'t be used because the file is not valid YAML.',
-  ]);
-});
-
-test("the API gets only its own secrets while project setup keeps the operator login", async (t) => {
-  const { home, write } = installation(t);
-  const at = places(home);
-  makeSecrets(at);
-  write("project.yaml", file(1));
-  const project = readProject(at);
-  assert.ok(!Array.isArray(project));
-  const passwords = { factory_app: "application", factory_migrator: "operator", factory_other: "unrelated" };
-  // An existing installation, including an authenticator even though merges accept a plain yes.
-  mkdirSync(join(at.secrets, "postgres"), { mode: 0o700 });
-  for (const [role, password] of Object.entries(passwords)) write(`secrets/postgres/${role}`, password);
-  mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
-  const approval = join(at.secrets, "stepup/owner");
-  const enroll = (digit: string) =>
-    writePrivate(approval, JSON.stringify({ version: 1, seedHex: digit.repeat(40), recoveryHashes: ["0".repeat(64)] }));
-  enroll("1");
-  const stack = { database: "db", postgresPort: 5432, temporalPort: 7233, passwords };
-  prepare(at, stack);
-  const programs = plan(
+async function start(mode: "resume" | "update", failure = "") {
+  const { home, at, machine } = localMachine();
+  const { projects } = await readLocal(at, {});
+  const [one, two] = projects;
+  if (!one || !two) expect.unreachable();
+  const states = async () =>
+    new Map(
+      projects.map(({ projectId }, index) => [
+        projectId,
+        {
+          lifecycle: failure === "archive" ? ("archived" as const) : ("active" as const),
+          places: 3 + index,
+          openWork: index === 0,
+        },
+      ]),
+    );
+  const jobs = programs(
     at,
-    stack,
-    {
-      project,
-      build: "build",
-      apiEnv: { FACTORY_CLAUDE_PROGRAM: "/program", FACTORY_LINEAR_PLUGIN: "/plugin" },
-      dockerSocket: "/socket",
-      image: "image",
-      scanner: "/scanner",
+    readStack(JSON.stringify(compose())),
+    machine,
+    {},
+    { stackRuns: true, token: "owner", boardToken: "" },
+    projects,
+  );
+  const config = JSON.stringify(compose());
+  const binding = installationRecord(
+    at,
+    config,
+    {},
+    { machine, projects, commit: "commit" },
+    jobs.hostId,
+    machine.image,
+    writePrivate,
+    async () => true,
+    async () => [],
+  );
+  let contents = "";
+  let full = false;
+  const notices: string[] = [];
+  const resume = mode === "resume";
+  const result = launch(
+    home,
+    projects,
+    jobs,
+    binding,
+    resume ? projects : undefined,
+    (p) => p,
+    (_, text) => {
+      if (full) throw Error("disk full");
+      contents = text;
     },
-    { HOME: home, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_TOKEN: "caller", PGPASSWORD: "ambient" },
-    { stackRuns: true, token: "setup", boardToken: "board" },
+    (line) => notices.push(line),
+    () => {},
+    () => projects.map((p) => p.projectId),
+    {
+      afterUpdate: !resume,
+      managed: false,
+      room: { processors: 8, memory: 14 * 2 ** 30 },
+      refresh: async (open) => {
+        expect(open).toEqual([one.projectId]);
+        return { kept: {} };
+      },
+    },
+    { inventory: states, directory: states },
   );
-  const setup = programs.find(({ name }) => name === "project setup")?.env;
-  assert.equal(setup?.FACTORY_TOKEN, "setup");
-  assert.equal(setup?.FACTORY_SECRETS_ROOT, at.secrets);
-  assert.equal(readFileSync(join(at.secrets, "postgres/factory_migrator"), "utf8"), passwords.factory_migrator);
+  const ready: { name: string; line: string }[] = [];
+  const satOut: string[] = [];
+  const steps: Program[] = [];
+  for (const stage of result.programs) {
+    for (const p of typeof stage === "function" ? await stage({ ready, satOut }) : [stage]) {
+      steps.push(p);
+      if (p.name === failure || (failure === "setup" && p.name.startsWith("project setup"))) {
+        satOut.push(p.name);
+        continue;
+      }
+      if (p.name === "recovery check" && failure === "paused") p.onLine?.(`Suspended project ${one.projectId}`);
+      if (p.name.startsWith("runner")) p.onLine?.(`API confirmed program checks for ${p.project}: ok`);
+      ready.push({
+        name: p.name,
+        line:
+          "Runner ready for " +
+          p.project +
+          " on host " +
+          (failure === "host" && p.project === one.projectId ? "wrong" : jobs.hostId),
+      });
+    }
+  }
+  return {
+    result,
+    home,
+    at,
+    steps,
+    names: steps.map((p) => p.name),
+    one,
+    two,
+    jobs,
+    notices,
+    state: () => JSON.parse(contents),
+    disk: (value: boolean) => {
+      full = value;
+    },
+  };
+}
 
-  const api = programs.find(({ name }) => name === "API");
-  assert.ok(api);
-  const { env } = api;
-  assert.deepEqual(api.command, [process.execPath, "apps/api/src/main.ts"]);
-  const root = env.FACTORY_SECRETS_ROOT;
-  assert.ok(root);
-  const files = () => readdirSync(root, { recursive: true }).sort();
-  const allowed = ["postgres", "postgres/factory_app", "runner", "runner/key"];
-  assert.deepEqual(files(), allowed);
-  assert.deepEqual(env, {
-    HOME: home,
-    PGHOST: "127.0.0.1",
-    PGDATABASE: "db",
-    PGPORT: "5432",
-    FACTORY_SECRETS_ROOT: join(home, "api-secrets"),
-    FACTORY_STEPUP_FILE: approval,
-    FACTORY_ACCOUNT_FILE: join(at.runner, "account"),
-    FACTORY_LOGIN_ROOT: at.logins,
-    FACTORY_DATA_ROOT: at.data,
-    FACTORY_PROJECT_REQUESTS: join(home, "project-requests"),
-    FACTORY_OWN_ROOT: join(home, "own"),
-    FACTORY_OWN_SECRETS_ROOT: join(at.secrets, "own"),
-    FACTORY_INSTANCE_ID: "local",
-    FACTORY_PROJECTS: project.projectId,
-    FACTORY_API_HOST: "127.0.0.1",
-    FACTORY_API_PORT: "8090",
-    FACTORY_MCP_PORT: "8091",
-    FACTORY_RUNNER_PORT: "8092",
-    FACTORY_TRACKER_STATUS: "[]",
-    FACTORY_APPROVAL_CODE: "false",
-    FACTORY_PASSTHROUGH: "false",
-    FACTORY_CRITICAL_PATHS: "[]",
-    FACTORY_SCANNER: "/scanner",
-    FACTORY_CLAUDE_PROGRAM: "/program",
-    FACTORY_LINEAR_PLUGIN: "/plugin",
+async function runningFactory() {
+  const f = await start("resume");
+  const {
+    one,
+    result: { added },
+    jobs,
+    home,
+    at,
+  } = f;
+  const calls: string[] = [];
+  const records: string[][] = [];
+  const settings = { stable: true, confirmed: true, suspended: true, unused: false };
+  const effects = additionEffects({
+    home,
+    folder: join(home, "project-requests"),
+    jobs,
+    added,
+    read: async (draft) => (await readLocal(at, {}, draft)).projects,
+    record: async (_, selected) => {
+      records.push(selected.map((p) => p.projectId));
+    },
+    unchanged: async () => settings.stable,
+    rehearse: (p) => p,
+    say: () => {},
+    lookup: async () =>
+      new Map([
+        [
+          one.projectId,
+          {
+            lifecycle: settings.suspended ? "suspended" : "active",
+            places: 4,
+            claims: one.claims,
+            unused: settings.unused,
+          },
+        ],
+      ]),
+    programs: {
+      async start(id, pair) {
+        calls.push(id);
+        if (id.startsWith("control-")) return { is: "failed", reason: "lost reply" };
+        const runner = pair.at(-1);
+        runner?.onLine?.(`API confirmed program checks for ${id}: ok`);
+        return {
+          is: "ready",
+          lines: [
+            {
+              name: "runner",
+              line: `Runner ready for ${id} on host ${settings.confirmed ? jobs.hostId : "other"}`,
+            },
+          ],
+        };
+      },
+      async end(id) {
+        calls.push(`end ${id}`);
+        return true;
+      },
+    },
   });
-  assert.equal((await databaseLogin(env)).password.revealText(), passwords.factory_app);
-  assert.ok((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"));
-  assert.equal((await readApprovalCode(env))?.seed[0], 0x11);
-  // Before the first setup there is not even the folder.
-  assert.equal(await readApprovalCode({ FACTORY_STEPUP_FILE: join(home, "none/owner") }), null);
-  enroll("2");
-  assert.equal((await readApprovalCode(env))?.seed[0], 0x22);
-
-  // A start interrupted with one file missing and the old key still in place.
-  rmSync(join(root, "postgres/factory_app"));
-  prepare(at, stack);
-  assert.deepEqual(files(), allowed);
-  assert.equal((await databaseLogin(env)).password.revealText(), passwords.factory_app);
-  assert.ok((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"));
-});
-
-test("a stale credential or a link into the operator folder stops the start", (t) => {
-  const { home, write } = installation(t);
-  const at = places(home);
-  makeSecrets(at);
-  const start = () => prepare(at, { passwords: { factory_app: "application", factory_migrator: "operator" } });
-  start();
-  const folder = join(home, "api-secrets/postgres");
-  // The Finder leaves one of these in each folder that it shows.
-  for (const shown of ["api-secrets", "api-secrets/postgres"]) write(`${shown}/.DS_Store`, "");
-  start();
-  const extra = write("api-secrets/postgres/old", "unrelated");
-  assert.throws(start, /Unexpected entry .*postgres\/old/);
-  rmSync(extra);
-  renameSync(folder, join(home, "previous"));
-  symlinkSync(join(at.secrets, "postgres"), folder);
-  assert.throws(start, /real folder/);
-  assert.equal(readFileSync(join(at.secrets, "postgres/factory_app"), "utf8"), "application");
-});
-
-test("only the legacy file with an absent list inherits hosts", (t) => {
-  const { home, folder, write } = installation(t);
-  write(
-    "project.yaml",
-    file(1)
-      .replace("passthrough: false", "passthrough: true")
-      .replace("criticalPaths: []", "criticalPaths: [infra/**]"),
-  );
-  const inherited = " registry.npmjs.org, , packages.example.org ";
-  const single = readProjects(home, defaults, inherited);
-  assert.deepEqual(
-    single.projects.map(({ label, allowedHosts }) => [label, allowedHosts]),
-    [["factory", ["registry.npmjs.org", "packages.example.org"]]],
-  );
-  assert.deepEqual(
-    single.projects.map(({ approvalCode, passthrough, criticalPaths }) => [approvalCode, passthrough, criticalPaths]),
-    [[false, true, ["infra/**"]]],
-  );
-  assert.deepEqual(single.notices, []);
-  assert.throws(() => readProjects(home, defaults, "https://hidden.example"), {
-    message: /project\.yaml: FACTORY_ALLOWED_HOSTS contains an invalid hostname\.$/,
-  });
-
-  mkdirSync(folder, { mode: 0o700 });
-  write("projects/zebra.yaml", file(3));
-  write("projects/notes.txt", "ignored");
-  write("projects/ant.yaml", `${file(2)}\nallowedHosts: [docs.example.org]\n`);
-  write("project.yaml", `${file(1)}\nallowedHosts: []\n`);
-  const result = readProjects(home, defaults, "invalid legacy list");
-  assert.deepEqual(
-    result.projects.map(({ label, allowedHosts }) => [label, allowedHosts]),
-    [
-      ["factory", []],
-      ["ant", ["docs.example.org"]],
-      ["zebra", []],
-    ],
-  );
-  assert.deepEqual(result.notices, []);
-});
-
-test("status permission names one project's tracker and only teams the project can read", (t) => {
-  const { home, folder, write } = installation(t);
-  mkdirSync(folder, { mode: 0o700 });
-  write("project.yaml", file(1));
-  const second = (teams: string) => write("projects/second.yaml", `${file(2)}\ntrackerStatusTeamIds: ${teams}\n`);
-  second("[team2]");
-  const permissions = readProjects(home, defaults).projects.flatMap(({ project, ...launch }) => {
-    const { projectId, profileId, profiles } = project;
-    const programs = plan(
-      places(home),
-      { database: "db", postgresPort: 1, temporalPort: 2, passwords: {} },
+  const projectId = one.projectId;
+  if (!validateProjectId(projectId)) expect.unreachable();
+  const control = effects.control;
+  if (!control) expect.unreachable();
+  const signal = new AbortController().signal;
+  const change = (variant: "suspend" | "resume", again = false, bootId: string = added.bootId) =>
+    control(
       {
-        project: { ...launch, projectId, profileId, profiles },
+        projectId,
+        bootId,
+        variant,
+        commandId: crypto.randomUUID(),
+        expectedRevision: "1",
+        channel: "cli",
+        instanceId: "local",
+      },
+      "request",
+      signal,
+      again,
+    );
+  return { ...f, effects, settings, calls, records, change, signal };
+}
+
+describe("projects", () => {
+  it("project discovery skips only the project that uses a broken own work type", async () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    mkdirSync(join(home, "own", "work-types"), { recursive: true, mode: 0o700 });
+    write("own/work-types/broken.yaml", "[");
+    write("projects/broken.yaml", file(1).replace(/^workType: .*/m, "workType: broken"));
+    write("projects/working.yaml", file(2));
+
+    const { projects, notices } = readProjects(home, await localProjectDefaults(places(home)));
+    expect(projects.map(({ label }) => label)).toStrictEqual(["working"]);
+    expect(notices).toStrictEqual([
+      `Project "broken" can't start. Own work type "broken" can't be used because the file is not valid YAML.`,
+    ]);
+  });
+
+  // A compromised API must not inherit operator privileges.
+  it("the API gets only its own secrets while project setup keeps the operator login", async () => {
+    const { home, write } = installation();
+    const at = places(home);
+    makeSecrets(at);
+    write("project.yaml", file(1));
+    const project = readProject(at);
+    if (Array.isArray(project)) expect.unreachable();
+    const passwords = { factory_app: "application", factory_migrator: "operator", factory_other: "unrelated" };
+    // An existing installation, including an authenticator even though merges accept a plain yes.
+    mkdirSync(join(at.secrets, "postgres"), { mode: 0o700 });
+    for (const [role, password] of Object.entries(passwords)) write(`secrets/postgres/${role}`, password);
+    mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
+    const approval = join(at.secrets, "stepup/owner");
+    const enroll = (digit: string) =>
+      writePrivate(
+        approval,
+        JSON.stringify({ version: 1, seedHex: digit.repeat(40), recoveryHashes: ["0".repeat(64)] }),
+      );
+    enroll("1");
+    const stack = { database: "db", postgresPort: 5432, temporalPort: 7233, passwords };
+    prepare(at, stack);
+    const programs = plan(
+      at,
+      stack,
+      {
+        project,
         build: "build",
         apiEnv: { FACTORY_CLAUDE_PROGRAM: "/program", FACTORY_LINEAR_PLUGIN: "/plugin" },
         dockerSocket: "/socket",
         image: "image",
         scanner: "/scanner",
       },
-      { FACTORY_TRACKER_STATUS: "must not inherit" },
-      { stackRuns: true, token: "owner", boardToken: "board" },
+      { HOME: home, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_TOKEN: "caller", PGPASSWORD: "ambient" },
+      { stackRuns: true, token: "setup", boardToken: "board" },
     );
-    return programs.flatMap(({ name, env, stopWithinMs }) => {
-      if (!env.FACTORY_TRACKER_STATUS) return [];
-      assert.equal(name, "API");
-      const entries: unknown = JSON.parse(env.FACTORY_TRACKER_STATUS);
-      if (Array.isArray(entries) && entries.length) assert.ok(stopWithinMs && stopWithinMs > 120_000);
-      return [entries];
+    const setup = programs.find(({ name }) => name === "project setup")?.env;
+    if (setup?.FACTORY_TOKEN !== "setup") expect.unreachable();
+    expect(setup?.FACTORY_SECRETS_ROOT).toBe(at.secrets);
+    expect(readFileSync(join(at.secrets, "postgres/factory_migrator"), "utf8")).toBe(passwords.factory_migrator);
+
+    const api = programs.find(({ name }) => name === "API");
+    if (!api) expect.unreachable();
+    const { env } = api;
+    expect(api.command).toStrictEqual([process.execPath, "apps/api/src/main.ts"]);
+    const root = env.FACTORY_SECRETS_ROOT;
+    if (!root) expect.unreachable();
+    const files = () => readdirSync(root, { recursive: true }).sort();
+    const allowed = ["postgres", "postgres/factory_app", "runner", "runner/key"];
+    expect(files()).toStrictEqual(allowed);
+    expect(env).toStrictEqual({
+      HOME: home,
+      PGHOST: "127.0.0.1",
+      PGDATABASE: "db",
+      PGPORT: "5432",
+      FACTORY_SECRETS_ROOT: join(home, "api-secrets"),
+      FACTORY_STEPUP_FILE: approval,
+      FACTORY_ACCOUNT_FILE: join(at.runner, "account"),
+      FACTORY_LOGIN_ROOT: at.logins,
+      FACTORY_DATA_ROOT: at.data,
+      FACTORY_PROJECT_REQUESTS: join(home, "project-requests"),
+      FACTORY_OWN_ROOT: join(home, "own"),
+      FACTORY_OWN_SECRETS_ROOT: join(at.secrets, "own"),
+      FACTORY_INSTANCE_ID: "local",
+      FACTORY_PROJECTS: project.projectId,
+      FACTORY_API_HOST: "127.0.0.1",
+      FACTORY_API_PORT: "8090",
+      FACTORY_MCP_PORT: "8091",
+      FACTORY_RUNNER_PORT: "8092",
+      FACTORY_TRACKER_STATUS: "[]",
+      FACTORY_APPROVAL_CODE: "false",
+      FACTORY_PASSTHROUGH: "false",
+      FACTORY_CRITICAL_PATHS: "[]",
+      FACTORY_SCANNER: "/scanner",
+      FACTORY_CLAUDE_PROGRAM: "/program",
+      FACTORY_LINEAR_PLUGIN: "/plugin",
     });
+    expect((await databaseLogin(env)).password.revealText()).toBe(passwords.factory_app);
+    if (!((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"))) expect.unreachable();
+    if ((await readApprovalCode(env))?.seed[0] !== 0x11) expect.unreachable();
+    // Before the first setup there is not even the folder.
+    expect(await readApprovalCode({ FACTORY_STEPUP_FILE: join(home, "none/owner") })).toBe(null);
+    enroll("2");
+    if ((await readApprovalCode(env))?.seed[0] !== 0x22) expect.unreachable();
+
+    // A start interrupted with one file missing and the old key still in place.
+    rmSync(join(root, "postgres/factory_app"));
+    prepare(at, stack);
+    expect(files()).toStrictEqual(allowed);
+    expect((await databaseLogin(env)).password.revealText()).toBe(passwords.factory_app);
+    if (!((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"))) expect.unreachable();
   });
-  assert.deepEqual(permissions, [
-    [],
-    [
-      {
-        projectId: "11111111-aaaa-4111-8111-111111111112",
-        connectorInstanceId: "linear:agent:org:address",
-        teamIds: ["team2"],
-      },
-    ],
-  ]);
-  for (const teams of ["team2", "[team1]", "[team2, team2]", "[true]"]) {
-    second(teams);
-    assert.throws(() => readProjects(home, defaults), /invalid_tracker_status_teams/);
-  }
-});
 
-test("named files alone can share a profile and use the same team ID in different organizations", (t) => {
-  const { home, folder, write } = installation(t);
-  mkdirSync(folder, { mode: 0o700 });
-  write("projects/one.yaml", file(1));
-  write("projects/two.yaml", file(2).replace("team2", "team1").replace("org:address", "other-org:address"));
-  const { projects, notices } = readProjects(home, defaults, "invalid legacy list");
-  assert.deepEqual(
-    projects.map(({ label, project, allowedHosts }) => [label, project.profileId, allowedHosts]),
-    [
-      ["one", "main", []],
-      ["two", "main", []],
-    ],
-  );
-  assert.deepEqual(notices, []);
-});
-
-for (const [description, field, second] of [
-  ["UUID", "projectId", file(2).replace("111111111112", "111111111111")],
-  ["repository", "configuration.repos", file(2).replaceAll(":octo\n", ":other\n").replace("octo:repo2", "Octo:Repo1")],
-  ["team", "allowedTeamIds", file(2).replace("team2", "team1").replace("org:address", "org:new-address")],
-  ["profile model", "profileId", file(2).replace("model: claude-test", "model: claude-other")],
-  ["profile effort", "profileId", file(2).replace("effort: high", "effort: low")],
-  ["derived review profile", "profileId", file(2).replace("profileId: main", "profileId: main-review")],
-] as const) {
-  test(`name both files on a ${description} conflict`, (t) => {
-    const { home, folder, write } = installation(t);
-    mkdirSync(folder, { mode: 0o700 });
-    write("project.yaml", file(1).replace("workType: ticket_without_validation", "workType: ticket_with_review"));
-    write("projects/second.yaml", second);
-    assert.throws(
-      () => checkConflicts(readProjects(home, defaults).projects),
-      (error) =>
-        error instanceof Error && ["second.yaml", "project.yaml", field].every((part) => error.message.includes(part)),
-    );
+  // Rotated credentials must not remain accessible through an old path.
+  it("a stale credential or a link into the operator folder stops the start", () => {
+    const { home, write } = installation();
+    const at = places(home);
+    makeSecrets(at);
+    const start = () => prepare(at, { passwords: { factory_app: "application", factory_migrator: "operator" } });
+    start();
+    const folder = join(home, "api-secrets/postgres");
+    // The Finder leaves one of these in each folder that it shows.
+    for (const shown of ["api-secrets", "api-secrets/postgres"]) write(`${shown}/.DS_Store`, "");
+    start();
+    const extra = write("api-secrets/postgres/old", "unrelated");
+    expect(start).toThrow(/Unexpected entry .*postgres\/old/);
+    rmSync(extra);
+    renameSync(folder, join(home, "previous"));
+    symlinkSync(join(at.secrets, "postgres"), folder);
+    expect(start).toThrow(/real folder/);
+    expect(readFileSync(join(at.secrets, "postgres/factory_app"), "utf8")).toBe("application");
   });
-}
 
-test("project discovery requires private real folders and files", (t) => {
-  const { home, folder, write } = installation(t);
-  const legacy = write("project.yaml", file(1));
-  chmodSync(home, 0o755);
-  assert.throws(() => readProjects(home, defaults), /real folder.*0700/);
-  chmodSync(home, 0o700);
-  chmodSync(legacy, 0o644);
-  const { projects, notices } = readProjects(home, defaults);
-  assert.ok(notices[0]?.includes(`chmod 600 '${legacy}'`));
-  projects[0]?.checkFile();
-  chmodSync(legacy, 0o666);
-  assert.throws(() => readProjects(home, defaults), /project\.yaml must be a real file.*0600/);
-  chmodSync(legacy, 0o600);
-  mkdirSync(folder, { mode: 0o755 });
-  assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
-  chmodSync(folder, 0o700);
-  const named = write("projects/named.yaml", file(2));
-  chmodSync(named, 0o644);
-  assert.throws(() => readProjects(home, defaults), /named\.yaml must be a real file.*0600/);
-  chmodSync(named, 0o600);
-  const link = join(folder, "link.yaml");
-  symlinkSync(legacy, link);
-  assert.throws(() => readProjects(home, defaults), /link\.yaml must be a real file.*0600/);
-  renameSync(folder, join(home, "other"));
-  symlinkSync(join(home, "other"), folder);
-  assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
-});
-
-// These checks read only the files, so the file of an archived project still counts.
-test("a draft checks the full set in its final position without installing a file", (t) => {
-  const { home, folder, write } = installation(t);
-  const legacy = write("project.yaml", file(1));
-  const draft = { file: write("pending", file(2)), name: "docs" };
-  const read = () => readProjects(home, defaults, "", draft);
-  const refused = (code: string) =>
-    assert.throws(read, (error) => projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === code);
-  chmodSync(legacy, 0o644);
-  refused("project_files_invalid");
-  chmodSync(legacy, 0o600);
-  draft.name = "factory";
-  refused("name_in_use");
-  mkdirSync(folder, { mode: 0o700 });
-  const archived = write("projects/zebra.yaml", file(3));
-  draft.name = "zebra";
-  refused("name_in_use");
-  draft.name = "docs";
-  write("pending", file(2).replace("octo:repo2", "OCTO:Repo3"));
-  refused("repository_in_use");
-  write("pending", file(2).replace("team2", "team3"));
-  assert.throws(
-    read,
-    (error) =>
-      error instanceof ProjectConflict &&
-      error.file === archived &&
-      error.earlier === join(folder, "docs.yaml") &&
-      projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === "team_in_use",
-  );
-  write("pending", file(2));
-  const { projects } = read();
-  assert.deepEqual(
-    projects.map((p) => p.label),
-    ["factory", "docs", "zebra"],
-  );
-  projects[1]?.checkFile();
-  assert.equal(readProjects(home, defaults).projects.length, 2);
-});
-
-test("only project names can select a draft's destination", (t) => {
-  const { home, write } = installation(t);
-  const pending = write("pending", file(2));
-  for (const name of ["../project", "Docs"]) {
-    assert.throws(() => readProjects(home, defaults, "", { file: pending, name }), /Invalid project name/);
-  }
-});
-
-test("conflicts between installed files are not attributed to an unrelated draft", (t) => {
-  const { home, folder, write } = installation(t);
-  mkdirSync(folder, { mode: 0o700 });
-  write("project.yaml", file(1));
-  const draft = { file: write("pending", file(2)), name: "docs" };
-  for (const conflict of [file(3).replace("octo:repo3", "octo:repo1"), file(3).replace("team3", "team1")]) {
-    write("projects/zebra.yaml", conflict);
-    assert.throws(
-      () => readProjects(home, defaults, "", draft),
-      (error) => projectFileProblem(error, join(folder, "docs.yaml")) === "project_files_invalid",
+  // Legacy compatibility must not expand the network policy of a new project.
+  it("only the legacy file with an absent list inherits hosts", () => {
+    const { home, folder, write } = installation();
+    write(
+      "project.yaml",
+      file(1)
+        .replace("passthrough: false", "passthrough: true")
+        .replace("criticalPaths: []", "criticalPaths: [infra/**]"),
     );
-  }
-});
-
-test("find answers what a chat asked for and leaves a readable refusal", async (t) => {
-  const { home, write } = installation(t);
-  t.mock.property(process, "env", { FACTORY_LOGIN_ROOT: home });
-  const { logins } = await import("../../../apps/api/src/bindings/logins.ts");
-  const { projectCommand } = await import("../../../apps/api/src/bindings/projects.ts");
-  const env = { FACTORY_LOGIN_ROOT: home, FACTORY_TOKEN: (await logins.create("desk"))() };
-  const owner = await logins.owner();
-  assert.ok(owner);
-  // The launcher works with the owner's login, and the request names the chat that made it.
-  const chat = await logins.clientAuth((await logins.create("chat", undefined, undefined, true))()).authenticate();
-  assert.ok(chat.ok);
-  const request = {
-    instanceId: owner.instanceId,
-    principalScopeId: chat.value.principalScopeId,
-    requestId: crypto.randomUUID(),
-    repository: "octo/docs",
-    linearTeam: "Docs",
-    name: "docs",
-    since: new Date().toISOString(),
-  };
-  const first = write("project.yaml", file(1));
-  const projectId = crypto.randomUUID();
-  const folder = join(home, "requests");
-  mkdirSync(folder, { mode: 0o700 });
-  const paths = requestPaths(folder, requestKey(request));
-  await store(folder, request);
-  let matches = [
-    { key: "_OPS", name: "Ops" },
-    { key: "bad key", name: "Other" },
-  ];
-  const find = (input: string, source: string, ...extra: string[]) =>
-    projectCommand(["find", input, source, projectId, ...extra], env, {
-      repository: async () => ({
-        ok: true,
-        hostname: "github.com",
-        account: "author",
-        repo: { owner: "octo", name: "docs" },
-        baseBranch: "main",
-        settings: {
-          connector: "connector-github",
-          connectorInstanceId: "github:gh:github.com:author",
-          externalRepoId: "octo:docs",
-          baseRef: "main",
-        },
+    const inherited = " registry.npmjs.org, , packages.example.org ";
+    const single = readProjects(home, defaults, inherited);
+    expect(single.projects.map(({ label, allowedHosts }) => [label, allowedHosts])).toStrictEqual([
+      ["factory", ["registry.npmjs.org", "packages.example.org"]],
+    ]);
+    expect(
+      single.projects.map(({ approvalCode, passthrough, criticalPaths }) => [approvalCode, passthrough, criticalPaths]),
+    ).toStrictEqual([[false, true, ["infra/**"]]]);
+    expect(single.notices).toStrictEqual([]);
+    expect(() => readProjects(home, defaults, "https://hidden.example")).toThrow(
+      expect.objectContaining({
+        message: expect.stringMatching(/project\.yaml: FACTORY_ALLOWED_HOSTS contains an invalid hostname\.$/),
       }),
-      team: async () => ({ ok: false, code: "team_not_found", matches }),
-    });
+    );
 
-  await t.test("the caller cannot supply output paths", async () => {
-    await assert.rejects(find(paths.request, first, paths.draft, first), /Use project find/);
-    assert.equal(readFileSync(first, "utf8"), file(1));
+    mkdirSync(folder, { mode: 0o700 });
+    write("projects/zebra.yaml", file(3));
+    write("projects/notes.txt", "ignored");
+    write("projects/ant.yaml", `${file(2)}\nallowedHosts: [docs.example.org]\n`);
+    write("project.yaml", `${file(1)}\nallowedHosts: []\n`);
+    const result = readProjects(home, defaults, "invalid legacy list");
+    expect(result.projects.map(({ label, allowedHosts }) => [label, allowedHosts])).toStrictEqual([
+      ["factory", []],
+      ["ant", ["docs.example.org"]],
+      ["zebra", []],
+    ]);
+    expect(result.notices).toStrictEqual([]);
   });
-  await t.test("neither output may replace the first file, even through a link", async () => {
-    const link = join(home, "link");
-    symlinkSync(paths.draft, link);
-    for (const source of [paths.found, link]) {
-      const target = source === link ? paths.draft : paths.found;
-      writeFileSync(target, file(1));
-      await assert.rejects(find(paths.request, source), /Invalid project request/);
-      assert.equal(readFileSync(target, "utf8"), file(1));
+
+  // A status grant must not expose unrelated projects.
+  it("status permission names one project's tracker and only teams the project can read", () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    write("project.yaml", file(1));
+    const second = (teams: string) => write("projects/second.yaml", `${file(2)}\ntrackerStatusTeamIds: ${teams}\n`);
+    second("[team2]");
+    const permissions = readProjects(home, defaults).projects.flatMap(({ project, ...launch }) => {
+      const { projectId, profileId, profiles } = project;
+      const programs = plan(
+        places(home),
+        { database: "db", postgresPort: 1, temporalPort: 2, passwords: {} },
+        {
+          project: { ...launch, projectId, profileId, profiles },
+          build: "build",
+          apiEnv: { FACTORY_CLAUDE_PROGRAM: "/program", FACTORY_LINEAR_PLUGIN: "/plugin" },
+          dockerSocket: "/socket",
+          image: "image",
+          scanner: "/scanner",
+        },
+        { FACTORY_TRACKER_STATUS: "must not inherit" },
+        { stackRuns: true, token: "owner", boardToken: "board" },
+      );
+      return programs.flatMap(({ name, env, stopWithinMs }) => {
+        if (!env.FACTORY_TRACKER_STATUS) return [];
+        if (name !== "API") expect.unreachable();
+        const entries: unknown = JSON.parse(env.FACTORY_TRACKER_STATUS);
+        if (Array.isArray(entries) && entries.length)
+          if (!(stopWithinMs && stopWithinMs > 120_000)) expect.unreachable();
+        return [entries];
+      });
+    });
+    expect(permissions).toStrictEqual([
+      [],
+      [
+        {
+          projectId: "11111111-aaaa-4111-8111-111111111112",
+          connectorInstanceId: "linear:agent:org:address",
+          teamIds: ["team2"],
+        },
+      ],
+    ]);
+    for (const teams of ["team2", "[team1]", "[team2, team2]", "[true]"]) {
+      second(teams);
+      expect(() => readProjects(home, defaults)).toThrow(/invalid_tracker_status_teams/);
     }
   });
-  await t.test("another factory's request is refused", async () => {
-    const other = { ...request, instanceId: "other" };
-    await store(home, other);
-    const paths = requestPaths(home, requestKey(other));
-    await assert.rejects(find(paths.request, first), /Invalid project request/);
-    assert.ok(!existsSync(paths.found));
+
+  // Projects that share settings still need separate ownership of resources.
+  it("named files alone can share a profile and use the same team ID in different organizations", () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    write("projects/one.yaml", file(1));
+    write("projects/two.yaml", file(2).replace("team2", "team1").replace("org:address", "other-org:address"));
+    const { projects, notices } = readProjects(home, defaults, "invalid legacy list");
+    expect(projects.map(({ label, project, allowedHosts }) => [label, project.profileId, allowedHosts])).toStrictEqual([
+      ["one", "main", []],
+      ["two", "main", []],
+    ]);
+    expect(notices).toStrictEqual([]);
   });
-  for (const reason of ["invalid key", "too many bytes"]) {
-    await t.test(reason, async () => {
-      // The reply alone fits in 64 KiB. Adding the state fields takes it over.
-      if (reason === "too many bytes")
-        matches = Array.from({ length: 154 }, () => ({ key: "DOCS", name: "🌊".repeat(100) }));
-      writeFileSync(paths.draft, "earlier draft");
-      await find(paths.request, first);
-      assert.ok(!existsSync(paths.draft));
-      const { ok, ...problem } = JSON.parse(readFileSync(paths.found, "utf8"));
-      assert.equal(ok, false);
-      assert.equal(problem.code, "team_not_found");
-      const state = { state: "refused", projectId, since: request.since, problem: { step: "checking", ...problem } };
-      writeFileSync(paths.state, JSON.stringify(state), { mode: 0o600 });
-      assert.deepEqual(readState(paths.state), state);
+
+  for (const [description, field, second] of [
+    ["UUID", "projectId", file(2).replace("111111111112", "111111111111")],
+    [
+      "repository",
+      "configuration.repos",
+      file(2).replaceAll(":octo\n", ":other\n").replace("octo:repo2", "Octo:Repo1"),
+    ],
+    ["team", "allowedTeamIds", file(2).replace("team2", "team1").replace("org:address", "org:new-address")],
+    ["profile model", "profileId", file(2).replace("model: claude-test", "model: claude-other")],
+    ["profile effort", "profileId", file(2).replace("effort: high", "effort: low")],
+    ["derived review profile", "profileId", file(2).replace("profileId: main", "profileId: main-review")],
+  ] as const) {
+    it(`name both files on a ${description} conflict`, () => {
+      const { home, folder, write } = installation();
+      mkdirSync(folder, { mode: 0o700 });
+      write("project.yaml", file(1).replace("workType: ticket_without_validation", "workType: ticket_with_review"));
+      write("projects/second.yaml", second);
+      expect(() => checkConflicts(readProjects(home, defaults).projects)).toThrow(
+        expect.toSatisfy(
+          (error) =>
+            error instanceof Error &&
+            ["second.yaml", "project.yaml", field].every((part) => error.message.includes(part)),
+        ),
+      );
     });
   }
-  await t.test("a folder replaced during discovery cannot redirect draft removal", async () => {
-    const other = write(`${requestKey(request)}.draft.yaml`, "unrelated");
-    await assert.rejects(
-      projectCommand(["find", paths.request, first, projectId], env, {
-        repository: async () => {
-          renameSync(folder, join(home, "original"));
-          symlinkSync(home, folder);
-          return { ok: false, code: "repository_not_found" };
-        },
-      }),
-    );
-    assert.equal(readFileSync(other, "utf8"), "unrelated");
+
+  // An untrusted project file could redirect work or credentials.
+  it("project discovery requires private real folders and files", () => {
+    const { home, folder, write } = installation();
+    const legacy = write("project.yaml", file(1));
+    chmodSync(home, 0o755);
+    expect(() => readProjects(home, defaults)).toThrow(/real folder.*0700/);
+    chmodSync(home, 0o700);
+    chmodSync(legacy, 0o644);
+    const { projects, notices } = readProjects(home, defaults);
+    if (!notices[0]?.includes(`chmod 600 '${legacy}'`)) expect.unreachable();
+    projects[0]?.checkFile();
+    chmodSync(legacy, 0o666);
+    expect(() => readProjects(home, defaults)).toThrow(/project\.yaml must be a real file.*0600/);
+    chmodSync(legacy, 0o600);
+    mkdirSync(folder, { mode: 0o755 });
+    expect(() => readProjects(home, defaults)).toThrow(/projects must be a real folder.*0700/);
+    chmodSync(folder, 0o700);
+    const named = write("projects/named.yaml", file(2));
+    chmodSync(named, 0o644);
+    expect(() => readProjects(home, defaults)).toThrow(/named\.yaml must be a real file.*0600/);
+    chmodSync(named, 0o600);
+    const link = join(folder, "link.yaml");
+    symlinkSync(legacy, link);
+    expect(() => readProjects(home, defaults)).toThrow(/link\.yaml must be a real file.*0600/);
+    renameSync(folder, join(home, "other"));
+    symlinkSync(join(home, "other"), folder);
+    expect(() => readProjects(home, defaults)).toThrow(/projects must be a real folder.*0700/);
   });
-});
 
-test("a review draft can use the repository of an archived project", (t) => {
-  const { home, folder, write } = installation(t);
-  mkdirSync(folder, { mode: 0o700 });
-  write("projects/old.yaml", file(1));
-  const replaces = write("project.yaml", file(2).replace("octo:repo2", "octo:repo1"));
-  const draft = { file: write("review.yaml", readFileSync(replaces, "utf8")), replaces };
-  assert.throws(() => readProjects(home, defaults, "", draft), ProjectConflict);
-  const archived = ["11111111-aaaa-4111-8111-111111111111"];
-  assert.equal(readProjects(home, defaults, "", { ...draft, archived }).projects.length, 2);
-});
+  // These checks read only the files, so the file of an archived project still counts.
+  it("a draft checks the full set in its final position without installing a file", () => {
+    const { home, folder, write } = installation();
+    const legacy = write("project.yaml", file(1));
+    const draft = { file: write("pending", file(2)), name: "docs" };
+    const read = () => readProjects(home, defaults, "", draft);
+    const refused = (code: string) =>
+      expect(read).toThrow(
+        expect.toSatisfy((error) => projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === code),
+      );
+    chmodSync(legacy, 0o644);
+    refused("project_files_invalid");
+    chmodSync(legacy, 0o600);
+    draft.name = "factory";
+    refused("name_in_use");
+    mkdirSync(folder, { mode: 0o700 });
+    const archived = write("projects/zebra.yaml", file(3));
+    draft.name = "zebra";
+    refused("name_in_use");
+    draft.name = "docs";
+    write("pending", file(2).replace("octo:repo2", "OCTO:Repo3"));
+    refused("repository_in_use");
+    write("pending", file(2).replace("team2", "team3"));
+    expect(read).toThrow(
+      expect.toSatisfy(
+        (error) =>
+          error instanceof ProjectConflict &&
+          error.file === archived &&
+          error.earlier === join(folder, "docs.yaml") &&
+          projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === "team_in_use",
+      ),
+    );
+    write("pending", file(2));
+    const { projects } = read();
+    expect(projects.map((p) => p.label)).toStrictEqual(["factory", "docs", "zebra"]);
+    projects[1]?.checkFile();
+    if (readProjects(home, defaults).projects.length !== 2) expect.unreachable();
+  });
 
-test("project discovery names an unknown code host or bad repository IDs", (t) => {
-  const { home, folder, write } = installation(t);
-  mkdirSync(folder, { mode: 0o700 });
-  const unused = `    - port: code-host
+  // A draft name must not let a caller select an arbitrary file.
+  it("only project names can select a draft's destination", () => {
+    const { home, write } = installation();
+    const pending = write("pending", file(2));
+    for (const name of ["../project", "Docs"]) {
+      expect(() => readProjects(home, defaults, "", { file: pending, name })).toThrow(/Invalid project name/);
+    }
+  });
+
+  // An unrelated draft cannot fix a conflict in the installation.
+  it("conflicts between installed files are not attributed to an unrelated draft", () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    write("project.yaml", file(1));
+    const draft = { file: write("pending", file(2)), name: "docs" };
+    for (const conflict of [file(3).replace("octo:repo3", "octo:repo1"), file(3).replace("team3", "team1")]) {
+      write("projects/zebra.yaml", conflict);
+      expect(() => readProjects(home, defaults, "", draft)).toThrow(
+        expect.toSatisfy((error) => projectFileProblem(error, join(folder, "docs.yaml")) === "project_files_invalid"),
+      );
+    }
+  });
+
+  // The request belongs to the chat even when discovery uses the owner's login.
+  it("find answers what a chat asked for and leaves a readable refusal", async () => {
+    const { home, write } = installation();
+    const logins = deviceLogins(home, fileSecretStore);
+
+    const env = { FACTORY_LOGIN_ROOT: home, FACTORY_TOKEN: (await logins.create("desk"))() };
+    const owner = await logins.owner();
+    if (!owner) expect.unreachable();
+    // The launcher works with the owner's login, and the request names the chat that made it.
+    const chat = await logins.clientAuth((await logins.create("chat", undefined, undefined, true))()).authenticate();
+    if (!chat.ok) expect.unreachable();
+    const request = {
+      instanceId: owner.instanceId,
+      principalScopeId: chat.value.principalScopeId,
+      requestId: crypto.randomUUID(),
+      repository: "octo/docs",
+      linearTeam: "Docs",
+      name: "docs",
+      since: new Date().toISOString(),
+    };
+    const first = write("project.yaml", file(1));
+    const projectId = crypto.randomUUID();
+    const folder = join(home, "requests");
+    mkdirSync(folder, { mode: 0o700 });
+    const paths = requestPaths(folder, requestKey(request));
+    await store(folder, request);
+    let matches = [
+      { key: "_OPS", name: "Ops" },
+      { key: "bad key", name: "Other" },
+    ];
+    const find = (input: string, source: string, ...extra: string[]) =>
+      projectCommand(["find", input, source, projectId, ...extra], env, {
+        repository: async () => ({
+          ok: true,
+          hostname: "github.com",
+          account: "author",
+          repo: { owner: "octo", name: "docs" },
+          baseBranch: "main",
+          settings: {
+            connector: "connector-github",
+            connectorInstanceId: "github:gh:github.com:author",
+            externalRepoId: "octo:docs",
+            baseRef: "main",
+          },
+        }),
+        team: async () => ({ ok: false, code: "team_not_found", matches }),
+      });
+
+    await (async () => {
+      await expect(find(paths.request, first, paths.draft, first)).rejects.toThrow(/Use project find/);
+      expect(readFileSync(first, "utf8")).toBe(file(1));
+    })();
+    await (async () => {
+      const link = join(home, "link");
+      symlinkSync(paths.draft, link);
+      for (const source of [paths.found, link]) {
+        const target = source === link ? paths.draft : paths.found;
+        writeFileSync(target, file(1));
+        await expect(find(paths.request, source)).rejects.toThrow(/Invalid project request/);
+        expect(readFileSync(target, "utf8")).toBe(file(1));
+      }
+    })();
+    await (async () => {
+      const other = { ...request, instanceId: "other" };
+      await store(home, other);
+      const paths = requestPaths(home, requestKey(other));
+      await expect(find(paths.request, first)).rejects.toThrow(/Invalid project request/);
+      if (existsSync(paths.found)) expect.unreachable();
+    })();
+    for (const reason of ["invalid key", "too many bytes"]) {
+      await (async () => {
+        // The reply alone fits in 64 KiB. Adding the state fields takes it over.
+        if (reason === "too many bytes")
+          matches = Array.from({ length: 154 }, () => ({ key: "DOCS", name: "🌊".repeat(100) }));
+        writeFileSync(paths.draft, "earlier draft");
+        await find(paths.request, first);
+        if (existsSync(paths.draft)) expect.unreachable();
+        const { ok, ...problem } = JSON.parse(readFileSync(paths.found, "utf8"));
+        if (ok !== false) expect.unreachable();
+        if (problem.code !== "team_not_found") expect.unreachable();
+        const state = { state: "refused", projectId, since: request.since, problem: { step: "checking", ...problem } };
+        writeFileSync(paths.state, JSON.stringify(state), { mode: 0o600 });
+        expect<unknown>(readState(paths.state)).toStrictEqual(state);
+      })();
+    }
+    await (async () => {
+      const other = write(`${requestKey(request)}.draft.yaml`, "unrelated");
+      await expect(
+        projectCommand(["find", paths.request, first, projectId], env, {
+          repository: async () => {
+            renameSync(folder, join(home, "original"));
+            symlinkSync(home, folder);
+            return { ok: false, code: "repository_not_found" };
+          },
+        }),
+      ).rejects.toThrow();
+      expect(readFileSync(other, "utf8")).toBe("unrelated");
+    })();
+  });
+
+  // A review may need the same repository without taking over its tickets.
+  it("a review draft can use the repository of an archived project", () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    write("projects/old.yaml", file(1));
+    const replaces = write("project.yaml", file(2).replace("octo:repo2", "octo:repo1"));
+    const draft = { file: write("review.yaml", readFileSync(replaces, "utf8")), replaces };
+    expect(() => readProjects(home, defaults, "", draft)).toThrow(ProjectConflict);
+    const archived = ["11111111-aaaa-4111-8111-111111111111"];
+    if (readProjects(home, defaults, "", { ...draft, archived }).projects.length !== 2) expect.unreachable();
+  });
+
+  // An unknown option must not silently change a discovery request.
+  it("project discovery names an unknown code host or bad repository IDs", () => {
+    const { home, folder, write } = installation();
+    mkdirSync(folder, { mode: 0o700 });
+    const unused = `    - port: code-host
       connector: connector-other
       slot: extra
       requiredCapabilities: []
@@ -509,21 +748,261 @@ test("project discovery names an unknown code host or bad repository IDs", (t) =
       enrollmentGeneration: 1
       configDigest: sha256:${"0".repeat(64)}
 `;
-  for (const [text, sentence] of [
-    [
-      file(1).replace("connector-github", "connector-other"),
-      "The factory has no code host with the name connector-other.",
-    ],
-    [
-      file(1).replace("  connectors:\n", `  connectors:\n${unused}`),
-      "The factory has no code host with the name connector-other.",
-    ],
-    [
-      file(1).replace("octo:repo1", "repo1"),
-      "A repository needs codeHostInstanceId github:gh:<hostname>:<account> and externalRepoId <owner>:<name>.",
-    ],
-  ] as const) {
-    const target = write("projects/one.yaml", text);
-    assert.throws(() => readProjects(home, defaults), { message: `${target}: ${sentence}` });
+    for (const [text, sentence] of [
+      [
+        file(1).replace("connector-github", "connector-other"),
+        "The factory has no code host with the name connector-other.",
+      ],
+      [
+        file(1).replace("  connectors:\n", `  connectors:\n${unused}`),
+        "The factory has no code host with the name connector-other.",
+      ],
+      [
+        file(1).replace("octo:repo1", "repo1"),
+        "A repository needs codeHostInstanceId github:gh:<hostname>:<account> and externalRepoId <owner>:<name>.",
+      ],
+    ] as const) {
+      const target = write("projects/one.yaml", text);
+      expect(() => readProjects(home, defaults)).toThrow(
+        expect.objectContaining({ message: `${target}: ${sentence}` }),
+      );
+    }
+  });
+
+  // Two projects must never disagree about who can approve a merge on the same machine.
+  it("approval codes are shared and only one project may delegate approval", () => {
+    const { home, write } = installation();
+    write("project.yaml", file(1));
+    const [installed] = readProjects(home, defaults).projects;
+    if (!installed) expect.unreachable();
+    const { projectId, profileId, profiles } = installed.project;
+    const project = { ...installed, projectId, profileId, profiles };
+    const delegated = { ...project, passthrough: true };
+    compatible([delegated, delegated]);
+    expect(() => compatible([delegated, { ...delegated, projectId: crypto.randomUUID() }])).toThrow(/passthrough/);
+    expect(() => compatible([project, { ...project, approvalCode: !project.approvalCode }])).toThrow(/approvalCode/);
+  });
+
+  // Reopening before every registered runner is available admits work nobody can take.
+  it("an update closes before the API and reopens only for a complete installation", async () => {
+    const { names, steps, one, two, state, notices } = await start("update");
+    expect(names.indexOf("close admission")).toBeGreaterThan(-1);
+    expect(names.indexOf("close admission")).toBeLessThan(names.indexOf("API"));
+    expect(names.at(-1)).toBe("reopen admission");
+    expect(state().ready).toEqual([one.projectId, two.projectId]);
+    expect(steps.filter((p) => p.name.startsWith("project setup")).map((p) => p.env.FACTORY_AGENT_PLACES)).toEqual([
+      "6",
+      "6",
+    ]);
+    expect(steps.filter((p) => p.name.startsWith("runner")).map((p) => p.env.FACTORY_AGENT_PLACES)).toEqual(["3", "4"]);
+    for (const p of [one, two]) expect(notices.join(" ")).toContain(`Project ${p.projectId}: A passed review`);
+    for (const failure of ["host", `worker ${one.projectId}`, `project setup ${one.projectId}`]) {
+      const partial = await start("update", failure);
+      expect(partial.names).not.toContain("reopen admission");
+      expect(partial.state().ready).toEqual([two.projectId]);
+    }
+    await expect(start("update", "setup")).rejects.toThrow("No project completed");
+  });
+
+  // A failed inspection must retain read access without dispatching any work.
+  it("resume skips setup and keeps suspended or degraded projects readable", async () => {
+    const live = await start("resume");
+    expect(live.names.slice(0, 2)).toEqual(["recovery check", "API"]);
+    expect(live.steps.filter((p) => p.name.startsWith("runner")).map((p) => p.env.FACTORY_AGENT_PLACES)).toEqual([
+      "3",
+      "4",
+    ]);
+    expect(live.steps.find((p) => p.name === "proxy")?.command).toContain("--pull=never");
+    const paused = await start("resume", "paused");
+    expect(paused.state().bootId).not.toBe(live.state().bootId);
+    expect(paused.state().served.sort()).toEqual(live.state().served);
+    expect(paused.state().ready).toEqual([live.two.projectId]);
+    expect((await start("resume", "recovery check")).names).toEqual(["recovery check", "API"]);
+    expect((await start("resume", "archive")).state().served).toEqual([]);
+  });
+
+  // A stop or lost runner withdraws its own grants even if publication has to be retried.
+  it("late admission survives a failed write and shutdown permanently closes it", async () => {
+    const {
+      result: { added, onProjectFailure, clear },
+      one,
+      two,
+      state,
+      disk,
+      jobs,
+    } = await start("resume");
+    added.pause(one.projectId);
+    expect(state().ready).toEqual([two.projectId]);
+    expect(added.active().map((p) => p.projectId)).toEqual([two.projectId]);
+    added.resume(one.projectId);
+    added.serve(one);
+    const admit = (host: string) =>
+      added.admit(one, { ready: [{ name: "runner", line: `Runner ready for ${one.projectId} on host ${host}` }] });
+    expect(admit("other")).toBe(false);
+    expect(admit(jobs.hostId)).toBe(true);
+    disk(true);
+    expect(added.publish).toThrow("disk full");
+    disk(false);
+    added.publish();
+    expect(state().ready).toEqual([two.projectId, one.projectId]);
+    added.hold(one.projectId);
+    expect(added.release(one.projectId)).toBe(true);
+    expect(onProjectFailure(two.projectId)).toBe(true);
+    expect(state().ready).toEqual([one.projectId]);
+    expect(onProjectFailure(one.projectId)).toBe(false);
+    clear();
+    admit(jobs.hostId);
+    added.publish();
+    expect(state().ready).toEqual([]);
+    expect(state().additions.open).toBe(false);
+  });
+
+  // A different disk, changed file or moving checkout cannot inherit a successful start.
+  it("resume verifies the saved selection, checkout, project files and storage", async () => {
+    const { at, machine } = localMachine();
+    const { projects } = await readLocal(at, {});
+    let created = "yesterday",
+      stable = true;
+    const bind = (config = JSON.stringify(compose())) =>
+      installationRecord(
+        at,
+        config,
+        {},
+        { machine, projects, commit: "commit" },
+        "host",
+        machine.image,
+        writePrivate,
+        async () => stable,
+        async () => [{ name: "data", created }],
+      );
+    const record = bind();
+    await record.save(projects.slice(1));
+    expect(await record.check(false)).toEqual(projects.slice(1));
+    created = "today";
+    await expect(record.check(true)).rejects.toThrow(/volumes/);
+    created = "yesterday";
+    stable = false;
+    await expect(record.check(false)).rejects.toThrow(/changed/);
+    stable = true;
+    for (const service of [
+      { image: "latest" },
+      { network_mode: "host", image: machine.image },
+      { ports: [{}], image: machine.image },
+    ])
+      await expect(bind(JSON.stringify({ services: { postgres: service } })).check(false)).rejects.toThrow(
+        /loopback|digest/,
+      );
+    const first = projects[0];
+    if (!first) expect.unreachable();
+    writeFileSync(first.file, "changed");
+    await expect(record.check(false)).rejects.toThrow(/changed/);
+    await expect(bind().check(false)).rejects.toThrow(/differ/);
+  });
+
+  // An operator may have committed even when its reply is lost. A retry must only inspect the database.
+  it("late control follows persisted state and records only running projects", async () => {
+    const { one, two, calls, records, change, settings, state } = await runningFactory();
+    await change("suspend", false, "old");
+    expect(calls).toEqual([]);
+    await change("suspend");
+    expect(calls).toEqual([`control-${one.projectId}`, `end ${one.projectId}`]);
+    expect(records).toEqual([[two.projectId]]);
+    expect(state().served).toContain(one.projectId);
+    expect(state().ready).toEqual([two.projectId]);
+    settings.suspended = false;
+    await change("resume", true);
+    expect(calls.at(-1)).toBe(one.projectId);
+    expect(records.at(-1)).toEqual([one.projectId, two.projectId]);
+    expect(state().ready).toContain(one.projectId);
+  });
+
+  // Failed publication must still stop the pair. A replacement checkout must never get the login.
+  it("late control fails closed on a full disk or changed checkout", async () => {
+    const { calls, one, change, settings, disk } = await runningFactory();
+    settings.stable = false;
+    await change("suspend");
+    expect(calls).toEqual([]);
+    settings.stable = true;
+    disk(true);
+    await expect(change("suspend")).rejects.toThrow("disk full");
+    expect(calls.at(-1)).toBe(`end ${one.projectId}`);
+    disk(false);
+    settings.suspended = false;
+    settings.confirmed = false;
+    await change("resume");
+    expect(calls.slice(-2)).toEqual([one.projectId, `end ${one.projectId}`]);
+  });
+
+  // A new request must respect claims from missing files and never replace a file that arrived meanwhile.
+  it("late placement rechecks repository ownership and preserves concurrent edits", async () => {
+    const { effects, one, signal, settings, home } = await runningFactory();
+    const projectId = crypto.randomUUID();
+    if (!validateProjectId(projectId)) expect.unreachable();
+    const text = file(3).replace("11111111-aaaa-4111-8111-111111111113", projectId);
+    const draft = join(home, "draft"),
+      destination = join(home, "projects/c.yaml");
+    writePrivate(draft, text);
+    const work = {
+      projectId,
+      draft,
+      destination,
+      draftDigest: digestBytes(Buffer.from(text)),
+      request: {
+        name: "c",
+        repository: "octo/repo3",
+        linearTeam: "docs",
+        instanceId: "local",
+        requestId: projectId,
+        principalScopeId: "owner",
+        since: new Date().toISOString(),
+      },
+    };
+    const place = () => effects.place(work, "commit", signal);
+    writePrivate(destination, "other");
+    expect(await place()).toBe("conflict");
+    expect(readFileSync(destination, "utf8")).toBe("other");
+    rmSync(destination);
+    writePrivate(one.file, "changed");
+    expect(await place()).toMatchObject({ code: "project_files_invalid" });
+    writePrivate(one.file, file(1));
+    settings.unused = true;
+    expect(await place()).toBe("created");
+    expect(await place()).toBe("matched");
+  });
+
+  // Credentials and plugins follow the tracker and model the project actually uses.
+  it("provider requirements distinguish automatic, Codex-only, Linear and approval settings", async () => {
+    const { home, at } = localMachine();
+    const [first] = (await readLocal(at, {})).projects;
+    if (!first) expect.unreachable();
+    const codex = {
+      ...first,
+      profiles: { main: { provider: "codex", model: "model", effort: "high", modelClass: "coding" } },
+    } as const;
+    const plain = {
+      ...codex,
+      project: { ...first.project, configuration: { ...first.project.configuration, connectors: [] } },
+    };
+    expect(providerRequirements([plain], { PATH: home }).requirements.size).toBe(0);
+    expect(providerRequirements([codex], { PATH: home }).requirements.size).toBeGreaterThan(0);
+    const program = join(home, "claude");
+    writeFileSync(program, "");
+    expect(providerRequirements([{ ...plain, profiles: {} }], { PATH: home }).apiEnv.FACTORY_CLAUDE_PROGRAM).toBe(
+      program,
+    );
+    expect(setProblems(at, [{ ...first, approvalCode: true }], true).join(" ")).toContain("enroll");
+    expect(setProblems(at, [{ ...first, approvalCode: false }], true)).toEqual([]);
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
   }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

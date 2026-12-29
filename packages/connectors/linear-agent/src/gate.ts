@@ -25,7 +25,7 @@ export const digest = (args: unknown): string => createHash("sha256").update(can
 const ALLOW = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
 
 /** Returns the permission for the first call of the one tool with the exact arguments, and throws for any other. */
-function admit(hookInput: string, tool: string, expected: string, onceFile: string): string {
+export function admit(hookInput: string, tool: string, expected: string, onceFile: string): string {
   const call: { tool_name?: unknown; tool_input?: unknown } = JSON.parse(hookInput);
   if (call.tool_name === LOADER) return "";
   if (call.tool_name !== tool || digest(call.tool_input) !== expected) throw new Error("this is not the given call");
@@ -33,12 +33,25 @@ function admit(hookInput: string, tool: string, expected: string, onceFile: stri
   return JSON.stringify(ALLOW);
 }
 
-if (import.meta.main) {
+export async function gateCommand(
+  argv: readonly string[],
+  io: { read: () => Promise<string>; print: (value: string) => void; error: (value: string) => void },
+): Promise<number> {
   try {
-    const [tool = "", expected = "", onceFile = ""] = process.argv.slice(2);
-    process.stdout.write(admit(await text(process.stdin), tool, expected, onceFile));
+    const [tool = "", expected = "", onceFile = ""] = argv;
+    io.print(admit(await io.read(), tool, expected, onceFile));
+    return 0;
   } catch {
-    process.stderr.write("Refused: only the one given call may run, once. Stop now.");
-    process.exitCode = REFUSED;
+    io.error("Refused: only the one given call may run, once. Stop now.");
+    return REFUSED;
   }
+}
+
+if (import.meta.main) {
+  const code = await gateCommand(process.argv.slice(2), {
+    read: () => text(process.stdin),
+    print: (value) => process.stdout.write(value),
+    error: (value) => process.stderr.write(value),
+  });
+  if (code !== 0) process.exitCode = code;
 }

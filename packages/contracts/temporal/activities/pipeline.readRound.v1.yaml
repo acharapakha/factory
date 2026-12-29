@@ -1,0 +1,16 @@
+id: pipeline.readRound.v1
+kind: activity
+execution: control
+owner: pipeline
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:common:Scope:1
+output: urn:factory:pipeline:RoundState:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

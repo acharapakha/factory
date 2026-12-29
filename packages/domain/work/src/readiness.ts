@@ -61,10 +61,10 @@ export type LocalCandidateState = "working" | "unconfirmed_done" | "failed" | "c
 
 const priorities: readonly Ticket["priority"][] = ["urgent", "high", "medium", "low", "none"];
 
-/** Check the whole queue before considering even the first candidate. `first` holds source IDs that lead their priority. */
+/** Check the whole queue before considering even the first candidate. */
 export function orderCandidates<
   T extends Candidate & { readonly priority: Ticket["priority"]; readonly createdAtMs: number },
->(candidates: readonly T[], requireIds: boolean, first: ReadonlySet<string> = new Set()) {
+>(candidates: readonly T[], requireIds: boolean) {
   const keys = new Set(candidates.map(({ key }) => key));
   const ids = new Map<string, string>();
   const names = new Map<string, string>();
@@ -99,11 +99,9 @@ export function orderCandidates<
       seen.add(dep.key);
     }
   }
-  const later = ({ sourceId }: T) => Number(sourceId === undefined || !first.has(sourceId));
   const ordered = candidates.toSorted(
     (a, b) =>
       priorities.indexOf(a.priority) - priorities.indexOf(b.priority) ||
-      later(a) - later(b) ||
       a.createdAtMs - b.createdAtMs ||
       (a.key < b.key ? -1 : 1),
   );

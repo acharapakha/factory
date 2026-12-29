@@ -24,6 +24,9 @@
     "call_never_left",
     "call_ambiguous",
     "reconcile_started",
+    "round_reconcile",
+    "round_absence_proved",
+    "queued_merge_verified",
     "probe_present_matching",
     "probe_absent_authoritative",
     "probe_absent_nonauth_or_unavailable",
@@ -89,6 +92,29 @@
       "to": "reconciling"
     },
     {
+      "from": "needs_owner",
+      "event": "round_reconcile",
+      "to": "reconciling",
+      "guard": "invocation_unsettled"
+    },
+    {
+      "from": "reconciling",
+      "event": "round_absence_proved",
+      "to": "proposed",
+      "guard": "within_retry_budget"
+    },
+    {
+      "from": "reconciling",
+      "event": "round_absence_proved",
+      "to": "abandoned"
+    },
+    {
+      "from": "needs_owner",
+      "event": "round_absence_proved",
+      "to": "abandoned",
+      "guard": "absence_already_proved"
+    },
+    {
       "from": "reconciling",
       "event": "probe_present_matching",
       "to": "verified"
@@ -97,6 +123,23 @@
       "from": "observed",
       "event": "probe_present_matching",
       "to": "verified"
+    },
+    {
+      "from": "proposed",
+      "event": "queued_merge_verified",
+      "to": "verified"
+    },
+    {
+      "from": "needs_owner",
+      "event": "queued_merge_verified",
+      "to": "verified",
+      "guard": "absence_already_proved"
+    },
+    {
+      "from": "denied",
+      "event": "queued_merge_verified",
+      "to": "verified",
+      "guard": "absence_already_proved"
     },
     {
       "from": "reconciling",

@@ -51,7 +51,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const { status: work, reason, progress } = row;
           // Time, tokens and a review are more questions to the server for each item, so only the status of one item has them.
           const facts = { work, reason, progress, review: {}, approvals: approvalsOf(work.itemId), usage: null };
-          const text = workText({ ...facts, readable, project, summaryOnly: true });
+          const text = workText({ ...facts, reports: scope.reports, readable, project, summaryOnly: true });
           open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
         }
         const parts = [
@@ -62,7 +62,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         const items = page.items.map((row) => {
           const { status: work, reason, progress } = row;
           const openApprovals = approvalsOf(work.itemId)?.length ?? null;
-          const { now, next } = summary({ work, reason, progress, openApprovals }, Date.now());
+          const { now, next } = summary({ work, reports: scope.reports, reason, progress, openApprovals }, Date.now());
           return { ...row, now, next };
         });
         // A cursor comes from an earlier ticket, so an empty page behind it doesn't mean that none was started.

@@ -1,0 +1,45 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:RoundState:1
+title: RoundState
+$comment: "lifecycle: draft."
+description: Stored item position, owner decision, last finished change and delivery facts before a new round.
+type: object
+additionalProperties: false
+required: [status, revision, denied]
+properties:
+  status: { $ref: "urn:factory:pipeline:ItemState:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  denied: { type: boolean }
+  implemented: { type: boolean, description: Whether the stored route has reached implementation. }
+  headRevision: { $ref: "urn:factory:common:Id:1" }
+  mergedOperationId: { $ref: "urn:factory:common:Id:1" }
+  mergedAcceptance: { $ref: "urn:factory:ship:RecordAcceptedInput:1" }
+  completedPublication:
+    type: object
+    additionalProperties: false
+    required: [operationKey, traversalId]
+    properties:
+      operationKey: { $ref: "urn:factory:common:Id:1" }
+      traversalId: { $ref: "urn:factory:common:Id:1" }
+  shipment:
+    type: object
+    additionalProperties: false
+    required: [operationId, traversalId, stepId]
+    properties:
+      operationId: { $ref: "urn:factory:common:Id:1" }
+      traversalId: { $ref: "urn:factory:common:Id:1" }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      publication:
+        description: The next write under the original shipment approval.
+        type: object
+        additionalProperties: false
+        required: [operationKey, approval]
+        properties:
+          operationKey: { $ref: "urn:factory:common:Id:1" }
+          approval:
+            type: object
+            additionalProperties: false
+            required: [approvalId, stepScopeDigest]
+            properties:
+              approvalId: { $ref: "urn:factory:common:Id:1" }
+              stepScopeDigest: { $ref: "urn:factory:common:Digest:1" }

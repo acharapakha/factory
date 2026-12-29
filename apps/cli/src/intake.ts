@@ -5,7 +5,6 @@ import type { Verb } from "./index.ts";
 import { type LastTry, lastTry } from "./last-try.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
-import { ticketCommands } from "./ticket-commands.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
 
@@ -17,29 +16,12 @@ export function ticketBody(answer: Extract<Preview["answer"], { variant: "ticket
   ];
 }
 
-function commandLines({ run, rest }: ReturnType<typeof ticketCommands>): string[] {
-  if (!run.length && !rest.length)
-    return [
-      "The factory will run no command of this ticket. It takes commands in backticks in a checkbox (- [ ]) that start with pnpm or node --test.",
-    ];
-  const listed = (heading: string, commands: string[]) =>
-    commands.length ? [heading, ...commands.map((command) => `  ${quoted(command)}`)] : [];
-  return [
-    ...listed("The factory will run these commands of the ticket on the finished commit:", run),
-    ...listed(
-      "The factory won't run these, because it runs at most 20 commands of up to 1,000 characters without control characters. So the change will count as critical:",
-      rest,
-    ),
-  ];
-}
-
 function lines({ projectId, key, answer }: Preview, before: LastTry["lines"] = []): string[] {
   if (answer.variant === "refusal") return [ticketPreviewRefusal(answer.reason)];
   return [
     `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
     ...ticketBody(answer),
     ...before,
-    ...commandLines(ticketCommands(answer.description)),
     `Digest: ${answer.revision}`,
   ];
 }
@@ -57,12 +39,9 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
-        const { run, rest } = ticketCommands(preview.answer.description);
         const last = await lastTry(client, operations, preview.key, project, call);
         const data = {
           ...preview,
-          commands: run,
-          ...(rest.length && { commandsNotRun: rest }),
           ...(last.data && { lastTry: last.data }),
         };
         return { status: "ok", data, text: lines(preview, last.lines).join("\n") };

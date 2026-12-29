@@ -348,6 +348,7 @@ export async function pollRelay(
   },
   signal: AbortSignal,
   report: (report: NonNullable<Awaited<ReturnType<typeof relayOnce>>>) => void,
+  pause: (signal: AbortSignal) => Promise<void> = (signal) => delay(1000, undefined, { signal }),
 ) {
   const targets = {
     ...delivery,
@@ -366,7 +367,7 @@ export async function pollRelay(
         const result = await relayOnce(context, targets, undefined, kind);
         if (result) report(result);
         else
-          await delay(1000, undefined, { signal: shutdown }).catch((error) => {
+          await pause(shutdown).catch((error) => {
             if (!shutdown.aborted) throw error;
           });
       }

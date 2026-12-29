@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import * as sdk from "@acharapakha/factory-contracts/sdk";
 
@@ -24,26 +23,6 @@ const run = {
 // Why: a relay cannot attest the owner's authorship, even for a human actor.
 // @ts-expect-error a verified owner channel requires an actor with no relay
 const relayedOwner: ClientPrincipal = { ...human, actor: { ...human.actor, via: "relay-1" } };
-test("refuses relayed owner authorship", () => {
-  assert.equal(validateClientPrincipal(relayedOwner), false);
-});
-
-// Why: verified authorship is available to server handlers through the internal entry.
-test("accepts a verified human client principal with separate account and client IDs", () => {
-  assert.equal(validateClientPrincipal(human), true);
-  assert.equal(Object.hasOwn(sdk, "validateClientPrincipal"), false);
-});
-
-// Why: the gateway binds run identity separately.
-test("refuses a run principal", () => {
-  assert.equal(validateClientPrincipal(run), false);
-});
-
-// Why: a client can be authenticated before owner authorship has been verified.
-test("accepts a human session without a verified owner channel", () => {
-  const { channel: _, ...session } = human;
-  assert.equal(validateClientPrincipal({ ...session, verifiedOwnerChannel: false }), true);
-});
 
 const { channel: _channel, ...person } = human;
 const chat = {
@@ -52,21 +31,6 @@ const chat = {
   origin: "chat",
   verifiedOwnerChannel: false,
 } as const satisfies ClientPrincipal;
-
-// Why: a record of a chat must name its login and whose authority it used, and can never pass for the owner's word.
-test("a chat is a client that acts for a person and never speaks as them", () => {
-  assert.equal(validateClientPrincipal(chat), true);
-  const { via: _via, ...unnamed } = chat.actor;
-  const { onBehalfOf: _onBehalfOf, ...alone } = chat.actor;
-  for (const wrong of [
-    { ...chat, verifiedOwnerChannel: true, channel: "api" },
-    { ...chat, channel: "api" },
-    { ...chat, actor: human.actor },
-    { ...chat, actor: unnamed },
-    { ...chat, actor: alone },
-  ])
-    assert.equal(validateClientPrincipal(wrong), false);
-});
 
 const invalidPrincipals = [
   [
@@ -108,8 +72,47 @@ const invalidPrincipals = [
   ],
 ] satisfies readonly (readonly [string, string, unknown])[];
 
-for (const [name, why, value] of invalidPrincipals) {
-  test(`refuses ${name} (${why})`, () => {
-    assert.equal(validateClientPrincipal(value), false);
+describe("principal", () => {
+  it("refuses relayed owner authorship", () => {
+    expect(validateClientPrincipal(relayedOwner)).toBe(false);
   });
-}
+
+  // Why: verified authorship is available to server handlers through the internal entry.
+  it("accepts a verified human client principal with separate account and client IDs", () => {
+    expect(validateClientPrincipal(human)).toBe(true);
+    expect(Object.hasOwn(sdk, "validateClientPrincipal")).toBe(false);
+  });
+
+  // Why: the gateway binds run identity separately.
+  it("refuses a run principal", () => {
+    expect(validateClientPrincipal(run)).toBe(false);
+  });
+
+  // Why: a client can be authenticated before owner authorship has been verified.
+  it("accepts a human session without a verified owner channel", () => {
+    const { channel: _, ...session } = human;
+    expect(validateClientPrincipal({ ...session, verifiedOwnerChannel: false })).toBe(true);
+  });
+
+  // Why: a record of a chat must name its login and whose authority it used, and can never pass for the owner's word.
+  it("a chat is a client that acts for a person and never speaks as them", () => {
+    expect(validateClientPrincipal(chat)).toBe(true);
+    const { via: _via, ...unnamed } = chat.actor;
+    const { onBehalfOf: _onBehalfOf, ...alone } = chat.actor;
+    for (const wrong of [
+      { ...chat, verifiedOwnerChannel: true, channel: "api" },
+      { ...chat, channel: "api" },
+      { ...chat, actor: human.actor },
+      { ...chat, actor: unnamed },
+      { ...chat, actor: alone },
+    ])
+      expect(validateClientPrincipal(wrong)).toBe(false);
+  });
+
+  for (const [name, why, value] of invalidPrincipals) {
+    // Why: Each invalid identity must fail before any owner authority is granted.
+    it(`refuses ${name} (${why})`, () => {
+      expect(validateClientPrincipal(value)).toBe(false);
+    });
+  }
+});

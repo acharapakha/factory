@@ -1,5 +1,5 @@
 // What the item operations get from outside: logins, the project's setup and a tracker.
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-contracts";
 import {
   type buildWorkItemStart,
@@ -56,7 +56,7 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
   const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun);
   const ownWorkTypes = new Set(entries.map(({ definition }) => definition.typeId));
   const workTypes = [...packs.workTypes, ...entries];
-  assert.ok(validateProjectId(projectId));
+  if (!validateProjectId(projectId)) expect.unreachable();
   const asked = new Map<string, number>();
   const project: Parameters<typeof buildWorkItemStart>[0] = {
     projectId,
@@ -85,12 +85,13 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
       return { ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } };
     },
     async getIssue(ref) {
-      assert.ok(ref.kind === "identifier");
+      if (!(ref.kind === "identifier")) expect.unreachable();
       const { identifier } = ref;
       const times = (asked.get(identifier) ?? 0) + 1;
       asked.set(identifier, times);
       // EX-8 changes text after preview. EX-9 times out at start, then answers with another label.
-      assert.ok(["EX-6", "EX-8", "EX-9"].includes(identifier) || times <= 2, "the ticket was read again");
+      if (!(["EX-6", "EX-8", "EX-9"].includes(identifier) || times <= 2))
+        expect.unreachable("the ticket was read again");
       if ((identifier === "EX-4" && times === 1) || (identifier === "EX-9" && times === 2))
         return { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1 } };
       const id = `id-${identifier === "EX-7" ? "EX-1" : identifier}`;

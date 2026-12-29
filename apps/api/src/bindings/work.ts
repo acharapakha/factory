@@ -1,4 +1,5 @@
 import {
+  type ClientPrincipal,
   type OwnerCommand,
   type RunId,
   validateCancelWork,
@@ -13,9 +14,12 @@ import {
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
+import { AGENT_REPORTS_HEADER, type AgentReport } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
+import { readAgentReport } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
+  isOwner,
   type ProjectContext,
   type Reads,
   readTogether,
@@ -23,9 +27,10 @@ import {
   readWorkPath,
   START_NOT_DELIVERED,
 } from "@acharapakha/factory-platform-db";
+import { isChat } from "./chat-login.ts";
 import { pullRequestUrl } from "./code-hosts.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
-import { type Binding, type Handler, OperationProblem } from "./http.ts";
+import { type Binding, type Handler, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 type Work = NonNullable<Awaited<ReturnType<typeof readWork>>>;
 type ItemId = WorkStatus["itemId"];
@@ -253,17 +258,45 @@ function shown({
  * Reads items, stops a run, lets a stopped one go on and cancels work. Every other command on an item stays
  * unregistered, so clients say so.
  */
-export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
+export function workBindings(
+  db: Repositories,
+  servingBuild: string,
+  live?: Parameters<typeof readAgentReport>[2],
+): readonly Binding[] {
+  async function withReports(
+    caller: ClientPrincipal,
+    context: ProjectContext,
+    body: WorkStatus | WorkList,
+    clean: Parameters<Handler>[5],
+  ) {
+    if (!live || !clean || !(isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)))) return body;
+    const items = "items" in body ? body.items.map((row) => row.status) : [body];
+    const reports: AgentReport[] = [];
+    for (const { status, tasks } of items) {
+      if (status !== "running" || tasks.variant !== "known") continue;
+      for (const { run } of tasks.items) {
+        if (run?.phase !== "in_turn") continue;
+        const report = await readAgentReport(context, run.runId, live).catch(() => undefined);
+        if (report && (await clean(report))) reports.push(report);
+      }
+    }
+    if (!reports.length) return body;
+    return new JsonWithHeaders(body, { [AGENT_REPORTS_HEADER]: JSON.stringify(reports), "cache-control": "no-store" });
+  }
+
   const read =
-    <T>(answer: (context: ProjectContext, itemId: ItemId, work: Work, outside: Outside) => T): Handler =>
-    async (caller, _input, { projectId, id }) => {
+    <T extends WorkStatus | WorkReason | WorkProgress>(
+      answer: (context: ProjectContext, itemId: ItemId, work: Work, outside: Outside) => T,
+    ): Handler =>
+    async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
       const context = await open(db, caller, projectId);
       if (!context || !validateItemId(id)) return undefined;
       // One look, so the answer never mixes two moments.
-      return readTogether(context, async (reads) => {
+      const body = await readTogether(context, async (reads) => {
         const work = await reads.work(id);
         return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
       });
+      return body && "tasks" in body ? withReports(caller, context, body, clean) : body;
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -326,10 +359,12 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ],
     [
       "ListWork",
-      async (caller, input, { projectId }) => {
+      async (caller, input, { projectId }, _stepUp, _check, clean) => {
         if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
         const context = await open(db, caller, projectId);
-        return context && listOf(context, input.cursor, input.limit ?? PAGE_SIZE);
+        return (
+          context && withReports(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
+        );
       },
     ],
     ["GetWorkStatus", read(statusOf)],

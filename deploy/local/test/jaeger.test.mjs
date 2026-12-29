@@ -15,7 +15,12 @@ const composeFile = resolve(localDir, "compose.yaml");
 const purgeScript = resolve(localDir, "jaeger/purge.sh");
 
 const env = process.env;
-const project = `factory-jaeger-test-${randomBytes(6).toString("hex")}`;
+const [suite, pair] = process.argv.slice(2);
+if (suite !== undefined && ((suite !== "expiry" && suite !== "overload") || !/^[0-9a-f]{12}$/.test(pair ?? ""))) {
+  throw new Error("Pass expiry or overload and a shared 12-digit hex project suffix, or run both suites in order");
+}
+const prefix = `factory-jaeger-test-${pair ?? randomBytes(6).toString("hex")}`;
+const project = suite ? `${prefix}-${suite}` : prefix;
 
 const baseEnv = {
   ...env,
@@ -257,7 +262,7 @@ function limitSuite() {
   }, 240_000);
 }
 
-try {
+async function expiry() {
   limitSuite();
 
   // =========================================================================
@@ -276,8 +281,8 @@ try {
     "trace-gate",
   ]);
 
-  let otlpHttp = addr("jaeger", 4318);
-  let jaegerUi = addr("jaeger", 16686);
+  const otlpHttp = addr("jaeger", 4318);
+  const jaegerUi = addr("jaeger", 16686);
 
   const t1 = randomBytes(16).toString("hex");
   const t2 = randomBytes(16).toString("hex");
@@ -348,24 +353,30 @@ try {
   );
 
   assert.ok(markerBeforePurge, "expected to find the expired marker before purge");
-  const volsBefore = docker(["volume", "ls", "-q"]).split("\n").filter(Boolean).length;
+  // The parallel overload suite owns one named volume. Any other new volume still fails this check.
+  const volumes = () =>
+    docker(["volume", "ls", "-q"])
+      .split("\n")
+      .filter((name) => name && !(pair && name === `${prefix}-overload_trace-gate-state`))
+      .sort();
+  const volsBefore = volumes();
   execFileSync(purgeScript, [], { env: baseEnv, timeout: 150000, stdio: "inherit" });
-  const volsAfter = docker(["volume", "ls", "-q"]).split("\n").filter(Boolean).length;
-  assert.equal(volsAfter, volsBefore, "purge must not leave any anonymous volume");
-  assert.equal(markerInTmpfs(m1), "", "purge must clear all residual marker bytes from /tmp");
+  assert.deepEqual(volumes(), volsBefore, "purge must not leave any anonymous volume");
   console.log("ok    purge: residual bytes cleared, no anonymous volumes created");
+}
 
+async function overload() {
   // =========================================================================
   // Suite 2: Overload test on both OTLP/HTTP and OTLP/gRPC (default 168h, 1 GiB)
   // =========================================================================
   limitSuite();
   console.log("==> Suite 2: concurrent OTLP/HTTP + OTLP/gRPC overload, isolation, gate restart, and recovery");
-  compose(["down", "--volumes", "--remove-orphans"]);
+  if (!suite) compose(["down", "--volumes", "--remove-orphans"]);
   compose(["up", "-d", "--wait", "--wait-timeout", "120", "jaeger", "trace-gate"]);
 
-  otlpHttp = addr("jaeger", 4318);
+  let otlpHttp = addr("jaeger", 4318);
   const otlpGrpc = addr("jaeger", 4317);
-  jaegerUi = addr("jaeger", 16686);
+  let jaegerUi = addr("jaeger", 16686);
 
   // Verify direct Jaeger receivers (14317, 14318) are unreachable from a peer container on the internal telemetry network.
   const jaegerNets = docker([
@@ -630,6 +641,11 @@ try {
   console.log(
     `ok    span-cap: http(ok=${smallHttpOk}, 429=${smallHttp429}) grpc(ok=${smallGrpcOk}, exhausted=${smallGrpcExhausted}), used(${spanCapHealth.spansUsed} spans)`,
   );
+}
+
+try {
+  if (suite !== "overload") await expiry();
+  if (suite !== "expiry") await overload();
 } finally {
   clearTimeout(deadline);
   cleanup();

@@ -9,6 +9,7 @@ import type {
   Id,
   RecordAcceptedInput,
   Scope,
+  StageEvidence,
   StepReconciliation,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -54,14 +55,15 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
+import { roundsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
-/** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
+/** The approval allowance bounds one round's history. */
 const MAX_APPROVALS = 20;
 /**
- * How often an item joins its change with a target branch that moved, over all its passes through the stage. A move is no
+ * How often a round joins its change with a target branch that moved. A move is no
  * fault of the change, so this only keeps the history of one run within what the server takes: 51,200 events, and up to
  * about 1,300 for each join when its checks take the whole two hours.
  */
@@ -96,6 +98,11 @@ type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; reado
 export interface DeliveryPlace {
   released: boolean;
   takeTurn(approval: Approval): Promise<boolean>;
+}
+
+function legacyReviewAvailable(def: ValidWorkType, counters: Record<string, number>) {
+  const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+  return again?.cap !== undefined && (counters[again.edgeId] ?? 0) < again.cap;
 }
 
 export async function ship(
@@ -199,9 +206,8 @@ export async function ship(
     }
 
     if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
-      // Past the limit the edge would end the ticket. An approval loses nothing.
-      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
-      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
+      // The gate could not prove that the reviewed change survived the join.
+      if (roundsEnabled() || legacyReviewAvailable(def, state.edgeCounters)) {
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
         state.reviewingJoin = true;
@@ -210,7 +216,7 @@ export async function ship(
       }
     }
 
-    // The writer never saw the joined commit, so a new try on today's target branch is the way on.
+    // The writer never saw the joined commit, so a new round on today's target branch is the way on.
     if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
       return leaveUnsent(run, scope, "gate_failed", {
         result: "finding",
@@ -220,74 +226,94 @@ export async function ship(
       });
 
     const { approvalId, scopeDigest } = decision.scope;
-    if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
-      return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
-    }
-    // The owner and the gate use the same return edge. Each correction needs a fresh approval.
-    const returned = def.definition.edges.reduce(
-      (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
-      0,
-    );
-    // So does an approval whose commit was replaced by a join, and one that only published.
-    const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
-    const replaced = state.usedApprovals.filter((used) => used.joined || used.published).length;
-    if (beyond >= replaced) {
-      return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
-    }
-    const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
-    const decide =
-      !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
-    if (decide) {
-      await run.running();
-      run.reviewReturn = {};
-      const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
-      const { revoked } = run.reviewReturn;
-      run.reviewReturn = null;
-      const exit = decide(answer);
-      if (exit) return leave(run, "sent_back", exit);
+    const previous = state.usedApprovals.at(-1);
+    // The gate returns the existing ID with fresh step digests only for a proved join.
+    // Keep the original answer and digest for withdrawals and the delivery turn.
+    const carried =
+      previous?.approvalId === approvalId &&
+      previous.joined &&
+      !previous.published &&
+      previous.traversalId === scope.traversalId &&
+      patched("carry-clean-join");
+    if (carried) {
       const denied = await recordedNo(run, scope);
       if (denied) return leave(run, ...saidNo(denied));
-      // A stored return ends this pass. Only an approval still needs a live runtime.
-      if (revoked) await run.revoke(revoked);
-      await run.running();
-    }
-    if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
-      const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
-      if (
-        edge?.to.variant === "stage" &&
-        edge.to.stageId === "review" &&
-        !state.edgeCounters[edge.edgeId] &&
-        patched("second-look-before-approval")
-      ) {
+      state.approval = previous.answer ?? null;
+      move(run, "owner_required");
+    } else {
+      if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
+        return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
+      }
+      // The owner and the gate use the same return edge. Each correction needs a fresh approval.
+      const returned = def.definition.edges.reduce(
+        (count, edge) => (edge.onOutcome === "sent_back" ? count + (state.edgeCounters[edge.edgeId] ?? 0) : count),
+        0,
+      );
+      // So does an approval whose commit was replaced by a join, and one that only published.
+      const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
+      const replaced = state.usedApprovals.filter((used) => used.joined || used.published).length;
+      if (beyond >= replaced) {
+        return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
+      }
+      const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
+      const decide =
+        !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
+      if (decide) {
+        await run.running();
+        run.reviewReturn = {};
+        const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
+        const { revoked } = run.reviewReturn;
+        run.reviewReturn = null;
+        const exit = decide(answer);
+        if (exit) return leave(run, "sent_back", exit);
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
-        state.secondLookAt = state.closedTraversalId;
-        return leave(run, "second_look", { result: "finding", findingId: verdict.assessmentRef, kind: "second_look" });
+        // A stored return ends this pass. Only an approval still needs a live runtime.
+        if (revoked) await run.revoke(revoked);
+        await run.running();
       }
-    }
-    // Set before the request: the answer may arrive before the request returns.
-    state.approval = { approvalId, scopeDigest, state: "pending" };
-    state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
-    move(run, "owner_required");
-    const opened = await run.during(
-      orNull(
-        run.call.requestApproval({
-          variant: "open",
-          scope,
-          authorizationRef: verdict.assessmentRef,
-          proposalRef: proposed.proposalId,
-          approvalScope: decision.scope,
-        }),
-      ),
-    );
-    if (opened?.approvalId !== approvalId || opened.scopeDigest !== scopeDigest) {
-      // Storage opens nothing over an answer that this pass didn't know, so it is asked for that answer.
-      const denied = await recordedNo(run, scope);
-      if (denied) return leave(run, ...saidNo(denied));
-      if (before?.answer?.voidCause !== "revoked")
-        return leave(run, "approval_unusable", escalated("approval_mismatch", approvalId));
-      // The owner took it back. The next assessment knows that, and counts as after any other void.
-      state.approval = { approvalId, scopeDigest, state: "voided" };
+      if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
+        const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
+        if (
+          edge?.to.variant === "stage" &&
+          edge.to.stageId === "review" &&
+          !state.edgeCounters[edge.edgeId] &&
+          patched("second-look-before-approval")
+        ) {
+          const denied = await recordedNo(run, scope);
+          if (denied) return leave(run, ...saidNo(denied));
+          state.secondLookAt = state.closedTraversalId;
+          return leave(run, "second_look", {
+            result: "finding",
+            findingId: verdict.assessmentRef,
+            kind: "second_look",
+          });
+        }
+      }
+      // Set before the request: the answer may arrive before the request returns.
+      state.approval = { approvalId, scopeDigest, state: "pending" };
+      state.usedApprovals.push({ operationKey, approvalId, traversalId: scope.traversalId, answer: state.approval });
+      move(run, "owner_required");
+      const opened = await run.during(
+        orNull(
+          run.call.requestApproval({
+            variant: "open",
+            scope,
+            authorizationRef: verdict.assessmentRef,
+            proposalRef: proposed.proposalId,
+            approvalScope: decision.scope,
+          }),
+        ),
+      );
+      if (opened?.approvalId !== approvalId || opened.scopeDigest !== scopeDigest) {
+        // Storage opens nothing over an answer that this pass didn't know, so it is asked for that answer.
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        if (before?.answer?.voidCause !== "revoked")
+          return leave(run, "approval_unusable", escalated("approval_mismatch", approvalId));
+        // The owner took it back. The next assessment knows that, and counts as after any other void.
+        state.approval = { approvalId, scopeDigest, state: "voided" };
+      }
     }
     while (state.approval?.state === "pending") {
       await run.waitUntil(() => state.approval?.state !== "pending", ANSWER_POLL_MS);
@@ -350,18 +376,18 @@ export async function ship(
         if (end === "not_started") break;
         if (end !== "complete") return end;
         if (!acceptance) {
-          const used = state.usedApprovals.at(-1);
-          if (used) used.published = true;
-          state.pushProved = true;
-          await run.operationClosed();
+          await finishPublication(run, operationKey);
           continue;
         }
-        const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
-        // A stored revision proves this ship only when it names the approval just used.
-        if (accepted?.integrityDecisionRef !== approvalId)
-          return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
-        const { revisionRef } = accepted;
-        return verifyMain(run, scope, revisionRef);
+        // The operation proves the merge even if the separate acceptance write loses its answer.
+        const evidence = {
+          ...scope,
+          stageId: state.nextStageId,
+          assessmentRef: verdict.assessmentRef,
+          outputs: [],
+          checkpoints: [],
+        };
+        return finishMerge(run, scope, acceptance, proposed.operationId, evidence);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
@@ -403,6 +429,32 @@ async function waitForOutsideReview(
   }
 
   return result;
+}
+
+export async function finishPublication(run: ItemRun, operationKey: Id): Promise<void> {
+  const { state } = run;
+  const used = state.usedApprovals.findLast((approval) => approval.operationKey === operationKey);
+  if (used) used.published = true;
+  state.pushProved = true;
+  await run.operationClosed();
+}
+
+export async function finishMerge(
+  run: ItemRun,
+  scope: StageScope,
+  acceptance: RecordAcceptedInput,
+  operationId: Id,
+  evidence: StageEvidence,
+): Promise<GateExit> {
+  const { approvalId } = acceptance;
+  run.merged = { operationId, evidence };
+  const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
+  // A stored revision proves this ship only when it names the approval just used.
+  if (accepted?.integrityDecisionRef !== approvalId)
+    return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+  const { revisionRef } = accepted;
+  run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
+  return verifyMain(run, scope, revisionRef);
 }
 
 async function verifyMain(
@@ -533,8 +585,7 @@ const baseMoved = (findingId: Id, afterPush = false): Extract<GateExit, { result
 });
 
 /**
- * Joins the change with the target branch that moved before the push or merge. The joined commit is a new change, so
- * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join, except for a
+ * Replan and reassess the exact joined commit before dispatch. `moved` is the end when there is nothing to join, except for a
  * join before the first plan.
  */
 async function join(
@@ -544,7 +595,7 @@ async function join(
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
   const { joins } = run.state;
-  const atLimit = joins >= MAX_JOINS;
+  const atLimit = joins - (run.state.joinsBeforeRound ?? 0) >= MAX_JOINS || joins >= 1000;
   if (!pushed && run.state.pushTried) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved) return leave(run, "target_moved", baseMoved(moved.findingId, true));
@@ -557,7 +608,7 @@ async function join(
   // A pass that began beside an unfinished join would plan the old commit, and the join would then change what ships.
   const asked = await run.outlast(orFailure(run.call.joinBase(request)));
   if ("failure" in asked) {
-    // After a timeout a worker can still be at it. Another pass could meet what it stores, so the ticket ends, also when
+    // After a timeout a worker can still be at it. Another pass could meet what it stores, so the round ends, also when
     // the runtime was revoked. Storage takes no join for an ended one.
     const revoked = await settledDespiteRevocation(run, scope);
     const denied = denialIn(run, scope);

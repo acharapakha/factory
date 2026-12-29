@@ -22,7 +22,7 @@ export { matchPlan, planMerge, planPublication, planShip, shipKey, stepProblem }
 export type { CiReturns } from "./return-ci.ts";
 export type { ReviewReturns } from "./return-review.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";
-export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
+export { acceptedLookup, reviewedBeforeJoin, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 export type { MainHost } from "./verify-main.ts";
 export { selectedFailure } from "./verify-main.ts";

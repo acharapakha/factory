@@ -5,6 +5,7 @@ import {
   type Ended,
   failure,
   HostProblem,
+  type launch,
   OutputProblem,
   openTurn,
   type Reading,
@@ -162,9 +163,10 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
 }
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
-export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+export function openSession<V extends RuntimeValues>(plan: SessionPlan, start?: typeof launch): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir } = plan;
   const handle = openTurn<Program, Event>({
+    ...(start && { launch: start }),
     format: (parts) => parts.join("\n\n"),
     prepare: async (signal, keep) => {
       const { program } = plan;

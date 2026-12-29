@@ -44,16 +44,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import {
-  activeTries,
-  automaticPlaces,
-  clashedTickets,
-  intakeOf,
-  REPAIR_SOURCE,
-  suggestionTry,
-  ticketsAtWork,
-  tryBefore,
-} from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, suggestionTry, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -96,6 +87,8 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    roundShipment: async (itemId: string, traversalId: string) =>
+      (await tx.query(items.roundShipment, known(itemId), known(traversalId)))[0] ?? null,
     canClosePublication: async (operationId: string) =>
       (await tx.query(items.endedPublications, known(operationId))).length > 0,
     publicationUpdates: (itemId: string) => tx.query(publicationUpdates, known(itemId)),
@@ -154,7 +147,6 @@ export function reads(tx: Tx, projectId: string) {
       }
       return { entry: shipped.find(({ definition }) => definition.typeId === workType), own: false };
     },
-    tryBefore: (itemId: string) => tryBefore(tx, known(itemId)),
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
     workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
@@ -175,9 +167,10 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
     traversalRuns: (itemId: string, traversalId: string) =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
-    /** The last other pass in which this assignment finished a change, or null on its first pass. */
-    earlierPass: async (itemId: string, assignmentId: string, traversalId: string) =>
-      (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
+    /** The last other pass with a finished change. A null assignment searches the whole item. */
+    earlierPass: async (itemId: string, assignmentId: string | null, traversalId: string) =>
+      (await tx.query(items.earlierPass, known(itemId), assignmentId && known(assignmentId), known(traversalId)))[0] ??
+      null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     /** The digest of a completed helper run's scanned report. */
@@ -217,6 +210,8 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
+    changeJournal: async (itemId: string, head: string) =>
+      (await tx.query(items.changeJournal, known(itemId), known(head)))[0],
     earlierLabels: (itemId: string, headRevision: string) =>
       tx.query(earlierLabels, known(itemId), known(headRevision)),
     bugInput: (itemId: string, stage: "reproduce" | "implement") => bugInput(tx, known(itemId), stage),
@@ -334,7 +329,6 @@ export function reads(tx: Tx, projectId: string) {
     automaticPlaces: () => automaticPlaces(tx),
     openIntakes: () => activeTries(tx.query),
     /** The keys of the tracker's tickets whose item can still do something. */
-    clashedTickets: (connectorInstanceId: string) => clashedTickets(tx, known(connectorInstanceId)),
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });
 }

@@ -1,7 +1,6 @@
-// What the owner says about a change whose target branch moves or whose runtime is revoked. In a process of its own for
-// the reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+// What the owner says about a change whose target branch moves or whose runtime is revoked.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -17,58 +16,60 @@ const revocation: ReleaseRevoked = {
 
 describe("the owner's no beside a join and a revoked runtime", () => {
   let lab: Lab;
-  before(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  after(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
   const endsWith = async (item: Item, reason: string) =>
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: reason });
   const joins = (item: Item) => (item.inputs("gate.joinBase.v1") as { number: number }[]).map(({ number }) => number);
 
   // Why: the agent's next commit doesn't hold what main got meanwhile. Shipped without another join it would be refused,
   // and with the number of the first join the storage would give back the old commit.
-  test("a joined change that was sent back is joined again after the agent's next run, and ships", async () => {
+  it("a joined change that was sent back is joined again after the agent's next run, and ships", async () => {
     const back = restless(1, "gate");
     await lab.item(given, back.fakes, async (item) => {
       await sendBack(item, back, "appr-1.2", 1);
       await approve(item, "appr-1.2-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(joins(item), [1, 2]);
-      assert.deepEqual(back.host.sent, ["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(joins(item)).toStrictEqual([1, 2]);
+      expect(back.host.sent).toStrictEqual(["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
       const asked = item.inputs("gate.assess.v1") as { previousApprovalId?: string }[];
       // The gate hears of the no in the pass after it, for the agent's own commit and for the joined one.
-      assert.deepEqual(
-        asked.map(({ previousApprovalId }) => previousApprovalId),
-        [undefined, undefined, "appr-1.2", "appr-1.2"],
-      );
-      assert.equal((await item.runStarts()).length, 2);
+      expect(asked.map(({ previousApprovalId }) => previousApprovalId)).toStrictEqual([
+        undefined,
+        undefined,
+        "appr-1.2",
+        "appr-1.2",
+      ]);
+      if ((await item.runStarts()).length !== 2) expect.unreachable();
     });
   });
 
   // Why: a returned change meets the target branch again. Its joins must neither use up its returns nor end the ticket.
-  test("six joins leave both returns to the ticket", async () => {
+  it("six joins leave both returns to the ticket", async () => {
     const both = restless(2, "gate");
     await lab.item(given, both.fakes, async (item) => {
       await sendBack(item, both, "appr-1.3", 2);
       await sendBack(item, both, "appr-1.3-next", 2);
       await approve(item, "appr-1.3-next-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(joins(item), [1, 2, 3, 4, 5, 6]);
-      assert.equal((await item.runStarts()).length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(joins(item)).toStrictEqual([1, 2, 3, 4, 5, 6]);
+      if ((await item.runStarts()).length !== 3) expect.unreachable();
     });
   });
 
   // Why: the answer is stored, but its signal finds nobody who waits. The unchanged work would go back to the owner, their
   // words would reach no agent, and one of the two returns would be gone.
   for (const sentBack of [true, false])
-    test(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
+    it(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const selected = Promise.withResolvers<void>();
       const { "releases.resolveRuntime.v1": select } = ANOTHER_RUNTIME;
-      assert.ok(select);
+      if (!select) expect.unreachable();
       let revoked = false;
       let selecting = false;
       const slow: Fakes = {
@@ -89,14 +90,14 @@ describe("the owner's no beside a join and a revoked runtime", () => {
         selected.resolve();
         if (sentBack) {
           await approve(item, "appr-1-next");
-          assert.equal((await item.result()).item.tag, "closed");
-          assert.deepEqual(host.sent, ["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
-          assert.equal((await item.runStarts()).length, 2);
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
+          expect(host.sent).toStrictEqual(["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+          if ((await item.runStarts()).length !== 2) expect.unreachable();
         } else {
           await endsWith(item, "rejected");
-          assert.deepEqual(host.sent, []);
+          expect(host.sent).toStrictEqual([]);
         }
-        assert.equal(item.inputs("approval.request.v1").length, sentBack ? 2 : 1);
+        expect(item.inputs("approval.request.v1").length).toBe(sentBack ? 2 : 1);
       });
     });
 });

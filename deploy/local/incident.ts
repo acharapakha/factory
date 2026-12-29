@@ -17,7 +17,7 @@ import {
   places,
   Refused,
 } from "./factory.ts";
-import { cancelResume, incidentStack, lockRegister, registerPath } from "./maintenance.ts";
+import { cancelResume, incidentStack, lockRegister, type MaintenanceSystem, registerPath } from "./maintenance.ts";
 
 function load(at: Places): Register {
   const path = registerPath(at);
@@ -43,7 +43,7 @@ function save(at: Places, record: Register) {
   }
 }
 
-function quarantine(at: Places, args: string[]) {
+export function quarantine(at: Places, args: string[], say = console.log) {
   const found = detection(args, randomUUID());
   using _lock = lockRegister(at);
   const record = load(at);
@@ -59,59 +59,76 @@ function quarantine(at: Places, args: string[]) {
     }
   }
   save(at, { ...record, incident: "open", cases: [...cases.filter((c) => c !== previous), found] });
-  console.log("Incident recorded. Starts are blocked.");
+  say("Incident recorded. Starts are blocked.");
   cancelResume(at);
 }
 
-async function waitForStop(at: Places) {
-  const until = Date.now() + 360_000;
+async function waitForStop(at: Places, system: MaintenanceSystem) {
+  const now = system.now ?? Date.now;
+  const until = now() + 360_000;
   for (;;) {
     try {
       return onlyStart(at);
     } catch (error) {
-      if (!(error instanceof Refused) || Date.now() >= until) throw error;
-      await pause(250);
+      if (!(error instanceof Refused) || now() >= until) throw error;
+      await (system.sleep ?? pause)(250);
     }
   }
 }
 
-async function run(at: Places, args: string[]) {
+export function incidentApproval(
+  states: ReadonlyMap<string, { lifecycle: string }>,
+  projects: readonly { projectId: string; approvalCode: boolean }[],
+  detected: string,
+) {
+  const current = (id: string) => states.get(id)?.lifecycle !== "archived";
+  for (const id of [...states.keys(), detected])
+    if (current(id) && !projects.some((p) => p.projectId === id)) throw new Error();
+  return projects.some((p) => current(p.projectId) && p.approvalCode);
+}
+async function run(at: Places, args: string[], input: NodeJS.ProcessEnv, system: MaintenanceSystem) {
   if (folderProblem(at.home)) throw new Error();
-  const { FACTORY_TOKEN, ...settings } = process.env;
+  const { FACTORY_TOKEN, ...settings } = input;
   if (args[0] === "stop") {
-    quarantine(at, args.slice(1));
-    using _lock = await waitForStop(at);
-    await incidentStack(at, settings);
-    console.log("The local factory is stopped.");
+    quarantine(at, args.slice(1), system.output?.log);
+    using _lock = await waitForStop(at, system);
+    await incidentStack(at, settings, undefined, system);
+    (system.output ?? console).log("The local factory is stopped.");
     return;
   }
   using _lock = onlyStart(at);
   const { scope, current: detection } = question(load(at), args);
   if (!FACTORY_TOKEN) throw new Error();
   const projects = await localProjects(at, settings);
-  await incidentStack(at, settings, (stack, states) => {
-    const current = (id: string) => states.get(id)?.lifecycle !== "archived";
-    for (const id of [...states.keys(), detection.projectId])
-      if (current(id) && !projects.some((p) => p.projectId === id)) throw new Error();
-    return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
-      stdio: "inherit",
-      env: {
+  await incidentStack(
+    at,
+    settings,
+    (stack, states) => {
+      const code = incidentApproval(states, projects, detection.projectId);
+      const env = {
         ...databaseEnv(at, stack),
         FACTORY_LOGIN_ROOT: at.logins,
         FACTORY_TOKEN,
-        FACTORY_APPROVAL_CODE: String(projects.some((p) => current(p.projectId) && p.approvalCode)),
+        FACTORY_APPROVAL_CODE: String(code),
         FACTORY_INCIDENT_REGISTER: registerPath(at),
         FACTORY_INCIDENT_SCOPE: scope,
-      },
-    });
-  });
+      };
+      const command = ["apps/api/src/main.ts", "incident", ...args];
+      return system.incidentChild?.(command, env) ?? spawn(process.execPath, command, { stdio: "inherit", env });
+    },
+    system,
+  );
+  confirmIncident(at, args, scope, system.output?.log);
+}
+
+export function confirmIncident(at: Places, args: string[], scope: string, say = console.log) {
   // A new detection during the prompt takes precedence, even for the same entry.
   using _register = lockRegister(at);
   const record = load(at);
   const confirmed = question(record, args);
   if (confirmed.scope !== scope) throw new Error();
   if (confirmed.removal) {
-    console.log("Target confirmed. No entries were changed. Starts remain blocked.");
+    say("Target confirmed. No entries were changed. Starts remain blocked.");
     return;
   }
   const { current, rotation } = confirmed;
@@ -132,15 +149,19 @@ async function run(at: Places, args: string[]) {
   record.incident = record.cases?.every((c) => c.clearedAt) ? "clear" : "open";
   cancelResume(at);
   save(at, record);
-  console.log(
-    record.incident === "clear" ? "False positive cleared. Start manually." : "Recorded. Starts remain blocked.",
-  );
+  say(record.incident === "clear" ? "False positive cleared. Start manually." : "Recorded. Starts remain blocked.");
 }
 
-try {
-  await run(places(), process.argv.slice(2));
-} catch (error) {
-  if (error instanceof InvalidFactoryHome) console.error(error.message);
-  else console.error("Incident command incomplete. Check the register and confirm shutdown before proceeding.");
-  process.exitCode = 1;
+export async function incidentCommand(args: string[], env: NodeJS.ProcessEnv, system: MaintenanceSystem = {}) {
+  const output = system.output ?? console;
+  try {
+    await run(places(undefined, env), args, env, system);
+    return 0;
+  } catch (error) {
+    if (error instanceof InvalidFactoryHome) output.error(error.message);
+    else output.error("Incident command incomplete. Check the register and confirm shutdown before proceeding.");
+    return 1;
+  }
 }
+
+if (import.meta.main) process.exitCode = await incidentCommand(process.argv.slice(2), process.env);

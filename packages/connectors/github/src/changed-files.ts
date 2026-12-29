@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { objectStore } from "./git.ts";
-import { gitRunner } from "./git-runner.ts";
+import { type GitExec, gitRunner } from "./git-runner.ts";
 import { invalid, ok, unavailable } from "./http.ts";
 import { openObjects, type PublishedRange, storedObjects } from "./published.ts";
 
@@ -40,6 +40,7 @@ function textOf(bytes: Buffer | undefined): string | undefined {
 export async function changedFiles(
   { mirrorPath, baseSha, headSha }: PublishedRange,
   wanted: (path: string) => boolean,
+  executeGit?: GitExec,
 ): Promise<CodeHostResult<ChangedFile[]>> {
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha) || baseSha.length !== headSha.length)
     return invalid("range");
@@ -47,7 +48,7 @@ export async function changedFiles(
   const objects = await objectStore(mirrorPath);
   if (!objects) return invalid("mirrorPath");
   try {
-    return await gitRunner(TIMEOUT_MS).run(async (execute) => {
+    return await gitRunner(TIMEOUT_MS, executeGit).run(async (execute) => {
       const { whole } = await openObjects(execute, objects, headSha);
       const compare = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff"];
       const parts = (await whole([...compare, baseSha, headSha, "--"])).toString("latin1").split("\0").slice(0, -1);

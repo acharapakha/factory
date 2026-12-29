@@ -26,6 +26,26 @@ export async function agentReview(
   const run = await read.review(waiter.itemId, given);
   const answer = run?.answer;
   const other = run?.other;
+  const proof = bundle?.items.find((entry) => entry.ref.kind === "review_after_clean_join");
+  const direct =
+    answer &&
+    state.scope.steps.every((step) => step.artifactRevision === answer.headRevision) &&
+    bundle?.items.some((entry) => entry.variant === "diff" && entry.digest === answer.diffDigest);
+  const [assessment] = proof ? await read.shipRecords("assessment", state.scope.approvalId) : [];
+  const original = fields(fields(assessment).reviewProof);
+  const joined =
+    proof &&
+    answer &&
+    run &&
+    proof.ref.provenanceRef === run.runId &&
+    original.headRevision === answer.headRevision &&
+    original.diffDigest === answer.diffDigest &&
+    Array.isArray(original.proofs) &&
+    fields(original.proofs[0]).joined === proof.ref.id &&
+    digest({ headRevision: answer.headRevision, diffDigest: answer.diffDigest, proofs: original.proofs }) ===
+      proof.digest &&
+    state.scope.steps.every((step) => step.artifactRevision === proof.ref.id) &&
+    (await read.changeSummary(waiter.itemId, answer.headRevision))?.diffDigest === answer.diffDigest;
   if (
     others.length ||
     !answer ||
@@ -33,8 +53,7 @@ export async function agentReview(
     run.traversalId !== stage.traversalId ||
     named.ref.provenanceRef !== stage.traversalId ||
     named.ref.id !== run.runId ||
-    state.scope.steps.some((step) => step.artifactRevision !== answer.headRevision) ||
-    !bundle?.items.some((entry) => entry.variant === "diff" && entry.digest === answer.diffDigest) ||
+    (!direct && !joined) ||
     digest(other ? [{ ...answer }, { ...other, answer: other.answer && { ...other.answer } }] : { ...answer }) !==
       named.digest
   )

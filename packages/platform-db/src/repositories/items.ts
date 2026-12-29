@@ -55,6 +55,7 @@ interface Change {
   enter?: Pick<sql.Traversal, "stageId" | "traversalId">;
   /** Supplied by the pipeline from the stage plan when entering a traversal that needs a claim. */
   turnKind?: sql.TurnKind;
+  round?: sql.Traversal["round"];
   headRevision?: string;
 }
 type Fact = Omit<Extract<LedgerEntry, { eventId: string }>, "aggregate" | "body" | "labelCursor" | "inputs">;
@@ -317,8 +318,12 @@ export const itemArea = (tx: Tx, project: string) => ({
         invalid("Invalid traversal");
       const traversalSeq = (active?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
+      const round = change.round ?? route[previous]?.round;
+      const roundHistory = request.enteredStage?.roundHistory;
       if (previous >= 0) route.splice(previous);
-      route.push({ ...enter, traversalSeq });
+      const step = { ...enter, traversalSeq, ...(round && { round }), ...(roundHistory && { roundHistory }) };
+      if (!sql.traversal(step)) invalid("Invalid round");
+      route.push(step);
     }
     const workType = change.workType ?? prior?.workType ?? (await intakeOf(tx, itemId))?.workType ?? null;
     const cohort = change.cohort ?? prior?.cohort ?? { variant: "stable" };
@@ -333,7 +338,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       (manifest !== null && !validateId(manifest))
     )
       throw new Error("Invalid item selection");
-    const endReason = request.reasonRef ?? prior?.endReason ?? null;
+    const endReason = (change.round ? undefined : request.reasonRef) ?? prior?.endReason ?? null;
     await tx.query(
       sql.saveItem,
       project,
@@ -416,6 +421,7 @@ const OUTLINE_REASONS = new Set([
   "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
+  "change_checks_failed",
   "ci_check_missing",
   "ci_failed",
   "ci_never_started",
@@ -595,6 +601,7 @@ export async function recordItemTransition(
           "edge",
           "enter",
           "turnKind",
+          "round",
           "headRevision",
         ].includes(key),
     ) ||

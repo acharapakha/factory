@@ -1,12 +1,17 @@
-// A change that gets its pull request before anybody decides about the merge. In a process of its own for the
-// reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
+// A change that gets its pull request before anybody decides about the merge.
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type {
+  BaseJoinRequest,
+  RoundSettlementRequest,
+  RoundState,
+  StepDispatchRequest,
+  TransitionRecordRequest,
+} from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { type Item, Lab, shipPlan, shippedType } from "./harness.ts";
+import { healthy, type Item, Lab, shipPlan, shippedType, stepDigest } from "./harness.ts";
 
 /** The gate's two plans for one head: push and pull request first, and the merge alone once those are on the host. */
 function publishing(ci: "green" | "red" = "green") {
@@ -33,47 +38,139 @@ function publishing(ci: "green" | "red" = "green") {
 
 describe("a change that is published first", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
   const turns = (item: Item) => item.inputs("pipeline.takeTurn.v1").length;
 
   // Why: everybody can read the change and its checks before the merge is decided, and publishing holds up no other item.
-  test("the pull request is open before the merge asks for its own approval and turn", async () => {
+  it("the pull request is open before the merge asks for its own approval and turn", async () => {
     const { host, fakes } = publishing();
     await lab.item(given, fakes, async (item) => {
-      const before = turns(item);
+      const beforeAll = turns(item);
       await approve(item, "publish-1");
       await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr"]);
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr"]);
       const published = turns(item);
       // Storage isn't asked again about an approval that did its work, or a long wait would fill the history.
       const asked = () =>
         (item.inputs("approval.readAnswer.v1") as { approvalId: string }[]).filter((i) => i.approvalId === "publish-1");
       const answered = asked().length;
       await item.sleep("2 days");
-      assert.equal(asked().length, answered);
+      if (asked().length !== answered) expect.unreachable();
       await approve(item, "publish-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
-      assert.equal(item.inputs("gate.outsideReview.v1").length, 0);
-      assert.equal(item.inputs("pipeline.startWait.v1").length, 0);
-      assert.equal(item.inputs("gate.verifyMain.v1").length, 1);
-      assert.equal(turns(item) - published, 1);
-      assert.ok(published - before <= 1, "only the agent's turn");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+      if (item.inputs("gate.outsideReview.v1").length !== 0) expect.unreachable();
+      if (item.inputs("pipeline.startWait.v1").length !== 0) expect.unreachable();
+      if (item.inputs("gate.verifyMain.v1").length !== 1) expect.unreachable();
+      if (turns(item) - published !== 1) expect.unreachable();
+      if (!(published - beforeAll <= 1)) expect.unreachable("only the agent's turn");
     });
   });
 
+  for (const legacy of [true, false]) {
+    it(
+      legacy
+        ? "a proved push finishes its publication under the old approval before another round"
+        : "a recovered publication goes on to merge in the same traversal",
+      async () => {
+        const { host, fakes } = publishing();
+        const store = healthy();
+        const { "pipeline.readRound.v1": read, "pipeline.recordTransition.v1": record } = store;
+        const { "effect.dispatch.v1": dispatch, "effect.settleRound.v1": probe } = fakes;
+        if (!read || !record || !dispatch || !probe) expect.unreachable();
+        let shipment: RoundState["shipment"];
+        let sentPush: StepDispatchRequest | undefined;
+        let completedPublication: RoundState["completedPublication"];
+        const probePublication = async (input: RoundSettlementRequest) => {
+          const result = await probe(input);
+          if (shipment && sentPush && input.stepId === "push") {
+            const { operationKey, approval } = sentPush;
+            if (!approval) expect.unreachable();
+            shipment = {
+              ...shipment,
+              stepId: "pr",
+              publication: {
+                operationKey,
+                approval: { ...approval, stepScopeDigest: stepDigest("pr", operationKey) },
+              },
+            };
+          } else if (input.stepId === "pr") {
+            if (!legacy && sentPush && shipment)
+              completedPublication = { operationKey: sentPush.operationKey, traversalId: shipment.traversalId };
+            shipment = undefined;
+          }
+          return result;
+        };
+        await lab.item(
+          given,
+          {
+            ...store,
+            ...fakes,
+            "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
+            "pipeline.readRound.v1": async (input) => ({
+              ...(await read(input)),
+              ...(shipment && { shipment }),
+              ...(completedPublication && { completedPublication }),
+            }),
+            "pipeline.recordTransition.v1": async (input) => {
+              if (shipment && input.enteredStage)
+                throw ApplicationFailure.nonRetryable("SHIPMENT_PENDING", "stale_revision");
+              return record(input);
+            },
+            "effect.dispatch.v1": async (input) => {
+              const result = await dispatch(input);
+              if (input.stepId === "push") {
+                const {
+                  operationId,
+                  scope: { traversalId },
+                  stepId,
+                } = input;
+                if (!traversalId) expect.unreachable();
+                sentPush = input;
+                shipment = { operationId, traversalId, stepId };
+                throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+              }
+              if (input.stepId === "pr" && shipment) {
+                const { publication: _, ...pending } = shipment;
+                shipment = pending;
+              }
+              return result;
+            },
+            "effect.probe.v1": probePublication,
+            "effect.settleRound.v1": probePublication,
+          },
+          async (item) => {
+            await approve(item, "publish-1");
+            await item.called("pipeline.readRound.v1");
+            await item.sleep("10 minutes");
+            await approve(item, "publish-1-next");
+            expect((await item.result()).item.tag).toBe("closed");
+            expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+            const [push, pr, merge] = item.inputs("effect.dispatch.v1") as StepDispatchRequest[];
+            expect(pr?.scope).toEqual(push?.scope);
+            expect(pr?.approval?.approvalId).toBe(push?.approval?.approvalId);
+            if (legacy) expect(merge?.scope.traversalId).not.toBe(push?.scope.traversalId);
+            else expect(merge?.scope.traversalId).toBe(push?.scope.traversalId);
+            const moves = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+            expect(moves.some((move) => move.toState === "failed")).toBe(false);
+          },
+        );
+      },
+    );
+  }
+
   // Why: a busy host says nothing about the change, and an owner can pause at any time. Neither may cost the ticket or
   // bring back the one approval for everything.
-  test("a busy host and a pause during the planning only delay the publication and the merge", async () => {
+  it("a busy host and a pause during the planning only delay the publication and the merge", async () => {
     const { host, fakes } = publishing();
     const { "gate.planPublication.v1": publication, "gate.planShip.v1": merge } = fakes;
-    assert.ok(publication && merge);
+    if (!(publication && merge)) expect.unreachable();
     let asked = 0;
     let paused = false;
     let item: Item | undefined;
@@ -89,7 +186,7 @@ describe("a change that is published first", () => {
         return publication(request);
       },
       "gate.planShip.v1": async (request) => {
-        assert.ok(!paused, "nothing is planned for a paused item");
+        if (paused) expect.unreachable("nothing is planned for a paused item");
         return merge(request);
       },
     };
@@ -103,17 +200,17 @@ describe("a change that is published first", () => {
       paused = false;
       await given.command({ variant: "resume" });
       await approve(given, "publish-1-next");
-      assert.equal((await given.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+      if ((await given.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
     });
   });
 
   // Why: main moves many times while a merge waits. No such move may end an approved change.
   for (const waits of [false, true]) {
-    test(`a base that moved ${waits ? "during the wait for checks" : "before the merge"} publishes the joined change`, async () => {
+    it(`a base that moved ${waits ? "during the wait for checks" : "before the merge"} publishes the joined change`, async () => {
       const { host, fakes } = publishing();
       const dispatch = fakes["effect.dispatch.v1"];
-      assert.ok(dispatch);
+      if (!dispatch) expect.unreachable();
       let asked = 0;
       const moved: Fakes = {
         ...fakes,
@@ -130,16 +227,13 @@ describe("a change that is published first", () => {
           await approve(item, `publish-1${"-next".repeat(n)}`);
           if (waits && n % 2 && n < 5) await item.sleep("2 minutes");
         }
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const joins = item.inputs("gate.joinBase.v1") as BaseJoinRequest[];
-        assert.deepEqual(
-          joins.map(({ number, pushed }) => [number, pushed]),
-          [
-            [1, undefined],
-            [2, undefined],
-          ],
-        );
-        assert.deepEqual(host.sent, [
+        expect(joins.map(({ number, pushed }) => [number, pushed])).toStrictEqual([
+          [1, undefined],
+          [2, undefined],
+        ]);
+        expect(host.sent).toStrictEqual([
           ...["1", "1.2", "1.3"].flatMap((head) => [`publish-${head} push`, `publish-${head} pr`]),
           "op-key-1.3 merge",
         ]);
@@ -148,7 +242,7 @@ describe("a change that is published first", () => {
   }
 
   // Why: a red check is the usual reason to correct a change, and its correction belongs on the same pull request.
-  test("a change that goes back after a red check is published again before the next merge", async () => {
+  it("a change that goes back after a red check is published again before the next merge", async () => {
     const { host, fakes } = publishing("red");
     const returning: Fakes = {
       ...fakes,
@@ -161,8 +255,8 @@ describe("a change that is published first", () => {
     };
     await lab.item(given, returning, async (item) => {
       for (let n = 0; n < 4; n += 1) await approve(item, `publish-1${"-next".repeat(n)}`);
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, [
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual([
         "publish-1 push",
         "publish-1 pr",
         "publish-2 push",

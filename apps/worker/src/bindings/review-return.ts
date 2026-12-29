@@ -10,18 +10,21 @@ import { lastJoin, type ReviewReturns } from "@acharapakha/factory-features/ship
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { cleanFinding, type ShippingOptions, type shipping } from "./shipping.ts";
 
-interface Options extends Pick<ShippingOptions, "files" | "service" | "scanner" | "accountEmails"> {
+interface Options extends Pick<ShippingOptions, "files" | "service" | "accountEmails"> {
   context: ProjectContext;
+  scanner: Parameters<typeof cleanFinding>[2];
 }
 
 function answer(saved: Awaited<ReturnType<typeof recordReviewReturn>>): ReviewReturn {
   return saved.variant === "ineligible" ? { variant: "not_needed" } : saved;
 }
 
-export function reviewReturns(
-  { context, files, service, scanner, accountEmails }: Options,
+/** Bind the finding to the same writer, review and assessed revision on both database reads. */
+export async function reviewSource(
+  read: Reads,
+  request: ReviewReturnRequest,
   writer: ReturnType<typeof shipping>["writer"],
-): ReviewReturns {
+) {
   async function source(read: Reads, request: ReviewReturnRequest) {
     const { itemId, stageId, traversalId } = request;
     const item = await read.item(itemId);
@@ -44,6 +47,30 @@ export function reviewReturns(
     return assessed && { change, review, assessed };
   }
 
+  const [assessment] = await read.shipRecords("assessment", request.approvalId);
+  if (
+    !assessment ||
+    typeof assessment !== "object" ||
+    !("mayReturn" in assessment) ||
+    assessment.mayReturn !== true ||
+    (await read.approval(request.approvalId))
+  )
+    return null;
+
+  const found = await source(read, request);
+  if (!found) return null;
+  return {
+    ...found,
+    verify: async (locked: Reads, input: ReviewReturnRequest) =>
+      isDeepStrictEqual(await source(locked, input), found) ? found.review.runId : null,
+  };
+}
+
+export function reviewReturns(
+  { context, files, service, scanner, accountEmails }: Options,
+  writer: ReturnType<typeof shipping>["writer"],
+  dependencies = { readTogether, recordReviewReturn },
+): ReviewReturns {
   return {
     async prior(request) {
       const prior = await readReviewReturn(context, request);
@@ -51,18 +78,7 @@ export function reviewReturns(
     },
     decline: async (request) => answer(await declineReviewReturn(context, request)),
     async prepare(request) {
-      const found = await readTogether(context, async (read) => {
-        const [assessment] = await read.shipRecords("assessment", request.approvalId);
-        if (
-          !assessment ||
-          typeof assessment !== "object" ||
-          !("mayReturn" in assessment) ||
-          assessment.mayReturn !== true ||
-          (await read.approval(request.approvalId))
-        )
-          return null;
-        return source(read, request);
-      });
+      const found = await dependencies.readTogether(context, (read) => reviewSource(read, request, writer));
       if (!found) return null;
       const {
         change: { assignmentId, headRevision, diffDigest },
@@ -97,11 +113,7 @@ export function reviewReturns(
               labels: { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] },
             },
           };
-          return answer(
-            await recordReviewReturn(context, request, finding, async (read, input) =>
-              isDeepStrictEqual(await source(read, input), found) ? review.runId : null,
-            ),
-          );
+          return answer(await dependencies.recordReviewReturn(context, request, finding, found.verify));
         },
       };
     },

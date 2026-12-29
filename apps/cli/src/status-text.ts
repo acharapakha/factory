@@ -1,4 +1,5 @@
 import {
+  type AgentReport,
   commandLine,
   isMerged,
   minute,
@@ -32,6 +33,7 @@ interface Facts {
   readonly openQuestion?: boolean | null | undefined;
   readonly summaryOnly?: boolean;
   readonly work: Work;
+  readonly reports?: readonly AgentReport[] | undefined;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
@@ -141,6 +143,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
       work,
       progress,
       reason: facts.reason,
+      reports: facts.reports,
       openApprovals: facts.approvals?.length ?? null,
       openQuestion: facts.openQuestion,
       step: facts.step,

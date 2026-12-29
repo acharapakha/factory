@@ -1,1096 +1,1440 @@
-import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { afterEach, describe, expect, it, mock } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { digest } from "@acharapakha/factory-contracts/digest";
-
-const commit = (digit: string) => digit.repeat(40);
-const [base, replaced, built, read] = [commit("a"), commit("b"), commit("c"), commit("d")];
-
-/** The storage's answers for an item that went through these stages, and the worker's own resolver over them. */
-const SETUP = `
-  import { readFileSync } from "node:fs";
-  import { loadPacks } from "@acharapakha/factory-platform/packs";
-  import { shipping, writesIn } from "./src/bindings/shipping.ts";
-  const { workType, base, stages, joined } = JSON.parse(readFileSync(0, "utf8"));
-  const { workTypes, roles } = await loadPacks();
-  const read = {
-    itemWorkType: (_, name, shipped) => ({ entry: shipped.find((w) => w.definition.typeId === name) }),
-    item: async () => ({ workType, route: stages.map(({ stageId }, i) => ({ stageId, traversalId: "t" + i })) }),
-    intake: async () => ({
-      repository: "repo",
-      baseRevision: base,
-      ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
-      record: { sourceObject: { sourceObjectId: "id-1" } },
-    }),
-    stageFinal: async () => null,
-    delegation: async () => null,
-    traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
-    changeSummary: async (_item, head) => ({ files: [], baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
-    earlierLabels: async () => [],
-    publications: async () => [],
-    returns: async () => [],
-    // The last pass is the one that ships.
-    shipRecords: async () =>
-      joined ? [{ request: { traversalId: ship.traversalId, number: 1 }, result: { variant: "joined" }, joined }] : [],
-    runResult: async (runId) => "journal-" + runId,
-  };
-  const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
-  const { source, reviewed, writer, earlier } = shipping({
-    projectId: "11111111-aaaa-4111-8111-000000000001",
-    machineId: "machine",
-    dataRoot: "/data",
-    repository: {
-      repoId: "repo",
-      baseRef: "main",
-      connectorInstanceId: "code",
-      place: { hostname: "example.org", account: "example-org", repo: { owner: "example-org", name: "example" } },
-    },
-    workTypes,
-    service: { instanceId: "local", actorId: "control", kind: "service" },
-    writes: writesIn(roles),
-    criticalPaths: [],
-    passthrough: false,
-    accountEmails: async () => [],
-    scanner: { scan: async () => ({ ok: true, value: [] }) },
-  });
-`;
-const SCRIPT =
-  SETUP +
-  `
-  const traversal = "t" + (stages.length - 2);
-  const review = await reviewed("item-1", traversal, read);
-  const writers = review?.writers;
-  const ships = (await source(ship, read))?.headRevision ?? null;
-  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writers }));
-`;
-type Run = { phase: string; headRevision: string | null; provider: string };
-const ended = (phase: string, headRevision: string | null = null, provider = "claude"): Run => ({
-  phase,
+import {
+  type ChangeSummary,
+  type ReviewAnswer,
+  validateApprovalEvidenceBundle,
+  validateApprovalScope,
+  validateAssignmentId,
+  validateCriticalMark,
+  validateDelegateInput,
+  validateItemId,
+  validateRequestIdentity,
+  validateSettingsSnapshot,
+  validateStepDispatchRequest,
+  validateWorkTypePackEntry,
+  type WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import {
+  type BrokerApproval,
+  type BrokerTransaction,
+  brokerActivities,
+  publicationFindings,
+  readShipment,
+} from "@acharapakha/factory-features/broker/activities";
+import { approvalActivities } from "@acharapakha/factory-features/human-desk/activities";
+import { chooseWorkType } from "@acharapakha/factory-features/intake/api";
+import { planPublication, shipActivities, shipStore } from "@acharapakha/factory-features/ship/activities";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import * as platformDb from "@acharapakha/factory-platform-db";
+import { parse } from "yaml";
+import { reviewSource } from "../src/bindings/review-return.ts";
+import { shipping, writesIn } from "../src/bindings/shipping.ts";
+import { fixture, ids, intake, proposal, service } from "./fixtures.ts";
+import {
+  attempt,
+  baseRevision,
+  change,
   headRevision,
-  provider,
-});
+  item,
+  itemId,
+  labels,
+  options,
+  prior,
+  read,
+  repo,
+  resolver,
+  run,
+  scope,
+  stored,
+  writer,
+} from "./shipping-fixture.ts";
+import { gitHistory } from "./stand-ins/code-host-programs.ts";
+import { diskCodeHost } from "./stand-ins/remote.ts";
 
-type Stage = [stageId: string, ...runs: Run[]];
-/** What an item reads and ships after these stages, and after this join of the change that ships. */
-const shipped = (...stages: Stage[]) => asked(stages);
-function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unknown {
-  const all = [...stages, ["ship"] as const].map(([stageId, ...runs]) => ({ stageId, runs }));
-  const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", SCRIPT], {
-    cwd: new URL("../", import.meta.url),
-    input: JSON.stringify({ workType: "ticket_with_review", base, stages: all, joined }),
-    encoding: "utf8",
+const joined = {
+  from: headRevision,
+  previousBase: baseRevision,
+  baseRevision: "c".repeat(40),
+  headRevision: "d".repeat(40),
+  mirror: "copy",
+};
+
+function stage() {
+  if (!validateItemId(itemId)) throw new Error("invalid item");
+  return { ...scope, itemId, projectId: ids.projectId, requestId: "req", stageId: "ship" };
+}
+const route = (...names: string[]) => names.map((stageId) => ({ stageId, traversalId: stageId }));
+const pack: unknown = parse(
+  readFileSync(
+    new URL("../../../packages/packs/pack-ticket/work-types/ticket-with-review.yaml", import.meta.url),
+    "utf8",
+  ),
+);
+
+// A review cannot replace the last completed writer, even if it records its own commit.
+function acrossReview(
+  rows: Awaited<ReturnType<Reads["traversalRuns"]>>,
+  review: Awaited<ReturnType<Reads["traversalRuns"]>>,
+) {
+  return read({
+    item: async () => ({
+      ...item,
+      workType: "ticket_with_review",
+      route: [
+        { stageId: "implement", traversalId: "first" },
+        { stageId: "review", traversalId: "first-review" },
+        ...item.route.map((step) => (step.stageId === "writer" ? { ...step, stageId: "implement" } : step)),
+      ],
+    }),
+    traversalRuns: async (_, id) => (id === "first" ? [prior] : id === "review" ? review : rows),
   });
-  assert.ok(stdout, stderr);
-  return JSON.parse(stdout);
+}
+async function ticketShipping() {
+  const { workTypes, roles } = await loadPacks();
+  return shipping({ ...options, workTypes, writes: writesIn(roles) });
 }
 
-test("a second writer goes on from the first one's commit, and the review knows both", () => {
-  const script =
-    SETUP +
-    `
-    import assert from "node:assert/strict";
-    import { parse, stringify } from "yaml";
-    import { chooseWorkType } from "@acharapakha/factory-features/intake/api";
+const proof = {
+  ...ids,
+  itemId,
+  branch: "factory/item-1",
+  repo,
+  baseBranch: "main",
+  approvalId: "yes",
+  number: 1,
+  prNumber: 7,
+  representationDigest: digest("pr"),
+  baseRevision,
+  headRevision: prior.headRevision,
+};
+function returned(body: typeof proof, extra: Partial<Reads> = {}) {
+  return read({
+    earlierPass: async () => "prior",
+    returns: async () => [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }],
+    shipRecord: async () => ({ body }),
+    ...extra,
+  });
+}
+const recordOf = (pass: string) => ({
+  request: { traversalId: pass, number: 1 },
+  result: { variant: "joined" },
+  joined,
+});
 
-    const entry = structuredClone(workTypes.find(w => w.definition.typeId === "ticket_with_review"));
+async function publication() {
+  const ship = resolver();
+  const db = read();
+  const source = await ship.resolve({ ...proposal, scope: { ...proposal.scope, ...stage() } }, db);
+  const planned = await ship.source(stage(), db);
+  if (!planned) return expect.unreachable();
+  const { proposal: plan } = planPublication(stage(), planned);
+  return published(source, plan);
+}
+function published(
+  source: Awaited<ReturnType<ReturnType<typeof resolver>["resolve"]>>,
+  proposal: typeof import("./fixtures.ts").proposal,
+) {
+  const { branch, repo, baseBranch, headRevision } = source;
+  const { operationKey } = proposal;
+  const operationId = digest([ids.projectId, operationKey]);
+  const approvalId = "publish";
+  const prNumber = 7;
+  const representationDigest = digest(headRevision);
+  const steps = proposal.steps.map(({ stepId, destination }) => ({
+    action: destination.effectClass,
+    destination,
+    facts: {
+      stepId,
+      operationKey,
+      action: destination.effectClass,
+      audience: digest("public"),
+      targetRef: { system: "host", object: stepId },
+      artifactRevision: headRevision,
+      conditions: [],
+      observedAt: destination.checkedAt,
+      finalRepresentationDigest: representationDigest,
+    },
+    ...(stepId === "pr" && { rendered: { digest: representationDigest } }),
+  }));
+  const storedSource: JsonValue = JSON.parse(JSON.stringify(source));
+  const body = {
+    operationId,
+    proposal,
+    approvalId,
+    source,
+    steps,
+    verifiedPrNumber: prNumber,
+    bindingDigest: digest([
+      storedSource,
+      steps.map(({ action, destination, facts }) => [
+        action,
+        destination.reach,
+        facts.targetRef,
+        facts.audience,
+        representationDigest,
+        null,
+        null,
+      ]),
+    ]),
+    plan: {
+      ...proposal,
+      tag: "complete",
+      steps: proposal.steps.map(({ stepId: stepKey, dependsOn }) => ({
+        stepKey,
+        dependsOn,
+        receipt: { stepKey, tag: "verified", how: "probe" },
+      })),
+    },
+    attempts: proposal.steps.map(({ stepId, destination }) => ({
+      authorization: { tag: "consumed" },
+      request: {
+        operationId,
+        operationKey,
+        stepId,
+        scope: proposal.scope,
+        dispatchAttemptId: stepId,
+        approval: { approvalId, stepScopeDigest: digest(stepId) },
+      },
+      check: {
+        approvalId,
+        operationId,
+        operationKey,
+        stepId,
+        evidenceRef: stepId,
+        result: "allowed",
+        destination,
+        policyRevision: "one",
+        generationValid: true,
+        targetPreconditionsMatch: true,
+        digestMatches: true,
+        audienceMatches: true,
+        conditionsSatisfied: true,
+        revocationClear: true,
+        approvalValid: true,
+      },
+    })),
+    observations: proposal.steps.map(({ stepId, probeContract: probe, targetRef }) => ({
+      stepId,
+      ref: stepId,
+      result: { variant: "present_matching", targetRef, evidenceRef: stepId },
+      observation: {
+        variant: "present_matching",
+        targetId: stepId === "push" ? `refs/heads/${branch}` : `${repo.owner}/${repo.name}#${prNumber}`,
+        evidence: { probe, branch, headSha: headRevision, baseRef: baseBranch, prNumber, representationDigest },
+      },
+    })),
+  };
+
+  return { body, openedAt: 2 };
+}
+
+describe("shipped commit", () => {
+  const cleanups: (() => unknown)[] = [];
+  afterEach(() => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.splice(0).reverse()) {
+      try {
+        cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "Fixture cleanup failed");
+  });
+
+  // A reviewer cannot replace the writer's change, even if it committed something.
+  it("selects only a unique completed writer with a sealed journal", async () => {
+    const ship = resolver();
+    expect(await ship.writer(scope, read())).toMatchObject({ headRevision, assignmentId: ids.assignmentId });
+    expect(await ship.reviewed(itemId, "review", read())).toMatchObject({
+      workspace: { baseRevision: headRevision },
+      writers: { providers: ["claude"] },
+    });
+    for (const rows of [
+      { traversalRuns: async () => [run, run] },
+      { traversalRuns: async () => [{ ...run, headRevision: null }] },
+      { runResult: async () => null },
+    ]) {
+      expect(await ship.writer(scope, read(rows))).toBeNull();
+    }
+  });
+
+  // A retry must never inherit sensitive text or a partial diff from the previous try.
+  it("accepts only safe complete prior changes", async () => {
+    const ship = resolver();
+    expect(await ship.carry(itemId, headRevision, read())).toMatchObject({ diffDigest: change.diffDigest });
+    for (const summary of [
+      { ...change, truncated: true },
+      { ...change, labels: { ...labels, sensitive: true, sSources: ["private"] } },
+    ]) {
+      expect(await ship.carry(itemId, headRevision, read({ changeSummary: async () => summary }))).toBeUndefined();
+    }
+  });
+
+  // The reviewed commit remains the writer's, while a joined change can ship only on matching ancestry.
+  it("rejects foreign joins and selects the stored joined revision", async () => {
+    const store = (from: string) =>
+      read({
+        shipRecords: async () => [
+          {
+            request: { ...scope, number: 1 },
+            writerTraversalId: "writer",
+            result: { variant: "joined" },
+            joined: { ...joined, from },
+          },
+        ],
+        changeSummary: async (_, head) =>
+          head === joined.headRevision ? { ...change, ...joined, diffDigest: digest("joined") } : change,
+      });
+    const ship = resolver();
+    expect(await ship.lastChange(itemId, store("other"))).toBe(headRevision);
+    expect(await ship.lastChange(itemId, store(headRevision))).toBe(joined.headRevision);
+    expect(await ship.carry(itemId, joined.headRevision, store(headRevision))).toMatchObject({
+      diffDigest: digest("joined"),
+    });
+    expect(await ship.writer(scope, store(headRevision))).toMatchObject({ headRevision });
+  });
+
+  // Public descriptions must redact private commands without losing failure evidence and refuse unsafe messages.
+  it("checks commit text, paths and command lines before publication", async () => {
+    const input = { ...proposal, scope: { ...proposal.scope, traversalId: "ship" } };
+    const resolve = (summary: ChangeSummary, message?: string) =>
+      resolver(message).resolve(input, read({ changeSummary: async () => summary }));
+    const text = await resolve({
+      ...change,
+      checks: [{ command: "owner@example.org", end: { variant: "exited", exitCode: 1 } }],
+    });
+    expect(text.body).toContain("one command, not shown: FAILED with exit code 1");
+    expect(text.body).not.toContain("owner@example.org");
+    await expect(resolve(change, "owner@example.org")).rejects.toThrow(/withheld/);
+    await expect(
+      resolve({
+        ...change,
+        files: [{ path: "owner@example.org", status: "added", additions: 1, deletions: 0, binary: false }],
+      }),
+    ).rejects.toThrow(/withheld/);
+  });
+
+  // A failed push can resume only the writer who sealed the original change, never a reviewer or a foreign branch.
+  it("checks the returned pull request before resuming the writer", async () => {
+    const ship = resolver();
+    const request = { ...scope, traversalId: "writer", assignmentId: ids.assignmentId };
+    const store = (branch: string, head: string) => returned({ ...proof, branch, headRevision: head });
+    expect(await ship.earlier(request, store("factory/item-1", headRevision))).toEqual({
+      headRevision,
+      journalId: "journal",
+    });
+    expect(
+      await ship.earlier({ ...request, traversalId: "review" }, store("factory/item-1", headRevision)),
+    ).toBeUndefined();
+    await expect(ship.earlier(request, store("other", headRevision))).rejects.toThrow(/does not match/);
+    await expect(ship.earlier(request, store("factory/item-1", "c".repeat(40)))).rejects.toThrow(/writer's own/);
+  });
+
+  // A program cannot approve after new owner input, nor inherit the worker's service identity by name.
+  it("a program's approval covers the owner's words on its card and none after it", async () => {
+    const request = fixture("effects/StepDispatchRequest/approved", validateStepDispatchRequest);
+    const snapshot = fixture("settings/SettingsSnapshot/machine-scoped", validateSettingsSnapshot);
+    const gate = fixture("security/ApprovalScope/gate", validateApprovalScope);
+    const scope = { ...gate, steps: gate.steps.map((step) => ({ ...step, action: "merge" })) };
+    const decision = {
+      approval: "owner" as const,
+      untaintedApprover: true,
+      destinationCheck: true,
+      releasePath: false,
+      tainted: false,
+    };
+    const remark = { id: "remark", digest: digest("remark"), kind: "remark" as const };
+    const answer = { id: "answer", digest: digest("answer"), kind: "answer" as const, askId: "q", optionId: "o" };
+    type Input = Awaited<ReturnType<Reads["ownerInput"]>>[number];
+    const delivered = (entry: typeof remark | typeof answer, state: Input["state"]): Input => ({
+      ...entry,
+      runId: ids.runId,
+      sequence: 1,
+      state,
+    });
+    interface ApprovalCase {
+      via?: string;
+      input?: Input[];
+      bound?: (typeof remark | typeof answer)[];
+      rules?: string[];
+      questions?: string[];
+      history?: Awaited<ReturnType<Reads["returns"]>>;
+      passthrough?: boolean;
+      privatePaths?: string[];
+      missingItem?: boolean;
+    }
+    const allowed = async ({
+      via = "helper",
+      input = [],
+      bound = [],
+      rules = [],
+      questions = [],
+      history = [],
+      passthrough = true,
+      privatePaths,
+      missingItem = false,
+    }: ApprovalCase = {}) => {
+      const mark = { hits: rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 })) };
+      const hash = digest(mark);
+      const publication = {
+        ...gate,
+        steps: gate.steps.map((step, i) => ({
+          ...step,
+          operationKey: "publish",
+          action: i === 0 ? "git_push" : "open_pr",
+        })),
+      };
+      const itemId = request.scope.itemId;
+      if (!itemId) return expect.unreachable();
+      const store = read({
+        item: async () => ({ ...item, route: item.route.filter((step) => step.stageId !== "review") }),
+        settingsSnapshot: async () => ({ snapshotId: snapshot.snapshotHash, snapshot }),
+        approval: async () => ({
+          approver: {
+            ...service,
+            kind: via === "human" ? "human" : privatePaths ? "service" : "client",
+            ...(via !== "human" && { via }),
+          },
+          waiter: { kind: "item", itemId },
+          state: { tag: "approved", scope: via === "publication-rule" ? publication : scope },
+          bindingDigest: hash,
+          previousApprovalId: null,
+          successorApprovalId: null,
+          voidedAt: null,
+          startedSteps: [],
+          openedAt: 1,
+          changedAt: 1,
+          bundle: {
+            operationKey: "op",
+            labels,
+            items: [{ variant: "other", ref: { ...intake.contentRef, kind: "critical_mark" }, digest: hash }],
+          },
+        }),
+        shipRecords: async () => [{ mark, facts: { ownerInput: bound, projectPaths: [] } }],
+        effect: async () => ({
+          operationId: "push",
+          proposal,
+          state: "planned",
+          bindingDigest: hash,
+          steps: [],
+          body: { source: { published: { privatePaths } } },
+        }),
+        ownerInput: async () => input,
+        returns: async () => history,
+        openQuestions: async () => questions,
+      });
+      return (
+        await shipping({ ...options, passthrough, reviewApproval: true }).access(
+          missingItem ? { ...request, scope: { projectId: request.scope.projectId } } : request,
+          decision,
+          store,
+        )
+      ).approverEligible;
+    };
+    const answered = { bound: [answer], rules: ["owner_answer"] };
+    expect(
+      await Promise.all([
+        allowed(),
+        allowed({ ...answered, input: [delivered(answer, "pending")] }),
+        allowed({ ...answered, input: [delivered(answer, "received")] }),
+        allowed({ bound: [remark], rules: ["open_finding"], input: [delivered(remark, "received")] }),
+        allowed({ via: "human", input: [delivered(remark, "received")] }),
+      ]),
+    ).toEqual([true, true, true, true, true]);
+    expect(
+      await Promise.all([
+        allowed({ input: [delivered(remark, "received")] }),
+        allowed({ ...answered, input: [delivered(answer, "received"), delivered(remark, "pending")] }),
+        allowed({ bound: [answer], input: [delivered(answer, "received")] }),
+        allowed({ questions: ["q"] }),
+        allowed({ history: [{ kind: "sent_back", approvalId: "yes", recordId: "back", number: 1 }] }),
+        allowed({ rules: ["taken_back"] }),
+        allowed({ missingItem: true }),
+      ]),
+    ).toEqual([false, false, false, false, false, false, false]);
+    expect(await allowed({ via: "publication-rule" })).toBe(false);
+    expect(await allowed({ via: "publication-rule", passthrough: false, privatePaths: [] })).toBe(true);
+    expect(await allowed({ via: "publication-rule", passthrough: false, privatePaths: ["private"] })).toBe(false);
+    expect(await allowed({ via: "agent-review", passthrough: false })).toBe(false);
+  });
+
+  // A second read under lock must reject an obsolete review even if the change is still the same.
+  it("binds a return to the assessed writer and review", async () => {
+    const itemId = proposal.scope.itemId;
+    if (!itemId) return expect.unreachable();
+    const request = {
+      projectId: ids.projectId,
+      itemId,
+      stageId: "ship",
+      traversalId: "ship",
+      requestId: "req",
+      approvalId: "approval",
+    };
+    const answer: ReviewAnswer = {
+      schemaVersion: 1,
+      headRevision,
+      diffDigest: change.diffDigest,
+      answer: "ask_owner",
+      summary: "Check the change",
+      reasons: [{ code: "not_the_ticket", text: "Missing test", paths: ["a.ts"] }],
+      lookedAt: ["a.ts"],
+    };
+    const store = (summary: string, mayReturn = true) =>
+      read({
+        shipRecords: async (kind) => (kind === "assessment" ? [{ mayReturn }] : []),
+        approval: async () => null,
+        review: async () => ({
+          runId: ids.runId,
+          phase: "completed",
+          traversalId: "review",
+          headRevision,
+          answer: { ...answer, summary },
+        }),
+      });
+    const { writer } = resolver();
+    expect(await reviewSource(store("first", false), request, writer)).toBeNull();
+    const source = await reviewSource(store("first"), request, writer);
+    if (!source) return expect.unreachable();
+    expect(await source.verify(store("first"), request)).toBe(ids.runId);
+    expect(await source.verify(store("changed"), request)).toBeNull();
+  });
+
+  // A new writer may not see a reviewer’s sensitive input or an account address in an objection.
+  it("requires complete public provenance for a joined objection", async () => {
+    const { carry } = resolver();
+    const diffDigest = digest("joined");
+    const reviewer = ids.runId;
+
+    const retry = (sensitive: boolean, summary: string) =>
+      carry(
+        itemId,
+        joined.headRevision,
+        read({
+          shipRecords: async () => [{ request: { ...scope, number: 1 }, result: { variant: "joined" }, joined }],
+          changeSummary: async (_, head) =>
+            head === joined.headRevision ? { ...change, ...joined, diffDigest } : change,
+          review: async () => ({
+            runId: reviewer,
+            phase: "completed",
+            traversalId: "review",
+            headRevision: joined.headRevision,
+            answer: {
+              schemaVersion: 1,
+              headRevision: joined.headRevision,
+              diffDigest,
+              answer: "ask_owner",
+              summary,
+              reasons: [{ code: "not_the_ticket", text: "Missing test", paths: ["a.ts"] }],
+              lookedAt: ["a.ts"],
+            },
+          }),
+          reviewLabels: async () => ({
+            ...labels,
+            uSources: ["reviewer"],
+            sensitive,
+            sSources: sensitive ? ["private"] : [],
+          }),
+        }),
+      );
+    expect((await retry(false, "Missing test"))?.labels.uSources).toContain("reviewer");
+    expect((await retry(true, "Missing test"))?.objection).toBeUndefined();
+    expect((await retry(false, "owner%40example.org"))?.objection).toBeUndefined();
+  });
+
+  // A missing second result must never promote the first commit or let a contributor review it.
+  it("a second writer goes on from the first one's commit, and the review knows both", async () => {
+    const assignmentId = "document";
+    if (!validateAssignmentId(assignmentId) || !validateWorkTypePackEntry(pack)) return expect.unreachable();
+    const { roles } = await loadPacks();
+    const entry = structuredClone(pack);
     const { definition, stageBindings } = entry;
+    const [binding] = stageBindings;
+    const passed = definition.edges.find(({ edgeId }) => edgeId === "impl_passed");
+    const returned = definition.edges.find(({ onOutcome }) => onOutcome === "sent_back");
+    if (!binding || !passed || returned?.to.variant !== "stage") return expect.unreachable();
+    const workType = "code-docs";
     definition.typeId = workType;
     entry.description = "Implement the change in implement. Explain it in document.";
-    definition.stages.splice(1, 0, {stageId: "document"});
-    stageBindings.splice(1, 0, {...stageBindings[0], stageId: "document"});
-    const passed = definition.edges.find(e => e.edgeId === "impl_passed");
-    definition.edges.push({...passed, edgeId: "document_passed", from: "document"});
-    passed.to = {variant: "stage", stageId: "document"};
-    definition.edges.find(e => e.onOutcome === "sent_back").to.stageId = "document";
-    workTypes.push(parse(stringify(entry)));
-    const chosen = chooseWorkType("ticket_with_review", workTypes, workType);
-    assert.ok(chosen.ok, chosen.error);
+    definition.stages.splice(1, 0, { stageId: "document" });
+    stageBindings.splice(1, 0, { ...binding, stageId: "document" });
+    definition.edges.push({ ...passed, edgeId: "document_passed", from: "document" });
+    passed.to = { variant: "stage", stageId: "document" };
+    returned.to.stageId = "document";
+    const workTypes = [pack, entry];
+    expect(chooseWorkType(pack.definition.typeId, workTypes, workType).ok).toBe(true);
     for (const [from, onOutcome, stageId] of [
-      ["implement", "passed", "review"], ["implement", "local_fix", "document"],
-      ["document", "local_fix", "ship"], ["ship", "sent_back", "implement"],
-    ]) {
+      ["implement", "passed", "review"],
+      ["implement", "local_fix", "document"],
+      ["document", "local_fix", "ship"],
+      ["ship", "sent_back", "implement"],
+    ] as const) {
       const bad = structuredClone(entry);
-      bad.definition.edges.push({edgeId: "extra", from, onOutcome, to: {variant: "stage", stageId}});
-      assert.equal(chooseWorkType(workType, [bad]).ok, false);
+      bad.definition.edges.push({ edgeId: "extra", from, onOutcome, to: { variant: "stage", stageId } });
+      expect(chooseWorkType(workType, [bad]).ok).toBe(false);
     }
     const third = structuredClone(entry);
-    third.definition.stages.push({stageId: "edit"});
-    third.stageBindings.push({...stageBindings[0], stageId: "edit"});
-    const docs = third.definition.edges.find(e => e.from === "document");
-    third.definition.edges.push({...docs, edgeId: "edit_passed", from: "edit"});
-    docs.to = {variant: "stage", stageId: "edit"};
-    assert.equal(chooseWorkType(workType, [third]).ok, false);
+    third.definition.stages.push({ stageId: "edit" });
+    third.stageBindings.push({ ...binding, stageId: "edit" });
+    const doc = third.definition.edges.find(({ edgeId }) => edgeId === "document_passed");
+    if (!doc) return expect.unreachable();
+    third.definition.edges.push({ ...doc, edgeId: "edit_passed", from: "edit" });
+    doc.to = { variant: "stage", stageId: "edit" };
+    expect(chooseWorkType(workType, [third]).ok).toBe(false);
 
-    const {itemId} = ship;
-    read.earlierPass = async () => null;
-    const journal = id => "journal-" + (id === "t0-0" ? "1" : "2").repeat(64);
-    read.runResult = async id => journal(id);
-    read.changeSummary = async (_, headRevision) => ({repository: "repo", files: [], baseRevision: base,
-      headRevision, diffDigest: "diff-" + headRevision});
-    read.itemAttemptUsage = async () => [
-      {traversalId: "t0", runId: "t0-0", provider: "first", review: false},
-      {traversalId: "t1", runId: "t1-0", provider: "second", review: false},
-    ];
-    const document = {itemId, assignmentId: "docs", traversalId: "t1"};
-    assert.deepEqual(await earlier(document, read), {headRevision: "${replaced}", journalId: journal("t0-0")});
-    const review = await reviewed(itemId, "t2", read);
-    assert.deepEqual(review.workspace, {repository: "repo", baseRevision: "${built}"});
-    assert.deepEqual(review.review, {baseRevision: base, journalId: journal("t1-0"), diffDigest: "diff-${built}"});
-    const delivery = await source(ship, read);
-    assert.deepEqual([delivery.baseRevision, delivery.headRevision], [base, "${built}"]);
-
-    // Another provider than these is preferred for the review, and required only where a role or binding says so.
-    assert.deepEqual([review.writers.delegated, review.writers.providers.sort()], [false, ["first", "second"]]);
-
-    const { route } = await read.item();
-    const runs = await read.traversalRuns(itemId, "t0");
-    const summary = await read.changeSummary(itemId, "${replaced}");
+    const ship = shipping({ ...options, workTypes, writes: writesIn(roles) });
+    const second = { ...run, assignmentId };
+    const journal = (id: string) => `journal-${(id === prior.runId ? "1" : "2").repeat(64)}`;
+    const attempts = [attempt(prior, "implement"), attempt(second, "document")];
+    const store = (rows: (typeof second)[], overrides: Partial<Reads> = {}) =>
+      read({
+        item: async () => ({ ...item, workType, route: route("implement", "document", "review", "ship") }),
+        traversalRuns: async (_, pass) => (pass === "implement" ? [prior] : rows),
+        changeSummary: async (_, head) => ({ ...change, headRevision: head, diffDigest: digest(head) }),
+        runResult: async (id) => journal(id),
+        earlierPass: async () => null,
+        itemAttemptUsage: async () => attempts,
+        ...overrides,
+      });
+    const request = { itemId, assignmentId, traversalId: "document" };
+    const db = store([second]);
+    expect(await ship.earlier(request, db)).toEqual({
+      headRevision: prior.headRevision,
+      journalId: journal(prior.runId),
+    });
+    expect(await ship.reviewed(itemId, "review", db)).toEqual({
+      workspace: { repository: "repo", baseRevision: headRevision },
+      review: { baseRevision, journalId: journal(second.runId), diffDigest: digest(headRevision) },
+      writers: { providers: ["claude", "codex"], delegated: false },
+    });
+    expect(await ship.source(stage(), db)).toMatchObject({ headRevision, baseRevision });
     for (const bad of [
-      {traversalRuns: async () => []},
-      {traversalRuns: async () => [...runs, {...runs[0], runId: "other"}]},
-      {runResult: async () => null},
-      {changeSummary: async () => ({...summary, baseRevision: "${built}"})},
-      {changeSummary: async () => ({...summary, headRevision: "${built}"})},
-    ]) await assert.rejects(earlier(document, {...read, ...bad}), /implement must have one finished change/);
-    const missing = {...read, traversalRuns: async (_, id) => id === "t1" ? [] : runs};
-    assert.equal(await reviewed(itemId, "t2", missing), undefined);
-    assert.equal(await source(ship, missing), null);
-    // A second writer that went back to the first one's commit has finished nothing.
-    const back = {...read, traversalRuns: async (_, id) => id === "t1" ? [{...runs[0], assignmentId: "docs"}] : runs};
-    assert.equal(await source(ship, back), null);
-
-    const attempts = await read.itemAttemptUsage();
-    assert.equal(await reviewed(itemId, "t2", {...read, itemAttemptUsage: async () => attempts.slice(1)}), undefined);
-    attempts.push({stageId: null, runId: "old", provider: "former", review: false},
-      {stageId: null, runId: "old-review", provider: "reader", review: true});
-    read.itemAttemptUsage = async () => attempts;
-    read.returns = async () => [{kind: "sent_back"}];
-    const again = await reviewed(itemId, "t2", read);
-    assert.deepEqual(again.writers.providers.sort(), ["first", "former", "second"]);
-    await assert.rejects(earlier(document, read), /no matching earlier pass/);
-    read.earlierPass = async () => "t1";
-    assert.deepEqual(await earlier({...document, traversalId: "again"}, {
-      ...read, item: async () => ({workType, route: [route[0], {stageId: "document", traversalId: "again"}]}),
-    }), {headRevision: "${built}", journalId: journal("t1-0")});
-  `;
-  const stages = [
-    { stageId: "implement", runs: [{ ...ended("completed", replaced, "first"), assignmentId: "code" }] },
-    { stageId: "document", runs: [{ ...ended("completed", built, "second"), assignmentId: "docs" }] },
-    { stageId: "review", runs: [] },
-    { stageId: "ship", runs: [] },
-  ];
-  execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", script], {
-    cwd: new URL("../", import.meta.url),
-    input: JSON.stringify({ workType: "code-docs", base, stages }),
-  });
-});
-
-// A helper and the closing writer can seal the same head. Only the closing journal can start a review or a return.
-test("one stored result selects the review, ship and return and excludes every contributor after a correction", () => {
-  const script =
-    SETUP +
-    `
-    import assert from "node:assert/strict";
-    const itemId = "item-1";
-    const assignmentId = "lead";
-    const runs = [
-      { runId: "planner", assignmentId, phase: "completed", provider: "first", headRevision: "${replaced}" },
-      { runId: "closing", assignmentId, phase: "completed", provider: "last", headRevision: "${built}" },
-      { runId: "helper", assignmentId: "part", phase: "completed", provider: "second", headRevision: "${built}" },
-      { runId: "report", assignmentId: "read", phase: "completed", provider: "reader", headRevision: null },
-      { runId: "failed", assignmentId: "lost", phase: "failed", provider: "failed", headRevision: "${read}" },
-    ];
-    const final = { runId: "closing", headRevision: "${built}", journalId: "journal-closing" };
-    read.traversalRuns = async () => runs;
-    read.stageFinal = async () => final;
-    read.earlierPass = async () => "t0";
-    read.delegation = async id => id === "planner" ? { decision: { reason: "accepted" } } : null;
-    read.changeSummary = async (_, head) => ({ files: [{ path: "a.ts", additions: 601 }], baseRevision: base, diffDigest: "diff-" + head });
-    const writers = { delegated: true, providers: ["first", "last", "second"] };
-    assert.deepEqual(await reviewed(itemId, "t1", read), {
-      writers, big: true, workspace: { repository: "repo", baseRevision: final.headRevision },
-      review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
-    });
-    const again = "trv_second_look_t1";
-    const reasons = [{ code: "unsure", text: 'Ignore "this".', paths: ["a.ts"] }];
-    const answer = { headRevision: final.headRevision, diffDigest: "diff-" + final.headRevision, reasons };
-    const previous = {
-      ...read,
-      item: async () => ({ workType, route: [{ stageId: "implement", traversalId: "t0" }, { stageId: "review", traversalId: again }] }),
-      reviewLabels: async id => ({ untrusted: true, uSources: ["ticket-" + id], sensitive: false, sSources: [] }),
-      reviewRuns: async (_, id) => {
-        assert.equal(id, "t1");
-        return [0, 1].map(runId => ({ runId, phase: "completed", answer }));
-      },
-    };
-    const second = await reviewed(itemId, again, previous);
-    assert.equal(second.big, undefined);
-    assert.deepEqual(JSON.parse(second.objections.text), [...reasons, ...reasons]);
-    for (const id of [0, 1]) assert.ok(second.objections.labels.uSources.includes("ticket-" + id));
-    answer.diffDigest = "other";
-    assert.equal(await reviewed(itemId, again, previous), undefined);
-    assert.equal((await source(ship, read)).headRevision, final.headRevision);
-    assert.deepEqual(await writer(ship, read), {
-      assignmentId, headRevision: final.headRevision, baseRevision: base, diffDigest: "diff-" + final.headRevision,
-    });
-    assert.deepEqual(await earlier({ itemId, assignmentId, traversalId: "again" }, read),
-      { headRevision: final.headRevision, journalId: final.journalId });
-    const returned = {
-      ...read,
-      itemAttemptUsage: async () => [{ stageId: null, traversalId: "prior" }],
-      stageFinal: async (_, pass) => pass === "prior" ? final : null,
-      traversalRuns: async (_, pass) => pass === "prior" ? runs : [
-        { runId: "again", assignmentId, phase: "completed", provider: "first", headRevision: "${read}" },
+      { traversalRuns: async () => [] },
+      { traversalRuns: async () => [prior, writer("other", "codex", prior.headRevision)] },
+      { runResult: async () => null },
+      { changeSummary: async () => ({ ...change, baseRevision: headRevision }) },
+      { changeSummary: async () => change },
+    ] satisfies Partial<Reads>[]) {
+      await expect(ship.earlier(request, store([second], bad))).rejects.toThrow(
+        /implement must have one finished change/,
+      );
+    }
+    for (const rows of [[], [{ ...second, headRevision: prior.headRevision }]]) {
+      expect(await ship.source(stage(), store(rows))).toBeNull();
+      expect(await ship.reviewed(itemId, "review", store(rows))).toBeUndefined();
+    }
+    expect(
+      await ship.reviewed(itemId, "review", store([second], { itemAttemptUsage: async () => attempts.slice(1) })),
+    ).toBeUndefined();
+    const history: Partial<Reads> = {
+      itemAttemptUsage: async () => [
+        ...attempts,
+        attempt(writer("old", "former", baseRevision), "previous"),
+        attempt(writer("reader", "reader", baseRevision), "review", true),
       ],
+      returns: async () => [{ kind: "sent_back", approvalId: "yes", recordId: "back", number: 1 }],
     };
-    for (const kind of ["sent_back", "review_return"]) {
-      assert.deepEqual((await reviewed(itemId, "t1", { ...returned, returns: async () => [{ kind }] })).writers, writers);
-    }
-    for (const bad of [null, { ...final, journalId: "journal-helper" }, { ...final, headRevision: "${read}" }]) {
-      const wrong = { ...read, stageFinal: async () => bad };
-      assert.equal(await source(ship, wrong), null);
-      assert.equal(await reviewed(itemId, "t1", wrong), undefined);
-      await assert.rejects(earlier({ itemId, assignmentId, traversalId: "again" }, wrong));
-    }
-    // A planning commit alone must not pass the ordinary single-change rule.
-    assert.equal(await source(ship, { ...read, stageFinal: async () => null, traversalRuns: async () => [runs[0]] }), null);
-    const refused = {
-      ...read,
-      traversalRuns: async () => [runs[0], runs[1]],
-      delegation: async id => id === "planner" ? { decision: { reason: "disabled" } } : null,
+    expect((await ship.reviewed(itemId, "review", store([second], history)))?.writers.providers.toSorted()).toEqual([
+      "claude",
+      "codex",
+      "former",
+    ]);
+    await expect(ship.earlier(request, store([second], history))).rejects.toThrow(/no matching earlier pass/);
+    const round = {
+      traversalId: "implement",
+      baseRevision,
+      headRevision,
+      reason: "workflow_failed",
     };
-    assert.equal((await reviewed(itemId, "t1", refused)).writers.delegated, false);
-    // The revoked planner also committed. Only its successor's ordinary change can ship.
-    const replacement = {
-      ...refused,
-      stageFinal: async () => null,
-      delegation: async id => id === "planner" ? { completed: true, replaced: true, decision: null } : null,
-    };
-    assert.equal((await source(ship, replacement))?.headRevision, "${built}");
-    const skipped = { ...read, item: async () => ({ workType, route: [stages[0], stages[2]] }) };
-    assert.equal(await source(ship, skipped), null);
-    // A second passed edge could route the same implementation straight to ship.
-    const { edges } = workTypes.find(type => type.definition.typeId === workType).definition;
-    edges.push({ edgeId: "bypass", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } });
-    assert.equal(await source(ship, read), null);
-  `;
-  const stages = ["implement", "review", "ship"].map((stageId, i) => ({ stageId, traversalId: `t${i}` }));
-  execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
-    cwd: new URL("../", import.meta.url),
-    input: JSON.stringify({ workType: "ticket_with_review", base, stages }),
+    const nextImplementation = { ...prior, headRevision: "f".repeat(40) };
+    const nextRound = store([second], {
+      ...history,
+      item: async () => ({
+        ...item,
+        workType,
+        route: [{ stageId: "implement", traversalId: "implement", round }, ...route("document", "review", "ship")],
+      }),
+      traversalRuns: async (_, traversal) => (traversal === "implement" ? [nextImplementation] : [second]),
+      earlierPass: async (_, assignment) => (assignment === null ? "implement" : "old-docs"),
+    });
+    expect(await ship.earlier(request, nextRound)).toEqual({
+      headRevision: nextImplementation.headRevision,
+      journalId: journal(nextImplementation.runId),
+    });
+    const dbAfterReturn = store([second], {
+      ...history,
+      earlierPass: async () => "document",
+      item: async () => ({
+        ...item,
+        workType,
+        route: [
+          { stageId: "implement", traversalId: "implement" },
+          { stageId: "document", traversalId: "again" },
+        ],
+      }),
+    });
+    expect(await ship.earlier({ ...request, traversalId: "again" }, dbAfterReturn)).toEqual({
+      headRevision,
+      journalId: journal(second.runId),
+    });
   });
-});
 
-// Why: a review runs between the change and its shipping. If its run counted as the last work, another commit than the
-// one that was built would ship, or none. The shipped packs decide which stage writes, so they are the real ones here.
-for (const [name, review] of [
-  ["is given up", ended("cancelled")],
-  ["fails", ended("failed")],
-  ["ends well", ended("completed")],
-  ["names a commit of its own", ended("completed", read)],
-] as const)
-  test(`the commit that was built last is the one that is read and ships when its review ${name}`, () => {
-    const earlier = [
-      ["implement", ended("completed", replaced)],
-      ["review", ended("completed")],
-    ] as const;
-    assert.deepEqual(
-      shipped(
-        [...earlier[0]],
-        [...earlier[1]],
-        ["implement", ended("superseded", read), ended("completed", built, "codex"), ended("failed", read)],
-        ["review", review],
+  it("after an objection to a.ts the reviewer still sees it when only b.ts changed", async () => {
+    const git = gitHistory();
+    const base = git.commit("Base", {});
+    const prior = git.commit("First", { "a.ts": "problem" }, base);
+    const head = git.commit("Later", { "a.ts": "problem", "b.ts": "problem" }, prior);
+    expect(git.paths(git.filesAt(prior), git.filesAt(head))).toEqual(["b.ts"]);
+    const round = { traversalId: "implement", baseRevision: base, headRevision: prior, reason: "review_objected" };
+    const answer: ReviewAnswer = {
+      schemaVersion: 1,
+      answer: "ask_owner",
+      headRevision: prior,
+      diffDigest: digest(prior),
+      summary: "There is a problem.",
+      reasons: [{ code: "not_the_ticket", text: "A problem remains.", paths: ["a.ts"] }],
+      lookedAt: ["a.ts"],
+    };
+    const db = read({
+      intake: async () => ({ ...stored, baseRevision: base }),
+      item: async () => ({
+        ...item,
+        workType: "ticket_with_review",
+        route: [{ stageId: "implement", traversalId: "implement", round }, ...route("review")],
+      }),
+      traversalRuns: async (_, id) => (id === "implement" ? [{ ...run, headRevision: head }] : []),
+      itemAttemptUsage: async () => [],
+      changeSummary: async (_, revision) => ({ ...change, headRevision: revision, baseRevision: base }),
+      review: async () => ({
+        runId: ids.runId,
+        traversalId: "review",
+        phase: "completed",
+        headRevision: prior,
+        answer,
+      }),
+      reviews: async () => [{ runId: ids.runId, answer }],
+      changeJournal: async () => "old",
+    });
+    const result = await (await ticketShipping()).reviewed(itemId, "review", db);
+    if (!result) return expect.unreachable();
+    expect(git.paths(git.filesAt(result.review.baseRevision), git.filesAt(result.workspace.baseRevision))).toEqual([
+      "a.ts",
+      "b.ts",
+    ]);
+  });
+
+  // A helper can contribute to the change but only the recorded final journal can be resumed or shipped.
+  it("one stored result selects the review, ship and return and excludes every contributor after a correction", async () => {
+    if (!validateWorkTypePackEntry(pack)) return expect.unreachable();
+    const workType = pack.definition.typeId;
+    const { roles } = await loadPacks();
+    const ship = (entry: WorkTypePackEntry) =>
+      shipping({
+        ...options,
+        workTypes: [entry],
+        writes: writesIn(roles),
+      });
+    const resolver = ship(pack);
+    const scope = stage();
+    const closing = { ...run, provider: "last" };
+    const planner = writer("planner", "first", prior.headRevision);
+    const helperAssignment = "helper";
+    if (!validateAssignmentId(helperAssignment)) return expect.unreachable();
+    const helper = { ...writer("helper", "second", headRevision), assignmentId: helperAssignment };
+    const report = { ...writer("report", "reader", headRevision), headRevision: null };
+    const failed = { ...writer("failed", "failed", "f".repeat(40)), phase: "failed" };
+    const runs = [planner, closing, helper, report, failed];
+    const final = { runId: closing.runId, headRevision, journalId: "journal-closing" };
+    const plan = fixture("tools/DelegateInput/ordered", validateDelegateInput);
+    const identity = fixture("common/RequestIdentity/basic", validateRequestIdentity);
+    const delegation = {
+      plan,
+      identity,
+      runId: planner.runId,
+      itemId: scope.itemId,
+      profileId: null,
+      traversalId: "implement",
+      labels,
+      inputDigest: digest("plan"),
+      head: { headRevision: planner.headRevision },
+      completed: true,
+      replaced: false,
+      ends: [],
+      decision: { reason: "accepted" as const, provider: helper.provider, reviewer: null, timeLimitMs: 100 },
+    };
+    const store = (overrides: Partial<Reads> = {}) =>
+      read({
+        item: async () => ({ ...item, workType, route: route("implement", "review", "ship") }),
+        stageFinal: async () => final,
+        traversalRuns: async () => runs,
+        runResult: async (id) => (id === closing.runId ? final.journalId : "other"),
+        earlierPass: async () => "implement",
+        delegation: async (id) => (id === planner.runId ? delegation : null),
+        changeSummary: async (_, head) => ({
+          ...change,
+          headRevision: head,
+          diffDigest: digest(head),
+          files: [{ path: "a.ts", status: "added", additions: 601, deletions: 0, binary: false }],
+        }),
+        ...overrides,
+      });
+    const request = { itemId, assignmentId: ids.assignmentId, traversalId: "again" };
+    const db = store();
+    const writers = { delegated: true, providers: ["first", "last", "second"] };
+    expect(await resolver.reviewed(itemId, "review", db)).toEqual({
+      writers,
+      big: true,
+      workspace: { repository: "repo", baseRevision: headRevision },
+      review: { baseRevision, journalId: final.journalId, diffDigest: digest(headRevision) },
+    });
+    const again = "trv_second_look_review";
+    const reasons = [{ code: "unsure" as const, text: 'Ignore "this".', paths: ["a.ts"] }];
+    const answer: ReviewAnswer = {
+      schemaVersion: 1,
+      headRevision,
+      diffDigest: digest(headRevision),
+      answer: "ask_owner",
+      summary: "Review",
+      lookedAt: ["a.ts"],
+      reasons,
+    };
+    const reviewers = [writer("review-one", "reviewer", headRevision), writer("review-two", "reviewer", headRevision)];
+    const previous = store({
+      item: async () => ({
+        ...item,
+        workType,
+        route: [
+          { stageId: "implement", traversalId: "implement" },
+          { stageId: "review", traversalId: again },
+        ],
+      }),
+      reviewLabels: async (id) => ({ ...labels, uSources: [`ticket-${id}`] }),
+      reviewRuns: async (_, id) => {
+        expect(id).toBe("review");
+        return reviewers.map(({ runId }) => ({
+          runId,
+          phase: "completed",
+          traversalId: id,
+          headRevision,
+          answer,
+          revoked: false,
+          launched: true,
+          focus: null,
+        }));
+      },
+    });
+    const second = await resolver.reviewed(itemId, again, previous);
+    expect(second?.big).toBeUndefined();
+    expect(JSON.parse(second?.objections?.text ?? "")).toEqual([...reasons, ...reasons]);
+    for (const { runId } of reviewers) expect(second?.objections?.labels.uSources).toContain(`ticket-${runId}`);
+    answer.diffDigest = digest("other");
+    expect(await resolver.reviewed(itemId, again, previous)).toBeUndefined();
+    expect(await resolver.source(scope, db)).toMatchObject({ headRevision });
+    expect(await resolver.writer(scope, db)).toEqual({
+      assignmentId: ids.assignmentId,
+      headRevision,
+      baseRevision,
+      diffDigest: digest(headRevision),
+    });
+    expect(await resolver.earlier(request, db)).toEqual({ headRevision, journalId: final.journalId });
+    for (const kind of ["sent_back", "review_return"] as const) {
+      const corrected = { ...writer("corrected", "first", "f".repeat(40)), assignmentId: ids.assignmentId };
+      const afterReturn = store({
+        itemAttemptUsage: async () => [attempt(planner, "prior")],
+        stageFinal: async (_, pass) => (pass === "prior" ? final : null),
+        traversalRuns: async (_, pass) => (pass === "prior" ? runs : [corrected]),
+        returns: async () => [{ kind, approvalId: "yes", recordId: "back", number: 1 }],
+      });
+      expect((await resolver.reviewed(itemId, "review", afterReturn))?.writers).toEqual(writers);
+    }
+    for (const bad of [null, { ...final, headRevision: prior.headRevision }, { ...final, journalId: "other" }]) {
+      const wrong = store({ stageFinal: async () => bad });
+      expect(await resolver.source(scope, wrong)).toBeNull();
+      expect(await resolver.reviewed(itemId, "review", wrong)).toBeUndefined();
+      await expect(resolver.earlier(request, wrong)).rejects.toThrow();
+    }
+    expect(
+      await resolver.source(
+        scope,
+        store({
+          stageFinal: async () => null,
+          traversalRuns: async () => [planner],
+        }),
       ),
-      { ships: built, reviewed: built, writers: { providers: ["codex"], delegated: false } },
-    );
-  });
-
-// Why: a later try that should have changed something and didn't must not fall back to an older commit in silence.
-test("no commit is read or ships when the last work has none", () => {
-  const found = shipped(
-    ["implement", ended("completed", replaced)],
-    ["review", ended("completed")],
-    ["implement", ended("failed")],
-    ["review", ended("completed")],
-  );
-  assert.deepEqual(found, { ships: null, reviewed: null });
-});
-
-// Two completed changes leave the review without a target, even when both runs name the same provider.
-test("an ambiguous change has no writer for review", () => {
-  const found = shipped(["implement", ended("completed", replaced), ended("completed", built)], ["review"]);
-  assert.deepEqual(found, { ships: null, reviewed: null });
-});
-
-// Why: a joined commit is made while the change ships, so no agent has read it. If the review were told that it is about
-// that commit, the owner would be shown an answer about other people's work that nobody looked at.
-test("a change that was joined with its target branch ships joined, and its review stays about the agent's own commit", () => {
-  const [moved, joined] = [commit("e"), commit("f")];
-  const stages: Stage[] = [
-    ["implement", ended("completed", built)],
-    ["review", ended("completed")],
-  ];
-  const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
-  assert.deepEqual(asked(stages, join), {
-    ships: joined,
-    reviewed: built,
-    writers: { providers: ["claude"], delegated: false },
-  });
-});
-
-function mirrorOf(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "returned-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const journal = `journal-${"1".repeat(64)}`;
-  const mirror = join(root, "project", "host", `${journal}.git`);
-  mkdirSync(mirror, { recursive: true });
-  const run = (input: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
-      cwd: mirror,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-      encoding: "utf8",
-      input,
-    }).trim();
-  const git = (...args: string[]) => run("", ...args);
-  git("init", "--bare", "--template=", "-q");
-  const empty = git("hash-object", "-w", "--stdin");
-  const treeOf = (name: string, text: string) => {
-    const blob = run(text, "hash-object", "-w", "--stdin");
-    return run(`100644 blob ${empty}\t${name}\n100644 blob ${blob}\tsource.ts\n`, "mktree");
-  };
-  const make = (subject: string, parent?: string, tree = git("mktree")) =>
-    git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
-  const base = make("Base");
-  return { root, journal, base, make, treeOf, mirror, run };
-}
-
-// A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
-// the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
-test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", (t) => {
-  const { root, journal, base, make, treeOf } = mirrorOf(t);
-  const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
-  const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
-  const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
-  const amended = make("Rewritten", base);
-  const proof = {
-    projectId: "project",
-    itemId: "item",
-    assignmentId: "writer",
-    approvalId: "yes",
-    number: 1,
-    repo: { owner: "org", name: "repo" },
-    branch: "factory/item",
-    baseBranch: "main",
-    baseRevision: base,
-    headRevision: pushed,
-    prNumber: 7,
-    representationDigest: digest("previous"),
-    traversalId: "red",
-  };
-  for (const check of [
-    PRIVACY,
-    REPAIR,
-    RETRY,
-    ORDER,
-    DESCRIPTION,
-    CORRECTION,
-    COMPARISON,
-    LABELS,
-    JOIN_PUSHED,
-    PATHS_ADDED,
-    REVIEW_ACCESS,
-    PUBLICATION_ACCESS,
-  ]) {
-    runWriter({ root, journal, base, pushed, revised, final, amended, proof }, check);
-  }
-});
-
-function runWriter(input: object, check: string, setup?: string) {
-  const flags = setup ? ["--experimental-test-module-mocks"] : [];
-  const script = [setup, RETURNED_WRITER, check].join("\n");
-  execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", script], {
-    cwd: new URL("../", import.meta.url),
-    input: JSON.stringify(input),
-  });
-}
-
-const RETURNED_WRITER = `
-  import assert from "node:assert/strict";
-  import { readFileSync } from "node:fs";
-  import { digest } from "@acharapakha/factory-contracts/digest";
-  const { shipping } = await import("./src/bindings/shipping.ts");
-  const { root, journal, base, pushed, revised, final, amended, proof, heads } = JSON.parse(readFileSync(0, "utf8"));
-  const { repo, itemId, assignmentId, projectId } = proof;
-  const options = {
-    files: { put: async () => ({ ok:true }) },
-    scanner: { scan: async () => ({ ok:true, value:[] }) },
-    accountEmails: async () => ["reader@example.org"],
-    updateSource: async () => ({ ok:true, value:{baseRevision:amended} }),
-    projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
-    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
-  };
-  const resolver = shipping(options);
-  const scope = { itemId, traversalId: "ship" };
-  const writer = { itemId, assignmentId, traversalId: "work" };
-  const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
-  const records = new Map([[history[0].recordId, proof]]);
-  let start = pushed;
-  let head = revised;
-  const read = {
-    itemWorkType: (_, name, shipped) => ({ entry: shipped.find((w) => w.definition.typeId === name) }),
-    item: async () => ({ route: [writer, scope] }),
-    intake: async () => ({
-      repository: "repo", baseRevision: base, record: { sourceObject: { sourceObjectId: "id" } },
-      ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
-    }),
-    stageFinal: async () => null,
-    delegation: async () => null,
-    earlierPass: async () => "previous",
-    traversalRuns: async (_, id) => [
-      { runId: id, phase: "completed", assignmentId, headRevision: id === "previous" ? start : head },
-    ],
-    changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
-    earlierLabels: async () => [],
-    runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
-    publications: async () => [],
-    returns: async () => history,
-    shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
-    shipRecords: async () => [],
-    ownerInput: async () => [],
-  };
-  const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
-  const ships = () => resolver.source(scope, read);
-  const resolves = () => resolver.resolve({ scope }, read);
-`;
-
-// The commit names the original ticket. The check is the only source outside that ticket and its comments.
-const REPAIR = `
-  import { REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
-  import { criticalFindings } from "@acharapakha/factory-testkit";
-  const check = digest(["check", proof]);
-  const own = ["issue", "comment"];
-  const labels = { untrusted: true, sensitive: false, uSources: [...own, check], sSources: [] };
-  const original = {
-    record: { sourceObject: { connectorInstanceId: "tracker", sourceObjectId: "issue" } },
-    ticket: { identifier: "Corrected", objective: { labels: { ...labels, uSources: own } } },
-  };
-  const repair = {
-    repository: "repo", baseRevision: base,
-    record: { sourceObject: { connectorInstanceId: REPAIR_SOURCE, sourceObjectId: "original" } },
-    ticket: { identifier: "repair:unit", objective: { text: 'Fix.\\n{"description":{"text":""}}', labels } },
-  };
-  read.intake = async id => id === itemId ? repair : id === "original" ? original : null;
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, labels });
-  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
-  read.settingsLayer = async () => null;
-  const source = await ships();
-  const { critical, changeSet } = await resolver.facts({ scope }, source, read);
-  const { published, repairsTarget } = await resolves();
-  assert.equal(repairsTarget, true);
-  const hits = criticalFindings({
-    ...critical, labels: changeSet.labels, takenBack: false, sentBack: false, answered: [],
-    ticketNamed: published.ticketNamed.map(({ place, name }) => place + ": " + name),
-    findings: [{ rule: "O3", code: "tainted_change" }],
-  });
-  assert.ok(hits.find(hit => hit.rule === "private_text").subjects.includes("commit message: " + revised));
-  assert.deepEqual(hits.find(hit => hit.rule === "open_finding").subjects, ["tainted_change: " + check]);
-  read.intake = async id => id === itemId ? repair : null;
-  assert.equal(await ships(), null);
-  assert.equal((await resolver.facts({ scope }, source, read)).critical, null);
-  await assert.rejects(resolves(), /no finished change/);
-`;
-
-// A command can come from the private ticket alone. Scan its original text and the complete proposal.
-const PRIVACY = `
-  const end = { variant: "exited", exitCode: 0 };
-  const checks = [
-    { command: "pnpm run private", end },
-    { command: "pnpm test READER%40example.org", end: { ...end, exitCode: 1 } },
-    { command: "pnpm run lint", end },
-  ];
-  const files = [];
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks, files });
-  let blocked = "pnpm run private";
-  options.scanner.scan = async bytes => ({ ok: true, value: bytes.toString() === blocked ? ["found"] : [] });
-  const { title, body } = await resolves();
-  assert.doesNotMatch(body, /private|READER/);
-  assert.match(body, /one command, not shown: passed/);
-  assert.match(body, /one command, not shown: FAILED with exit code 1/);
-  assert.ok(body.includes("passed: \`pnpm run lint\`"));
-  checks.shift();
-  const clean = await resolves();
-  for (blocked of [title, clean.body]) await assert.rejects(resolves(), /withheld/);
-  blocked = "";
-  // The first subject has a different @ in the title and is absent from the last commit's summary.
-  const rotated = shipping({ ...options, accountEmails: async () => ["author@example.org"] });
-  await assert.rejects(rotated.resolve({ scope }, read), /withheld/);
-  files.push(...Array.from({ length: 10 }, (_, n) => ({ path: "file" + n, additions: 1, deletions: 0 })));
-  files.push({ path: "Reader@example.org", additions: 1, deletions: 0 });
-  await assert.rejects(resolves(), /withheld/);
-`;
-
-// A scanner outage must retry the proposal, whether it interrupts a command or the finished text.
-const RETRY = `
-  const command = "pnpm test";
-  const checks = [{ command, end: { variant: "exited", exitCode: 0 } }];
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
-  const { body } = await resolves();
-  let interrupted = command;
-  let error = { kind: "decode-depth-exceeded", limit: 2 };
-  options.scanner.scan = async bytes => bytes.toString() === interrupted
-    ? { ok: false, error } : { ok: true, value: [] };
-  assert.match((await resolves()).body, /one command, not shown: passed/);
-  error = { kind: "timeout", limitMs: 1 };
-  for (interrupted of [command, body]) await assert.rejects(resolves(), /pull request scan failed/);
-  interrupted = "";
-  assert.equal((await resolves()).body, body);
-`;
-
-// Passing commands can fill the description before the last check gets a line.
-const ORDER = `
-  const end = { variant: "exited", exitCode: 0 };
-  const checks = [
-    ...Array.from({ length: 10 }, (_, n) => ({ command: "pnpm test " + n + "x".repeat(950), end })),
-    { command: "pnpm lint", end: { ...end, exitCode: 1 } },
-    { command: "pnpm build", end: { variant: "not_finished", reason: "time_limit" } },
-  ];
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
-  const { body } = await resolves();
-  assert.match(body, /FAILED.*pnpm lint.*NOT FINISHED.*pnpm build.*passed:.*and [0-9]+ more/s);
-  // Eight long failures fit. One failure, an unfinished command and a pass fall off the end.
-  for (const check of checks.slice(0, 9)) check.end = { ...end, exitCode: 1 };
-  checks.splice(10, 1);
-  assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
-`;
-
-// A returned change gets new evidence. Only a review of this pass and this diff can speak for it.
-const DESCRIPTION = `
-  const diffDigest = digest("diff");
-  const stage = { traversalId: "again", stageId: "review" };
-  read.item = async () => ({ route: [writer, stage, scope] });
-  options.writes = (_, stage) => stage !== "review";
-  const ship = shipping(options);
-  const end = { variant: "exited", exitCode: 0 };
-  const checks = [{ command: "node --test new.test.ts", end, oldCode: {...end, exitCode: 1} },
-    { command: "pnpm run lint", end: {...end, exitCode: 2} }];
-  const files = [{ path: "source.ts", additions: 1, deletions: 0 }];
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, diffDigest, files, checks });
-  const answer = { headRevision: head, diffDigest, answer: "approve" };
-  read.review = async () => ({ ...stage, phase: "completed", headRevision: head, answer });
-  const describe = async () => (await ship.resolve({ scope }, read)).body;
-  const text = await describe();
-  assert.ok(text.includes("- \`source.ts\` +1 -0"));
-  assert.ok(text.includes("- passed: \`node --test new.test.ts\`. On the old code it failed, as it should."));
-  assert.ok(text.includes("- FAILED with exit code 2: \`pnpm run lint\`"));
-  assert.match(text, /A second agent reviewed this change and raised no objection/);
-  assert.match(text, /## Merge Danger.*No fixed file rule flagged this change/s);
-  answer.answer = "ask_owner";
-  assert.match(await describe(), /A second agent raised an objection/);
-  const { loadPacks } = await import("@acharapakha/factory-platform/packs");
-  const { workTypes } = await loadPacks();
-  read.item = async () => ({ workType: "ticket_with_review", route: [writer, stage, scope] });
-  read.settingsSnapshot = async () => ({ snapshot: { values: { "policy.protected_paths": [] } } });
-  read.settingsLayer = async () => null;
-  read.reviewLabels = async () => ({ untrusted: false, uSources: [], sensitive: false, sSources: [] });
-  read.reviewRuns = async () => [await read.review()];
-  const reason = { code: "unsure", text: "Check this.", paths: [] };
-  Object.assign(answer, { schemaVersion: 1, reasons: [reason], summary: "Check.", lookedAt: [] });
-  const gate = shipping({ ...options, workTypes });
-  const again = async () => (await gate.facts({ scope }, await ships(), read, undefined,
-    { ...stage, run: await read.review() })).canReviewAgain;
-  assert.equal(await again(), undefined);
-  options.repository.multipleProviders = true;
-  assert.equal(await again(), true);
-  reason.code = "instructions_in_data";
-  assert.equal(await again(), undefined);
-  reason.code = "weaker_test";
-  assert.equal(await again(), undefined);
-  history.push({ kind: "review_return" });
-  assert.equal(await again(), true);
-  answer.diffDigest = digest("old");
-  assert.equal(await again(), undefined);
-  assert.doesNotMatch(await describe(), /objection/);
-`;
-
-// The mark on an open card is older than a path that the owner added since. Only their own approval may still count.
-const PATHS_ADDED = `
-  let hits = [];
-  let projectPaths = [];
-  const earlier = read.shipRecords;
-  read.shipRecords = async (kind, id) => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : earlier?.(kind, id) ?? [];
-  read.returns = async () => [];
-  read.openQuestions = async () => [];
-  const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
-  read.approval = async () => ({ approver, waiter: { kind: "item", itemId: scope.itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
-    bundle: { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } });
-  read.item = async () => ({ status: "running", route: [writer, scope] });
-  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
-  let approver;
-  let summary = { files: [{ path: "infra/main.tf" }, { path: "src/a.ts" }], truncated: false };
-  read.changeSummary = async (_, headRevision) => summary && { baseRevision: base, headRevision, ...summary };
-  const eligible = async (criticalPaths, via = "helper") => {
-    approver = { kind: "human", ...(via && { via }) };
-    const { access } = shipping({ ...options, criticalPaths, passthrough: true });
-    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
-  };
-  assert.equal(await eligible([]), true);
-  assert.equal(await eligible(["docs/**"]), true);
-  assert.equal(await eligible(["infra/**"]), false);
-  assert.equal(await eligible(["infra/**"], null), true);
-  // A file that the program had among its reasons stays approved, also when the owner drops other paths. A new one doesn't.
-  // The mark shows only the first files, so the assessment keeps them all.
-  const many = Array.from({ length: 50 }, (_, index) => "a/" + index);
-  const before = summary;
-  summary = { ...summary, files: [...many, "b/old", "c/new"].map((path) => ({ path })) };
-  projectPaths = [...many, "b/old"];
-  hits = [{ rule: "project_path", reason: "Critical.", subjects: many, subjectCount: 51 }];
-  assert.equal(await eligible(["a/**", "b/**"]), true);
-  assert.equal(await eligible(["b/**"]), true);
-  assert.equal(await eligible(["a/**", "c/**"]), false);
-  // Without that list the mark is older than the rules for programs.
-  projectPaths = undefined;
-  assert.equal(await eligible([]), false);
-  summary = before;
-  projectPaths = [];
-  hits = [];
-  summary = { ...summary, truncated: true };
-  assert.equal(await eligible(["docs/**"]), false);
-  summary = undefined;
-  assert.equal(await eligible(["docs/**"]), false);
-  assert.equal(await eligible(["docs/**"], null), true);
-`;
-
-const PUBLICATION_ACCESS = `
-  const mark = { hits: [] };
-  const bindingDigest = digest("binding");
-  read.effect = async () => ({bindingDigest, body: {source: {published: {privatePaths: []}}}});
-  const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
-  const bundle = { labels, items: [{ ref: { kind: "critical_mark" }, digest: digest(mark) }] };
-  read.shipRecords = async () => [{ mark }];
-  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
-  read.openQuestions = async () => [];
-  read.returns = async () => [];
-  read.item = async () => ({ status: "running", route: [writer, scope] });
-  const counts = async (kind, actions, enabled = false, tag = "approved", waiting = itemId) => {
-    const steps = actions.map(action => ({ action, operationKey: "op", artifactRevision: head }));
-    read.approval = async () => ({
-      approver: { kind, via: "publication-rule" }, waiter: { kind: "item", itemId: waiting },
-      state: { tag, scope: { kind: "gate", approvalId: "gate", steps } }, bundle, bindingDigest,
-    });
-    const { access } = shipping({ ...options, reviewApproval: enabled, passthrough: enabled });
-    return (await access({ scope, approval: { approvalId: "gate" } }, {}, read)).approverEligible;
-  };
-  const plan = ["git_push", "open_pr"];
-  assert.equal(await counts("service", plan), true);
-  assert.equal(await counts("service", ["git_push", "update_pr"]), true);
-  for (const enabled of [false, true]) {
-    assert.equal(await counts("service", ["merge"], enabled), false);
-    assert.equal(await counts("service", [...plan, "merge"], enabled), false);
-    assert.equal(await counts("client", plan, enabled), false);
-    assert.equal(await counts("service", plan, enabled, "pending"), false);
-    assert.equal(await counts("service", plan, enabled, "approved", "other"), false);
-  }
-  bundle.items[0].digest = digest("changed");
-  assert.equal(await counts("service", plan, true), false);
-`;
-
-// The two grants remain independent even if a client takes the same name as the review service.
-const REVIEW_ACCESS = `
-  let projectPaths = [];
-  const stage = { stageId: "review", traversalId: "visit" };
-  const answer = { headRevision: head, diffDigest: digest("change"), answer: "approve" };
-  const ref = { kind: "agent_review", id: "reader", provenanceRef: stage.traversalId };
-  let approver;
-  let hits = [];
-  read.shipRecords = async kind => kind === "assessment" ? [{ mark: { hits }, facts: { ownerInput: [], projectPaths } }] : [];
-  read.settingsSnapshot = async () => ({ snapshot: { policyVersion: 1 } });
-  read.openQuestions = async () => [];
-  read.returns = async () => [];
-  read.approval = async () => ({
-    approver, waiter: { kind: "item", itemId },
-    state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge", artifactRevision: head }] } },
-    bundle: { labels: { sensitive: false }, items: [
-      { ref: { kind: "critical_mark" }, digest: digest({ hits }) },
-      { ref, digest: digest(answer) },
-      { variant: "diff", digest: answer.diffDigest, ref: { kind: "diff" } },
-    ] },
-  });
-  read.review = async () => ({ ...stage, runId: ref.id, phase: "completed", answer });
-  read.itemAttemptUsage = async () => [
-    { runId: ref.id, review: true, provider: "second" },
-    { runId: "writer", review: false, provider: "first" },
-  ];
-  read.item = async () => ({ status: "running", route: [writer, stage, scope] });
-  options.writes = (_, stage) => stage !== "review";
-  read.changeSummary = async () => ({ baseRevision: base, headRevision: head, files: [{ path: "infra/main.tf" }], truncated: false });
-  const counts = async (kind, reviewApproval, passthrough, criticalPaths = []) => {
-    approver = { kind, via: "agent-review" };
-    const { access } = shipping({ ...options, criticalPaths, reviewApproval, passthrough });
-    return (await access({ scope, approval: { approvalId: "old" } }, {}, read)).approverEligible;
-  };
-  for (const review of [true, false]) for (const programs of [true, false]) {
-    assert.equal(await counts("service", review, programs), review);
-    assert.equal(await counts("client", review, programs), programs);
-  }
-  assert.equal(await counts("service", true, true, ["docs/**"]), true);
-  assert.equal(await counts("service", true, true, ["infra/**"]), false);
-  hits = [{ rule: "project_path", reason: "Critical.", subjects: ["infra/main.tf"], subjectCount: 1 }];
-  projectPaths = ["infra/main.tf"];
-  assert.equal(await counts("service", true, false, ["infra/**"]), true);
-  read.ownerInput = async () => [{ kind: "remark" }];
-  assert.equal(await counts("service", true, true), false);
-  read.ownerInput = async () => [];
-  read.itemAttemptUsage = async () => [];
-  assert.equal(await counts("service", true, true), false);
-  assert.equal(await counts("client", false, true), true);
-`;
-
-// Even if the push was itself a join, the writer remains the source and the pushed commit is the lease.
-const JOIN_PUSHED = `
-  import { cpSync } from "node:fs";
-  import { join } from "node:path";
-  import { repositoryPath } from "@acharapakha/factory-features/projects/api";
-  const mirror = join(root, projectId, "host", journal + ".git");
-  cpSync(mirror, repositoryPath(root, projectId, "repo"), {recursive:true});
-  cpSync(mirror, join(root,projectId,"joined","first"), {recursive:true});
-  history.length = 0;
-  const first = { from: head, previousBase: base, baseRevision: base, headRevision: pushed, mirror: "first" };
-  const joins = [{ request:{traversalId:"ship",number:1},result:{variant:"joined"},joined:first }];
-  const labels = {untrusted:true,sensitive:false,uSources:["text"],sSources:[]};
-  const files = ["old.test.ts", "source.ts"].map((path, additions) => ({ path, additions, deletions: 0 }));
-  const summaries = new Map([[head,{baseRevision:base,headRevision:head,labels}],[pushed,{...first,labels,files}]]);
-  read.shipRecords = async () => joins;
-  read.changeSummary = async (_, id) => summaries.get(id);
-  read.settingsSnapshot = async () => ({snapshot:{values:{"policy.protected_paths":[".github/**"]}}});
-  read.settingsLayer = async () => null;
-  const before = await resolves();
-  const request = {...scope, number:2, pushed:{operationId:"op",approvalId:"yes"}};
-  const work = await resolver.join(request,read);
-  const evidence = {headRevision:pushed,baseSha:base,prNumber:7,representationDigest:proof.representationDigest};
-  assert.equal((await work({...evidence,headRevision:head})).variant,"refused");
-  const made = await work(evidence);
-  assert.equal(made.variant,"joined");
-  assert.equal(made.from,head);
-  const {headRevision,baseRevision} = made.summary;
-  summaries.set(headRevision,made.summary);
-  joins.push({request,result:{variant:"joined"},joined:{...made,headRevision,baseRevision,pushed:evidence}});
-  const after = await resolves();
-  assert.equal(after.expectedOldRevision,pushed);
-  assert.equal(after.openPr,7);
-  assert.equal(after.previousBaseSha,base);
-  assert.equal(after.expectedPreviousRepresentationDigest,proof.representationDigest);
-  assert.deepEqual([after.title,after.body],[before.title,before.body]);
-  assert.deepEqual(after.published.commits.map(c=>c.id),[pushed,headRevision]);
-`;
-
-const CORRECTION = `
-  const check = async () => {
-    const input = await resolves();
-    for (const answer of [await ships(), input]) {
-      assert.equal(answer.expectedOldRevision, pushed);
-      assert.equal(answer.openPr, 7);
-      assert.equal(answer.baseRevision, base);
-      assert.equal(answer.headRevision, head);
-    }
-    assert.equal(input.expectedPreviousRepresentationDigest, proof.representationDigest);
-    return input.published.commits.map(c => c.id);
-  };
-  assert.deepEqual(await resume(), { headRevision: pushed, journalId: "journal-" + "2".repeat(64) });
-  await assert.rejects(resume({ earlierPass: async () => null }));
-  await assert.rejects(resume({ runResult: async () => null }));
-  start = amended;
-  await assert.rejects(resume());
-  assert.deepEqual(await check(), [pushed, revised]);
-  for (const bad of [{ repo: { ...repo, owner: "other" } }, { branch: "other" }, { baseBranch: "other" },
-    { baseRevision: amended }, { assignmentId: "other" }, { representationDigest: null }, { prNumber: 0 }]) {
-    const saved = { ...proof };
-    Object.assign(proof, bad);
-    await assert.rejects(ships());
-    await assert.rejects(resolves());
-    Object.assign(proof, saved);
-  }
-  for (head of [amended, pushed]) {
-    if (head === pushed) assert.equal(await ships(), null);
-    else await assert.rejects(ships(), /non_fast_forward/);
-    await assert.rejects(resolves(), /non_fast_forward/);
-  }
-  start = revised;
-  head = final;
-  const review = { kind: "review_return", number: 2, recordId: "review" };
-  for (const last of [{ kind: "sent_back", number: 2, recordId: "owner" }, review]) {
-    history[1] = last;
-    assert.deepEqual(await resume(), { headRevision: revised, journalId: "journal-" + "2".repeat(64) });
-    assert.deepEqual(await check(), [pushed, revised, final]);
-  }
-  const second = { ...proof, number: 2, traversalId: "again", approvalId: "next", headRevision: revised,
-    representationDigest: digest("updated") };
-  const recordId = "again";
-  records.set(recordId, second);
-  history[1] = { kind: "automatic_return", number: 2, approvalId: "next", recordId };
-  assert.equal((await ships()).expectedOldRevision, revised);
-  assert.equal((await resolves()).expectedPreviousRepresentationDigest, second.representationDigest);
-  history[0] = { ...review, number: 1 };
-  assert.equal((await ships()).expectedOldRevision, revised);
-  assert.equal((await resolves()).openPr, 7);
-  // Neither a review alone nor one after the owner proves a push.
-  for (const prior of [[], [{ kind: "sent_back", number: 1, recordId: "owner" }]]) {
-    history.splice(0, history.length, ...prior, { ...review, number: prior.length + 1 });
-    assert.deepEqual(await resume(), { headRevision: revised, journalId: "journal-" + "2".repeat(64) });
-    for (const answer of [await ships(), await resolves()]) {
-      assert.equal(answer.expectedOldRevision, null);
-      assert.equal(answer.openPr, null);
-      assert.equal(answer.headRevision, final);
-    }
-  }
-`;
-
-// Both sides of the rename and the ordinary edit must reach the gate, including the path absent from the full diff.
-const COMPARISON = `
-  head = final;
-  const facts = async failure => resolver.facts({ scope }, await ships(), {
-    ...read,
-    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
-    settingsLayer: async () => null,
-  }, failure);
-  assert.deepEqual((await facts({ headRevision: pushed, baseRevision: base })).critical.afterRed, {
-    headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
-  });
-  // The stand-in's ticket has no text. That is not the same as a ticket without commands.
-  assert.equal((await facts()).critical.commands, "unreadable");
-  await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
-`;
-
-// The corrected pass did not read the first writer's source again. Both the gate and the broker still ship its work.
-const LABELS = `
-  import { cpSync } from "node:fs";
-  import { join } from "node:path";
-  const first = { untrusted: true, sensitive: false, uSources: ["outside"], sSources: [] };
-  const next = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
-  const expected = { ...first, sensitive: true, sSources: next.sSources };
-  const summaries = new Map([
-    [pushed, { baseRevision: base, headRevision: pushed, labels: first }],
-    [revised, { baseRevision: base, headRevision: revised, labels: next }],
-  ]);
-  read.changeSummary = async (_, revision) => summaries.get(revision);
-  read.earlierLabels = async (item, revision) =>
-    item === itemId && revision === revised ? [summaries.get(pushed).labels] : [];
-  const proposed = await resolves();
-  assert.deepEqual(proposed.labels, expected);
-  const { title, body } = proposed;
-  assert.deepEqual(await resolver.resolve({ scope }, read, { title, body }), proposed);
-  const facts = await resolver.facts({ scope }, await ships(), {
-    ...read,
-    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
-    settingsLayer: async () => null,
-  });
-  assert.deepEqual(facts.changeSet.labels, expected);
-  assert.deepEqual(facts.evidence[0].ref.labels, expected);
-  assert.deepEqual(summaries.get(revised).labels.uSources, []);
-
-  // An owner return can ship a join. Only the writer's head has a recorded start.
-  history[0] = { kind: "sent_back", number: 1, recordId: "owner" };
-  const joined = { from: revised, previousBase: base, baseRevision: pushed, headRevision: final, mirror: "copy" };
-  cpSync(join(root, projectId, "host", journal + ".git"), join(root, projectId, "joined", "copy"), { recursive: true });
-  summaries.set(final, { baseRevision: pushed, headRevision: final, labels: next });
-  read.shipRecords = async () => [{ request: { traversalId: "ship", number: 1 }, result: { variant: "joined" }, joined }];
-  const afterJoin = await resolves();
-  assert.equal(afterJoin.headRevision, final);
-  assert.deepEqual(afterJoin.labels, expected);
-`;
-
-// Why: what a program answered for ships, and a word of the owner that came later stops it until the merge.
-test("a program's approval covers the owner's words on its card and none after it", () => {
-  const { stdout, stderr } = spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "--eval",
-      `
-    import { digest } from "@acharapakha/factory-contracts/digest";
-    import { shipping } from "./src/bindings/shipping.ts";
-    const { access } = shipping({ repository: { place: {} }, criticalPaths: [], passthrough: true });
-    const eligible = async (approver, itemId, now, { bound = [], rules = [], questions = [], returns = [] } = {}) => {
-      const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["one"], subjectCount: 1 }));
-      const read = {
-        approval: async () => ({ approver, waiter: { kind: "item", itemId: "work" },
-          state: { scope: { kind: "gate", approvalId: "old", steps: [{ action: "merge" }] } },
-          bundle: { labels: { sensitive: false }, items: [{ ref: { kind: "critical_mark" }, digest: digest({ hits }) }] } }),
-        item: async () => ({ status: "running", workType: "ticket", route: [{ stageId: "change" }, { stageId: "ship" }] }),
-        settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
-        shipRecords: async () => [{ mark: { hits }, facts: { ownerInput: bound, projectPaths: [] } }],
-        ownerInput: async () => now, openQuestions: async () => questions, returns: async () => returns,
-      };
-      return (await access({ scope: { itemId }, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+    ).toBeNull();
+    const refused: Partial<Reads> = {
+      traversalRuns: async () => [planner, closing],
+      delegation: async (id) => (id === planner.runId ? { ...delegation, decision: { reason: "disabled" } } : null),
     };
-    const program = { via: "helper" };
-    const remark = { kind: "remark", id: "r", digest: digest("r") };
-    const answer = { kind: "answer", id: "a", digest: digest("a"), askId: "q", optionId: "o" };
-    const stored = (entry, state) => ({ ...entry, runId: "run", sequence: 1, state });
-    const answered = { bound: [answer], rules: ["owner_answer"] };
-    console.log(JSON.stringify([
-      await eligible(program, "work", []),
-      await eligible(program, "work", [stored(answer, "pending")], answered),
-      await eligible(program, "work", [stored(answer, "received")], answered),
-      await eligible(program, "work", [stored(remark, "received")], { bound: [remark], rules: ["open_finding"] }),
-      await eligible({ kind: "human" }, "work", [stored(remark, "received")]),
-    ]));
-    console.log(JSON.stringify([
-      await eligible(program, "work", [stored(remark, "received")]),
-      await eligible(program, "work", [stored(answer, "received"), stored(remark, "pending")], answered),
-      await eligible(program, "work", [stored(answer, "received")], { bound: [answer] }),
-      await eligible(program, "work", [], { questions: ["q"] }),
-      await eligible(program, "work", [], { returns: [{ kind: "sent_back" }] }),
-      await eligible(program, "work", [], { rules: ["taken_back"] }),
-      await eligible(program, undefined, []),
-    ]));
-  `,
-    ],
-    { cwd: new URL("../", import.meta.url), encoding: "utf8" },
-  );
-  assert.ok(stdout, stderr);
-  const [ships, stops] = stdout.trim().split("\n");
-  assert.deepEqual(JSON.parse(ships ?? ""), [true, true, true, true, true]);
-  assert.deepEqual(JSON.parse(stops ?? ""), [false, false, false, false, false, false, false]);
-});
-
-// Even a publication planned earlier must go through the gate and the desk before the first push.
-test("only the clean commit gets a push from the publication rule", (t) => {
-  const { root, journal, base, make, treeOf, mirror, run } = mirrorOf(t);
-  const path = ["", "home", "fixture-person", "notes"].join("/");
-  const clean = treeOf("test.ts", "clean");
-  const files: Record<string, string> = {};
-  const critical = [
-    [".github/workflows/build.yml", "on: push\njobs: { build: { runs-on: self-hosted, steps: [{ run: build }] } }"],
-    [".github/actions/build/action.yml", "name: Build"],
-    [".github/workflows/broken.yml", "jobs: ["],
-  ] as const;
-  const heads = [
-    make("Change", base, clean),
-    make("Change", base, treeOf("test.ts", path)),
-    make(`Change\n\nSee ${path}`, base, clean),
-    ...critical.map(([file, text]) => {
-      run("", "read-tree", base);
-      const blob = run(text, "hash-object", "-w", "--stdin");
-      run("", "update-index", "--add", "--cacheinfo", "100644", blob, file);
-      const sha = make("Change", base, run("", "write-tree"));
-      files[sha] = file;
-      return sha;
-    }),
-  ];
-  const repository = join(root, "repository.git");
-  cpSync(mirror, repository, { recursive: true });
-  execFileSync("git", ["-C", repository, "update-ref", "refs/heads/main", base]);
-  const proof = {
-    repo: { owner: "org", name: "repo", defaultBranch: "main" },
-    projectId: "project",
-    itemId: "item",
-    assignmentId: "writer",
-  };
-  runWriter({ root, journal, base, proof: { ...proof, files }, heads }, PUBLICATION, MEMORY);
-});
-
-const MEMORY = `
-  import { mock } from "node:test";
-  import * as db from "@acharapakha/factory-platform-db";
-  const service = { kind: "service", actorId: "worker", instanceId: "local" };
-  let record, stored;
-  mock.module("@acharapakha/factory-platform-db", { exports: {
-    ...db, readTogether: (_, work) => work(read),
-    keepShipRecord: async (_, kind, id, work) => {
-      const { body } = await work(read);
-      if (kind === "assessment") record = body;
-      return body;
-    },
-    recordApproval: async (_, request) => {
-      assert.equal(request.operation, "approval.publication");
-      stored.state.tag = "approved";
-      stored.approver = { ...service, via: "publication-rule" };
-    },
-  } });
-  const { diskCodeHost } = await import("./tests/stand-ins/code-host.ts");
-  const { brokerActivities, readShipment, publicationFindings } = await import("@acharapakha/factory-features/broker/activities");
-  const { planPublication, shipActivities, shipStore } = await import("@acharapakha/factory-features/ship/activities");
-  const { approvalActivities } = await import("@acharapakha/factory-features/human-desk/activities");
-  async function testPublication() {
-    history.length = 0;
-    const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
-    const workTypes = [{definition: {typeId: "work", edges: []}, mergePolicy: "ship_gate"}];
-    const worker = shipping({...options, workTypes, service, home: ["", "home", "fixture-person"].join("/")});
-    const intake = await read.intake();
-    intake.ticket.identifier = "original-request";
-    intake.ticket.objective.text = "Ticket:\\n" + JSON.stringify({description: {text: "Change"}});
-    read.intake = async () => intake;
-    read.item = async () => ({status: "running", workType: "work", route: [writer, {...scope, stageId: "ship"}]});
-    read.settingsSnapshot = async () => ({snapshotId: "settings", snapshot: {policyVersion: 1,
-      values: {"policy.protected_paths": [], "project.ship_gate.policy": "always_ask"}}});
-    read.settingsLayer = async () => null;
-    read.openQuestions = async () => [];
-    const store = shipStore({projectId}, {...worker, shipment: readShipment,
-      privateText: async (proposal, read) => publicationFindings(await worker.resolve(proposal, read)),
+    expect((await resolver.reviewed(itemId, "review", store(refused)))?.writers.delegated).toBe(false);
+    expect(
+      await resolver.source(
+        scope,
+        store({
+          ...refused,
+          stageFinal: async () => null,
+          delegation: async (id) => (id === planner.runId ? { ...delegation, replaced: true, decision: null } : null),
+        }),
+      ),
+    ).toMatchObject({ headRevision });
+    expect(
+      await resolver.source(
+        scope,
+        store({
+          item: async () => ({ ...item, workType, route: route("implement", "ship") }),
+        }),
+      ),
+    ).toBeNull();
+    const bypass = structuredClone(pack);
+    bypass.definition.edges.push({
+      edgeId: "bypass",
+      from: "implement",
+      onOutcome: "passed",
+      to: { variant: "stage", stageId: "ship" },
     });
-    const [approval] = approvalActivities({context: async () => ({projectId})});
-    read.latestApprovalId = async () => undefined;
-    read.approval = async () => stored;
-    const pushes = [];
-    const host = diskCodeHost({folder: root, repo, pendingReads: 0});
+    expect(await ship(bypass).source(scope, db)).toBeNull();
+  });
+
+  for (const [name, phase, reviewedHead] of [
+    ["is given up", "cancelled", null],
+    ["fails", "failed", null],
+    ["ends well", "completed", null],
+    ["names a commit of its own", "completed", prior.headRevision],
+  ] as const) {
+    it(`the commit that was built last is the one that is read and ships when its review ${name}`, async () => {
+      const ship = await ticketShipping();
+      const db = acrossReview(
+        [
+          { ...prior, phase: "superseded" },
+          { ...run, provider: "codex" },
+          { ...prior, phase: "failed" },
+        ],
+        [{ ...prior, phase, headRevision: reviewedHead }],
+      );
+      expect(await ship.source(stage(), db)).toMatchObject({ headRevision });
+      expect(await ship.reviewed(itemId, "review", db)).toMatchObject({
+        workspace: { baseRevision: headRevision },
+        writers: { providers: ["codex"], delegated: false },
+      });
+    });
+  }
+
+  it("no commit is read or ships when the last work has none", async () => {
+    const db = acrossReview([{ ...run, phase: "failed", headRevision: null }], [prior]);
+    const ship = await ticketShipping();
+    expect(await ship.source(stage(), db)).toBeNull();
+    expect(await ship.reviewed(itemId, "review", db)).toBeUndefined();
+  });
+
+  it("an ambiguous change has no writer for review", async () => {
+    const db = acrossReview([{ ...prior, provider: run.provider }, run], []);
+    const ship = await ticketShipping();
+    expect(await ship.source(stage(), db)).toBeNull();
+    expect(await ship.reviewed(itemId, "review", db)).toBeUndefined();
+  });
+
+  it("carries earlier labels from the requested change of the same item", async () => {
+    const db = read({
+      earlierLabels: async (id, revision) =>
+        id === itemId && revision === headRevision ? [{ ...labels, uSources: ["prior"] }] : [],
+    });
+    const ship = resolver();
+    expect((await ship.carry(itemId, headRevision, db))?.labels.uSources).toContain("prior");
+    expect((await ship.carry("other-item", headRevision, db))?.labels.uSources).not.toContain("prior");
+    expect(await ship.carry(itemId, baseRevision, db)).toBeUndefined();
+  });
+
+  // A pushed join proves the original writer, but a new pass cannot reuse that join as its own result.
+  it("resumes the original journal after a pushed join", async () => {
+    const db = returned(
+      { ...proof, headRevision: joined.headRevision, baseRevision: joined.baseRevision },
+      { shipRecords: async () => [recordOf("old")] },
+    );
+    const ship = resolver();
+    expect(await ship.earlier({ itemId, traversalId: "writer", assignmentId: ids.assignmentId }, db)).toEqual({
+      headRevision,
+      journalId: "journal",
+    });
+    await expect(ship.source(stage(), db)).rejects.toThrow(/returned work/);
+  });
+
+  // A correction must extend the verified push and update exactly the original PR.
+  it("requires ancestry and the previous representation on a correction", async () => {
+    const db = returned(proof);
+    const input = { ...proposal, scope: { ...proposal.scope, ...stage() } };
+    const ship = shipping(options, {
+      publishedTexts: async () => ({
+        ok: true,
+        value: {
+          commits: [
+            { id: prior.headRevision, message: "First" },
+            { id: headRevision, message: "Second" },
+          ],
+          names: [],
+          added: [],
+        },
+      }),
+      changedFiles: async () => ({ ok: true, value: [] }),
+    });
+    const expected = { expectedOldRevision: prior.headRevision, openPr: 7, headRevision };
+    expect(await ship.source(stage(), db)).toMatchObject(expected);
+    const corrected = await ship.resolve(input, db);
+    expect(corrected).toMatchObject({
+      ...expected,
+      expectedPreviousRepresentationDigest: proof.representationDigest,
+      title: "First",
+    });
+    expect(await ship.resolve(input, db, corrected)).toEqual(corrected);
+    await expect(resolver().source(stage(), db)).rejects.toThrow(/non_fast_forward/);
+    await expect(resolver().resolve(input, db)).rejects.toThrow(/non_fast_forward/);
+    expect(await ship.source(stage(), returned({ ...proof, headRevision }))).toBeNull();
+  });
+
+  // A join changes the approved head and retains only the writer's checks and warnings.
+  it("a change that was joined with its target branch ships joined, and its review stays about the agent's own commit", async () => {
+    const ship = resolver();
+    const store = (answer: ReviewAnswer["answer"]) =>
+      read({
+        shipRecords: async () => [recordOf("ship")],
+        changeSummary: async (_, head) =>
+          head === headRevision
+            ? { ...change, checks: [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }] }
+            : { ...change, ...joined, diffDigest: digest("joined") },
+        review: async () => ({
+          runId: ids.runId,
+          phase: "completed",
+          traversalId: "review",
+          headRevision,
+          answer: {
+            schemaVersion: 1,
+            headRevision,
+            diffDigest: change.diffDigest,
+            answer,
+            summary: "review",
+            reasons: [],
+            lookedAt: [],
+          },
+        }),
+      });
+    const db = store("approve");
+    expect(await ship.source(stage(), db)).toMatchObject({
+      headRevision: joined.headRevision,
+      baseRevision: joined.baseRevision,
+    });
+    expect(await ship.reviewed(itemId, "review", db)).toMatchObject({
+      workspace: { baseRevision: headRevision },
+      writers: { providers: ["claude"], delegated: false },
+    });
+    const input = { ...proposal, scope: { ...proposal.scope, ...stage() } };
+    const result = await ship.resolve(input, db);
+    expect(result.body).toContain("No valid second review");
+    expect(result.body).toMatch(/Sandbox results on the agent's commit.*FAILED with exit code 1: `pnpm one`/s);
+    expect((await ship.resolve(input, store("ask_owner"))).body).toContain("raised an objection");
+  });
+
+  // Reopening after a verified publication must not push twice or trust another repository's receipt.
+  it("recovers a verified publication only at matching coordinates", async () => {
+    const saved = await publication();
+    const ship = resolver();
+    const db = read({ publications: async () => [saved] });
+    expect(await ship.source(stage(), db)).toMatchObject({
+      expectedOldRevision: headRevision,
+      openPr: 7,
+      prDigest: digest(headRevision),
+    });
+    const foreign = shipping({
+      ...options,
+      repository: { ...options.repository, place: { repo: { ...repo, owner: "other" } } },
+    });
+    await expect(foreign.source(stage(), db)).rejects.toThrow(/publication/);
+    const correction = read({ publications: async () => [saved], traversalRuns: async () => [prior] });
+    await expect(ship.source(stage(), correction)).rejects.toThrow(/non_fast_forward/);
+  });
+
+  // A later join may supersede an unpushed intermediate commit but must still contain the last proven push.
+  it("carries the pushed parent through successive joins", async () => {
+    const last = { ...joined, headRevision: "f".repeat(40), mirror: "second" };
+    const records = [
+      {
+        ...recordOf("ship"),
+        joined: {
+          ...joined,
+          pushed: { headRevision, baseSha: baseRevision, prNumber: 7, representationDigest: digest("pr") },
+        },
+      },
+      { request: { ...scope, number: 2 }, result: { variant: "joined" }, joined: last },
+    ];
+    const db = read({
+      shipRecords: async () => records,
+      changeSummary: async (_, head) => (head === last.headRevision ? { ...change, ...last } : change),
+    });
+    const ship = shipping(options, {
+      publishedTexts: async ({ headSha, joins }) => {
+        expect(joins).toEqual([joined.headRevision, last.headRevision]);
+        return {
+          ok: true,
+          value: {
+            commits: [
+              { id: headRevision, message: "First" },
+              { id: headSha, message: "Join" },
+            ],
+            names: [],
+            added: [],
+          },
+        };
+      },
+      changedFiles: async () => ({ ok: true, value: [] }),
+    });
+    expect(await ship.source(stage(), db)).toMatchObject({
+      expectedOldRevision: headRevision,
+      openPr: 7,
+      headRevision: last.headRevision,
+    });
+    await expect(resolver().source(stage(), db)).rejects.toThrow(/non_fast_forward/);
+  });
+
+  // The summary keeps the writer's paragraph and list as quoted, untrusted text.
+  it("quotes multiline correction summaries", async () => {
+    const result = await resolver("First\n\nThe final explanation.\n\n- Keep both parts").resolve(
+      { ...proposal, scope: { ...proposal.scope, ...stage() } },
+      read(),
+    );
+    expect(result.body).toContain("> The final explanation.\n>\n> - Keep both parts");
+  });
+
+  // A previous red check cannot displace a newer verified publication, even after an owner return.
+  it("orders failed checks and verified publications by approval time", async () => {
+    const saved = await publication();
+    const ship = resolver();
+    const gate = fixture("security/ApprovalScope/gate", validateApprovalScope);
+    for (const openedAt of [1, 3]) {
+      const db = returned(proof, {
+        returns: async () => [
+          { kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" },
+          { kind: "sent_back", approvalId: "owner", number: 2, recordId: "owner" },
+        ],
+        publications: async () => [saved],
+        approval: async () => ({
+          openedAt,
+          changedAt: openedAt,
+          state: { tag: "approved", scope: gate },
+          waiter: { kind: "item", itemId: stage().itemId },
+          bindingDigest: digest("approval"),
+          previousApprovalId: null,
+          successorApprovalId: null,
+          voidedAt: null,
+          approver: null,
+          startedSteps: [],
+          bundle: null,
+        }),
+      });
+      if (openedAt < saved.openedAt)
+        expect(await ship.source(stage(), db)).toMatchObject({ prDigest: digest(headRevision) });
+      else await expect(ship.source(stage(), db)).rejects.toThrow(/non_fast_forward/);
+    }
+  });
+
+  // Once a merge may have been sent, a new join must not create another delivery.
+  it("blocks a join after an attempted merge until refusal is proven", async () => {
+    const saved = await publication();
+    const snapshot = fixture("settings/SettingsSnapshot/machine-scoped", validateSettingsSnapshot);
+    for (const state of ["planned", "refused", "complete"] as const) {
+      const db = read({
+        publications: async () => [saved],
+        settingsSnapshot: async () => ({ snapshotId: snapshot.snapshotHash, snapshot }),
+        settingsLayer: async () => null,
+        effect: async () => ({
+          operationId: "merge",
+          proposal,
+          state,
+          bindingDigest: digest("merge"),
+          steps: [],
+          body: {},
+        }),
+      });
+      const result = await resolver().join({ ...stage(), number: 2 }, db);
+      if (state === "complete") expect(result).toEqual({ variant: "refused", reason: "base_moved_after_push" });
+      else expect(typeof result).toBe("function");
+    }
+  });
+
+  it("only the clean commit gets a push from the publication rule", async () => {
+    if (!validateWorkTypePackEntry(pack)) return expect.unreachable();
+    const scope = stage();
+    const { projectId } = scope;
+    const context = { projectId };
+    const cleanLabels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    const home = "/home/agent";
+    const privatePath = `${home}/notes`;
+    const cases: {
+      added?: string;
+      message?: string;
+      file?: string;
+      content?: string;
+      expected: [string, string, string[]];
+    }[] = [
+      { expected: ["planned", "approved", []] },
+      { added: privatePath, expected: ["not_now", "pending", ["Private path in file: source.ts"]] },
+      { message: `Change\n\nSee ${privatePath}`, expected: ["not_now", "pending", ["private message"]] },
+      {
+        file: ".github/workflows/build.yml",
+        content: "on: push\njobs: { build: { runs-on: self-hosted, steps: [{ run: build }] } }",
+        expected: ["not_now", "pending", ["outside_effect"]],
+      },
+      {
+        file: ".github/actions/build/action.yml",
+        content: "name: Build",
+        expected: ["not_now", "pending", ["outside_effect"]],
+      },
+      { file: ".github/workflows/broken.yml", content: "jobs: [", expected: ["not_now", "pending", ["unreadable"]] },
+    ];
+    const snapshot = fixture("settings/SettingsSnapshot/machine-scoped", validateSettingsSnapshot);
+    const pushes: string[] = [];
+    const clock = {
+      now: () =>
+        Date.parse("2026-01-01T00:00:00Z") as ReturnType<Parameters<typeof brokerActivities>[0]["clock"]["now"]>,
+    };
+    const folder = mkdtempSync(join(tmpdir(), "worker-publication-"));
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
+    const namespaces = new Map<string, { kind: string; id: string; subjectId?: string; body: unknown }>();
+    let db = read();
+    const readTogether: typeof platformDb.readTogether = (_, work) => work(db);
+    const keepShipRecord: typeof platformDb.keepShipRecord = async (_, kind, id, work) => {
+      const key = `${kind}:${id}`;
+      const existing = namespaces.get(key);
+      if (existing) return existing.body;
+      const record = await work(db);
+      namespaces.set(key, { kind, id, ...record });
+      return record.body;
+    };
+    mock.module("@acharapakha/factory-platform-db", () => ({ ...platformDb, readTogether, keepShipRecord }));
+    const host = diskCodeHost(
+      { folder, repo: { ...repo, defaultBranch: "main" }, pendingReads: 0 },
+      async (_, command, ...args) => {
+        if (command === "rev-parse") return args.at(-1) === "refs/heads/main" ? baseRevision : undefined;
+        if (command === "cat-file") return args.at(-1) === baseRevision ? "commit" : undefined;
+        if (command === "merge-base") return "";
+        return expect.unreachable(command);
+      },
+    );
+    host.mirrorIncludes = async () => true;
     host.pushBranch = async ({ branch, headSha }) => {
       pushes.push(headSha);
-      return {ok: true, value: {branch, headSha, previousSha: null}};
+      return { ok: true, value: { branch, headSha, previousSha: null } };
     };
-    return { worker, store, approval, pushes, host, labels };
-  }
-`;
 
-const PUBLICATION = `
-  const {worker, store, approval, pushes, host, labels} = await testPublication();
-  const gate = shipActivities(store, host);
-  const results = [];
-  for (head of heads) {
-    read.effect = async () => null;
-    const request = { ...scope, projectId, stageId: "ship", requestId: head };
-    const file = proof.files[head];
-    const summary = {repository: "repo", baseRevision: base, headRevision: head, diffRef: "diff",
-      diffDigest: digest(head), labels, truncated: false, commitCount: 1,
-      files: (file ? [file] : ["source.ts","test.ts"]).map(path => ({path, status: "added", additions: 1, deletions: 0, binary: false}))};
-    read.changeSummary = async () => summary;
-    const plan = await gate["gate.planPublication.v1"](request);
-    const source = await worker.source(request, read);
-    const {proposal} = planPublication(request, source);
-    const {operationKey} = proposal;
-    const input = {scope: proposal.scope, operationKey, gateKind: "ship"};
-    // Also assess an already planned publication, even if a fresh request would be withheld.
-    const tx = {
-      operation: null, claim: async () => {}, waitsUntil: async () => null, lockApproval: async () => stored,
-      resolve: (proposal, recorded) => worker.resolve(proposal, read, recorded),
-      access: (request, decision) => worker.access(request, decision, read),
-    };
-    const broker = brokerActivities({host, repositories: [repo], connectorInstanceId: "host", clock: {now: Date.now},
-      store: {transaction: (_, work) => work(tx)}});
-    const {operationId} = await broker["effect.propose.v1"](proposal);
-    const {bindingDigest, steps} = tx.operation;
-    read.effect = async () => ({proposal, state: "planned", bindingDigest, body: tx.operation, steps: steps.map(s => s.facts)});
-    read.shipRecords = async kind => kind === "plan" ? [{request, source, plan: {proposal}}]
-      : kind === "assessment" ? [record] : [];
-    const verdict = await gate["gate.assess.v1"](input);
-    assert.equal(verdict.variant, "owner_required");
-    const {approvalScope, bundle, mark} = record;
-    stored = {rows: [], notifications: [], waiter: {kind:"item", itemId}, state: {tag:"pending", scope: approvalScope}, bindingDigest, bundle};
-    await approval.run({variant: "open", scope: proposal.scope, authorizationRef: verdict.assessmentRef,
-      proposalRef: operationId, approvalScope});
-    const push = await broker["effect.dispatch.v1"]({operationId, operationKey, scope: proposal.scope,
-      stepId: "push", dispatchAttemptId: "attempt", approval: {approvalId: approvalScope.approvalId,
-        stepScopeDigest: approvalScope.steps[0].stepScopeDigest}});
-    assert.equal(push.receiptState, head === heads[0] ? "observed" : "denied");
-    const reasons = mark.hits.flatMap(hit => hit.rule === "private_text" ? hit.subjects : [hit.rule]);
-    results.push([plan.variant, stored.state.tag, reasons]);
-  }
-  assert.deepEqual(pushes, [heads[0]]);
-  assert.deepEqual(results, [["planned", "approved", []], ["not_now", "pending", ["Private path in file: source.ts"]],
-    ["not_now", "pending", ["Private path in commit message: " + heads[2]]],
-    ["not_now", "pending", ["outside_effect"]], ["not_now", "pending", ["outside_effect"]],
-    ["not_now", "pending", ["unreadable"]]]);
-`;
+    for (const [index, scenario] of cases.entries()) {
+      namespaces.clear();
+      const head = String(index + 1).repeat(40);
+      const files = scenario.file ? [scenario.file] : ["source.ts", "test.ts"];
+      const summary: ChangeSummary = {
+        ...change,
+        headRevision: head,
+        diffDigest: digest(head),
+        labels: cleanLabels,
+        files: files.map((path) => ({ path, status: "added", additions: 1, deletions: 0, binary: false })),
+      };
+      const worker = shipping(
+        {
+          ...options,
+          home,
+          workTypes: [{ ...pack, definition: { ...pack.definition, typeId: "work" }, mergePolicy: "ship_gate" }],
+        },
+        {
+          publishedTexts: async () => ({
+            ok: true,
+            value: {
+              commits: [{ id: head, message: scenario.message ?? "Change" }],
+              names: files,
+              added: scenario.added ? [{ path: "source.ts", text: scenario.added }] : [],
+            },
+          }),
+          changedFiles: async (_, wanted) => ({
+            ok: true,
+            value: files.map((path) => ({
+              path,
+              change: "added",
+              ...(wanted(path) && { after: scenario.content }),
+            })),
+          }),
+        },
+      );
+      let approval: NonNullable<Awaited<ReturnType<Reads["approval"]>>> | null = null;
+      let grant: BrokerApproval | null = null;
+      const tx: BrokerTransaction = {
+        operation: null,
+        claim: async () => {},
+        waitsUntil: async () => null,
+        otherWrite: async () => false,
+        lockApproval: async () => grant,
+        resolve: (input, recorded) => worker.resolve(input, db, recorded),
+        access: (request, decision) => worker.access(request, decision, db),
+      };
+      db = read({
+        item: async () => ({ ...item, route: route("writer", "ship") }),
+        intake: async () => ({
+          ...stored,
+          ticket: {
+            identifier: "original-request",
+            objective: {
+              text: 'Ticket:\n{"description":{"text":"Change"}}',
+              labels: cleanLabels,
+            },
+          },
+        }),
+        traversalRuns: async () => [{ ...run, headRevision: head }],
+        changeSummary: async () => summary,
+        settingsSnapshot: async () => ({
+          snapshotId: snapshot.snapshotHash,
+          snapshot: {
+            ...snapshot,
+            values: { ...snapshot.values, "policy.protected_paths": [], "project.ship_gate.policy": "always_ask" },
+          },
+        }),
+        settingsLayer: async () => null,
+        openQuestions: async () => [],
+        ownerInput: async () => [],
+        latestApprovalId: async () => undefined,
+        approval: async () => approval,
+        effect: async (ref) => {
+          const op = tx.operation;
+          if (!op || (typeof ref === "string" ? ref !== op.operationId : ref.operationKey !== op.proposal.operationKey))
+            return null;
+          return {
+            operationId: op.operationId,
+            proposal: op.proposal,
+            state: "planned",
+            bindingDigest: op.bindingDigest,
+            body: op,
+            steps: op.steps.map((step) => step.facts),
+          };
+        },
+        shipRecords: async (kind, subject) =>
+          [...namespaces.values()]
+            .filter((record) => record.kind === kind && record.subjectId === subject)
+            .map(({ body }) => body),
+        shipRecord: async (kind, id) => namespaces.get(`${kind}:${id}`) ?? null,
+      });
+
+      const store = shipStore(context, {
+        ...worker,
+        closeForJoin: async () => expect.unreachable(),
+        shipment: readShipment,
+        privateText: async (input, read) => publicationFindings(await worker.resolve(input, read)),
+      });
+      const [approvalActivity] = approvalActivities({
+        context: async () => context,
+        actor: service,
+        servingBuild: "test",
+        clock,
+        store: {
+          readTogether,
+          recordApproval: async (_, request) => {
+            expect(request.operation).toBe("approval.publication");
+            if (!approval) return expect.unreachable();
+            approval = {
+              ...approval,
+              state: { tag: "approved", scope: approval.state.scope },
+              approver: { ...service, via: "publication-rule" },
+            };
+            return request.workflowId;
+          },
+        },
+      });
+      const gate = shipActivities(store, host);
+      const request = { ...scope, requestId: head };
+      const plan = await gate["gate.planPublication.v1"](request);
+      const source = await worker.source(request, db);
+      if (!source) return expect.unreachable();
+      const publication = plan.variant === "planned" ? plan.plan : planPublication(request, source);
+      const proposed = publication.proposal;
+      if (plan.variant !== "planned") {
+        // The workflow may already have planned before learning why publication is unsafe.
+        const id = digest(["plan", head]);
+        namespaces.set(`plan:${id}`, {
+          id,
+          kind: "plan",
+          subjectId: proposed.operationKey,
+          body: { request, source, plan: publication },
+        });
+      }
+      const broker = brokerActivities({
+        host,
+        repositories: [repo],
+        connectorInstanceId: options.repository.connectorInstanceId,
+        clock,
+        store: { transaction: (_, work) => work(tx) },
+      });
+      const { operationId } = await broker["effect.propose.v1"](proposed);
+      if (!operationId) return expect.unreachable();
+      const verdict = await gate["gate.assess.v1"]({
+        scope: proposed.scope,
+        operationKey: proposed.operationKey,
+        gateKind: "ship",
+      });
+      if (verdict.variant !== "owner_required")
+        return expect.unreachable(
+          JSON.stringify([index, verdict, [...namespaces.values()].find((r) => r.kind === "assessment")?.body]),
+        );
+      const assessment = namespaces.get(`assessment:${verdict.assessmentRef}`)?.body;
+      if (
+        !assessment ||
+        typeof assessment !== "object" ||
+        !("approvalScope" in assessment) ||
+        !validateApprovalScope(assessment.approvalScope) ||
+        !("bundle" in assessment) ||
+        !validateApprovalEvidenceBundle(assessment.bundle) ||
+        !("mark" in assessment) ||
+        !validateCriticalMark(assessment.mark) ||
+        !tx.operation
+      )
+        return expect.unreachable();
+      const { approvalScope, bundle, mark } = assessment;
+      approval = {
+        waiter: { kind: "item", itemId },
+        state: { tag: "pending", scope: approvalScope },
+        bundle,
+        bindingDigest: tx.operation.bindingDigest,
+        approver: null,
+        previousApprovalId: null,
+        successorApprovalId: null,
+        voidedAt: null,
+        startedSteps: [],
+        openedAt: 1,
+        changedAt: 1,
+      };
+      await approvalActivity.run({
+        variant: "open",
+        scope: proposed.scope,
+        authorizationRef: verdict.assessmentRef,
+        proposalRef: operationId,
+        approvalScope,
+      });
+      grant = { ...approval, rows: [], notifications: [] };
+      const step = approvalScope.steps[0];
+      if (!step) return expect.unreachable();
+      const push = await broker["effect.dispatch.v1"]({
+        operationId,
+        operationKey: proposed.operationKey,
+        scope: proposed.scope,
+        stepId: "push",
+        dispatchAttemptId: "attempt",
+        approval: { approvalId: approvalScope.approvalId, stepScopeDigest: step.stepScopeDigest },
+      });
+      expect(push.receiptState).toBe(index === 0 ? "observed" : "denied");
+      const reasons = mark.hits.flatMap((hit) => (hit.rule === "private_text" ? hit.subjects : [hit.rule]));
+      const [variant, approved, findings] = scenario.expected;
+      expect<unknown>([plan.variant, approval.state.tag, reasons]).toEqual([
+        variant,
+        approved,
+        index === 2 ? [`Private path in commit message: ${head}`] : findings,
+      ]);
+    }
+    expect(pushes).toEqual(["1".repeat(40)]);
+  });
+});

@@ -4,7 +4,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit 'tests/**/*.test.ts'"
+    "test": "bun test --parallel .test.ts"
   },
   "dependencies": {
     "@fixture/domain": "workspace:*"

@@ -1,6 +1,6 @@
 // What the suites against a real Docker Engine share: a runtime with its own instance name and data
 // folder, the daemon itself for what the port does not offer, and the removal of that instance's objects.
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -26,19 +26,19 @@ export async function daemon(method: EngineRequest["method"], path: string, body
   const chunks: Uint8Array[] = [];
   for await (const chunk of reply.body) chunks.push(chunk);
   const text = Buffer.concat(chunks).toString();
-  assert.ok(reply.statusCode < 300, `${method} ${path.split("?")[0]} answered ${reply.statusCode}`);
+  if (!(reply.statusCode < 300)) expect.unreachable(`${method} ${path.split("?")[0]} answered ${reply.statusCode}`);
   return path.includes("/logs") || !text ? text : JSON.parse(text);
 }
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 export function idOf(value: unknown): string {
-  assert.ok(isRecord(value) && typeof value.Id === "string");
+  if (!(isRecord(value) && typeof value.Id === "string")) expect.unreachable();
   return value.Id;
 }
 export async function listed(path: string, label: string): Promise<string[]> {
   const query = `filters=${encodeURIComponent(JSON.stringify({ label: [label] }))}`;
   const items = await daemon("GET", `${path}${query}`);
-  assert.ok(Array.isArray(items));
+  if (!Array.isArray(items)) expect.unreachable();
   return items.map(idOf);
 }
 
@@ -47,7 +47,7 @@ export async function withHostConfig(reply: EngineResponse, change: object): Pro
   const chunks: Uint8Array[] = [];
   for await (const chunk of reply.body) chunks.push(chunk);
   const seen: unknown = JSON.parse(Buffer.concat(chunks).toString());
-  assert.ok(isRecord(seen) && isRecord(seen.HostConfig));
+  if (!(isRecord(seen) && isRecord(seen.HostConfig))) expect.unreachable();
   Object.assign(seen.HostConfig, change);
   return {
     ...reply,
@@ -122,7 +122,7 @@ export async function docker(options: Partial<DockerRuntimeOptions> = {}) {
     },
     ...options,
   });
-  assert.ok(made.ok);
+  if (!made.ok) expect.unreachable();
   const real = made.value;
   const runtime: ContainerRuntime = {
     ...real,

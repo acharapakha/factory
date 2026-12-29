@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { join } from "node:path";
 
 // A release sets this to <name>@sha256:<digest>. Until then we build from this checkout.
@@ -23,6 +24,7 @@ export async function sandboxImage(
   run: Run,
   mode: "look" | "get",
   published: string = PUBLISHED_IMAGE,
+  report: (line: string) => void = console.log,
 ): Promise<Image> {
   if (override !== undefined)
     return override ? { image: override } : { problem: "FACTORY_SANDBOX_IMAGE is empty. Set it or unset it." };
@@ -46,7 +48,7 @@ export async function sandboxImage(
         : "There is no image sandbox-base:local. Run: images/build.sh sandbox-base",
     };
 
-  console.log(`${published ? "Pulling" : "Building"} ${wanted}. This can take a few minutes.`);
+  report(`${published ? "Pulling" : "Building"} ${wanted}. This can take a few minutes.`);
   const timeout = 30 * 60_000;
   const result = published
     ? await run("docker", ["pull", published], timeout)
@@ -66,15 +68,34 @@ export async function sandboxImage(
  * Keep the build script and its Docker child in one group so an interrupted start stops both. Only an interrupt rejects:
  * a program that can't start or takes too long has failed like any other.
  */
-export function imageProgram(env: NodeJS.ProcessEnv): Run {
+type Handle = EventEmitter<{ error: [Error]; close: [number | null, NodeJS.Signals | null] }> & {
+  readonly pid?: number | undefined;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+};
+
+interface ImageSystem {
+  start: (file: string, args: string[], env: NodeJS.ProcessEnv) => Handle;
+  kill: (pid: number, signal: NodeJS.Signals) => void;
+}
+
+const host: ImageSystem = {
+  start: (file, args, env) =>
+    spawn(file, args, {
+      cwd: join(import.meta.dirname, "../.."),
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  kill: (pid, signal) => {
+    process.kill(pid, signal);
+  },
+};
+
+export function imageProgram(env: NodeJS.ProcessEnv, system = host): Run {
   return (file, args, timeout) =>
     new Promise((resolve, reject) => {
-      const child = spawn(file, args, {
-        cwd: join(import.meta.dirname, "../.."),
-        env,
-        detached: true,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const child = system.start(file, args, env);
       let stdout = "";
       let output = "";
       let reason = "";
@@ -91,7 +112,7 @@ export function imageProgram(env: NodeJS.ProcessEnv): Run {
       });
       const signalGroup = (signal: NodeJS.Signals) => {
         try {
-          if (child.pid) process.kill(-child.pid, signal);
+          if (child.pid) system.kill(-child.pid, signal);
         } catch {
           // The group already ended.
         }

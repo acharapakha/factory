@@ -321,6 +321,14 @@ export const nativeContinuity = declare<[string, number, number], boolean>(
  where a.run_id=$1 and a.generation=$2 and b.generation=$3`,
   () => true,
 );
+export const releaseEndedTurn = declare<[string], void>(
+  "callback",
+  `update public.turns t set reserved=false,abandon_reason='stop_or_cancel'
+   from public.run_fences f
+   where t.assignment_id=$1 and t.reserved and (f.project_id,f.run_id)=(t.project_id,t.run_id)
+     and f.run_state->>'tag' in ('completed','cancelled','superseded','failed')`,
+  () => {},
+);
 export const reserve = declare<[string, string, string, number, string, string], number>(
   "callback",
   `insert into public.turns(project_id,assignment_id,logical_turn_seq,run_id,generation,attempt_id,lineage,reserved)

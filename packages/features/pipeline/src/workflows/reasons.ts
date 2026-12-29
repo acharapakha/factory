@@ -1,4 +1,4 @@
-// Every reason this workflow can end an item with. The compiler refuses one that isn't here, and a test in `scripts/`
+// Every reason this workflow can end a round with. The compiler refuses one that isn't here, and a test in `scripts/`
 // refuses one without words for the owner.
 
 import type { AutomaticReturn, GateReasonCode, Id } from "@acharapakha/factory-contracts";
@@ -30,6 +30,8 @@ const GATE: Gate = {
 };
 
 const REASONS = [
+  // Before shipping.
+  "change_checks_failed",
   // Before the approval.
   "nothing_to_ship",
   "non_fast_forward",

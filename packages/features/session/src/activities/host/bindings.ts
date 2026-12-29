@@ -1,4 +1,3 @@
-import type { Worker } from "node:worker_threads";
 import type {
   AssemblyReceipt,
   BindRunTokenRequest,
@@ -73,6 +72,7 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export interface SessionHostOptions {
+  pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
   maxSessions?: number;
   /** Private local storage. Never mounted in a sandbox. */
@@ -117,7 +117,7 @@ export interface SessionHostOptions {
   image: string;
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
-  observer?: Worker;
+  observer?: Parameters<typeof import("./observer.ts").observations>[0];
   /** Synchronous handoff only. The runner owns redaction and export outside the turn. */
   tracing?: {
     protect(...values: string[]): () => void;
@@ -139,7 +139,7 @@ export interface SessionHostOptions {
   original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
-    Pick<PushHost, "scanner"> & {
+    Pick<PushHost, "scanner" | "runGit"> & {
       rotated(): readonly Uint8Array[];
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };

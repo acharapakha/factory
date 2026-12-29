@@ -3,7 +3,7 @@
 // for a secret scanner to flag, and none could be mistaken for a live value.
 
 import { join } from "node:path";
-import { GITLEAKS } from "../../src/index.ts";
+import { GITLEAKS } from "@acharapakha/factory-platform/scan";
 
 /** The binary `scripts/fetch-gitleaks.ts` puts in place before the tests run. */
 export const binaryPath = join(import.meta.dirname, "..", "..", ".cache", `gitleaks-${GITLEAKS.version}`, "gitleaks");

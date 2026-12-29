@@ -34,6 +34,7 @@ export interface FinishedChange {
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
+  readonly previous?: JoinRequest["previous"];
   /** Whether this pass has joined the change already. */
   readonly joined?: boolean;
   readonly labels: Labels;
@@ -118,6 +119,7 @@ export async function joinChange(
   { projectId, dataRoot, repository, files, scanner, updateSource, report }: JoiningOptions,
   change: FinishedChange,
   leftOver: readonly string[],
+  makeJoin: typeof joinBase = joinBase,
 ): Promise<JoinOutcome> {
   const folder = copiesOf(dataRoot, projectId);
   // Copies that nobody needs any more. One that can't be removed now is tried again with the next join.
@@ -136,7 +138,7 @@ export async function joinChange(
   const mirror = `${change.itemId}.${randomUUID()}`;
   const { itemId, branch, baseRevision, headRevision, labels, protectedPaths, onto, joins } = change;
   // A verified push must stay in the history, even when it was itself a join.
-  const made = await joinBase(
+  const made = await makeJoin(
     {
       scanner,
       async stage(_summary, diff) {
@@ -154,6 +156,7 @@ export async function joinChange(
       repository: repoId,
       branch,
       pushed: change.pushed,
+      ...(change.previous && { previous: change.previous }),
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
@@ -170,6 +173,7 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
+        ...(made.proof && { proof: made.proof }),
         // The other try's commit counts already. A copy that stays is removed with the next join.
         discard: () => rm(join(folder, mirror), { recursive: true, force: true }).catch(() => {}),
       };

@@ -44,11 +44,11 @@ export interface CheckRun {
   readonly findings: readonly Finding[];
 }
 
-export async function check(root: string): Promise<CheckRun> {
+export async function check(root: string, run = statechart): Promise<CheckRun> {
   const ws = discover(root);
   const findings: Finding[] = [];
 
-  const validations = await Promise.all(ws.machines.map((file) => statechart(["validate", file.path])));
+  const validations = await Promise.all(ws.machines.map((file) => run(["validate", file.path])));
   ws.machines.forEach((file, index) => {
     const run = validations[index];
     if (run !== undefined && run.code !== 0) {

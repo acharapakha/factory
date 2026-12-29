@@ -1,6 +1,6 @@
 // The item start as intake builds it: one ticket from a stand-in tracker, with the work type the ticket pack ships.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
@@ -16,7 +16,7 @@ export async function ticketSource(
 ) {
   const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
   const entry: unknown = parse(readFileSync(file, "utf8"));
-  assert.ok(validateWorkTypePackEntry(entry));
+  if (!validateWorkTypePackEntry(entry)) expect.unreachable();
   const project = {
     projectId,
     connectorInstanceId: "tickets-1",
@@ -60,8 +60,8 @@ export async function ticketSource(
     }),
   };
   const ticket = await readTicket(reader, project, "EX-1");
-  assert.ok(ticket.ok, JSON.stringify(ticket));
-  assert.equal(ticket.value.objective.labels.untrusted, true);
+  if (!ticket.ok) expect.unreachable(JSON.stringify(ticket));
+  if (ticket.value.objective.labels.untrusted !== true) expect.unreachable();
   return {
     ticket: ticket.value,
     workType: project.workType,
@@ -71,6 +71,6 @@ export async function ticketSource(
 
 export async function startFromTicket(projectId: ProjectId): Promise<WorkItemStart> {
   const start = (await ticketSource(projectId)).build(1);
-  assert.ok(start.ok, JSON.stringify(start));
+  if (!start.ok) expect.unreachable(JSON.stringify(start));
   return start.value;
 }

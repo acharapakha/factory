@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type IncomingMessage, type ServerResponse, STATUS_CODES } from "node:http";
+import { createServer, STATUS_CODES } from "node:http";
 import {
   type BootstrapProblem,
   type ClientPrincipal,
@@ -16,7 +16,7 @@ import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gat
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { isChat, mayCall } from "./chat-login.ts";
-import { readInput, readStepUp, type StepUp } from "./http-input.ts";
+import { type HttpRequest, readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
 /** Called only after target authorization, before the first effect. The bearer stays in this binding. */
@@ -88,7 +88,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
   };
 }
 
-function problem(request: IncomingMessage, response: ServerResponse, code: ProblemCode, publicTitle?: string) {
+function problem(request: HttpRequest, response: HttpResponse, code: ProblemCode, publicTitle?: string) {
   const body = problemBody(code);
   if (publicTitle) body.title = publicTitle;
   response.setHeader("Cache-Control", "no-store");
@@ -98,7 +98,7 @@ function problem(request: IncomingMessage, response: ServerResponse, code: Probl
 }
 
 async function login(
-  request: IncomingMessage,
+  request: HttpRequest,
   bind: BindClientAuth | undefined,
   timeout: number,
 ): Promise<ClientPrincipal | LoginFailure> {
@@ -227,7 +227,7 @@ function register(bindings: readonly Binding[], visibleProjects: VisibleProjects
   return { versions, match: segmentMatcher(protectedRoutes) };
 }
 
-function sendJson(response: ServerResponse, status: number, value: unknown, attachment = false) {
+function sendJson(response: HttpResponse, status: number, value: unknown, attachment = false) {
   const body = JSON.stringify(value);
   response
     .writeHead(status, {
@@ -237,11 +237,19 @@ function sendJson(response: ServerResponse, status: number, value: unknown, atta
     .end(body);
 }
 
-export async function startHttp(
+interface HttpResponse {
+  destroyed: boolean;
+  headersSent: boolean;
+  setHeader(name: string, value: string): void;
+  writeHead(status: number, headers: Record<string, string>): { end(body: string, done?: () => void): void };
+  writeContinue(): void;
+  destroy(): void;
+  once(event: "close", listener: () => void): void;
+  off(event: "close", listener: () => void): void;
+}
+
+export function httpHandler(
   {
-    host,
-    port,
-    headersTimeout = 5_000,
     loginTimeout = 1_000,
     bodyTimeout = 5_000,
     clientAuth,
@@ -249,9 +257,6 @@ export async function startHttp(
     archived,
     checks,
   }: {
-    readonly host: string;
-    readonly port: number;
-    readonly headersTimeout?: number;
     readonly loginTimeout?: number;
     readonly bodyTimeout?: number;
     readonly clientAuth?: BindClientAuth;
@@ -262,13 +267,7 @@ export async function startHttp(
   bindings: readonly Binding[],
 ) {
   const { match, versions } = register(bindings, visibleProjects);
-  const server = createServer({
-    headersTimeout,
-    requestTimeout: 10_000,
-    connectionsCheckingInterval: Math.min(headersTimeout, 1000),
-  });
-
-  async function dispatch(request: IncomingMessage, response: ServerResponse) {
+  async function dispatch(request: HttpRequest, response: HttpResponse) {
     if (!isLocalCall(request)) return problem(request, response, "invalid_request");
     const url = request.url ?? "";
     const separator = url.indexOf("?");
@@ -347,6 +346,8 @@ export async function startHttp(
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
       researchRead ||
+      route.operationId === "GetWorkStatus" ||
+      route.operationId === "ListWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
       route.operationId === "ListSuggestionWork" ||
@@ -385,14 +386,37 @@ export async function startHttp(
     sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }
 
-  function handle(request: IncomingMessage, response: ServerResponse) {
+  return function handle(request: HttpRequest, response: HttpResponse) {
     request.on("error", () => response.destroy());
-    void dispatch(request, response).catch((error: unknown) => {
+    return dispatch(request, response).catch((error: unknown) => {
       if (error instanceof OperationProblem && !response.headersSent)
         problem(request, response, error.code, error.publicTitle);
       else response.destroy();
     });
-  }
+  };
+}
+
+export async function startHttp(
+  {
+    host,
+    port,
+    headersTimeout = 5000,
+    ...options
+  }: Parameters<typeof httpHandler>[0] & {
+    readonly host: string;
+    readonly port: number;
+    readonly headersTimeout?: number;
+  },
+  bindings: readonly Binding[],
+) {
+  const handle = httpHandler(options, bindings);
+  const { clientAuth, loginTimeout = 1000 } = options;
+  const server = createServer({
+    headersTimeout,
+    requestTimeout: 10_000,
+    connectionsCheckingInterval: Math.min(headersTimeout, 1000),
+  });
+
   server.on("request", handle);
   server.on("checkContinue", handle);
   server.on("checkExpectation", handle);

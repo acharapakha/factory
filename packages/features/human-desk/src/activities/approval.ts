@@ -29,7 +29,10 @@ import {
 import { publicationApprovalHolds, reviewMay } from "../api/who-approves.ts";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
+const approvalStore = { readTogether, recordApproval };
+
 export interface ApprovalRequestDeps {
+  readonly store?: typeof approvalStore;
   /** The project as this service may open it. */
   context(projectId: string): Promise<ProjectContext>;
   readonly actor: ActorRef;
@@ -115,7 +118,7 @@ async function storeAnswer(
   const commandId = digest(["approval", approvalId, source.via]);
   if (!validateCommandId(commandId)) throw new Error("Invalid approval command ID");
   const response = { approvalId, expectedDigest: scopeDigest, commandId, decision: "approve" } as const;
-  await recordApproval(
+  await (deps.store ?? approvalStore).recordApproval(
     ctx,
     {
       workflowId: `approval/${approvalId}`,
@@ -167,7 +170,7 @@ async function tryPublication(
     ref.approvalId,
     "publication rule",
     () =>
-      readTogether(ctx, async (read) => {
+      (deps.store ?? approvalStore).readTogether(ctx, async (read) => {
         const stored = await read.approval(ref.approvalId);
         return stored?.state.tag === "pending" && publicationApprovalHolds(read, stored);
       }),
@@ -183,7 +186,7 @@ async function tryReview(deps: ApprovalRequestDeps, ctx: ProjectContext, ref: Ap
     deps,
     ref.approvalId,
     () =>
-      readTogether(ctx, async (read) => {
+      (deps.store ?? approvalStore).readTogether(ctx, async (read) => {
         const stored = await read.approval(ref.approvalId);
         return stored?.state.tag === "pending" && (await mayApprove(read, stored)) !== null;
       }),
@@ -200,7 +203,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { approvalId, scopeDigest } = approvalScope;
   const ctx = await deps.context(projectId);
 
-  const { stored, review, effect, earlier } = await readTogether(ctx, async (read) => {
+  const { stored, review, effect, earlier } = await (deps.store ?? approvalStore).readTogether(ctx, async (read) => {
     const record = reviewOf((await read.shipRecord("assessment", authorizationRef))?.body);
     return {
       stored: await read.approval(approvalId),
@@ -237,7 +240,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { actor, servingBuild } = deps;
   const correlationId = authorizationRef;
   try {
-    await recordApproval(
+    await (deps.store ?? approvalStore).recordApproval(
       ctx,
       {
         workflowId: `approval/${approvalId}`,
@@ -305,7 +308,7 @@ async function readAnswer(
   { projectId, itemId, approvalId }: ApprovalAnswerRequest,
 ): Promise<ApprovalAnswer> {
   const ctx = await deps.context(projectId);
-  const { stored, returns } = await readTogether(ctx, async (read) => ({
+  const { stored, returns } = await (deps.store ?? approvalStore).readTogether(ctx, async (read) => ({
     stored: await read.approval(approvalId),
     returns: await read.sentBack(itemId),
   }));

@@ -8,7 +8,7 @@ import { ENROLLMENT_UPLOAD } from "../src/http.ts";
 import { HTTP_STATUS, type KnownProblemCode } from "../src/problems.ts";
 import { authorityFields } from "./authority.ts";
 import type { Finding } from "./checks.ts";
-import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
+import { DOCUMENTS, type DocumentSource } from "./documents.ts";
 import { closure } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
@@ -456,11 +456,11 @@ function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
   return { kind: "choice", name, choices: field.enum };
 }
 
-function build(root: string, report: (line: string) => void = () => {}) {
+function build(root: string, report: (line: string) => void = () => {}, input?: ReturnType<typeof lintedSchemas>) {
   const documents = new Map<string, string>();
   const rows = load(root);
   if (!Array.isArray(rows)) return { findings: [rows], documents };
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = input ?? lintedSchemas(root);
   if (!schemas)
     return {
       findings: [finding("blocked", "the profile or settings check has findings", "Fix those first")],
@@ -504,9 +504,9 @@ function build(root: string, report: (line: string) => void = () => {}) {
           file,
         ),
       );
-    } else documents.set(file, formatJson(doc, file));
+    } else documents.set(file, JSON.stringify(doc));
   }
-  documents.set(SDK, formatText(renderSdk(served, schemas), SDK));
+  documents.set(SDK, renderSdk(served, schemas));
   const byId = new Map(published.map(({ schema }) => [String(schema.$id), schema]));
   const operations = served
     .map((o) => ({
@@ -521,21 +521,22 @@ function build(root: string, report: (line: string) => void = () => {}) {
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));
   documents.set(
     OPERATIONS,
-    formatText(
-      `// Generated from http/operations.yaml. Do not edit.
+    `// Generated from http/operations.yaml. Do not edit.
 export const operations = ${JSON.stringify(operations)} as const;
 export type HttpOperation = (typeof operations)[number];`,
-      OPERATIONS,
-    ),
   );
   return { findings, documents };
 }
 
 export const HTTP_DOCUMENTS: DocumentSource = { source: FILE, build };
-export function httpCheck(root: string, report?: (line: string) => void): readonly Finding[] {
+export function httpCheck(
+  root: string,
+  report?: (line: string) => void,
+  input?: ReturnType<typeof lintedSchemas>,
+): readonly Finding[] {
   if (!existsSync(join(root, FILE)))
     return existsSync(join(root, "schemas"))
       ? [finding("missing", "the package has no HTTP catalogue", `Restore ${FILE}`)]
       : [];
-  return build(root, report).findings;
+  return build(root, report, input).findings;
 }

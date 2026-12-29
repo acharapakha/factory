@@ -1,6 +1,5 @@
 // Real pack entries through the work domain's public traversal and routing decisions.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import { route, spawnOnAsk } from "../src/index.ts";
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
 import { incident } from "./pack.ts";
@@ -16,25 +15,6 @@ const intent = {
   },
   ladderStep: 1,
 };
-
-// Exercise the next request at each declared limit, including detours inside a stage.
-test("core ends unsuccessfully on every exhausted cap", () => {
-  const { def } = incident();
-  for (const { edgeId, cap, from, to, onOutcome } of def.definition.edges) {
-    if (cap === undefined) continue;
-    const input = { def, stageId: from, counters: { [edgeId]: cap }, extensions: [] };
-    const result =
-      to.variant === "task"
-        ? spawnOnAsk({ ...input, target: to, intent })
-        : route({ ...input, outcome: onOutcome, chosenEdgeId: edgeId });
-    assert.ok(result.ok && result.value.decision === "take", edgeId);
-    assert.deepEqual(result.value.capped, [edgeId], edgeId);
-    const end = result.value.edge.to;
-    assert.equal(end.variant, "terminate", edgeId);
-    const outcome = def.definition.terminationOutcomes.find((o) => o.outcomeId === end.outcomeId);
-    assert.equal(outcome?.successful, false, edgeId);
-  }
-});
 
 function incidentAtRebuild() {
   const flow = incident();
@@ -54,40 +34,61 @@ function incidentAtClose() {
   const flow = incidentAtRebuild();
   flow.permits("tombstone");
   const tombstone = flow.binding("tombstone_and_rebuild");
-  assert.deepEqual(tombstone.permittedEffectClasses, ["tombstone"]);
-  assert.deepEqual(tombstone.tools, ["request_approval"]);
+  expect(tombstone.permittedEffectClasses).toStrictEqual(["tombstone"]);
+  expect(tombstone.tools).toStrictEqual(["request_approval"]);
   flow.output("tombstone_and_rebuild", "remediation_rebuild_record");
   flow.advance("tombstone_and_rebuild", "close");
   return flow;
 }
 
-test("core resolves a confirmed incident after rotation, tombstone approval and rebuild", () => {
-  const result = incidentAtClose().finish("close", "resolved", true, { findings: [], remediation: "closed" });
-  assert.equal(result.reason, "remediation_closed");
-});
-
-test("core escalates closed remediation with a still-active finding", () => {
-  const result = incidentAtClose().finish("close", "escalated", false, {
-    findings: [{ findingId: "secret", kind: "still_active" }],
-    remediation: "closed",
+describe("pack parity", () => {
+  // Exercise the next request at each declared limit, including detours inside a stage.
+  it("core ends unsuccessfully on every exhausted cap", () => {
+    const { def } = incident();
+    for (const { edgeId, cap, from, to, onOutcome } of def.definition.edges) {
+      if (cap === undefined) continue;
+      const input = { def, stageId: from, counters: { [edgeId]: cap }, extensions: [] };
+      const result =
+        to.variant === "task"
+          ? spawnOnAsk({ ...input, target: to, intent })
+          : route({ ...input, outcome: onOutcome, chosenEdgeId: edgeId });
+      if (!(result.ok && result.value.decision === "take")) expect.unreachable(edgeId);
+      expect(result.value.capped, edgeId).toStrictEqual([edgeId]);
+      const end = result.value.edge.to;
+      if (end.variant !== "terminate") expect.unreachable(edgeId);
+      const outcome = def.definition.terminationOutcomes.find((o) => o.outcomeId === end.outcomeId);
+      expect(outcome?.successful, edgeId).toBe(false);
+    }
   });
-  assert.equal(result.reason, "conflicting_findings");
-  assert.equal(result.edge.edgeId, "close_escalate");
-});
 
-test("core requires owner clearance for a false-positive finding", () => {
-  const result = incident().finish("triage_quarantine", "escalated", false, {
-    findings: [{ findingId: "secret", kind: "cleared_false_positive" }],
+  it("core resolves a confirmed incident after rotation, tombstone approval and rebuild", () => {
+    const result = incidentAtClose().finish("close", "resolved", true, { findings: [], remediation: "closed" });
+    if (result.reason !== "remediation_closed") expect.unreachable();
   });
-  assert.equal(result.reason, "owner_clearance_required");
-  assert.equal(result.edge.edgeId, "triage_escalate");
-});
 
-test("core owner clearance ends a false positive at triage", () => {
-  const flow = incident();
-  assert.ok(flow.binding("triage_quarantine").gates.includes("human_checkpoint"));
-  flow.finish("triage_quarantine", "cleared_false_positive", false, {
-    findings: [],
-    remediation: "cleared_false_positive",
+  it("core escalates closed remediation with a still-active finding", () => {
+    const result = incidentAtClose().finish("close", "escalated", false, {
+      findings: [{ findingId: "secret", kind: "still_active" }],
+      remediation: "closed",
+    });
+    if (result.reason !== "conflicting_findings") expect.unreachable();
+    if (result.edge.edgeId !== "close_escalate") expect.unreachable();
+  });
+
+  it("core requires owner clearance for a false-positive finding", () => {
+    const result = incident().finish("triage_quarantine", "escalated", false, {
+      findings: [{ findingId: "secret", kind: "cleared_false_positive" }],
+    });
+    if (result.reason !== "owner_clearance_required") expect.unreachable();
+    if (result.edge.edgeId !== "triage_escalate") expect.unreachable();
+  });
+
+  it("core owner clearance ends a false positive at triage", () => {
+    const flow = incident();
+    if (!flow.binding("triage_quarantine").gates.includes("human_checkpoint")) expect.unreachable();
+    flow.finish("triage_quarantine", "cleared_false_positive", false, {
+      findings: [],
+      remediation: "cleared_false_positive",
+    });
   });
 });

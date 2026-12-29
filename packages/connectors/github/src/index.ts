@@ -66,9 +66,9 @@ export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { CheckLogs, ObserveAttempts } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
 export { findGitHubRepositories, findGitHubRepository } from "./find.ts";
-export type { GhExec, GhLogin } from "./gh.ts";
+export { type GhExec, type GhLogin, ghExecutor } from "./gh.ts";
 export { NON_FAST_FORWARD } from "./git.ts";
-export type { GitExec } from "./git-runner.ts";
+export { type GitExec, gitExecutor } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export { pullRequestUrl, sha as isGitObjectId } from "./pr-read.ts";
 export type {

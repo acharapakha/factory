@@ -62,6 +62,7 @@
     "policy_changed": "The project's settings changed after you approved, so your approval no longer counted. Nothing was merged. Start the ticket again and approve the new request.",
     "approval_outdated": "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
     "ci_failed": "CI failed. Nothing was merged.",
+    "change_checks_failed": "The factory's checks on the change failed.",
     "base_moved": "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
     "base_moved_after_push": "The target branch moved after a push. Nothing was merged. Review the pull request before starting the ticket again.",
     "base_clash": "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was merged. Start the ticket again.",

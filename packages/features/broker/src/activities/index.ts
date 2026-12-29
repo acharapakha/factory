@@ -1,7 +1,7 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
 import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import { dispatch } from "./dispatch.ts";
-import { probe, reconcile } from "./probe.ts";
+import { probe, reconcile, settleRound } from "./probe.ts";
 import { propose } from "./propose.ts";
 import { Refusal } from "./records.ts";
 import type { BrokerDependencies } from "./types.ts";
@@ -46,5 +46,6 @@ export function brokerActivities(bindings: BrokerDependencies) {
     implementActivity("effect.dispatch.v1", (input) => alive(() => run("effect.dispatch.v1", dispatch(deps, input)))),
     implementActivity("effect.probe.v1", (input) => run("effect.probe.v1", probe(deps, input))),
     implementActivity("effect.reconcile.v1", (input) => run("effect.reconcile.v1", reconcile(deps, input))),
+    implementActivity("effect.settleRound.v1", (input) => run("effect.settleRound.v1", settleRound(deps, input))),
   ]);
 }

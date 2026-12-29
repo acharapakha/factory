@@ -113,9 +113,10 @@ export function hasMerged(op: BrokerOperation, planned: Snapshot, { live }: Snap
 
 function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null) {
   if (!isDeepStrictEqual(current.facts.targetRef, planned.facts.targetRef)) return false;
-  if (current.action !== "merge" || hasMerged(op, planned, current)) return true;
   const { source } = op;
   const { live } = current;
+  if (current.action === "git_push") return live?.base_ref.status === "known" && !baseMoved(live, source.baseRevision);
+  if (current.action !== "merge" || hasMerged(op, planned, current)) return true;
   if (live?.pr_state.status !== "known" || live.base_ref.status !== "known" || live.base_ref.state !== "present")
     return false;
   const { pr } = live.pr_state;
@@ -124,6 +125,7 @@ function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, t
     pr.state === "open" &&
     !pr.merged &&
     !pr.draft &&
+    !pr.conflict &&
     pr.headRef === source.branch &&
     pr.headSha === source.headRevision &&
     pr.baseRef === source.baseBranch &&
@@ -310,8 +312,13 @@ export function check(
   }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });
-  if (event.type === "final_check_reassessment_required")
-    invalidate(grant, targetPreconditionsMatch ? "digest_changed" : "target_changed");
+  if (event.type === "final_check_reassessment_required") {
+    const base = current.live?.base_ref;
+    const moved = base?.status === "known" && base.state === "present" && base.sha !== op.source.baseRevision;
+    // Keep an unused decision available to the gate. This operation still cannot send the step.
+    if (!moved || !digestMatches || !audienceMatches || op.approvalId !== undefined)
+      invalidate(grant, targetPreconditionsMatch ? "digest_changed" : "target_changed");
+  }
   if (event.type !== "final_check_allowed") return event.type;
   return null;
 }
@@ -331,5 +338,6 @@ export function settleInvocation(grant: BrokerApproval, attempt: Attempt, consum
     consumed ? { type: "effect_observed" } : { type: "dispatch_ended_without_effect", reserved: true },
   );
   grant.rows = grant.rows.map((r) => (r === row ? { ...row, state: consumed ? "consumed" : "released" } : r));
-  if (consumed && grant.state.tag === "approved") change(grant, { type: "step_consumed", rows: grant.rows });
+  if (consumed && !grant.republish && grant.state.tag === "approved")
+    change(grant, { type: "step_consumed", rows: grant.rows });
 }

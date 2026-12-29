@@ -6,7 +6,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isatty } from "node:tty";
-import { promisify, types } from "node:util";
+import { promisify } from "node:util";
 import {
   type AttachView,
   type AttachViewError,
@@ -19,8 +19,29 @@ import {
   type ViewerTerminal,
   type ViewHandle,
 } from "@acharapakha/factory-ports/attach-view";
+import { allowed, privateSocketMode, settings, viewerArguments } from "./access.ts";
+import { format } from "./format.ts";
 
 const run = promisify(execFile);
+type RunTmux = (
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number; signal?: AbortSignal; killSignal?: "SIGKILL" },
+) => Promise<{ stdout: string }>;
+interface ServerProcess {
+  readonly pid?: number | undefined;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  on(event: "error", listener: (error: Error) => void): void;
+  once(event: "close", listener: () => void): void;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+type SpawnServer = (
+  file: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdio: "ignore" },
+) => ServerProcess;
 const ok = <T>(value: T): AttachViewResult<T> => ({ ok: true, value });
 const fail = (error: AttachViewError): AttachViewResult<never> => ({ ok: false, error });
 const unsafe = () => fail({ kind: "unsafe", reason: "private viewer storage changed or is insecure" });
@@ -43,23 +64,6 @@ const env = {
   SHELL: "/bin/sh",
 };
 const timeout = 2000;
-const settings = [
-  ["set-option", "-s", "exit-empty", "on"],
-  ["set-option", "-g", "mouse", "off"],
-  ["set-option", "-s", "set-clipboard", "off"],
-  ["set-option", "-g", "remain-on-exit", "off"],
-  ["set-option", "-g", "prefix", "C-b"],
-  ["set-option", "-g", "prefix2", "None"],
-  ["unbind-key", "-a"],
-  ["unbind-key", "-an"],
-  ["bind-key", "-T", "prefix", "d", "detach-client"],
-  [
-    "set-option",
-    "-g",
-    "status-format[0]",
-    "#{?#{||:#{m:tmux*,#{client_termname}},#{m:screen*,#{client_termname}}},Detach: Ctrl-B Ctrl-B d (default outer prefix),Detach: Ctrl-B d}",
-  ],
-].flatMap((command) => [";", ...command]);
 const uid = process.geteuid?.();
 
 function safeRoot(root: string): boolean {
@@ -104,16 +108,7 @@ function safe(storage: Storage, hasClients = false) {
     const current = fs.lstatSync(path);
     if (!intactDir(storage) || !current.isSocket() || !same(current, socket)) return false;
     const mode = current.mode & 0o7777;
-    // Remove shared access, but never trust a socket again once it has been exposed.
-    if (mode & 0o077) {
-      storage.exposed = true;
-      chmodSync(path, mode & 0o600);
-    }
-    if (storage.exposed) return false;
-    // tmux may set owner execute on both attach and detach.
-    if (hasClients && mode === 0o700) chmodSync(path, 0o600);
-    else if (mode !== 0o600) return false;
-    return true;
+    return privateSocketMode(storage, mode, hasClients, (bits) => chmodSync(path, bits));
   } catch {
     return false;
   }
@@ -125,60 +120,6 @@ function missingSocket(path: string) {
   } catch {
     return false;
   }
-}
-
-// Inspect only plain data. Reading a getter or proxy could run arbitrary code on the append path.
-function record(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !types.isProxy(value) &&
-    Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).every((key) => {
-      const field = Object.getOwnPropertyDescriptor(value, key);
-      return typeof key === "string" && field?.enumerable === true && "value" in field;
-    })
-  );
-}
-
-function format(row: unknown): string | undefined {
-  const parts: string[] = [];
-  const id = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(value);
-  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-  if (!record(row)) return;
-  for (const [name, value] of Object.entries(row)) {
-    switch (name) {
-      case "role":
-      case "model":
-      case "phase":
-      case "status":
-      case "waitReason":
-        if (!id(value)) return;
-        break;
-      case "tool":
-        if (value !== null && !id(value)) return;
-        break;
-      case "sequence":
-      case "elapsedMs":
-      case "nextRetryMs":
-        if (!count(value)) return;
-        break;
-      case "counters": {
-        if (!record(value)) return;
-        const counters = Object.entries(value);
-        if (counters.length > 16) return;
-        for (const [key, n] of counters) {
-          if (!id(key) || !count(n)) return;
-          parts.push(`${key}=${n}`);
-        }
-        continue;
-      }
-      default:
-        return;
-    }
-    parts.push(`${name}=${value ?? "Unknown tool"}`);
-  }
-  return parts.join(" ").slice(0, VIEW_ROW_WIDTH) || undefined;
 }
 
 // Keep one bounded batch while the renderer is busy. A blank line marks an overflow.
@@ -233,8 +174,8 @@ async function listens(path: string, signal: AbortSignal) {
 }
 
 // A foreground server gives us a child we can wait for even if its socket is replaced.
-function startServer(dir: string, path: string, failed: () => void) {
-  const child = spawn("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
+function startServer(dir: string, path: string, failed: () => void, spawnServer: SpawnServer, run: RunTmux) {
+  const child = spawnServer("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
   child.on("error", failed);
   const exited = new Promise<void>((resolve) => {
     child.once("close", () => {
@@ -341,7 +282,7 @@ function startServer(dir: string, path: string, failed: () => void) {
   return { startPane, stop, exited, probe };
 }
 
-async function launch(root: string, at: (step: Step) => void) {
+async function launch(root: string, at: (step: Step) => void, spawnServer: SpawnServer, run: RunTmux) {
   at("folder");
   const dir = mkdtempSync(join(root, "view-"));
   const folder = fs.lstatSync(dir);
@@ -377,7 +318,7 @@ async function launch(root: string, at: (step: Step) => void) {
       socket.once("data", (bytes: Buffer) => resolve(bytes.toString() === "ready" ? socket : undefined));
     });
     at("server");
-    tmux = startServer(dir, path, failed);
+    tmux = startServer(dir, path, failed, spawnServer, run);
     // Finish collecting process identities even if the feed fails first.
     const storage = await tmux.startPane(folder, signal, () => at("session"));
     at("renderer");
@@ -407,31 +348,33 @@ interface Session<T> {
 export function tmuxAttachView<T, G>({
   root,
   authority,
+  spawnServer = spawn,
+  runCommand = run,
 }: {
   root: string;
   authority: ViewAuthority<T, G>;
+  spawnServer?: SpawnServer;
+  runCommand?: RunTmux;
 }): AttachView<T, G> {
   if (!isAbsolute(root)) throw new TypeError("connector-attach-tmux: root must be an absolute path");
   const views = new Map<ViewHandle, Session<T>>();
   const closing = new WeakMap<ViewHandle, Session<T>>();
   const clients = new Map<Viewer, (reason: ViewerEnd) => void>();
 
-  async function check(grant: G, target: T) {
-    try {
-      return (await Promise.race([authority.check(grant, target), delay(1000, false, { ref: false })])) === true;
-    } catch {
-      return false;
-    }
-  }
-
+  const check = (grant: G, target: T) => allowed(authority, grant, target);
   async function start(target: T): Promise<AttachViewResult<ViewHandle>> {
     if (!safeRoot(root)) return unsafe();
     let step: Step | undefined;
     try {
       const snapshot = structuredClone(target);
-      const { storage, feed, shutdown, probe } = await launch(root, (next) => {
-        step = next;
-      });
+      const { storage, feed, shutdown, probe } = await launch(
+        root,
+        (next) => {
+          step = next;
+        },
+        spawnServer,
+        runCommand,
+      );
       const handle = Object.freeze({ id: randomUUID() });
       const loss = new AbortController();
       const session: Session<T> = {
@@ -485,7 +428,7 @@ export function tmuxAttachView<T, G>({
     if (!safe(storage, watchers.size > 0)) return unsafe();
     let client: ChildProcess;
     try {
-      client = spawn("tmux", ["-N", "-S", storage.path, "attach-session", "-r", "-t", "view"], {
+      client = spawn("tmux", viewerArguments(storage.path), {
         cwd: storage.dir,
         env: { ...env, TERM: term },
         stdio: [fd, fd, "ignore"],
@@ -594,7 +537,7 @@ export function tmuxAttachView<T, G>({
     async health() {
       if (safeRoot(root)) {
         try {
-          await run("tmux", ["-V"], { env, timeout });
+          await runCommand("tmux", ["-V"], { env, timeout });
           return { status: "ok" };
         } catch {}
       }

@@ -2,18 +2,15 @@
 // shows the rest readably. It writes nothing and uses no network.
 
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
 
 export interface TicketCheck {
   readonly text: string;
-  readonly command?: string;
 }
 export interface Ticket {
   readonly key: string;
   readonly title: string;
   readonly today: string;
   readonly after: string;
-  readonly files: readonly string[];
   readonly notes?: string;
   readonly checks: readonly TicketCheck[];
   readonly blockedBy: readonly string[];
@@ -23,9 +20,6 @@ export type TicketList =
   | { readonly ok: false; readonly problems: string[] };
 
 const MAX_TICKETS = 20;
-const MAX_FILES = 4;
-const MAX_COMMANDS = 20;
-const MAX_COMMAND_LENGTH = 1000;
 const KEY = /^[a-z][a-z0-9-]{0,23}$/;
 const FIELDS = ["key", "title", "today", "after", "files", "notes", "checks", "blockedBy"];
 
@@ -69,25 +63,11 @@ function jsonBlocks(findings: string): { text: string; closed: boolean }[] {
   return blocks;
 }
 
-/** The commands that the factory reads from a description. It follows `apps/cli/src/ticket-commands.ts`. */
-function namedCommands(description: string): Set<string> {
-  const boxes = description.split(/\r\n|\r|\n/).filter((line) => /^\s*[-*] \[[ xX]\] /.test(line));
-  return new Set(
-    boxes
-      .flatMap((line) => Array.from(line.matchAll(/`([^`]+)`/g), ([, code = ""]) => code.trim()))
-      .filter((code) => /^(node --test|pnpm)\s/.test(code)),
-  );
-}
-
 export function describeTicket(ticket: Ticket): string {
-  const boxes = ticket.checks.map(
-    ({ text, command }) => `- [ ] ${text}${command === undefined ? "" : ` \`${command}\``}`,
-  );
+  const boxes = ticket.checks.map(({ text }) => `- [ ] ${text}`);
   return [
     `**Today:** ${ticket.today}`,
     `**Afterwards:** ${ticket.after}`,
-    "**Files**",
-    ticket.files.map((file) => `* \`${file}\``).join("\n"),
     ...(ticket.notes ? [ticket.notes] : []),
     "**Done when**",
     boxes.join("\n"),
@@ -100,26 +80,17 @@ function readCheck(value: unknown, name: string, problems: string[]): TicketChec
     problems.push(`${name} is not an object`);
     return undefined;
   }
-  const { text, command, ...rest } = value;
-  for (const field of Object.keys(rest)) problems.push(`${name} has the unknown field ${JSON.stringify(field)}`);
+  const { text, ...rest } = value;
+  for (const field of Object.keys(rest))
+    if (field !== "command") problems.push(`${name} has the unknown field ${JSON.stringify(field)}`);
   if (!isLine(text)) problems.push(`${name}: text must be one line of text`);
-  if (command !== undefined) {
-    if (typeof command !== "string") problems.push(`${name}: command must be text`);
-    else {
-      if (!/^(pnpm|node --test) \s*\S/.test(command))
-        problems.push(`${name}: command must start with "pnpm " or "node --test " and go on`);
-      if (command.length > MAX_COMMAND_LENGTH)
-        problems.push(`${name}: command is longer than ${MAX_COMMAND_LENGTH} characters`);
-      if (/[`\p{Cc}]/u.test(command)) problems.push(`${name}: command holds a backtick or a control character`);
-    }
-  }
   if (typeof text !== "string") return undefined;
-  return typeof command === "string" ? { text, command } : { text };
+  return { text };
 }
 
 /** Reads one ticket. What can't be read is left empty, so the checks across tickets still see the rest. */
 function readTicket(value: Record<string, unknown>, problems: string[]): Ticket {
-  const { key, title, today, after, files, notes, checks, blockedBy } = value;
+  const { key, title, today, after, notes, checks, blockedBy } = value;
   for (const field of Object.keys(value))
     if (!FIELDS.includes(field)) problems.push(`unknown field ${JSON.stringify(field)}`);
   if (typeof key !== "string" || !KEY.test(key))
@@ -129,11 +100,6 @@ function readTicket(value: Record<string, unknown>, problems: string[]): Ticket 
   if (!isFilled(after)) problems.push("after must be text");
   if (notes !== undefined && typeof notes !== "string") problems.push("notes must be text");
 
-  if (!isStrings(files) || !files.every((file) => isLine(file) && !/[`\p{Cc}]/u.test(file)))
-    problems.push("files must be a list of paths without backticks or control characters");
-  else if (files.length === 0) problems.push("has no file");
-  else if (files.length > MAX_FILES) problems.push(`has more than ${MAX_FILES} files`);
-
   const read: TicketCheck[] = [];
   if (!Array.isArray(checks)) problems.push("checks must be a list");
   else {
@@ -142,8 +108,6 @@ function readTicket(value: Record<string, unknown>, problems: string[]): Ticket 
       const check = readCheck(item, `check ${index + 1}`, problems);
       if (check !== undefined) read.push(check);
     }
-    if (read.filter(({ command }) => command !== undefined).length > MAX_COMMANDS)
-      problems.push(`has more than ${MAX_COMMANDS} commands`);
   }
   if (!isStrings(blockedBy)) problems.push("blockedBy must be a list of keys");
 
@@ -152,7 +116,6 @@ function readTicket(value: Record<string, unknown>, problems: string[]): Ticket 
     title: typeof title === "string" ? title : "",
     today: typeof today === "string" ? today : "",
     after: typeof after === "string" ? after : "",
-    files: isStrings(files) ? files : [],
     ...(typeof notes === "string" ? { notes } : {}),
     checks: read,
     blockedBy: isStrings(blockedBy) ? blockedBy : [],
@@ -189,15 +152,6 @@ function listProblems(tickets: readonly Ticket[]): string[] {
   const before = waits(named);
   for (const [key, all] of before) if (all.has(key)) problems.push(`${key}: is in a circle of blockers`);
 
-  for (const [index, one] of named.entries()) {
-    const files = new Set(one.files.map((file) => posix.normalize(file)));
-    for (const other of named.slice(index + 1)) {
-      if (one.key === other.key || before.get(one.key)?.has(other.key) || before.get(other.key)?.has(one.key)) continue;
-      for (const file of new Set(other.files.map((path) => posix.normalize(path))))
-        if (files.has(file))
-          problems.push(`${one.key}, ${other.key}: both name ${JSON.stringify(file)} and neither waits for the other`);
-    }
-  }
   return problems;
 }
 
@@ -232,13 +186,6 @@ function parseList(text: string, problems: string[]): Ticket[] {
     const ticket = readTicket(value, found);
     // Also in the decoded values, where JSON escapes can't hide it.
     if (hasMarker(JSON.stringify(value))) found.push('holds the text "factory:key="');
-    // Text of a ticket could else add a command that no rule has seen, or hide one.
-    if (found.length === 0) {
-      const wanted = new Set(ticket.checks.flatMap(({ command }) => (command === undefined ? [] : [command.trim()])));
-      const named = namedCommands(describeTicket(ticket));
-      if (named.size !== wanted.size || ![...named].every((command) => wanted.has(command)))
-        found.push("its checkboxes would name other commands than its checks do; write commands only in `command`");
-    }
     const name = ticket.key === "" ? `ticket ${index + 1}` : ticket.key;
     problems.push(...found.map((problem) => `${name}: ${problem}`));
     return [ticket];

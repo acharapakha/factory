@@ -26,6 +26,9 @@ export const EFFECT_STEP_EVENTS = [
   "call_never_left",
   "call_ambiguous",
   "reconcile_started",
+  "round_reconcile",
+  "round_absence_proved",
+  "queued_merge_verified",
   "probe_present_matching",
   "probe_absent_authoritative",
   "probe_absent_nonauth_or_unavailable",
@@ -40,6 +43,8 @@ export const EFFECT_STEP_EVENTS = [
 ] as const;
 export const EFFECT_STEP_GUARDS = [
   "within_retry_budget",
+  "invocation_unsettled",
+  "absence_already_proved",
   "within_both_budgets",
   "within_reconcile_budget",
 ] as const;
@@ -58,8 +63,15 @@ export type EffectStepTransitionId =
   | "dispatching.call_failed_definitely.needs_owner"
   | "dispatching.call_ambiguous.uncertain"
   | "uncertain.reconcile_started.reconciling"
+  | "needs_owner.round_reconcile.reconciling"
+  | "reconciling.round_absence_proved.proposed"
+  | "reconciling.round_absence_proved.abandoned"
+  | "needs_owner.round_absence_proved.abandoned"
   | "reconciling.probe_present_matching.verified"
   | "observed.probe_present_matching.verified"
+  | "proposed.queued_merge_verified.verified"
+  | "needs_owner.queued_merge_verified.verified"
+  | "denied.queued_merge_verified.verified"
   | "reconciling.probe_absent_authoritative.proposed"
   | "reconciling.probe_absent_authoritative.needs_owner"
   | "reconciling.probe_absent_nonauth_or_unavailable.reconciling"
@@ -110,6 +122,9 @@ export function effectStepStep(
       if (type === "final_check_denied") {
         return { id: "proposed.final_check_denied.denied", to: "denied" };
       }
+      if (type === "queued_merge_verified") {
+        return { id: "proposed.queued_merge_verified.verified", to: "verified" };
+      }
       if (type === "authorization_denied") {
         return { id: "proposed.authorization_denied.denied", to: "denied" };
       }
@@ -148,7 +163,34 @@ export function effectStepStep(
         return { id: "uncertain.reconcile_started.reconciling", to: "reconciling" };
       }
       return null;
+    case "needs_owner":
+      if (type === "round_reconcile") {
+        if (guard("invocation_unsettled")) return { id: "needs_owner.round_reconcile.reconciling", to: "reconciling" };
+        return null;
+      }
+      if (type === "round_absence_proved") {
+        if (guard("absence_already_proved")) return { id: "needs_owner.round_absence_proved.abandoned", to: "abandoned" };
+        return null;
+      }
+      if (type === "queued_merge_verified") {
+        if (guard("absence_already_proved")) return { id: "needs_owner.queued_merge_verified.verified", to: "verified" };
+        return null;
+      }
+      if (type === "owner_adopt") {
+        return { id: "needs_owner.owner_adopt.verified", to: "verified" };
+      }
+      if (type === "owner_retry") {
+        return { id: "needs_owner.owner_retry.proposed", to: "proposed" };
+      }
+      if (type === "owner_abandon") {
+        return { id: "needs_owner.owner_abandon.abandoned", to: "abandoned" };
+      }
+      return null;
     case "reconciling":
+      if (type === "round_absence_proved") {
+        if (guard("within_retry_budget")) return { id: "reconciling.round_absence_proved.proposed", to: "proposed" };
+        return { id: "reconciling.round_absence_proved.abandoned", to: "abandoned" };
+      }
       if (type === "probe_present_matching") {
         return { id: "reconciling.probe_present_matching.verified", to: "verified" };
       }
@@ -178,18 +220,11 @@ export function effectStepStep(
         return { id: "observed.probe_absent_nonauth_or_unavailable.reconciling", to: "reconciling" };
       }
       return null;
-    case "needs_owner":
-      if (type === "owner_adopt") {
-        return { id: "needs_owner.owner_adopt.verified", to: "verified" };
-      }
-      if (type === "owner_retry") {
-        return { id: "needs_owner.owner_retry.proposed", to: "proposed" };
-      }
-      if (type === "owner_abandon") {
-        return { id: "needs_owner.owner_abandon.abandoned", to: "abandoned" };
-      }
-      return null;
     case "denied":
+      if (type === "queued_merge_verified") {
+        if (guard("absence_already_proved")) return { id: "denied.queued_merge_verified.verified", to: "verified" };
+        return null;
+      }
       if (type === "found_after_release") {
         return { id: "denied.found_after_release.needs_owner", to: "needs_owner" };
       }

@@ -105,9 +105,14 @@ export interface TrustedScanner extends Scanner {
  * Reads the binary (absolute, no link on its path, a regular file whose SHA-256 is the
  * pinned one for this platform) and returns a scanner that runs exactly those bytes.
  */
-export async function openScanner(options: ScannerOptions): Promise<Result<TrustedScanner, ScanError>> {
+export async function openScanner(
+  options: ScannerOptions,
+  engine?: Engine,
+  run: typeof runEngine = runEngine,
+): Promise<Result<TrustedScanner, ScanError>> {
   const limits = resolveLimits(options.limits);
   if (!limits.ok) return limits;
+  if (engine) return ok(scannerFor(limits.value, engine));
   const target = gitleaksTarget(process.platform, process.arch);
   if (target === undefined) {
     return err({ kind: "unsupported-platform", platform: process.platform, arch: process.arch });
@@ -116,13 +121,19 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
   const pin = GITLEAKS.targets[target].binarySha256;
   const binary = await readVerified(options.binaryPath, pin);
   if (!binary.ok) return binary;
-  const program = { bytes: binary.value, pin };
-  return ok({
+  return ok(scannerFor(limits.value, { executable: () => verifiedExecutable({ bytes: binary.value, pin }), run }));
+}
+interface Engine {
+  executable(): Promise<Result<string, ScanError>>;
+  run: typeof runEngine;
+}
+function scannerFor(limits: ScanLimits, program: Engine): TrustedScanner {
+  return {
     scan: (bytes, signal) =>
       withReport(
         program,
         bytes,
-        limits.value,
+        limits,
         "scan",
         (report, digest) => parseReport(report.toString("utf8"), digest),
         signal,
@@ -140,11 +151,11 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
         return err({ kind: "extraction-refused" });
       }
       const template = extractionTemplate({ rule, startLine, startColumn, endLine, endColumn });
-      const match = await withReport(program, bytes, limits.value, { scanDigest, template }, readMatch);
+      const match = await withReport(program, bytes, limits, { scanDigest, template }, readMatch);
       if (!match.ok) return match;
       return consumeMatch(match.value, consume);
     },
-  });
+  };
 }
 
 function resolveLimits(given: Partial<ScanLimits> | undefined): Result<ScanLimits, ScanError> {
@@ -264,7 +275,7 @@ async function verifiedExecutable({ bytes, pin }: { bytes: Buffer; pin: string }
 }
 
 async function withReport<T>(
-  program: { bytes: Buffer; pin: string },
+  program: Engine,
   bytes: Uint8Array,
   limits: ScanLimits,
   request: "scan" | { readonly scanDigest: string; readonly template: string },
@@ -302,9 +313,9 @@ async function withReport<T>(
       if (request !== "scan") {
         await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
       }
-      const executable = await verifiedExecutable(program);
+      const executable = await program.executable();
       if (!executable.ok) return executable;
-      const report = await runEngine({
+      const report = await program.run({
         ...(signal && { signal }),
         executable: executable.value,
         args: [

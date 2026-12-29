@@ -15,6 +15,7 @@ activities:
     - effect.probe.v1
     - effect.propose.v1
     - effect.reconcile.v1
+    - effect.settleRound.v1
 api:
   imports: [contracts, domain-effects, domain-policy, ports/code-host]
 ---
@@ -38,10 +39,17 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
-`brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
-A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
-`publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
+`brokerStore(context, { resolve, access })` is the store on the project's database.
+Both functions read storage only through the `read` they receive.
+`publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
+A private path is the home folder of whoever runs the worker, as that exact text.
+Other spellings and other people's folders aren't searched for.
+`publicationFindings(source)` gives the gate both searches.
+A missing path search stays unknown.
+`pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks.
+When the last commit body has `## ` headings, those bounded sections lead the pull request with sanitized prose, one-level nested lists and safe `mermaid` blocks (unsafe ones become plain code blocks), and `Summary` lists only the changed files.
+A dispatch gives `resolve` the text its operation was approved with, to keep it.
+`readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
 
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended the operation for a failed check.
 A failed queue group keeps its own tested commit and checks beside the approved head.
@@ -51,10 +59,20 @@ It reads the broker's own calls and probes, never the title or text of the chang
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
-  A push uses the approved lease and a new pull request uses the approved text and operation ID without a preliminary host read.
+  Before reserving each push the broker reads only the target branch tip, even for a merge queue.
+  A moved or missing target stops the push with `base_moved`.
+  A missing target voids the approval.
+  A moved target leaves an unused approval available for a proved join.
+  If an earlier push was attempted but every attempt was released before sending, a moved target closes the operation as `refused`.
+  An unreadable target leaves the push proposed under the same approval.
+  The push uses the approved lease.
+  A new pull request uses the approved text and operation ID without a preliminary host read.
   An update checks the previous text on the named pull request.
   A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
-- `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
+- `effect.probe.v1` checks the recorded target.
+  A matching observation verifies a reported success.
+- `effect.settleRound.v1` reconciles the old traversal at a round boundary, leaving an inconclusive receipt open for another probe.
+  When settlement closes an incomplete shipment, the operation closes and its approval is voided in the same transaction.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.
 - `closeForJoin` closes a delivery whose merge was denied because the target moved, after checking the verified push and matching open, unmerged pull request. A retry reads the stored evidence. After the new push, a pull request still showing the previous base waits for the host to catch up.
@@ -91,12 +109,16 @@ or its approval voided by then, the branch with the approved commit stays on the
 On the item's own branch, an exact read of the approved old revision after the settle time also proves the push's effect absent.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
-The code-host port judges the checks of the approved commit with `judgeChecks`.
-During the wait the broker reads only those checks, including any that the project requires.
-It records the answer as `proposed` without reserving a write.
+
+Before polling checks the broker reads the pull request on each attempt.
+If that read fails, the broker waits with `host_unreadable` and skips the checks.
+A confirmed merge conflict on an open pull request voids the approval with `base_moved` at once, even for a merge queue.
+The code-host port judges the checks of the approved commit with `judgeChecks`, including any that the project requires.
+The broker records a wait as `proposed` without reserving a write.
 The reason in `recoveryRef` tells the workflow what the merge awaits unless a check simply still runs.
-The broker checks the pull request and base when the checks pass or a persistent failure needs diagnosis.
+The broker verifies the pull request and base against the approval when the checks pass or a persistent failure needs diagnosis.
 Recovery of an uncertain write and observation of an existing queue entry can still find a completed merge.
+
 The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
 has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
@@ -116,7 +138,7 @@ A merge that already landed can still be adopted by a matching probe without ano
 
 A fact that can't be read says nothing about the target.
 The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
-When the broker reads the target, a known change voids the approval even if another fact is unavailable.
+A known change stops the step even when another fact is unavailable.
 
 The approval covers the repository even if its readers, integrations or upstream workflows change.
 The broker does not list them or predict which jobs will run.
@@ -128,7 +150,16 @@ After shipping has begun it returns `approval_outdated` for a new write.
 
 Before a direct merge or queue entry the broker requires green checks on the approved head, including those required by the target branch.
 One query gives the pull request identity, branches, head, normalized text digest, current target tip and queue information.
-A missing target or a moved direct target voids the approval with `base_moved`.
+
+A missing target branch voids the approval with `base_moved`.
+A different target commit stops a push or direct merge unless a required queue permits the push.
+Before the operation spends any use the decision stays available for a proved join.
+The broker checks the joined assessment under the original approval lock and still requires the current binding, step digest, live conditions and green checks for the exact joined head.
+The request's step digest selects the assessment for the first reservation, and later steps use that assessment.
+The publication rule can cover an update of the same pull request without spending the merge use.
+Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
+An update may also show the target commit read in the same look.
+
 For a direct merge the approved head must contain the approved base in the mirror.
 A queue can advance its target.
 The host compares the approved head at the write.

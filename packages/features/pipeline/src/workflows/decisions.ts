@@ -585,8 +585,22 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 
 // Routing
 
+export function returnsToWriter(
+  edge: ValidWorkType["definition"]["edges"][number],
+  plans: WorkItemState["stagePlans"],
+) {
+  if (edge.to.variant !== "stage" || (edge.onOutcome !== "sent_back" && edge.onOutcome !== "local_fix")) return false;
+  const plan = plans[edge.to.stageId];
+  return plan !== undefined && !ships(plan);
+}
+
 export type NextStage =
-  | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
+  | {
+      readonly to: "stage";
+      readonly stageId: string;
+      readonly counters: EdgeCounters;
+      readonly returnReason?: EndReason;
+    }
   | {
       readonly to: "delivered";
       readonly evidence: StageEvidence;
@@ -601,6 +615,7 @@ export function nextStage(
   exited: Extract<StageState, { tag: "exited" }>,
   exit: GateExit,
   counters: EdgeCounters,
+  plans: WorkItemState["stagePlans"],
 ): NextStage {
   // No recovery edge can send an already merged change back through dispatch.
   if (exit.result === "escalated" && exit.afterMerge)
@@ -620,7 +635,12 @@ export function nextStage(
   const { edge, counters: counted } = routed.value;
   switch (edge.to.variant) {
     case "stage":
-      return { to: "stage", stageId: edge.to.stageId, counters: counted };
+      return {
+        to: "stage",
+        stageId: edge.to.stageId,
+        counters: counted,
+        ...(returnsToWriter(edge, plans) && { returnReason: reason }),
+      };
     case "terminate": {
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
@@ -633,4 +653,10 @@ export function nextStage(
     default:
       return stop(`route_to_${edge.to.variant}_unsupported`);
   }
+}
+
+export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
+  const repeated = previous && previous.headRevision === headRevision;
+  const delayMs = repeated ? Math.min(3_600_000, Math.max(60_000, previous.delayMs * 2)) : 0;
+  return { reason, delayMs, ...(headRevision && { headRevision }) };
 }

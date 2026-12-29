@@ -7,6 +7,7 @@ import * as sql from "../statements/effects.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
+import { carriedApproval } from "./carried.ts";
 import { type Reads, reads } from "./reads.ts";
 
 interface Operation {
@@ -22,8 +23,11 @@ interface Operation {
   steps: readonly { facts: C.StepScopeFacts }[];
   attempts: readonly { request: C.StepDispatchRequest; check?: C.FinalCheck }[];
   approvalId?: string;
+  carriedAssessmentId?: string;
 }
 interface Grant {
+  original?: C.ApprovalScope;
+  republish?: boolean;
   state: ApprovalState;
   rows: sql.Invocation[];
   bindingDigest: C.Digest;
@@ -34,7 +38,7 @@ interface Draft<T> {
   /** Reads on this transaction. Any other repository function would abort it. */
   readonly read: Reads;
   claim(proposal: C.EffectProposal): Promise<void>;
-  lockApproval(id: string): Promise<Grant | null>;
+  lockApproval(id: string, stepScopeDigest?: C.Digest): Promise<Grant | null>;
   /** Whether another operation has a write out. Those that ask take turns until they commit. */
   otherWrite(): Promise<boolean>;
 }
@@ -117,7 +121,7 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
   }
   if (!same(before.state, after.state)) {
     if (after.state.tag !== "voided" && after.state.tag !== "consumed") throw invalid("broker decision");
-    await saveApproval(tx, op.proposal.scope.projectId, after.state);
+    await saveApproval(tx, op.proposal.scope.projectId, { ...after.state, scope: before.original ?? scope });
   }
 }
 
@@ -149,7 +153,7 @@ export function effectTransaction<T extends Operation, R>(
         throw invalid("inconsistent operation");
     }
     let claimed: C.EffectProposal | undefined;
-    let locked: { before: Grant; after: Grant } | undefined;
+    let locked: { before: Grant; after: Grant; assessmentId?: string } | undefined;
     let requested: string | undefined;
     const draft: Draft<T> = {
       ...(owner && ownerChannel && { verifiedOwner: actor }),
@@ -159,24 +163,31 @@ export function effectTransaction<T extends Operation, R>(
         if (claimed || proposal.scope.projectId !== project) throw invalid("command claim");
         claimed = structuredClone(proposal);
       },
-      async lockApproval(approvalId) {
+      async lockApproval(approvalId, stepScopeDigest) {
         if (requested !== undefined) {
           if (requested !== approvalId) throw new StorageRefusal("lock_order", "a second approval");
           return locked?.after ?? null;
         }
         requested = approvalId;
         const [a] = await tx.query(lock, approvalId);
-        if (
-          !a ||
-          !prior ||
-          a.waiter.itemId !== prior.proposal.scope.itemId ||
-          !a.state.scope.steps.some((s) => s.operationKey === prior.proposal.operationKey)
-        )
-          return null;
+        if (!a || !prior || !stored || a.waiter.itemId !== prior.proposal.scope.itemId) return null;
+        const direct = a.state.scope.steps.every((s) => s.operationKey === prior.proposal.operationKey);
+        const carried = direct ? null : await carriedApproval(draft.read, a, stored, stepScopeDigest);
+        if (!direct && !carried) return null;
         await tx.query(sql.lockSteps, id);
         const rows = await tx.query(sql.invocations, approvalId);
         const before: Grant = { state: a.state, rows: [...rows], bindingDigest: a.bindingDigest };
-        locked = { before, after: structuredClone(before) };
+        if (carried) {
+          before.original = a.state.scope;
+          before.republish = carried.republish;
+          before.state = { ...a.state, scope: carried.scope };
+          before.bindingDigest = carried.bindingDigest;
+        }
+        locked = {
+          before,
+          after: structuredClone(before),
+          ...(carried && { assessmentId: carried.assessment.assessmentId }),
+        };
         return locked.after;
       },
       async otherWrite() {
@@ -207,6 +218,9 @@ export function effectTransaction<T extends Operation, R>(
       throw new StorageRefusal("operation_already_started");
     if (prior?.attempts.some((a, i) => !same(a.request, op.attempts[i]?.request)))
       throw invalid("lost attempt evidence");
+    if (op.carriedAssessmentId !== prior?.carriedAssessmentId) throw invalid("changed carried assessment");
+    if (locked?.assessmentId && op.approvalId === locked.before.state.scope.approvalId)
+      op.carriedAssessmentId = locked.assessmentId;
     if (prior && !claimed && !locked && same(prior, op)) return result;
     if (!locked) await tx.query(sql.lockSteps, id);
     if (

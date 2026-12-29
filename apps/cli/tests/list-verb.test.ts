@@ -1,14 +1,7 @@
-import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 
@@ -59,15 +52,11 @@ function inboxPage() {
 }
 
 /** A service with one page of work, a row for each `[itemId, status]`. Its inbox drops the connection unless told. */
-async function listOf(
-  t: TestContext,
-  rows: readonly (readonly [string, string])[],
-  inbox: "lost" | "answers" = "lost",
-) {
+async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost" | "answers" = "lost") {
   const page = workPage(rows);
   let inboxReads = 0;
   const cursors: (string | null)[] = [];
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -88,21 +77,11 @@ async function listOf(
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
   return {
     page,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "list", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => cli(env, ["list", ...args]),
     inboxReads: () => inboxReads,
     cursors,
   };
@@ -117,12 +96,15 @@ const ENDED = [
 
 const OPEN = ["item-1", "running"] as const;
 
-// Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
-test("list without an open ticket never reads the inbox", async (t) => {
-  const { page, run, inboxReads } = await listOf(t, ENDED);
-  assert.deepEqual(await run(), {
-    status: 0,
-    stdout: `Ended:
+describe("list verb", () => {
+  afterEach(closeCliFixtures);
+
+  // Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
+  it("list without an open ticket never reads the inbox", async () => {
+    const { page, run, inboxReads } = await listOf(ENDED);
+    expect(await run()).toStrictEqual({
+      status: 0,
+      stdout: `Ended:
   ITEM-DELIVERED "Title of item-delivered": Delivered. Item: item-delivered
   ITEM-CLOSED "Title of item-closed": Delivered. Item: item-closed
   ITEM-FAILED "Title of item-failed": Failed. Item: item-failed
@@ -130,49 +112,53 @@ test("list without an open ticket never reads the inbox", async (t) => {
 
 Older items: node apps/cli/src/main.ts list --after aXRlbS0x
 `,
-    stderr: "",
+      stderr: "",
+    });
+    // The command adds what goes on now and what comes next to each row.
+    const { items, ...rest } = JSON.parse((await run("--json")).stdout);
+    const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
+    expect({ ...rest, items: rows }).toStrictEqual(page);
+    const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
+    const done = ["Delivered.", "nothing. The work on this ticket is done."];
+    expect(items.map(({ now, next }: Record<string, unknown>) => [now, next])).toStrictEqual([
+      done,
+      done,
+      ["Failed. The reason is unknown.", again],
+      ["Cancelled. The reason is unknown.", again],
+    ]);
+    expect(inboxReads()).toBe(0);
   });
-  // The command adds what goes on now and what comes next to each row.
-  const { items, ...rest } = JSON.parse((await run("--json")).stdout);
-  const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
-  assert.deepEqual({ ...rest, items: rows }, page);
-  const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
-  const done = ["Delivered.", "nothing. The work on this ticket is done."];
-  assert.deepEqual(
-    items.map(({ now, next }: Record<string, unknown>) => [now, next]),
-    [done, done, ["Failed. The reason is unknown.", again], ["Cancelled. The reason is unknown.", again]],
-  );
-  assert.equal(inboxReads(), 0);
-});
 
-// Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
-test("an empty list says whether there are no tickets or only no older ones", async (t) => {
-  const { run, inboxReads, cursors } = await listOf(t, []);
-  assert.equal(
-    (await run()).stdout,
-    "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
-  );
-  assert.equal((await run("--after", "aXRlbS0x")).stdout, "There are no older items.\n");
-  assert.deepEqual(cursors, [null, "aXRlbS0x"]);
-  assert.equal(inboxReads(), 0);
-});
+  // Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
+  it("an empty list says whether there are no tickets or only no older ones", async () => {
+    const { run, inboxReads, cursors } = await listOf([]);
+    expect((await run()).stdout).toBe(
+      "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
+    );
+    expect((await run("--after", "aXRlbS0x")).stdout).toBe("There are no older items.\n");
+    expect(cursors).toStrictEqual([null, "aXRlbS0x"]);
+    expect(inboxReads()).toBe(0);
+  });
 
-test("list with several open tickets reads the inbox once and shows its approvals", async (t) => {
-  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN, ["item-2", "running"]], "answers");
-  const { status, stdout, stderr } = await run();
-  assert.equal(status, 0, stderr);
-  // Each approval stands under its own ticket.
-  const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
-  assert.match(one, /approval-of-item-1/);
-  assert.match(two, /approval-of-item-2/);
-  assert.doesNotMatch(one, /approval-of-item-2/);
-  assert.equal(inboxReads(), 1);
-});
+  // Why: Each open ticket needs its own next action.
+  it("list with several open tickets reads the inbox once and shows its approvals", async () => {
+    const { run, inboxReads } = await listOf([...ENDED, OPEN, ["item-2", "running"]], "answers");
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    // Each approval stands under its own ticket.
+    const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
+    expect(one).toMatch(/approval-of-item-1/);
+    expect(two).toMatch(/approval-of-item-2/);
+    expect(one).not.toMatch(/approval-of-item-2/);
+    expect(inboxReads()).toBe(1);
+  });
 
-test("a connection lost at the inbox still fails a list with an open ticket", async (t) => {
-  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN]);
-  const { status, stdout, stderr } = await run("--json");
-  assert.deepEqual({ status, stdout }, { status: 1, stdout: "" });
-  assert.equal(JSON.parse(stderr).code, "request_failed");
-  assert.equal(inboxReads(), 1);
+  // Why: A failed inbox read must not imply that nobody needs to act.
+  it("a connection lost at the inbox still fails a list with an open ticket", async () => {
+    const { run, inboxReads } = await listOf([...ENDED, OPEN]);
+    const { status, stdout, stderr } = await run("--json");
+    expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
+    expect(JSON.parse(stderr).code).toBe("request_failed");
+    expect(inboxReads()).toBe(1);
+  });
 });

@@ -1,7 +1,7 @@
 // The selection and the incident register stay outside the data being replaced.
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { type EventEmitter, once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -37,6 +37,27 @@ const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
 type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
+export interface MaintenanceSystem {
+  docker?: typeof dockerAt;
+  previousStart?: typeof previousStart;
+  checkLauncher?: typeof checkLauncher;
+  sleep?: (ms: number) => Promise<void>;
+  watch?: typeof watchPath;
+  now?: () => number;
+  build?: typeof readBuild;
+  inventory?: Parameters<typeof import("./update.ts").blockers>[4];
+  inspect?: Parameters<typeof import("./factory.ts").outsideWork>[3];
+  directory?: typeof projectDirectory;
+  spawn?: typeof maintenanceChild;
+  commandStart?: typeof commandStart;
+  openLock?: typeof openMaintenanceLock;
+  incidentChild?: (args: string[], env: NodeJS.ProcessEnv) => IncidentChild;
+  signal?: AbortSignal;
+  output?: Pick<Console, "log" | "error">;
+}
+
+type IncidentChild = EventEmitter & { kill(signal?: NodeJS.Signals): boolean };
+
 /** The command of a killed backup or update is no launcher. The check of earlier programs names it. */
 function recordedLauncher(at: Places) {
   const [first] = present(at.running) ? read<readonly Launcher[]>(at.running) : [];
@@ -46,11 +67,15 @@ function recordedLauncher(at: Places) {
 const HELD = 'read -r go <&3 && [ "$go" = go ] || exit 1\nexec 3<&-\nexec "$@"';
 
 // The command owns the lock until exit. Only a drained update leaves the queue closed between commands.
-export function onlyMaintenance(at: Places) {
+function openMaintenanceLock(path: string, timeout: number) {
+  return new DatabaseSync(path, { timeout });
+}
+
+export function onlyMaintenance(at: Places, open = openMaintenanceLock) {
   const problem = folderProblem(at.home);
   if (problem) throw new Refused(problem);
   // The launcher's look at the lock takes it for a moment. That is no other command.
-  const lock = new DatabaseSync(join(at.home, "additions.lock"), { timeout: 1000 });
+  const lock = open(join(at.home, "additions.lock"), 1000);
   try {
     lock.exec("BEGIN EXCLUSIVE");
     return lock;
@@ -83,16 +108,21 @@ export function readAdditionHold(file: string) {
   return frozen(file);
 }
 
-export async function checkLauncher(at: Places, launcher: Launcher) {
+export async function checkLauncher(at: Places, launcher: Launcher, processes?: Parameters<typeof runningCommand>[1]) {
   if (!isDeepStrictEqual(launcher, recordedLauncher(at))) throw new Refused("The running launcher changed.");
-  if (!(await liveLauncher(launcher)))
+  if (!(await liveLauncher(launcher, processes?.startOf)))
     throw new Refused(
-      (await runningCommand(at)) ??
+      (await runningCommand(at, processes)) ??
         "Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.",
     );
 }
 
-export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kind"], until: number) {
+export async function waitForAdditions(
+  at: Places,
+  kind: ProjectRequestHold["kind"],
+  until: number,
+  system: MaintenanceSystem = {},
+) {
   const launcher = recordedLauncher(at);
   if (!launcher) return;
   const since = randomUUID();
@@ -100,8 +130,9 @@ export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kin
   const readiness = join(at.home, "readiness.json");
   let first = true;
   for (;;) {
+    if (system.signal?.aborted) throw new Refused("Maintenance interrupted.");
     requireClear(at);
-    await checkLauncher(at, launcher);
+    await (system.checkLauncher ?? checkLauncher)(at, launcher);
     const { additions, ready } = read<{ additions?: unknown; ready?: unknown }>(readiness);
     if (first && additions === undefined && Array.isArray(ready)) return launcher; // A launcher from before project additions.
     first = false;
@@ -111,9 +142,9 @@ export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kin
       if (additions.busy === false) return launcher;
       if (additions.busy && kind === "backup") throw new Refused("Backup deferred: a project addition is running.");
     }
-    const remaining = until - Date.now();
+    const remaining = until - (system.now ?? Date.now)();
     if (remaining <= 0) throw new Refused("Timed out waiting for the project additions queue.");
-    await pause(Math.min(250, remaining));
+    await (system.sleep ?? pause)(Math.min(250, remaining));
   }
 }
 
@@ -178,10 +209,6 @@ function dockerAt(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) {
   }
 }
 
-function docker(env: NodeJS.ProcessEnv, ...args: string[]) {
-  return dockerAt("deploy/local", env, ...args);
-}
-
 function read<T>(path: string): T {
   try {
     if (!fileProblem(path)) return JSON.parse(readFileSync(path, "utf8"));
@@ -226,21 +253,31 @@ export function requireClear(at: Places) {
   if (!incidentClear(at)) throw new Refused("Check the incident register.");
 }
 
-export function watchIncident(at: Places, stop: () => void) {
-  const path = registerPath(at);
-  const check = () => {
-    if (!incidentClear(at)) stop();
-  };
+export function watchPath(path: string, check: () => void) {
   watchFile(path, { interval: 250, persistent: false }, check);
-  check();
   return () => unwatchFile(path, check);
 }
 
-export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.dirname) {
-  return selection(at, env, cwd, "clear");
+export function watchIncident(at: Places, stop: () => void, watch = watchPath) {
+  const check = () => {
+    if (!incidentClear(at)) stop();
+  };
+  const end = watch(registerPath(at), check);
+  check();
+  return end;
 }
 
-function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, action: "clear" | "confirm" | "stop") {
+export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.dirname, run = dockerAt) {
+  return selection(at, env, cwd, "clear", run);
+}
+
+export function selection(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  action: "clear" | "confirm" | "stop",
+  run: typeof dockerAt = dockerAt,
+) {
   const required = action === "clear" ? "clear" : "open";
   const root = directory(at);
   if (!present(root)) {
@@ -277,12 +314,12 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, action: "cle
     throw new Refused("The incident register does not clear this installation.");
   // Compose may have read COMPOSE_FILE from .env. Keep those overlays, in order.
   const { FACTORY_TOKEN: _token, ...settings } = env;
-  const variables = dockerAt(cwd, settings, "compose", "config", "--environment");
+  const variables = run(cwd, settings, "compose", "config", "--environment");
   const files = env.COMPOSE_FILE ?? /^COMPOSE_FILE=(.+)$/m.exec(variables)?.[1] ?? "compose.yaml";
   if (path.includes(":") || (env.COMPOSE_PATH_SEPARATOR && env.COMPOSE_PATH_SEPARATOR !== ":"))
     throw new Refused("Maintenance needs colon-separated Compose files.");
   const chosen = { ...settings, COMPOSE_FILE: files.endsWith(`:${path}`) ? files : `${files}:${path}` };
-  const config = dockerAt(cwd, chosen, "compose", "config", "--format", "json");
+  const config = run(cwd, chosen, "compose", "config", "--format", "json");
   const resolved = JSON.parse(config);
   if (!isDeepStrictEqual(resolved["x-factory"], pair) || resolved.name !== pair.project)
     throw new Refused("Cannot identify the selected stack.");
@@ -296,7 +333,7 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, action: "cle
   const mount = resolved.services.postgres.volumes.find((v: { target: string }) => v.target === "/var/lib/postgresql");
   if (db?.name !== volume || !db.external || mount?.type !== "volume" || mount.source !== "postgres-data")
     throw new Refused("Compose does not use the selected database.");
-  const [found] = JSON.parse(dockerAt(cwd, settings, "volume", "inspect", volume));
+  const [found] = JSON.parse(run(cwd, settings, "volume", "inspect", volume));
   if (
     !pair.created ||
     found?.Name !== volume ||
@@ -307,18 +344,18 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, action: "cle
   return { at: { ...at, data }, env: managed, config, volume, pair: { ...pair, volume } };
 }
 
-async function stopped(at: Places, env: NodeJS.ProcessEnv) {
-  const problems = await previousStart(at, env, "stopped");
+async function stopped(at: Places, env: NodeJS.ProcessEnv, system: MaintenanceSystem) {
+  const problems = await (system.previousStart ?? previousStart)(at, env, "stopped");
   if (problems.length) throw new Refused(problems.join("\n"));
 }
 
 // Explicit adoption only. A missing register must never be recreated by a start.
-async function adopt(at: Places, env: NodeJS.ProcessEnv) {
+async function adopt(at: Places, env: NodeJS.ProcessEnv, system: MaintenanceSystem) {
   using _lock = onlyStart(at);
-  await stopped(at, env);
-  const config = docker(env, "compose", "config", "--format", "json");
+  await stopped(at, env, system);
+  const config = (system.docker ?? dockerAt)("deploy/local", env, "compose", "config", "--format", "json");
   const resolved = JSON.parse(config);
-  const saved = verifiedStorage(at, config, env, "down");
+  const saved = verifiedStorage(at, config, env, "down", system.docker);
   const volume = resolved.volumes["postgres-data"].name;
   const created = saved.volumes.find((v) => v.name === volume)?.created;
   if (!created) throw new Refused("The database is missing.");
@@ -332,7 +369,7 @@ async function adopt(at: Places, env: NodeJS.ProcessEnv) {
     join(root, "selection.json"),
     JSON.stringify(override({ ...identity, data: "data", project: resolved.name, created }, volume)),
   );
-  console.log("Run up once to record the managed stack before using resume or backup.");
+  (system.output ?? console).log("Run up once to record the managed stack before using resume or backup.");
 }
 
 export function cancelResume(at: Places) {
@@ -344,7 +381,7 @@ export function cancelResume(at: Places) {
 }
 
 // Only the ready supervisor can acknowledge a temporary stop. A stale request cannot stop its successor.
-export function acceptPause(at: Places, id: string, stop: AbortController) {
+export function acceptPause(at: Places, id: string, stop: AbortController, watch = watchPath) {
   const request = join(directory(at), id);
   const accept = () => {
     try {
@@ -355,9 +392,9 @@ export function acceptPause(at: Places, id: string, stop: AbortController) {
       console.error("Could not record a maintenance stop.");
     }
   };
-  watchFile(request, { interval: 250, persistent: false }, accept);
+  const end = watch(request, accept);
   accept();
-  return () => unwatchFile(request, accept);
+  return end;
 }
 
 export function restartRequested(at: Places, pair: Pair) {
@@ -367,14 +404,15 @@ export function restartRequested(at: Places, pair: Pair) {
   return true;
 }
 
-async function pauseRunning(at: Places, pair: Pair, id: string | undefined) {
+async function pauseRunning(at: Places, pair: Pair, id: string | undefined, system: MaintenanceSystem) {
   if (!id || !uuid.test(id)) throw new Refused("Cannot identify the running launcher.");
   const request = join(directory(at), id);
   if (present(pending(at))) throw new Refused("A maintenance stop is already pending.");
   writeFileSync(request, JSON.stringify(pair), { flag: "wx", mode: 0o600, flush: true });
   try {
-    const until = Date.now() + 360_000;
-    while (Date.now() < until) {
+    const now = system.now ?? Date.now;
+    const until = now() + 360_000;
+    while (now() < until) {
       const current = JSON.parse(readFileSync(at.running, "utf8"))[0];
       if (!current && restartRequested(at, pair)) {
         // The launcher clears running.json just before releasing the lock.
@@ -384,12 +422,53 @@ async function pauseRunning(at: Places, pair: Pair, id: string | undefined) {
           if (!(error instanceof Refused)) throw error;
         }
       } else if (current?.maintenance !== id || (!present(request) && !present(pending(at)))) break;
-      await pause(250);
+      await (system.sleep ?? pause)(250);
     }
     throw new Refused("The maintenance stop was cancelled or timed out.");
   } finally {
     rmSync(request, { force: true });
   }
+}
+
+interface MaintenanceChild {
+  pid: number | undefined;
+  done: Promise<number | null>;
+  release?: (go: string) => void;
+  group: (signal: NodeJS.Signals | 0) => boolean;
+}
+
+function maintenanceChild(command: string[], env: NodeJS.ProcessEnv): MaintenanceChild {
+  const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
+    env,
+    stdio: ["inherit", "inherit", "inherit", "pipe"],
+    detached: true,
+  });
+  const { pid } = child;
+  const gate = child.stdio[3];
+  const release =
+    gate instanceof Socket
+      ? (go: string) => {
+          gate.end(go);
+        }
+      : undefined;
+  if (gate instanceof Socket) gate.on("error", () => {});
+  return {
+    pid,
+    done: once(child, "exit").then(
+      ([code]) => code,
+      () => null,
+    ),
+    ...(release && { release }),
+    group(signal) {
+      if (!pid) return false;
+      try {
+        return process.kill(-pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+        throw error;
+      }
+    },
+  };
 }
 
 // Keep the lock through inspection, shutdown and the last process in the command's group.
@@ -400,89 +479,84 @@ async function runLocked(
   volume: string,
   kind: "backup" | "update",
   prepare: () => Promise<void>,
+  system: MaintenanceSystem,
 ) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  let pid: number | undefined;
+  let child: MaintenanceChild | undefined;
   let interrupted = false;
   let timer: NodeJS.Timeout | undefined;
-  const group = (signal: NodeJS.Signals | 0) => {
-    if (!pid) return false;
-    try {
-      return process.kill(-pid, signal);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw error;
-    }
-  };
+  const group = (signal: NodeJS.Signals | 0) => child?.group(signal) ?? false;
   const stop = () => {
     interrupted = true;
     if (!timer && group("SIGTERM")) timer = setTimeout(() => group("SIGKILL"), 5000);
   };
-  const unwatch = watchIncident(at, stop);
-  for (const signal of signals) process.on(signal, stop);
+  const unwatch = watchIncident(at, stop, system.watch);
+  if (system.signal) system.signal.addEventListener("abort", stop);
+  else for (const signal of signals) process.on(signal, stop);
   try {
     await prepare();
     if (interrupted || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
     // A launcher that didn't stop cleanly stays on record, so nothing resumes by itself after it.
     const before = present(at.running) ? read<readonly Launcher[]>(at.running).filter(({ group }) => !group) : [];
-    const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
-      env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
-      stdio: ["inherit", "inherit", "inherit", "pipe"],
-      detached: true,
-    });
-    pid = child.pid;
-    const exit = once(child, "exit").catch(() => [null]);
-    const gate = child.stdio[3];
-    if (pid && gate instanceof Socket) {
+    const commandEnv = { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume };
+    child = (system.spawn ?? maintenanceChild)(command, commandEnv);
+    const { pid, release } = child;
+    if (pid && release) {
       // A stop can end it before it is let go.
-      gate.on("error", () => {});
       let go = "";
       try {
-        const since = await commandStart(pid);
+        const since = await (system.commandStart ?? commandStart)(pid);
         if (!since) throw new Refused("Cannot identify the maintenance command, so it was not started.");
         writePrivate(at.running, JSON.stringify([...before, { name: kind, pid, since, group: true }]));
         go = "go\n";
       } finally {
-        gate.end(go);
+        release(go);
       }
     }
-    const [code] = await exit;
+    const code = await child.done;
     // The foreground command can exit while a helper is still writing.
     if (group(0)) stop();
-    while (group(0)) await pause(50);
+    while (group(0)) await (system.sleep ?? pause)(50);
     writePrivate(at.running, JSON.stringify(before));
     if (interrupted || code !== 0 || !incidentClear(at)) throw new Refused("Maintenance command failed.");
   } finally {
     unwatch();
     clearTimeout(timer);
+    system.signal?.removeEventListener("abort", stop);
     for (const signal of signals) process.off(signal, stop);
   }
 }
 
-export async function offline(home: Places, input: NodeJS.ProcessEnv, command: string[], kind: "backup" | "update") {
+export async function offline(
+  home: Places,
+  input: NodeJS.ProcessEnv,
+  command: string[],
+  kind: "backup" | "update",
+  system: MaintenanceSystem = {},
+) {
   const { FACTORY_TOKEN: _token, ...settings } = input;
   const backup = kind === "backup";
   // The shell that holds the command back would take it for an option of its own.
   if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
-  using _command = onlyMaintenance(home);
-  const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
+  using _command = onlyMaintenance(home, system.openLock);
+  const { at, env, config, volume, pair } = selected(home, settings, "deploy/local", system.docker);
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
   if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
-  const launcher = backup ? await waitForAdditions(at, "backup", Date.now() + 5000) : undefined;
+  const launcher = backup ? await waitForAdditions(at, "backup", (system.now ?? Date.now)() + 5000, system) : undefined;
   using _offline = launcher ? undefined : onlyStart(at);
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
   const files = await projectFiles(at, env, !backup, !launcher);
   const projects = servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {
-    const found = await blockers(at, stack, projects);
+    const found = await blockers(at, stack, projects, [], system.inventory, system.inspect);
     if (found.length) throw new Refused(`Backup deferred: ${found.join(", ")}.`);
   };
-  const running = launcher && verifiedStorage(at, config, env, "running");
+  const running = launcher && verifiedStorage(at, config, env, "running", system.docker);
   const verify = async (saved: ReturnType<typeof verifiedStorage>) => {
     if (running && (running.projectId !== saved.projectId || running.projectDigest !== saved.projectDigest))
       throw new Refused("The project selection changed during backup.");
-    const build = await readBuild(env);
+    const build = await (system.build ?? readBuild)(env);
     if (
       !build ||
       build.build !== build.commit.slice(0, 12) ||
@@ -496,15 +570,32 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
     await idle();
     requireClear(at);
   }
-  using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance) : undefined;
-  await runLocked(at, env, command, volume, kind, async () => {
-    await stopped(at, env);
-    if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
-      throw new Refused("The project files changed during backup.");
-    if (selected(home, settings, "deploy/local").config !== config) throw new Refused("The installation changed.");
-    const inspect = backup ? idle : () => waitForUpdate(undefined, projects, () => blockers(at, stack, projects), 0);
-    await inspectOffline(at, env, config, inspect, backup ? verify : undefined);
-  });
+  using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance, system) : undefined;
+  await runLocked(
+    at,
+    env,
+    command,
+    volume,
+    kind,
+    async () => {
+      await stopped(at, env, system);
+      if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
+        throw new Refused("The project files changed during backup.");
+      if (selected(home, settings, "deploy/local", system.docker).config !== config)
+        throw new Refused("The installation changed.");
+      const inspect = backup
+        ? idle
+        : () =>
+            waitForUpdate(
+              undefined,
+              projects,
+              () => blockers(at, stack, projects, [], system.inventory, system.inspect),
+              0,
+            );
+      await inspectOffline(at, env, config, inspect, backup ? verify : undefined, system);
+    },
+    system,
+  );
 }
 
 async function inspectOffline(
@@ -512,11 +603,14 @@ async function inspectOffline(
   env: NodeJS.ProcessEnv,
   config: string,
   inspect: () => Promise<void>,
-  verify?: (saved: ReturnType<typeof verifiedStorage>) => Promise<void>,
+  verify: ((saved: ReturnType<typeof verifiedStorage>) => Promise<void>) | undefined,
+  system: MaintenanceSystem,
 ) {
+  const docker = (env: NodeJS.ProcessEnv, ...args: string[]) =>
+    (system.docker ?? dockerAt)("deploy/local", env, ...args);
   const state = stackState(config, docker(env, "compose", "ps", "--format", "json"), true);
   if (state === "unclear") throw new Refused("Cannot verify the maintenance stack.");
-  const before = verifiedStorage(at, config, env, state === "up" ? "running" : "down");
+  const before = verifiedStorage(at, config, env, state === "up" ? "running" : "down", system.docker);
   await verify?.(before);
   if (state === "up") docker(env, "compose", "down");
   try {
@@ -525,12 +619,12 @@ async function inspectOffline(
       requireClear(at);
       docker(env, ...resumeCommand(phase).slice(1));
     }
-    verifiedStorage(at, config, env, "inspection");
+    verifiedStorage(at, config, env, "inspection", system.docker);
     await inspect();
   } finally {
     docker(env, "compose", "down");
   }
-  const after = verifiedStorage(at, config, env, "down");
+  const after = verifiedStorage(at, config, env, "down", system.docker);
   await verify?.(after);
 }
 
@@ -539,32 +633,43 @@ async function inspectOffline(
 export async function incidentStack(
   home: Places,
   settings: NodeJS.ProcessEnv,
-  confirm?: (stack: ReturnType<typeof readStack>, states: Awaited<ReturnType<typeof projectDirectory>>) => ChildProcess,
+  confirm?: (
+    stack: ReturnType<typeof readStack>,
+    states: Awaited<ReturnType<typeof projectDirectory>>,
+  ) => IncidentChild,
+  system: MaintenanceSystem = {},
 ) {
-  const { at, env, config: managed } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop");
+  const docker = (env: NodeJS.ProcessEnv, ...args: string[]) =>
+    (system.docker ?? dockerAt)("deploy/local", env, ...args);
+  const {
+    at,
+    env,
+    config: managed,
+  } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop", system.docker);
   const config = managed ?? docker(env, "compose", "config", "--format", "json");
   if (!managed && read<{ compose: string }>(join(at.home, "installation.json")).compose !== JSON.parse(config).name)
     throw new Refused("Cannot identify the stack.");
   docker(env, "compose", "down");
-  await stopped(at, env);
+  await stopped(at, env, system);
   if (!confirm) return;
-  verifiedStorage(at, config, env, "down");
+  verifiedStorage(at, config, env, "down", system.docker);
   // Wait for the interrupted command to exit before taking Postgres down. Never interrupt cleanup.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   let interrupted = false;
-  let child: ChildProcess | undefined;
+  let child: IncidentChild | undefined;
   let timer: NodeJS.Timeout | undefined;
   const stop = () => {
     interrupted = true;
     if (!timer && child?.kill("SIGTERM")) timer = setTimeout(() => child?.kill("SIGKILL"), 5000);
   };
-  const wait = async (command: ChildProcess, cleanup = false) => {
+  const wait = async (command: IncidentChild, cleanup = false) => {
     if (!cleanup) child = command;
     const [code] = await once(command, "close");
     child = undefined;
     if (interrupted || code !== 0) throw new Refused("Incident confirmation failed.");
   };
   const compose = (args: string[], timeout: number) =>
+    system.incidentChild?.(args, env) ??
     spawn("docker", args, {
       cwd: "deploy/local",
       env,
@@ -573,12 +678,13 @@ export async function incidentStack(
       timeout,
       killSignal: "SIGKILL",
     });
-  for (const signal of signals) process.on(signal, stop);
+  if (system.signal) system.signal.addEventListener("abort", stop);
+  else for (const signal of signals) process.on(signal, stop);
   try {
     await wait(compose(resumeCommand(["postgres"]).slice(1), 330_000));
-    verifiedStorage(at, config, env, "postgres");
+    verifiedStorage(at, config, env, "postgres", system.docker);
     const stack = readStack(config);
-    const states = await projectDirectory(databaseEnv(at, stack));
+    const states = await (system.directory ?? projectDirectory)(databaseEnv(at, stack));
     if (interrupted) throw new Refused("Incident confirmation failed.");
     await wait(confirm(stack, states));
   } finally {
@@ -586,30 +692,33 @@ export async function incidentStack(
     try {
       await wait(compose(["compose", "down"], 30_000), true);
     } finally {
+      system.signal?.removeEventListener("abort", stop);
       for (const signal of signals) process.off(signal, stop);
     }
   }
 }
 
-async function main() {
+export function checkIncident(at: Places) {
+  return !(present(at.home) && folderProblem(at.home)) && incidentClear(at);
+}
+
+export async function maintenanceCommand(args: string[], input: NodeJS.ProcessEnv, system: MaintenanceSystem = {}) {
   try {
-    const at = places();
-    const [action, ...command] = process.argv.slice(2);
-    if (action === "check-incident" && !command.length) {
-      if ((present(at.home) && folderProblem(at.home)) || !incidentClear(at)) process.exitCode = 1;
-      return;
-    }
+    const at = places(undefined, input);
+    const [action, ...command] = args;
+    if (action === "check-incident" && !command.length) return checkIncident(at) ? 0 : 1;
     const problem = folderProblem(at.home);
     if (problem) throw new Refused(problem);
-    const { FACTORY_TOKEN: _token, ...env } = process.env;
-    if (action === "init" && !command.length) await adopt(at, env);
+    const { FACTORY_TOKEN: _token, ...env } = input;
+    if (action === "init" && !command.length) await adopt(at, env, system);
     else if (action === "stop" && !command.length) cancelResume(at);
-    else if (action === "backup" && command.length) await offline(at, env, command, "backup");
+    else if (action === "backup" && command.length) await offline(at, env, command, "backup", system);
     else throw new Refused("Usage: maintenance.ts init|stop|backup COMMAND [ARG...]");
+    return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Maintenance failed.");
-    process.exitCode = 1;
+    (system.output ?? console).error(error instanceof Error ? error.message : "Maintenance failed.");
+    return 1;
   }
 }
 
-if (import.meta.main) void main();
+if (import.meta.main) process.exitCode = await maintenanceCommand(process.argv.slice(2), process.env);

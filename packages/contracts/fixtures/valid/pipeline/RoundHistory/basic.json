@@ -1,0 +1,10 @@
+{
+  "value": {
+    "count": 3,
+    "ends": [
+      { "reason": "sent_back" },
+      { "reason": "local_fix", "headRevision": "0123456789abcdef0123456789abcdef01234567" },
+      { "reason": "sent_back" }
+    ]
+  }
+}
