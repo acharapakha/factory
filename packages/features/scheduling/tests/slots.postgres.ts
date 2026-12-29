@@ -420,6 +420,28 @@ test("projects share the places of the host, and one with nothing at work still 
   assert.equal((await winner.admit({ ...run, requestId: "again" })).variant, "unavailable");
 });
 
+// Why: a run can be recorded as ended while its sandbox still runs.
+test("a cancelled run keeps its place from other projects until its host is clean", async (t) => {
+  const [lost, other] = [await setup(t, ["main"]), await setup(t, ["main"])];
+  const admit = async ({ call, attempt }: typeof lost, id: string) =>
+    (await call["scheduling.admit.v1"]({ ...(await attempt(id)), requestId: id, profileId: "main" })).variant;
+  for (const project of [lost, other]) {
+    await project.limit(9);
+    await project.pool("main", 2);
+  }
+  assert.equal(await admit(lost, "one"), "granted");
+  await lost.worked("one");
+  await lost.asOwner(
+    `insert into public.stage_turns select project_id,item_id,traversal_id,'review',1,false,true,now(),'claim',now(),null
+     from public.runs`,
+  );
+  await lost.cancel("one");
+  assert.equal(await admit(other, "two"), "granted");
+  assert.equal(await admit(other, "three"), "unavailable");
+  await lost.asOwner("update public.stage_turns set active=false,released_at=now()");
+  assert.equal(await admit(other, "four"), "granted");
+});
+
 test("two agents can share a profile and keep their places between turns", async (t) => {
   const { call, attempt, pool, limit } = await setup(t, ["main", "other"]);
   await limit(3);

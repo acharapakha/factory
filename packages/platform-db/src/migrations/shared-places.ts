@@ -1,6 +1,7 @@
 import type { Expansion } from "../schema.ts";
 
-// A stage gives its turn back once its host is clean, so a slot that a lost run left behind stops counting then.
+// A stage gives its turn back once its host is clean, so a slot that a lost run left behind counts until then, also
+// when the run was recorded as ended before. A run without a turn counts until it ends.
 // Row security shows a transaction one project. Only the count of the others leaves this function.
 // The lock orders grants of all projects on one host. It is the last one that a grant takes.
 const body = `
@@ -17,9 +18,9 @@ begin
    join public.capacity_pools p using(project_id,pool_id)
    join public.run_fences f using(project_id,run_id)
    where p.host_id=$1 and r.reservation_id is not null and r.released_at is null
-     and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')
-     and not exists(select from public.runs u join public.stage_turns t using(project_id,item_id,traversal_id)
-       where u.run_id=r.run_id and not t.active);
+     and coalesce((select bool_or(t.active)
+       from public.runs u join public.stage_turns t using(project_id,item_id,traversal_id) where u.run_id=r.run_id),
+       f.run_state->>'tag' not in ('completed','failed','superseded','cancelled'));
   total := total+found;
  end loop;
  execute format('set local app.project_id=%L',own);
