@@ -9,7 +9,7 @@ A connector is the code between the factory and one tool. Its kind is `work-sour
 
 1. **Read the description of the tool**: an OpenAPI file, a schema, or a command line program with its help. Ask the user where it is if you can't find it. Don't guess what it doesn't say.
 2. **Read the guide of the kind**: `connector guide <kind>`, in MCP `factory_connector_guide`. It has the types of the interface and, for `work-source`, the smallest connector that passes.
-3. **Write three files** in `.factory/own/connectors/<id>/` in the user's home folder, the own layer:
+3. **Write three files** in `own/connectors/<id>/` in the factory's folder, the own layer. That folder is `FACTORY_HOME`, or `~/.factory` if it isn't set:
    - `connector.yaml` with the lines `id: <id>` and `kind: <kind>`.
    - `index.ts`, the connector. For a tracker, export a plain object named `connector` of type `WorkSourceConnector` with `id`, `title` and `open({ connectorInstanceId, allowedTeamIds, secret })`. Return the work source from `open`, using the instance ID and limiting access to the allowed teams. Keep the tool's server address as a constant in this file and keep its calls behind one small interface.
    - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool. If a tracker gives out the IDs of labels, accounts and webhooks itself, add `idFor(name)`: the tool's ID for a name that the suite uses, the same one each time. If one change of a ticket takes several requests, `setFault("post_commit_ambiguous", writes)` says after how many of them the reply is lost.
