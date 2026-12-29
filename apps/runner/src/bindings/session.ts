@@ -6,10 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
-import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
-import { agyProvider, agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
-import { claudeProvider, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
-import { codexProvider, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
+import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
+import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
+import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -26,6 +25,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
+import type { ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -161,6 +161,10 @@ function startObserver() {
   return new Worker(new URL("./observer.ts", import.meta.url));
 }
 
+export type OwnRuntime = (
+  options: Parameters<SessionHostOptions["createRuntime"]>[0] & { program: string },
+) => ReturnType<SessionHostOptions["createRuntime"]>;
+
 interface SessionDependencies {
   scanner?: typeof openScanner;
   createHost?: typeof createSessionHost;
@@ -200,6 +204,7 @@ export async function openSessionHost(
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
   dependencies: SessionDependencies = {},
+  ownProviders: readonly { connector: ProviderConnector<OwnRuntime>; program: string }[] = [],
 ) {
   const { dataRoot, live, proxy, image, claudeProgram, ownRoot } = settings;
   const accountEmails = await readAccountEmails(settings.accountFile);
@@ -256,11 +261,13 @@ export async function openSessionHost(
     ),
   );
   const providers = new Set<string>(Object.values(profiles).map(({ provider }) => provider));
-  const questions = [
+  const configured = [
     { connector: claudeProvider, program: claudeProgram },
     { connector: codexProvider, program: settings.codexProgram },
     { connector: agyProvider, program: settings.agyProgram },
-  ].flatMap(({ connector, program }) => {
+    ...ownProviders,
+  ];
+  const questions = configured.flatMap(({ connector, program }) => {
     const ask = connector.ask?.bind(connector);
     return program && ask && providers.has(connector.id) ? [{ program, ask }] : [];
   });
@@ -283,15 +290,12 @@ export async function openSessionHost(
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
     fragmentedText(provider) {
-      return PROVIDERS.find(({ id }) => id === provider)?.fragmentedText === true;
+      return configured.find(({ connector }) => connector.id === provider)?.connector.fragmentedText === true;
     },
     createRuntime(options) {
-      if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
-      if (options.provider === "codex" && settings.codexProgram)
-        return codexRuntime({ ...options, program: settings.codexProgram });
-      if (options.provider === "agy" && settings.agyProgram)
-        return agyRuntime({ ...options, program: settings.agyProgram });
-      throw new Error("No program configured");
+      const entry = configured.find(({ connector }) => connector.id === options.provider);
+      if (!entry?.program) throw new Error("No program configured");
+      return entry.connector.open({ ...options, program: entry.program });
     },
     containers: {
       ...containers.value,

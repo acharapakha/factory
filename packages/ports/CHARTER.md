@@ -166,8 +166,16 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `remove(scope)` removes these folders and nothing else of the run. `not_emptied` means that the agent left folders the host can't open.
 - `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on local Git fixtures and checks for no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
 - `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
-- `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`. The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network. For work sources, the same locked process checks the shape of the `connector` export and compares its ID to the folder name before running the suite. A folder that holds a symbolic link is refused, since the lock would follow it. Exit 0 means every case passed; 1 means a failed case or a refusal. The connector shares the suite's process, so the result is no proof against one written to fake it.
-- `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes. The command line program reads these files and each port's `src/<kind>` types by path.
+- `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`.
+  The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network.
+  The locked process checks the shape of the named `connector` export and compares its ID to the folder name before running the suite.
+  For worker runtimes it also takes the provider stand-in from `provider()` in `conformance.ts` and runs the cases shared with `providerConformance`, reporting models, signed out and quota as unchecked.
+  A folder that holds a symbolic link is refused, since the lock would follow it.
+  Exit 0 means every checked case passed.
+  Exit 1 means a failed case or a refusal.
+  The connector shares the suite's process, so the result is no proof against one written to fake it.
+- `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes.
+  The command line program reads these files, each port's `src/<kind>` types and the provider suite by path.
 - Other ports join as entries when the parts that need them land.
 
 ## State

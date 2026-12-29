@@ -13,6 +13,10 @@ const own = join(home, ".factory/own/connectors");
 let agent: Awaited<ReturnType<typeof toolClient>>;
 
 const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, folder, collect) => {
+  if (kind === "worker-runtime") {
+    collect("Not checked: models, signed out, quota.\n");
+    return { late: false, passed: true };
+  }
   expect(kind).toBe("work-source");
   const source = readFileSync(join(folder, "index.ts"), "utf8");
   if (source.includes('throw new Error("broken at the end")')) {
@@ -70,6 +74,8 @@ describe("connector", () => {
     const runtime = await whole("connector_guide", { kind: "worker-runtime" });
     expect(runtime.text).toMatch(/name: build-connector[\s\S]*export interface WorkerRuntime/);
     expect(runtime.text).not.toMatch(/ConformanceRuntime/);
+    expect(runtime.text).toContain("export function providerConformance");
+    expect(runtime.text).toContain("export interface ConformanceProvider");
   });
 
   it("a check that passes says so", async () => {
@@ -77,6 +83,18 @@ describe("connector", () => {
     const { isError, json } = await agent.call("connector_check", { id: "connector-example" });
     expect(isError, JSON.stringify(json)).toBe(false);
     expect(json).toStrictEqual({ passed: true, message: "All cases passed: connector-example (work-source)." });
+  });
+
+  // Why: a successful local check must still tell the user which provider cases it leaves unchecked.
+  it("a worker-runtime check reports unchecked provider cases", async () => {
+    const folder = connector("local-agent");
+    writeFileSync(join(folder, "connector.yaml"), "kind: worker-runtime\n");
+    const { isError, json } = await agent.call("connector_check", { id: "local-agent" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json).toStrictEqual({
+      passed: true,
+      message: "Checked cases passed: local-agent (worker-runtime). Not checked: models, signed out, quota.",
+    });
   });
 
   it("a failed check gives the failed cases with their messages", async () => {

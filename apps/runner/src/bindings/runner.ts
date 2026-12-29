@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
+import { findModels, loadOwnProviders } from "@acharapakha/factory-connectors/providers";
 import {
   formats,
   type ProjectId,
@@ -19,6 +20,7 @@ import {
   type CheckReports,
   checkReports,
   NoAgent,
+  type OwnRuntime,
   openSessionHost,
   ProgramCheckFailed,
   runnerStopped,
@@ -303,11 +305,18 @@ async function hostRegistrations(
   const [shared] = "projects" in settings ? settings.projects.values() : [settings];
   if (!shared) throw new Error("Missing project host settings");
   const tracing = runnerTracing(shared, lifetime);
+  const own = await loadOwnProviders<OwnRuntime>(shared.ownRoot, report);
+  const programs = await findModels({ env: process.env, signal: AbortSignal.timeout(120_000), report, providers: own });
+  const ownProviders = own.flatMap((connector) => {
+    const found = programs.find(({ id }) => id === connector.id);
+    return found ? [{ connector, program: found.program }] : [];
+  });
   return recoverHosts(
     config,
     settings,
     report,
-    (host, id) => openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session),
+    (host, id) =>
+      openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session, ownProviders),
     undefined,
     dependencies.wait,
   );

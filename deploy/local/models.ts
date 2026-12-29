@@ -1,7 +1,7 @@
 // The models that every project uses, as the last full start found them.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findModels } from "../../packages/connectors/providers/src/index.ts";
+import { findModels, loadOwnProviders, PROVIDERS } from "../../packages/connectors/providers/src/index.ts";
 import { choosesModels, modelProfiles, parseWorkerProfiles } from "../../packages/features/projects/src/api/index.ts";
 import type { WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { fileProblem, type LocalProject, writePrivate } from "./factory.ts";
@@ -73,7 +73,8 @@ export async function refreshModels(
   }: { readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal; readonly find?: typeof findModels },
   say: (line: string) => void,
 ): Promise<Models> {
-  const latest = modelProfiles(await find({ env, signal, report: say }));
+  const own = await loadOwnProviders(join(home, "own"), say);
+  const latest = modelProfiles(await find({ env, signal, report: say, providers: [...PROVIDERS, ...own] }));
   signal.throwIfAborted();
   if (!Object.keys(latest).length) {
     say("No provider offers a model, so the projects keep the models they have.");

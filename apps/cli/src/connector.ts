@@ -27,7 +27,7 @@ function guide(kind: string): Outcome {
     `src/${kind}/index.ts`,
     ...(kind === "work-source"
       ? ["connector.yaml", "index.ts", "conformance.ts"].map((name) => `guide/work-source/${name}`)
-      : []),
+      : ["src/worker-runtime/conformance.ts", "src/conformance/provider.ts"]),
   ];
   if (!files.every((file) => fs.existsSync(path.join(ports, file))))
     return refused("guide_unavailable", `The guide's files are missing in ${ports}.`);
@@ -95,7 +95,8 @@ async function check(
   });
   if (late) return refused("check_timeout", `The check of ${id} took more than 2 minutes and was stopped.`);
   if (passed) {
-    const text = `All cases passed: ${id} (${kind}).`;
+    const skipped = kind === "worker-runtime" ? output.match(/^Not checked: [^\r\n]+\.$/gm)?.at(-1) : undefined;
+    const text = skipped ? `Checked cases passed: ${id} (${kind}). ${skipped}` : `All cases passed: ${id} (${kind}).`;
     return { status: "ok", data: { passed, message: text }, text };
   }
   // The report ends with the failed cases. A folder that can't be checked gets one sentence instead.

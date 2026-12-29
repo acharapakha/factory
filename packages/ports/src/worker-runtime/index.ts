@@ -283,3 +283,13 @@ export interface ProviderConnector<Open = unknown> {
   ): Promise<string | undefined>;
   readonly open: Open;
 }
+
+/** Checks the required fields of a provider's named export. */
+export function isProviderConnector(value: unknown): value is ProviderConnector {
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const fields = Object.getOwnPropertyDescriptors(value);
+  return (
+    ["id", "title", "install", "signIn"].every((key) => typeof fields[key]?.value === "string") &&
+    ["find", "models", "quota", "open"].every((key) => typeof fields[key]?.value === "function")
+  );
+}

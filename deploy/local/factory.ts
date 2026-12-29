@@ -59,7 +59,7 @@ import {
 import { readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
-import { connectorCommand } from "./connectors.ts";
+import { connectorCommand, machineConnectors } from "./connectors.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, inventory, launch } from "./launch.ts";
 import {
@@ -1995,7 +1995,7 @@ export async function factoryCommand(
     else if (command === "connector") {
       const refused = testVariables(env);
       if (refused.length > 0) throw new Error(refused.join("\n"));
-      output.log(await connectorCommand(rest, env));
+      output.log(await connectorCommand(rest, env, await machineConnectors(places(undefined, env).home, output.error)));
     } else if (
       (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")

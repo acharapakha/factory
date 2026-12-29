@@ -75,12 +75,78 @@ describe("check connector", () => {
     expect(loaded).toEqual(["index.ts"]);
   });
 
+  function runtimeFolder() {
+    const folder = join(connectorFolder(false), "local-agent");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "conformance.ts"), "");
+    return folder;
+  }
+
+  const providerEntry = (folder: string) => ({
+    ...entryFor(folder).connector,
+    install: "Install it.",
+    signIn: "Sign in to it.",
+    find: (env: Record<string, string>) => (env.PATH === "/bin" ? "/bin/agent" : undefined),
+    models() {
+      throw new Error("models must be skipped");
+    },
+    quota() {
+      throw new Error("quota must be skipped");
+    },
+  });
+
+  // Why: the local check still exercises runtime and provider cases that need only a stand-in.
   it("a worker runtime is checked against its own suite", async () => {
-    const run = await check("worker-runtime", connectorFolder(), (file) => {
+    const folder = runtimeFolder();
+    const connector = providerEntry(folder);
+    const run = await check("worker-runtime", folder, (file) => {
+      if (basename(file) === "index.ts") return { connector };
       expect(basename(file)).toBe("conformance.ts");
-      return { open: async () => openStandIn("lines") };
+      return {
+        open: async () => openStandIn("lines"),
+        provider: () => ({
+          connector,
+          env: { PATH: "/bin" },
+          signOut() {
+            throw new Error("signed out must be skipped");
+          },
+        }),
+      };
     });
     expect(run.status, run.output).toBe(0);
+    expect(run.output).toBe("Not checked: models, signed out, quota.\n");
+  });
+
+  // Why: a real program must stay outside the lock even when a provider case calls into the stand-in.
+  it("a worker runtime fails if it attempts to start a program while checked", async () => {
+    const folder = runtimeFolder();
+    const connector = providerEntry(folder);
+    const run = await check("worker-runtime", folder, (file, locked) =>
+      basename(file) === "index.ts"
+        ? { connector }
+        : {
+            open: async () => openStandIn("lines"),
+            provider: () => ({ connector: { ...connector, find: locked.startProgram }, env: {} }),
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain("Starting a program is restricted");
+  });
+
+  // Why: a provider must present the same named export and ID at check and startup.
+  it("refuses a worker runtime without its named export or with another ID", async () => {
+    const folder = runtimeFolder();
+    for (const [entry, message] of [
+      [{ open }, "must export a plain object `connector` with id, title and open."],
+      [{ connector: providerEntry("another-provider") }, "must use the folder name as its connector id."],
+    ] as const) {
+      const run = await check("worker-runtime", folder, (file) => {
+        expect(basename(file)).toBe("index.ts");
+        return entry;
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toBe(`${join(folder, "index.ts")} ${message}\n`);
+    }
   });
 
   it("an unknown kind is refused with the known ones", async () => {

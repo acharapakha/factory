@@ -3,6 +3,7 @@ import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import type { MergeRule } from "@acharapakha/factory-connectors/github";
+import { loadOwnProviders, providerSearchEnv } from "@acharapakha/factory-connectors/providers";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
@@ -154,10 +155,12 @@ const PROGRAMS = {
 const programOf = (provider: string) => Object.entries(PROGRAMS).find(([id]) => id === provider)?.[1];
 const titleOf = (provider = "") => programOf(provider)?.title ?? provider;
 
+type OpenProvider = (options: Parameters<typeof codexRuntime>[0]) => Pick<ReturnType<typeof codexRuntime>, "pins">;
+
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
 function programReader(
   program: string,
-  runtime: (typeof PROGRAMS)[keyof typeof PROGRAMS]["runtime"],
+  runtime: OpenProvider,
   profile: { provider: string; model: string; effort: string },
   helpers: boolean,
   line?: number,
@@ -219,6 +222,7 @@ function readProject(
   { roles, workTypes }: Packs,
   hosts: readonly CodeHostEntry[],
   trackers: readonly TrackerEntry[],
+  own: Awaited<ReturnType<typeof loadOwnProviders<OpenProvider>>>,
   env?: Env,
   refused?: ReadonlyMap<string, string>,
 ) {
@@ -266,6 +270,20 @@ function readProject(
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     const known = programOf(profile.provider);
     if (!known) {
+      const provider = own.find(({ id }) => id === profile.provider);
+      if (provider) {
+        let program: string | undefined;
+        try {
+          program = env ? provider.find(providerSearchEnv(env)) : undefined;
+        } catch {
+          return { id, read: async () => null };
+        }
+        const read =
+          program && isAbsolute(program)
+            ? programReader(program, provider.open.bind(provider), profile, helpers, project.profileLines[id])
+            : async () => null;
+        return { id, read };
+      }
       const titles = Object.values(PROGRAMS).map(({ title }) => title);
       throw new SetupProblem(
         `Profile ${id} names a provider that this factory has no connector for. It has one for ${titles.join(", ")}.`,
@@ -335,6 +353,7 @@ async function setUp(
     packs,
     hosts,
     trackers,
+    await loadOwnProviders<OpenProvider>(env.FACTORY_OWN_ROOT, console.error),
     env,
     refused,
   );
@@ -611,6 +630,7 @@ export async function projectCommand(
       { common, roles, workTypes },
       outside?.codeHosts ?? codeHosts,
       list,
+      await loadOwnProviders<OpenProvider>(env.FACTORY_OWN_ROOT, console.error),
       undefined,
       refused,
     );

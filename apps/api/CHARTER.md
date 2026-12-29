@@ -284,6 +284,9 @@ The `connector` of a project's `work-source` picks one by its name.
 Setup refuses each name that isn't in the list, also one that nothing uses yet.
 At its start the API looks at the first tracker of each project that it serves and can read, and names one that isn't in the list.
 Neither opens another tracker instead.
+Project setup and project check also recognize accepted worker-runtime connectors in `FACTORY_OWN_ROOT`.
+Setup uses the named connector to read the program pins of each own profile.
+
 The API, `project setup` and `project check` share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
 The folder name, the exported ID and the project's `connector` are identical.
 The API reports a waiting or refused connector at startup, and a project that needs it gets the same reason.
