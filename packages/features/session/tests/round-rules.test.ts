@@ -6,7 +6,7 @@ describe("round history in assembly rules", () => {
   const ends = [
     { reason: "change_checks_failed", headRevision: "aaaaaaa111" },
     { reason: "local_fix", headRevision: "bbbbbbb222" },
-    { reason: "ship_refused", headRevision: "ccccccc333" },
+    { reason: "ship_refused" },
   ];
   const writer = { writer: true, rules: "Ordinary writer rules" };
 
@@ -14,7 +14,7 @@ describe("round history in assembly rules", () => {
     const history = { count: 3, ends };
     const rules = rulesWithRoundHistory(writer, true, history);
     expect(rules).toStartWith(
-      "This ticket has gone round 3 times.\n- change_checks_failed (aaaaaaa)\n- local_fix (bbbbbbb)\n- ship_refused (ccccccc)\n",
+      "This ticket has gone round 3 times.\n- change_checks_failed (aaaaaaa)\n- local_fix (bbbbbbb)\n- ship_refused\n",
     );
     expect(rules).toContain("Before editing, find out why it keeps going round");
     expect(rules).toContain("choose exactly one");

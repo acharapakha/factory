@@ -537,6 +537,42 @@ describe("ticket rounds", () => {
     });
   });
 
+  it("enters implementation without the minimum pause after a restart with an open approval", async () => {
+    const fakes = changingHeads(3);
+    const record = fakes["pipeline.recordTransition.v1"];
+    if (!record) expect.unreachable();
+    let failedPauseAt: number | undefined;
+    const nextEntry = Promise.withResolvers<number>();
+    await lab.item(
+      { stagePlans: { implement: writer, ship: SHIP } },
+      {
+        ...fakes,
+        "pipeline.recordTransition.v1": async (input) => {
+          if (input.toState === "paused" && failedPauseAt === undefined) {
+            failedPauseAt = await lab.env.currentTimeMs();
+            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          }
+          if (failedPauseAt !== undefined && input.enteredStage?.stageId === "implement") {
+            nextEntry.resolve(await lab.env.currentTimeMs());
+          }
+          return record(input);
+        },
+      },
+      async (item) => {
+        await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
+        await item.sleep("1 minute");
+        await item.until("open approval", approvalPending);
+        expect((await item.command({ variant: "pause" })).variant).toBe("declined");
+        await item.sleep("2 minutes");
+        if (failedPauseAt === undefined) expect.unreachable();
+        expect(await nextEntry.promise).toBe(failedPauseAt);
+        await item.until("four counted round ends", (state) => state.roundHistory?.count === 4);
+        await item.command({ variant: "cancel" });
+        expect((await item.result()).item.tag).toBe("cancelled");
+      },
+    );
+  });
+
   it("cancels during the fourth-round pause on a new commit", async () => {
     await lab.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
       await item.until("round-four pause", (state) => state.roundHistory?.count === 3);

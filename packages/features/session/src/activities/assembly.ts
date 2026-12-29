@@ -149,8 +149,8 @@ export function rulesWithRoundHistory(
     history.count % 3 !== 0
   )
     return content.rules;
-  const ends = history.ends.map(
-    ({ reason, headRevision }) => `- ${reason} (${headRevision?.slice(0, 7) ?? "no commit"})`,
+  const ends = history.ends.map(({ reason, headRevision }) =>
+    headRevision ? `- ${reason} (${headRevision.slice(0, 7)})` : `- ${reason}`,
   );
   return [
     `This ticket has gone round ${history.count} times.`,

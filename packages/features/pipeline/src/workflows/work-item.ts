@@ -387,6 +387,8 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.stoppedRuns = [];
   state.unfinishable = null;
   state.awaitedEvidence = null;
+  // An approval must not stay answerable while nothing waits for it.
+  const count = state.approval?.state === "pending" ? 0 : (history?.count ?? 0);
   state.approval = null;
   state.operation = null;
   state.ciWaitUntil = null;
@@ -399,8 +401,8 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
   if (!waited || stored.headRevision !== state.round?.headRevision)
-    await waitForRound(run, reason, stored.headRevision, history?.count);
-  else if (history && history.count >= 3) await pauseBeforeRound(run, 0, history.count);
+    await waitForRound(run, reason, stored.headRevision, count);
+  else if (count >= 3) await pauseBeforeRound(run, 0, count);
   else await run.settle(allHandlersFinished);
   return true;
 }
