@@ -1,4 +1,4 @@
-// Helpers for the Antigravity check and manual release tests.
+// Helpers for the release tests that run by hand.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
