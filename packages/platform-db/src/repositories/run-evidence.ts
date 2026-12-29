@@ -84,6 +84,7 @@ async function evidence(
   check?: Check,
   limit = maxItemEvidence,
   objectiveRef?: string,
+  checks = returnedFindings,
 ): Promise<RunEvidence> {
   const { instanceId } = repository(ctx).actor;
   const [run] = await tx.query(sql.boundRun, runId);
@@ -117,7 +118,7 @@ async function evidence(
     citations,
     labels,
     artifacts,
-    checks: await returnedFindings(tx, run.itemId, artifacts),
+    checks: await checks(tx, run.itemId, artifacts),
     entries: content.entries.filter((e) => !hidden.has(contentKey("ledger", e.id))),
   };
   // Only private material is exempt from the check. Even an unreadable public entry can deny access.
@@ -135,9 +136,14 @@ async function evidence(
 async function returnedFindings(tx: Tx, itemId: string, artifacts: readonly sql.StoredArtifact[]) {
   const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.labels.sensitive);
   if (!findings.length) return [];
-  const returns = (await tx.query(ship.returns, itemId)).filter(
-    ({ kind }) => kind === "automatic_return" || kind === "review_return",
-  );
+  return matchingFindings(findings, await tx.query(ship.returns, itemId));
+}
+
+function matchingFindings(
+  findings: readonly sql.StoredArtifact[],
+  history: readonly Pick<ReturnType<typeof ship.returns.decode>, "kind" | "body">[],
+) {
+  const returns = history.filter(({ kind }) => kind === "automatic_return" || kind === "review_return");
   return findings
     .filter((a) => returns.some(({ body }) => body.artifactId === a.id && body.digest === a.digest))
     .map((a) => a.provenanceRef);
@@ -563,14 +569,28 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     }
     if ((await priorAnswer(tx, objectiveIdentity(logicalTurn))) !== undefined)
       invalid("The objective has no stored binding");
-    const stored = await evidence(ctx, tx, fence.runId);
     const [round] = await tx.query(sql.objectiveRound, fence.runId);
+    let history: readonly ReturnType<typeof ship.turnReturns.decode>[] = [];
+    const stored = await evidence(
+      ctx,
+      tx,
+      fence.runId,
+      undefined,
+      maxItemEvidence,
+      undefined,
+      async (tx, itemId, artifacts) => {
+        history = await tx.query(ship.turnReturns, itemId, round?.sequence ?? null);
+        return matchingFindings(
+          artifacts.filter((a) => a.mediaKind === "stage_finding" && a.labels.sensitive),
+          history,
+        );
+      },
+    );
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId, round?.sequence ?? null);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
     const [launch] = await tx.query(launchOf, ...execution(fence));
     if (!launch) invalid("Missing launch for turn");
     const reviewing = launch.review !== undefined;
-    const history = await tx.query(ship.returns, stored.run.itemId);
     const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.returnNote(body)] : []));
     const returns = history.map(({ kind, number, body }) => {
       const stored: Partial<Record<keyof ship.FindingReturnRecord, unknown>> = body;
@@ -591,7 +611,10 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       remarks,
       deliveries,
       earlierPasses,
-      round,
+      round: round && {
+        ...round,
+        priorReturns: history.reduce((max, row) => (row.prior ? Math.max(max, row.number) : max), 0),
+      },
       published: !reviewing && (await tx.query(hasPublication, stored.run.itemId)).length > 0,
       sentBack,
       returns,

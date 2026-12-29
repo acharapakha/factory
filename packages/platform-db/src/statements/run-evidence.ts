@@ -118,28 +118,18 @@ export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.As
   },
 );
 /** The round that contains the run's traversal, even after the route has moved past the entry. */
-export const objectiveRound = declare<[string], { sequence: number; startedAt: string; priorReturns: number }>(
+export const objectiveRound = declare<[string], { sequence: number; startedAt: string }>(
   "callback",
-  `select b.sequence,b.queued_at,coalesce((
-    select max((h.body->>'number')::int)
-    from public.ship_records h
-    left join public.stage_turns s on (s.project_id,s.item_id,s.traversal_id)=
-      (h.project_id,h.subject_id,h.body->>'traversalId')
-    left join public.approvals a on (a.project_id,a.item_id,a.approval_id)=
-      (h.project_id,h.subject_id,h.record_id) and h.kind='sent_back'
-    where (h.project_id,h.subject_id)=(r.project_id,r.item_id)
-      and ((h.kind in ('automatic_return','review_return') and s.sequence<b.sequence)
-        or (h.kind='sent_back' and a.opened_at<extract(epoch from b.queued_at)*1000))
-  ),0)::bigint as prior_returns
+  `select b.sequence,b.queued_at
   from public.runs r join public.items_projection i using(project_id,item_id)
   join public.stage_turns t using(project_id,item_id,traversal_id)
   join public.stage_turns b on (b.project_id,b.item_id)=(r.project_id,r.item_id) and b.sequence<=t.sequence
   where r.run_id=$1 and exists (
     select from jsonb_array_elements(i.route) step where step->'round'->>'traversalId'=b.traversal_id)
   order by b.sequence desc limit 1`,
-  ({ sequence, queued_at: at, prior_returns }) => {
+  ({ sequence, queued_at: at }) => {
     if (!(at instanceof Date)) throw new Error("Missing round start time");
-    return { sequence: counter(sequence), startedAt: at.toISOString(), priorReturns: counter(prior_returns) };
+    return { sequence: counter(sequence), startedAt: at.toISOString() };
   },
 );
 
