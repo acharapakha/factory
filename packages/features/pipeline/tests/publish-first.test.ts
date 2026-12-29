@@ -72,75 +72,95 @@ describe("a change that is published first", () => {
     });
   });
 
-  it("a proved push finishes its publication under the old approval before another round", async () => {
-    const { host, fakes } = publishing();
-    const store = healthy();
-    const { "pipeline.readRound.v1": read, "pipeline.recordTransition.v1": record } = store;
-    const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
-    if (!read || !record || !dispatch || !probe) expect.unreachable();
-    let shipment: RoundState["shipment"];
-    let sentPush: StepDispatchRequest | undefined;
-    await lab.item(
-      given,
-      {
-        ...store,
-        ...fakes,
-        "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
-        "pipeline.readRound.v1": async (input) => ({ ...(await read(input)), ...(shipment && { shipment }) }),
-        "pipeline.recordTransition.v1": async (input) => {
-          if (shipment && input.enteredStage)
-            throw ApplicationFailure.nonRetryable("SHIPMENT_PENDING", "stale_revision");
-          return record(input);
-        },
-        "effect.dispatch.v1": async (input) => {
-          const result = await dispatch(input);
-          if (input.stepId === "push") {
-            const {
-              operationId,
-              scope: { traversalId },
-              stepId,
-            } = input;
-            if (!traversalId) expect.unreachable();
-            sentPush = input;
-            shipment = { operationId, traversalId, stepId };
-            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
-          }
-          if (input.stepId === "pr" && shipment) {
-            const { publication: _, ...pending } = shipment;
-            shipment = pending;
-          }
-          return result;
-        },
-        "effect.probe.v1": async (input) => {
-          const result = await probe(input);
-          if (shipment && sentPush && input.stepId === "push") {
-            const { operationKey, approval } = sentPush;
-            if (!approval) expect.unreachable();
-            shipment = {
-              ...shipment,
-              stepId: "pr",
-              publication: { operationKey, approval: { ...approval, stepScopeDigest: stepDigest("pr", operationKey) } },
-            };
-          } else if (input.stepId === "pr") shipment = undefined;
-          return result;
-        },
-      },
-      async (item) => {
-        await approve(item, "publish-1");
-        await item.called("pipeline.readRound.v1");
-        await item.sleep("10 minutes");
-        await approve(item, "publish-1-next");
-        expect((await item.result()).item.tag).toBe("closed");
-        expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
-        const [push, pr, merge] = item.inputs("effect.dispatch.v1") as StepDispatchRequest[];
-        expect(pr?.scope).toEqual(push?.scope);
-        expect(pr?.approval?.approvalId).toBe(push?.approval?.approvalId);
-        expect(merge?.scope.traversalId).not.toBe(push?.scope.traversalId);
-        const moves = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
-        expect(moves.some((move) => move.toState === "failed")).toBe(false);
+  for (const legacy of [true, false]) {
+    it(
+      legacy
+        ? "a proved push finishes its publication under the old approval before another round"
+        : "a recovered publication goes on to merge in the same traversal",
+      async () => {
+        const { host, fakes } = publishing();
+        const store = healthy();
+        const { "pipeline.readRound.v1": read, "pipeline.recordTransition.v1": record } = store;
+        const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+        if (!read || !record || !dispatch || !probe) expect.unreachable();
+        let shipment: RoundState["shipment"];
+        let sentPush: StepDispatchRequest | undefined;
+        let completedPublication: RoundState["completedPublication"];
+        await lab.item(
+          given,
+          {
+            ...store,
+            ...fakes,
+            "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
+            "pipeline.readRound.v1": async (input) => ({
+              ...(await read(input)),
+              ...(shipment && { shipment }),
+              ...(completedPublication && { completedPublication }),
+            }),
+            "pipeline.recordTransition.v1": async (input) => {
+              if (shipment && input.enteredStage)
+                throw ApplicationFailure.nonRetryable("SHIPMENT_PENDING", "stale_revision");
+              return record(input);
+            },
+            "effect.dispatch.v1": async (input) => {
+              const result = await dispatch(input);
+              if (input.stepId === "push") {
+                const {
+                  operationId,
+                  scope: { traversalId },
+                  stepId,
+                } = input;
+                if (!traversalId) expect.unreachable();
+                sentPush = input;
+                shipment = { operationId, traversalId, stepId };
+                throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+              }
+              if (input.stepId === "pr" && shipment) {
+                const { publication: _, ...pending } = shipment;
+                shipment = pending;
+              }
+              return result;
+            },
+            "effect.probe.v1": async (input) => {
+              const result = await probe(input);
+              if (shipment && sentPush && input.stepId === "push") {
+                const { operationKey, approval } = sentPush;
+                if (!approval) expect.unreachable();
+                shipment = {
+                  ...shipment,
+                  stepId: "pr",
+                  publication: {
+                    operationKey,
+                    approval: { ...approval, stepScopeDigest: stepDigest("pr", operationKey) },
+                  },
+                };
+              } else if (input.stepId === "pr") {
+                if (!legacy && sentPush && shipment)
+                  completedPublication = { operationKey: sentPush.operationKey, traversalId: shipment.traversalId };
+                shipment = undefined;
+              }
+              return result;
+            },
+          },
+          async (item) => {
+            await approve(item, "publish-1");
+            await item.called("pipeline.readRound.v1");
+            await item.sleep("10 minutes");
+            await approve(item, "publish-1-next");
+            expect((await item.result()).item.tag).toBe("closed");
+            expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+            const [push, pr, merge] = item.inputs("effect.dispatch.v1") as StepDispatchRequest[];
+            expect(pr?.scope).toEqual(push?.scope);
+            expect(pr?.approval?.approvalId).toBe(push?.approval?.approvalId);
+            if (legacy) expect(merge?.scope.traversalId).not.toBe(push?.scope.traversalId);
+            else expect(merge?.scope.traversalId).toBe(push?.scope.traversalId);
+            const moves = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+            expect(moves.some((move) => move.toState === "failed")).toBe(false);
+          },
+        );
       },
     );
-  });
+  }
 
   // Why: a busy host says nothing about the change, and an owner can pause at any time. Neither may cost the ticket or
   // bring back the one approval for everything.

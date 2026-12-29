@@ -4,6 +4,8 @@ import { fixture, head, merged, old } from "./fakes.ts";
 
 type Fixture = ReturnType<typeof fixture>;
 const MINUTE = 60_000;
+const roundProbe = (f: Fixture, stepId: string) =>
+  f.api["effect.probe.v1"]({ operationId: f.store.op.operationId, scope: f.proposal.scope, stepId, from: "round" });
 
 /** Ships up to the step, whose sender then dies after its reservation was stored and before the call. */
 async function dies(f: Fixture, stepId: string) {
@@ -147,10 +149,76 @@ describe("recovery", () => {
     const recover = () => f.api["effect.probe.v1"]({ operationId, stepId, scope, from: "round" });
     await expect(recover()).resolves.toMatchObject({ code: "timeout" });
     await expect(recover()).resolves.toMatchObject({ code: "timeout" });
-    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["reconciling", "reserved"]);
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
     f.host.probeMerge = probe;
     await expect(recover()).resolves.toMatchObject({ variant: "present_matching" });
     expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["complete", "consumed", 3]);
+  });
+
+  it("closes a merge that never reached the host even after the base moves", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    f.remote.target = head;
+    f.host.probeMerge = async ({ repo, prNumber }) => ({
+      ok: true,
+      result: {
+        variant: "present_conflicting",
+        targetId: `${repo.owner}/${repo.name}#${prNumber}`,
+        difference: {
+          summary: "The base moved and the pull request is unmerged",
+          mismatches: [{ field: "baseSha", expected: f.store.op.source.baseRevision, actual: f.remote.target }],
+        },
+        evidence: { probe: "pr_merged_at_sha", merged: false, prNumber, observedAtMs: f.time.value },
+      },
+    });
+    f.time.value += 6 * MINUTE;
+    const proof = await roundProbe(f, "merge");
+    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "released", 2]);
+  });
+
+  it("closes a merge using the authoritative absence already recorded by the ordinary probe", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    f.time.value += 6 * MINUTE;
+    const proof = await f.probe("merge", "reconciling");
+    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
+    expect(uses(f)).toBe("released");
+    f.host.probeMerge = async () => expect.unreachable("the absence is already stored");
+    expect(await roundProbe(f, "merge")).toStrictEqual(proof);
+    expect(f.store.op.plan).toMatchObject({
+      tag: "abandoned",
+      decisionRef: "evidenceRef" in proof ? proof.evidenceRef : expect.unreachable(),
+    });
+    expect(uses(f)).toBe("released");
+  });
+
+  it("closes a definitively refused pull request after proving the push", async () => {
+    const f = fixture();
+    await f.ready();
+    const send = f.host.pushBranch;
+    f.host.pushBranch = async (input) => {
+      const result = await send(input);
+      f.store.failCommit = true;
+      return result;
+    };
+    await expect(f.dispatch(f.request())).rejects.toThrow(/commit_failed/);
+    expect(await roundProbe(f, "push")).toMatchObject({ variant: "present_matching" });
+    Object.assign(f.store.access, { access: "deny" });
+    expect(await f.dispatch(f.request("pr"))).toMatchObject({
+      receiptState: "denied",
+      recoveryRef: "access_withdrawn",
+    });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "consumed", 1]);
+  });
+
+  it("an unknown round probe keeps the operation and invocation as stored", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    const before = structuredClone(f.store.op);
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+    expect(f.store.op).toStrictEqual(before);
+    expect(uses(f)).toBe("reserved");
   });
 
   // A lost open response must recover the PR number by operation marker, without another creation.

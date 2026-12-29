@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { StepDispatchRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
+import type { ItemId, RoundState, StepDispatchRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
-import { healthy, Lab, SHIP, shippedType, stage, task } from "./harness.ts";
+import { healthy, Lab, SHIP, shippedType, stage, stepDigest, task } from "./harness.ts";
 
 const { nextRound } = decisions;
 const writer = stage(task("writer"));
@@ -145,6 +145,11 @@ describe("ticket rounds", () => {
         expect(item.inputs("effect.probe.v1")).toContainEqual(
           expect.objectContaining({ stepId: "merge", scope: expect.objectContaining({ itemId: item.itemId }) }),
         );
+        const polls = item.inputs("effect.probe.v1").length;
+        const writes = item.inputs("pipeline.recordTransition.v1").length;
+        await item.sleep("2 seconds");
+        expect(item.inputs("effect.probe.v1")).toHaveLength(polls);
+        expect(item.inputs("pipeline.recordTransition.v1")).toHaveLength(writes);
         await item.sleep("1 minute");
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         expect(records.filter((t) => t.enteredStage?.stageId === "implement")).toHaveLength(1);
@@ -159,6 +164,164 @@ describe("ticket rounds", () => {
           scope: merge.scope,
         });
         expect(item.inputs("pipeline.readRound.v1").length).toBeGreaterThan(1);
+      },
+    );
+  });
+
+  for (const answer of ["late", "stored", "absent"] as const) {
+    const absent = answer === "absent";
+    it(
+      absent
+        ? "ships once in the next round after proof of an unsent merge"
+        : `starts main repair after a ${answer} merge proof`,
+      async () => {
+        const { host, fakes } = restless(0, "broker");
+        const store = healthy();
+        const read = store["pipeline.readRound.v1"];
+        const dispatch = fakes["effect.dispatch.v1"];
+        const probe = fakes["effect.probe.v1"];
+        if (!read || !dispatch || !probe) expect.unreachable();
+        let lost: StepDispatchRequest | undefined;
+        let proved = false;
+        await lab.item(
+          { stagePlans: { implement: writer, ship: SHIP } },
+          {
+            ...store,
+            ...fakes,
+            "pipeline.readRound.v1": async (input) => {
+              const stored = await read(input);
+              if (!lost?.scope.traversalId) return stored;
+              if (proved) {
+                if (absent) return stored;
+                if (!lost.approval) expect.unreachable();
+                return {
+                  ...stored,
+                  mergedOperationId: lost.operationId,
+                  mergedAcceptance: {
+                    scope: lost.scope,
+                    operationKey: lost.operationKey,
+                    approvalId: lost.approval.approvalId,
+                    mergeStepId: lost.stepId,
+                  },
+                };
+              }
+              return {
+                ...stored,
+                shipment: { operationId: lost.operationId, traversalId: lost.scope.traversalId, stepId: "merge" },
+              };
+            },
+            "effect.dispatch.v1": async (input) => {
+              if (input.stepId !== "merge" || lost) return dispatch(input);
+              lost = input;
+              if (absent) host.base++;
+              else {
+                await dispatch(input);
+                proved = answer === "stored";
+              }
+              throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+            },
+            "effect.probe.v1": async (input) => {
+              if (input.from !== "round") return probe(input);
+              proved = true;
+              if (!absent) return probe(input);
+              return {
+                variant: "absent",
+                authoritative: true,
+                observedAt: "2026-12-29T00:00:00.000Z",
+                evidenceRef: "absence",
+              };
+            },
+            "gate.verifyMain.v1": async () =>
+              absent ? { variant: "passed" } : { variant: "failed", check: "unit", cause: "caused_here" },
+            "intake.startRepair.v1": async () => ({ variant: "started", repairItemId: "repair-example" as ItemId }),
+            "gate.verifyRepair.v1": async () => ({ variant: "repaired" }),
+          },
+          async (item) => {
+            await approve(item, "appr-1");
+            if (absent) await approve(item, "appr-1-next");
+            const result = await item.result();
+            expect(result.item.tag).toBe("closed");
+            expect(host.sent.filter((send) => send.endsWith(" merge"))).toHaveLength(1);
+            if (absent) {
+              const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+              expect(transitions.find((t) => t.enteredStage && t.reasonRef)?.reasonRef).toBe("merge_refused");
+            } else {
+              expect(result.lastEscalation).toBeNull();
+              const roundProbes = item.inputs("effect.probe.v1") as { from: string }[];
+              expect(roundProbes.filter(({ from }) => from === "round")).toHaveLength(answer === "stored" ? 0 : 1);
+              expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(1);
+              expect(item.inputs("intake.startRepair.v1")).toStrictEqual(item.inputs("gate.verifyMain.v1"));
+              expect(item.inputs("intake.startRepair.v1")).toHaveLength(1);
+            }
+          },
+        );
+      },
+    );
+  }
+
+  it("a refused PR after a recovered push starts the next round with the refusal", async () => {
+    const { host, fakes } = restless(0, "broker");
+    const store = healthy();
+    const read = store["pipeline.readRound.v1"];
+    const dispatch = fakes["effect.dispatch.v1"];
+    const probe = fakes["effect.probe.v1"];
+    if (!read || !dispatch || !probe) expect.unreachable();
+    let shipment: RoundState["shipment"];
+    let push: StepDispatchRequest | undefined;
+    await lab.item(
+      { stagePlans: { implement: writer, ship: SHIP } },
+      {
+        ...store,
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => ({ ...(await read(input)), ...(shipment && { shipment }) }),
+        "effect.dispatch.v1": async (input) => {
+          const {
+            operationId,
+            scope: { traversalId },
+            stepId,
+          } = input;
+          if (!push && stepId === "push" && traversalId) {
+            await dispatch(input);
+            push = input;
+            shipment = { operationId, traversalId, stepId };
+            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          }
+          if (stepId === "pr" && shipment?.operationId === operationId) {
+            shipment = undefined;
+            return {
+              operationId,
+              stepId,
+              receiptState: "denied",
+              recoveryRef: "access_withdrawn",
+              observationRefs: [],
+            };
+          }
+          return dispatch(input);
+        },
+        "effect.probe.v1": async (input) => {
+          if (!shipment || !push?.approval || input.stepId !== "push")
+            return { code: "probe_unavailable", retryable: true };
+          const { operationKey } = push;
+          shipment = {
+            ...shipment,
+            stepId: "pr",
+            publication: {
+              operationKey,
+              approval: { ...push.approval, stepScopeDigest: stepDigest("pr", operationKey) },
+            },
+          };
+          return probe(input);
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await item.called("effect.dispatch.v1", 2);
+        await item.sleep("1 minute");
+        const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(transitions.find((t) => t.enteredStage && t.reasonRef)?.reasonRef).toBe("access_withdrawn");
+        await item.command({ variant: "cancel" });
+        expect((await item.result()).item.tag).toBe("cancelled");
+        expect(host.sent).toStrictEqual(["op-key-1 push"]);
       },
     );
   });

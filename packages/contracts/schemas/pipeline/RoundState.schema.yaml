@@ -13,6 +13,14 @@ properties:
   implemented: { type: boolean, description: Whether the stored route has reached implementation. }
   headRevision: { $ref: "urn:factory:common:Id:1" }
   mergedOperationId: { $ref: "urn:factory:common:Id:1" }
+  mergedAcceptance: { $ref: "urn:factory:ship:RecordAcceptedInput:1" }
+  completedPublication:
+    type: object
+    additionalProperties: false
+    required: [operationKey, traversalId]
+    properties:
+      operationKey: { $ref: "urn:factory:common:Id:1" }
+      traversalId: { $ref: "urn:factory:common:Id:1" }
   shipment:
     type: object
     additionalProperties: false
@@ -22,7 +30,7 @@ properties:
       traversalId: { $ref: "urn:factory:common:Id:1" }
       stepId: { $ref: "urn:factory:common:Id:1" }
       publication:
-        description: The approved pull request step still owed after a proved push.
+        description: The next write under the original shipment approval.
         type: object
         additionalProperties: false
         required: [operationKey, approval]

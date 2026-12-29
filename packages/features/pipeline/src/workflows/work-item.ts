@@ -29,6 +29,7 @@ import {
   intakeEvaluation,
   isOver,
   migrationTarget,
+  type NextStage,
   nextRound,
   noteAnswer,
   planProblem,
@@ -39,7 +40,8 @@ import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import { roundsEnabled } from "./round-patch.ts";
-import { traverse } from "./traversal.ts";
+import { finishMerge } from "./ship-stage.ts";
+import { resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
@@ -229,7 +231,8 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
         return !isOver(state.item);
       }
       retry = true;
-    } catch {
+    } catch (error) {
+      if (error instanceof RoundEnded) reason = error.reason;
       retry = true;
     }
   }
@@ -242,7 +245,8 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   await run.cancelTasks("workflow_failed").catch(() => run.tellRuns("workflow_failed"));
   await run.runsClosed();
   await run.settle(() => !run.openRuns().length && !run.asksForSetup() && allHandlersFinished());
-  const stored = await run.call.readRound({ projectId, itemId });
+  const read = () => run.call.readRound({ projectId, itemId });
+  let stored = await read();
   // Before the first transition there is legitimately no projection. A recorded revision cannot disappear.
   const lost = stored.revision < (state.revision ?? 0);
   state.revision = stored.revision;
@@ -259,7 +263,84 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
     return false;
   }
-  if (stored.mergedOperationId) run.merged ??= { operationId: stored.mergedOperationId };
+  while (stored.shipment && !run.merged && !stored.mergedOperationId && state.item.tag !== "stopping") {
+    const { traversalId, operationId, stepId, publication } = stored.shipment;
+    const scope = { projectId, itemId, traversalId };
+    let settled = false;
+    let refusal: EndReason | undefined;
+    if (publication) {
+      if (state.item.tag === "running") {
+        const answer = await run.finish(
+          orNull(run.call.dispatchStep({ operationId, stepId, scope, ...publication, dispatchAttemptId: uuid4() })),
+        );
+        settled =
+          answer?.receiptState === "observed" ||
+          answer?.receiptState === "verified" ||
+          answer?.receiptState === "uncertain" ||
+          answer?.receiptState === "denied";
+        if (answer?.receiptState === "denied") {
+          refusal = reported(answer.recoveryRef ?? "approval_outdated");
+          await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
+        }
+      }
+    } else {
+      const proof = await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
+      if (proof && "variant" in proof) {
+        const absent = proof.variant === "absent" && proof.authoritative;
+        settled = proof.variant === "present_matching" || absent;
+        if (absent) refusal = stepId === "merge" ? "merge_refused" : "ship_refused";
+      } else if (proof?.code === "shipment_refused") {
+        settled = true;
+        refusal = reason === "workflow_failed" ? "ship_refused" : reason;
+      }
+    }
+    if (settled) {
+      const next = await read();
+      if (
+        next.shipment?.operationId !== operationId ||
+        next.shipment.stepId !== stepId ||
+        (publication && !next.shipment.publication)
+      ) {
+        stored = next;
+        state.revision = stored.revision;
+        if (refusal) reason = state.lastEscalation = refusal;
+        continue;
+      }
+    }
+    if (!state.round || state.round.headRevision !== stored.headRevision)
+      state.round = nextRound(undefined, reason, stored.headRevision);
+    return null;
+  }
+  if (stored.mergedOperationId) {
+    await run.runningAfterMerge();
+    const acceptance = stored.mergedAcceptance;
+    const traversalId = acceptance?.scope.traversalId;
+    if (
+      acceptance &&
+      traversalId &&
+      (!run.merged ||
+        state.shipPhase === "recording" ||
+        state.shipPhase === "verifying_main" ||
+        state.shipPhase === "waiting_repair")
+    ) {
+      const scope = { projectId, itemId, traversalId };
+      state.shipPhase = "recording";
+      const exit = await finishMerge(run, scope, acceptance, stored.mergedOperationId, {
+        ...scope,
+        stageId: state.nextStageId,
+        assessmentRef: acceptance.approvalId,
+        outputs: [],
+        checkpoints: [],
+      });
+      const next = await routeShip(run, validWorkType(state.workDefinition), scope, exit);
+      if (next.to !== "stopped") {
+        state.lastEscalation = null;
+        return advanceStage(run, next);
+      }
+      reason = state.lastEscalation = next.reason;
+    }
+    run.merged ??= { operationId: stored.mergedOperationId };
+  }
   if (run.merged) {
     await run.runningAfterMerge();
     await run.item(
@@ -271,22 +352,23 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     return false;
   }
   if (state.item.tag === "stopping") return false;
-  if (stored.shipment) {
-    const { traversalId, operationId, stepId, publication } = stored.shipment;
-    const scope = { projectId, itemId, traversalId };
-    if (publication) {
-      if (state.item.tag === "running")
-        await run.finish(
-          orNull(run.call.dispatchStep({ operationId, stepId, scope, ...publication, dispatchAttemptId: uuid4() })),
-        );
-    } else await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
-    if (!state.round || state.round.headRevision !== stored.headRevision)
-      state.round = nextRound(undefined, reason, stored.headRevision);
-    return null;
-  }
   if (stored.denied) {
     await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;
+  }
+  const published = stored.completedPublication;
+  if (published && state.operation?.operationKey === published.operationKey) {
+    const next = await resumePublication(
+      run,
+      validWorkType(state.workDefinition),
+      published.traversalId,
+      published.operationKey,
+    );
+    if (next.to !== "stopped" || next.afterMerge) {
+      state.lastEscalation = null;
+      return advanceStage(run, next);
+    }
+    reason = state.lastEscalation = next.reason;
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
@@ -332,35 +414,41 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   for (;;) {
     await migrate(run);
     const next = await traverse(run, def);
-    state.edgeCounters = next.counters;
-    const merged =
-      next.to !== "stage" &&
-      (run.outsideMerged ||
-        state.operation?.tag === "complete" ||
-        state.shipPhase === "shipped" ||
-        (next.to === "stopped" && next.afterMerge));
-    await (merged ? run.runningAfterMerge() : run.running());
-    if (next.to === "stopped") {
-      if (next.afterMerge && state.item.tag === "stopping" && !roundsEnabled()) {
-        await finishCancel(run, true);
-        return false;
-      }
-      await run.stop(next.reason);
-    }
-    if (next.to === "delivered") {
-      const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
-      state.lastEscalation = next.note ?? (state.round ? null : state.lastEscalation);
-      const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
-      await run.item(completed, undefined, next.evidence, next.note);
-      return false;
-    }
-    if (next.to === "stage") state.nextStageId = next.stageId;
+    if (!(await advanceStage(run, next))) return false;
     const { historyLength, continueAsNewSuggested } = workflowInfo();
     if (historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
     // No run is open here; with every handler answered, `state` is all there is to carry.
     await run.waitUntil(allHandlersFinished);
     return true;
   }
+}
+
+async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
+  const { state } = run;
+  state.edgeCounters = next.counters;
+  const merged =
+    next.to !== "stage" &&
+    (run.outsideMerged ||
+      state.operation?.tag === "complete" ||
+      state.shipPhase === "shipped" ||
+      (next.to === "stopped" && next.afterMerge));
+  await (merged ? run.runningAfterMerge() : run.running());
+  if (next.to === "stopped") {
+    if (next.afterMerge && state.item.tag === "stopping" && !roundsEnabled()) {
+      await finishCancel(run, true);
+      return false;
+    }
+    await run.stop(next.reason);
+  }
+  if (next.to === "delivered") {
+    const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
+    state.lastEscalation = next.note ?? (state.round ? null : state.lastEscalation);
+    const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
+    await run.item(completed, undefined, next.evidence, next.note);
+    return false;
+  }
+  if (next.to === "stage") state.nextStageId = next.stageId;
+  return true;
 }
 
 /** Only histories before same-item-rounds record a terminal failure here. */
