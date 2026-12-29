@@ -1719,7 +1719,10 @@ test("a merge stays the factory's own when the worker dies before it stores that
   };
   await assert.rejects(f.ask(), /commit_failed/);
   f.time.value += 5 * 60_000;
+  // It isn't merged yet, so the probe proves its absence and the step can be sent again.
+  f.hide();
   await f.probe("merge", "reconciling");
+  assert.equal(f.store.op.plan.steps.find((s) => s.stepKey === "merge")?.receipt.tag, "proposed");
   assert.equal(f.store.op.queued, undefined);
   assert.equal(readShipment(f.store.op).mergeTried, true);
 });
