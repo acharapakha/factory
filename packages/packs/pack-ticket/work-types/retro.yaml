@@ -1,0 +1,42 @@
+schemaVersion: 1
+description: Look back at finished work on a read-only clone and report at most three suggestions.
+definition:
+  schemaVersion: 1
+  typeId: retro
+  version: 0.1.0
+  initialStage: investigate
+  stages:
+    - stageId: investigate
+  edges:
+    - edgeId: reported
+      from: investigate
+      onOutcome: passed
+      to: { variant: terminate, outcomeId: delivered }
+  requiredOutputs: []
+  humanCheckpoints: []
+  permittedEffectClasses: []
+  completionPredicates: []
+  terminationOutcomes:
+    - { outcomeId: delivered, successful: true }
+  linkedAdmissionRules: []
+  lineageRules: { maximumDepth: 0 }
+  limits: { maxTransitions: 1 }
+verificationLevel: minimal
+humanInteraction: autonomous
+mergePolicy: forbidden
+defaultBudget:
+  softTokenBudget: 500000
+  warnPercent: [50, 100, 200]
+  maxDurationMs: 604800000
+workTypeSkills: []
+workTypeTools: []
+stageBindings:
+  - stageId: investigate
+    primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []

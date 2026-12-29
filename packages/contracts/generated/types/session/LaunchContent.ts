@@ -1,6 +1,7 @@
 import type { Digest } from "../common/Digest.ts";
 import type { Id } from "../common/Id.ts";
 import type { ItemId } from "../common/ItemId.ts";
+import type { Labels } from "../common/Labels.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
@@ -17,6 +18,13 @@ export interface LaunchContent {
     start?: {
       headRevision: string;
       journalId: string;
+    };
+    /**
+     * The stored diff of the ticket's try before, which clashed with the target branch. The host lays it over the clone. The run takes over its labels.
+     */
+    earlier?: {
+      diffDigest: Digest;
+      labels: Labels;
     };
     /**
      * A sealed change of this run. Keep start as the earlier pass for comparison.

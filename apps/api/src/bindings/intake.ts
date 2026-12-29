@@ -95,11 +95,11 @@ function checkStart(
   const roles = [];
   for (const { stageId, primaryRole } of workType.stageBindings) {
     const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
-    if (choices && primaryRole !== "researcher") {
+    if (choices && (primaryRole !== "researcher" || choices.bindings.researcher?.chain.length)) {
       if (tasks.length) roles.push(primaryRole);
       continue;
     }
-    // Research and a project without choices have no binding. Their tasks name the project's own profile.
+    // Without a choice for the role, its tasks name the project's own profile.
     for (const task of tasks) {
       const error = "profileId" in task && refusalFor(task.profileId, task.provider);
       if (error) return { ok: false, error };

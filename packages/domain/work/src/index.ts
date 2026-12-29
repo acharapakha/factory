@@ -35,6 +35,7 @@ export type {
 export { type FollowUpEvent, type FollowUpState, followUpTransition, type SpawnRefusal } from "./follow-up.ts";
 export { type IntakeEvaluation, type IntakeEvent, type IntakeState, intakeTransition } from "./intake-record.ts";
 export { type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "./item.ts";
+export { kindOfWork } from "./kind.ts";
 export {
   addWaitForEdge,
   childLineageDepth,
@@ -70,5 +71,6 @@ export {
   type WorkEdge,
 } from "./routing.ts";
 export { type StageEvent, type StageState, stageTransition, type TraversalOutcome } from "./stage-traversal.ts";
+export { readSuggestions, type Suggestion } from "./suggestions.ts";
 export { type TaskEvent, type TaskFailure, type TaskOutcome, type TaskState, taskTransition } from "./task.ts";
 export { type DeepReadonly, type DefinitionError, type ValidWorkType, validateWorkType } from "./work-type.ts";

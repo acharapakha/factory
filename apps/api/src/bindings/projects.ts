@@ -10,11 +10,13 @@ import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
+  choosesModels,
   githubRepository,
   machineDefaults,
   type Packs,
   ProgramFailure,
   parseProjectFileWithLaunch,
+  parseWorkerProfiles,
   type ReleaseChange,
   repositoryPath,
   type SetupHost,
@@ -23,6 +25,7 @@ import {
   servedTools,
   setUpProject,
   usedProviders,
+  withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
@@ -220,7 +223,13 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
-  const { project, launch } = parsed.value;
+  const { launch } = parsed.value;
+  const found = env?.FACTORY_MODELS;
+  const models = found === undefined ? undefined : parseWorkerProfiles(found);
+  if (found !== undefined && !models)
+    throw new SetupProblem("FACTORY_MODELS must hold the model profiles of this machine.");
+  const project =
+    models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);
@@ -375,8 +384,7 @@ const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
   ticket_only: "Choose a ticket type for the project. You can select research when starting an individual ticket.",
-  needs_validator:
-    "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
+  cannot_run: "This workType can't run",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
@@ -501,9 +509,9 @@ export function setupMessage(error: unknown): string {
     return error.message;
   if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
-    const { code, line, workTypes } = error;
+    const { code, line, workTypes, why } = error;
     const usable = workTypes.length > 0 ? ` Use one of these: ${workTypes.join(", ")}.` : "";
-    return `${line === undefined ? "" : `Project file, line ${line}: `}${refusals[code]}${usable}`;
+    return `${line === undefined ? "" : `Project file, line ${line}: `}${refusals[code]}${why === undefined ? "" : `: ${why}.`}${usable}`;
   }
   if (error instanceof ProvisionError) return provisionMessage(error);
   if (error instanceof SetupStepFailed)

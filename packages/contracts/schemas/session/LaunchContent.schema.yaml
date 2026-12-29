@@ -27,6 +27,16 @@ properties:
         properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+      earlier:
+        description: >-
+          The stored diff of the ticket's try before, which clashed with the target branch. The host lays it over the
+          clone. The run takes over its labels.
+        type: object
+        additionalProperties: false
+        required: [diffDigest, labels]
+        properties:
+          diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+          labels: { $ref: "urn:factory:common:Labels:1" }
       continueFrom:
         description: A sealed change of this run. Keep start as the earlier pass for comparison.
         type: object

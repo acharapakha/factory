@@ -95,7 +95,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
-  const { criticalPaths, passthrough, reviewApproval, helpers } = config;
+  const { criticalPaths, passthrough, reviewApproval, helpers, ownRoot } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
   gone.promise.catch(() => {});
@@ -134,6 +134,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       passthrough,
       reviewApproval,
       helpers,
+      ownRoot,
       build: buildId,
       packs,
       defaults: machineDefaults({ image, dataRoot, used: repository.used }, packs),

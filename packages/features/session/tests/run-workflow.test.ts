@@ -35,6 +35,14 @@ import {
 before(() => lab.open());
 after(() => lab.env.teardown());
 
+// Why: without a proven end, a review that can't start would take the finished change with it.
+test("an own text that can't be used ends the run safely before it starts", async () => {
+  const f = fixture();
+  f.fakes["session.recordAssembly.v1"] = async () => ({ refused: true, errors: [{ variant: "own_text_unusable" }] });
+  assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+  assert.equal(f.executions.length, 0);
+});
+
 // Why: an accepted checkpoint is the only source of task completion.
 test("runs on the granted host and returns the committed result", async () => {
   const f = fixture();

@@ -267,6 +267,41 @@ test("what can change every job runs every job", () => {
   assert.deepEqual(names(select("push", ["README.md"])), everything);
 });
 
+// Why: one new export started every job. Anything else in a manifest can change what other packages get.
+test("a manifest that only got new plain exports counts as a change of the exported files", (t) => {
+  const folder = copy(t);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@x", ...args], { cwd: folder });
+  git("add", "--all");
+  git("commit", "-qm", "base", "--no-verify");
+  const path = "packages/platform/package.json";
+  const manifest = JSON.parse(readFileSync(join(folder, path), "utf8"));
+  const list = join(folder, "changed");
+  writeFileSync(list, `${path}\0`);
+  const run = (changed: object, what = "select") => {
+    writeFileSync(join(folder, path), JSON.stringify({ ...manifest, ...changed }));
+    const args = [join(import.meta.dirname, "ci-jobs.ts"), what, "pull_request", list];
+    const stdio: ["ignore", "pipe", "ignore"] = ["ignore", "pipe", "ignore"];
+    const env = { ...process.env, BASE: "HEAD" };
+    return JSON.parse(execFileSync(process.execPath, args, { cwd: folder, encoding: "utf8", stdio, env }));
+  };
+  const exports = { ...manifest.exports, "./again": "./scan/src/index.ts" };
+  assert.deepEqual(names(run({ exports })), chosen("packages/platform/scan/src/index.ts"));
+  assert.ok(run({ exports }, "readers").length > 0);
+  for (const changed of [
+    { exports, dependencies: {} },
+    { exports: { ...exports, "./scan": "./scan/src/pin.ts" } },
+    { exports: { "./again": "./scan/src/index.ts" } },
+    { exports: { ...exports, "./*": "./scan/src/index.ts" } },
+    { exports: { import: "./scan/src/index.ts", default: "./scan/src/index.ts" } },
+    { exports: ["./scan/src/index.ts"] },
+    { exports: { ...exports, "./tsconfig.json": "./tsconfig.json" } },
+    { exports: { ...exports, "./any/*": "./scan/src/*.ts" } },
+    { exports: { ...exports, "./two": { default: "./scan/src/index.ts" } } },
+  ])
+    assert.deepEqual(names(run(changed)), everything);
+});
+
 // Why: a path can be put together while a program runs, and then no text shows who reads the file.
 test("a new file that nothing names runs every job unless a job already covers it", (t) => {
   const folder = copy(t);
@@ -339,10 +374,9 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     const testShards = Array.from({ length: count }, (_, i) => `${i + 1}/${count}`);
     return { dir, scripts: Object.keys(scripts), testShards };
   };
-  const typed = ["apps/runner", "apps/worker"].map((dir) => ({ dir, scripts: ["typecheck"], testShards: [] }));
   const outputs = {
     jobs: JSON.stringify(jobs),
-    packages: JSON.stringify([...["apps/api", "packages/features"].map(tested), ...typed]),
+    packages: JSON.stringify(["apps/api", "packages/features"].map(tested)),
     readers: JSON.stringify(readers("pull_request", changed)),
   };
   const wrong = (needs: Parameters<typeof problems>[0]) => problems(needs, "pull_request", changed);
@@ -364,6 +398,8 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     ["package", "skipped"],
     ["package", "cancelled"],
     ["lint", "skipped"],
+    ["typecheck", "skipped"],
+    ["typecheck", "failure"],
     ["security", "failure"],
     ["live-path", "failure"],
     ["live-path", "skipped"],
@@ -422,18 +458,12 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     { ...outputs, readers: "[]" },
     {
       ...outputs,
-      packages: JSON.stringify([
-        tested("apps/api"),
-        { ...tested("packages/features"), scripts: ["typecheck"] },
-        ...typed,
-      ]),
+      packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), scripts: ["typecheck"] }]),
     },
     {
       ...outputs,
-      packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), testShards: [] }, ...typed]),
+      packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), testShards: [] }]),
     },
-    // A package that depends on a touched one lost its types.
-    { ...outputs, packages: JSON.stringify([tested("apps/api"), tested("packages/features"), ...typed.slice(1)]) },
   ])
     assert.notDeepEqual(wrong({ ...results, prepare: { result: "success", outputs: lost } }), []);
 });
@@ -449,7 +479,10 @@ test("a proven push still needs every release package", (t) => {
     const outputs = { jobs: JSON.stringify(jobs), readers: "[]", packages: entries, releases: entries };
     const needs = {
       ...Object.fromEntries(
-        ["audit", "lint", "boundaries", "security", "cross-package"].map((name) => [name, { result: "success" }]),
+        ["audit", "lint", "typecheck", "boundaries", "security", "cross-package"].map((name) => [
+          name,
+          { result: "success" },
+        ]),
       ),
       ...Object.fromEntries(Object.keys(jobs).map((name) => [name, { result: "skipped" }])),
       prepare: { result: "success", outputs },
@@ -464,6 +497,12 @@ test("a proven push still needs every release package", (t) => {
   assert.equal(check(packages, "success").stdout.trim(), "PASSED");
   assert.equal(check(packages, "skipped").status, 1);
   assert.equal(check("[]", "skipped").status, 1);
+});
+
+// Why: a failed type check in the full run would name every merge since the last one.
+test("only a change of a package can break the types", () => {
+  assert.equal(affected(["README.md"])("typecheck"), false);
+  for (const file of ["packages/ports/src/index.ts", "pnpm-lock.yaml"]) assert.ok(affected([file])("typecheck"), file);
 });
 
 // Why: an advisory can appear even when only documentation changed.

@@ -2231,7 +2231,7 @@
       "family": "session",
       "name": "AssemblyRefusal",
       "major": 1,
-      "digest": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
+      "digest": "sha256:668410476f0e5a34bf6dfe9717842196c79daf0b21e6143509622d6eccfdc2d7"
     },
     "urn:factory:session:AssemblyRequest:1": {
       "family": "session",
@@ -2297,7 +2297,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:e713e21ef196aa9a9b980d4cf0fcd578ac82c8f7275189f04cbeec6b0a4e9207"
+      "digest": "sha256:7161595afa3335f21a80c259d6e00fb59dc5dcdf5f0dfc1f1a41203d15b11b8b"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3389,7 +3389,7 @@
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:3650cb93cd2caea4918d7cfd02e83c83dbde620b0bebd87e9600a78e60272661"
+      "digest": "sha256:0026516d844ea441b4a61e48ae12d142c6272597eb774794c32c2d36a5943b69"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -5778,7 +5778,7 @@
       "output": ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"],
       "outputDigests": {
         "urn:factory:session:AssemblyReceipt:1": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
-        "urn:factory:session:AssemblyRefusal:1": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
+        "urn:factory:session:AssemblyRefusal:1": "sha256:668410476f0e5a34bf6dfe9717842196c79daf0b21e6143509622d6eccfdc2d7"
       },
       "identity": "fence",
       "authority": "activeAttempt",
@@ -7620,7 +7620,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:3650cb93cd2caea4918d7cfd02e83c83dbde620b0bebd87e9600a78e60272661"
+      "outputDigest": "sha256:0026516d844ea441b4a61e48ae12d142c6272597eb774794c32c2d36a5943b69"
     },
     {
       "operationId": "GetWorkProgress",

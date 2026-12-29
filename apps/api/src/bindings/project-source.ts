@@ -122,8 +122,7 @@ export async function projectSource(tracker: OpenTracker, db: Repositories, env:
         ...(Object.values(bindings).some(({ chain }) => chain.length > 0) && {
           choices: {
             // The owner can add a review at start. That role had no choice in the project file.
-            bindings:
-              typeId === "ticket_without_validation" ? { ...bindings, validator: { chain: [profileId] } } : bindings,
+            bindings: bindings.validator?.chain.length ? bindings : { ...bindings, validator: { chain: [profileId] } },
             profiles: values["user.model_profiles.{id}"],
           },
         }),
