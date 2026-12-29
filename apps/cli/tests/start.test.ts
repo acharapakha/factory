@@ -37,7 +37,7 @@ test("a failed preview cannot turn into an unchecked start", async (t) => {
   const { terminal, observed } = await setup(t, "tracker-down");
   const result = await terminal("yes", "start", "DEMO-1");
   assert.equal(result.status, 1);
-  const message = "Linear gave no answer. Nothing was started.";
+  const message = "The tracker gave no answer. Nothing was started.";
   assert.equal(result.stderr, `factory: refused: timeout. ${message}\n`);
   assert.deepEqual(JSON.parse((await terminal("yes", "start", "DEMO-1", "--json")).stderr), {
     status: "refused",

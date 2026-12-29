@@ -32,7 +32,6 @@ export function approvalCard(
   ];
   for (const { stepId, action, targetRef, artifactRevision, conditions } of scope.steps) {
     const { system, object, revision } = targetRef;
-    const merge = /(^|[._])merge$/.test(action);
     lines.push(
       `Step ${stepId}: ${action}`,
       `  System: ${system}`,
@@ -41,10 +40,6 @@ export function approvalCard(
       `  Artifact revision: ${artifactRevision ?? "None"}`,
       `  Conditions: ${JSON.stringify(conditions)}`,
     );
-    if (system === "github" && merge) {
-      const target = object.match(/^([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*)#([1-9]\d*)$/);
-      if (target) lines.push(`  Pull request: https://github.com/${target[1]}/pull/${target[2]}`);
-    }
   }
   lines.push("Why approval is required");
   if (scope.kind === "gate") lines.push("  Assessment findings unavailable in this view");
