@@ -23,6 +23,7 @@ Opens database transactions bound to one project and one authorized caller, and 
 
 A traversal can pin the base, last finished head and reason for its round in the stored route.
 Reentering its stage retains the pin until the workflow starts another round.
+A traversal can also carry recent round ends and their total for the writer's assembly.
 The route and the lookup of a completed writer's journal are internal reads.
 A round's reason does not become an item outcome.
 

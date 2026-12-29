@@ -319,8 +319,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       const traversalSeq = (active?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       const round = change.round ?? route[previous]?.round;
+      const roundHistory = request.enteredStage?.roundHistory;
       if (previous >= 0) route.splice(previous);
-      const step = { ...enter, traversalSeq, ...(round && { round }) };
+      const step = { ...enter, traversalSeq, ...(round && { round }), ...(roundHistory && { roundHistory }) };
       if (!sql.traversal(step)) invalid("Invalid round");
       route.push(step);
     }

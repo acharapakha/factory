@@ -311,11 +311,16 @@ export class ItemRun {
   }
 
   /** The running item goes into a stage. Its owner sees which, and the stage's evidence is checked against it. */
-  async enterStage(enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>): Promise<void> {
+  async enterStage(
+    enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>,
+    returned: boolean,
+  ): Promise<void> {
     const { state } = this;
+    const history = state.roundHistory;
+    const thinking = history && history.count % 3 === 0 && (state.enteringRound || returned);
     await this.#record(state.item, {
       causation: { variant: "root", correlationId: state.correlationId },
-      enteredStage,
+      enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
       ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
     delete state.enteringRound;

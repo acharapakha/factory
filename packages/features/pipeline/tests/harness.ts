@@ -393,9 +393,9 @@ export class Lab {
     return new Lab(new MemoryTemporal(bundle, activityNames, { reuseV8Context: true }));
   }
   /** Generate histories without the rounds marker, then replay with the current patch logic. */
-  static async legacy(): Promise<Lab> {
+  static async legacy(file = "pre-rounds.ts"): Promise<Lab> {
     const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    const replacement = fileURLToPath(new URL("./pre-rounds.ts", import.meta.url));
+    const replacement = fileURLToPath(new URL(file, import.meta.url));
     const bundle = await workflowBundle(path, [], ["./round-patch.ts", replacement]);
     return new Lab(new MemoryTemporal(bundle, activityNames), await workflowBundle(path));
   }

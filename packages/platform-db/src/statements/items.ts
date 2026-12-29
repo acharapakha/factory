@@ -4,6 +4,7 @@ import {
   type ItemId,
   type ItemLink,
   type ItemState,
+  type RoundHistory,
   type RunId,
   type UntrustedReproduction,
   validateAssignmentId,
@@ -12,6 +13,7 @@ import {
   validateItemId,
   validateItemLink,
   validateItemState,
+  validateRoundHistory,
   validateRunId,
   validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
@@ -27,6 +29,7 @@ export interface Traversal {
   traversalSeq?: number;
   /** Pinned for the writer even after the route has dropped the preceding pass. */
   round?: { traversalId: string; baseRevision: string; headRevision?: string; reason: string };
+  roundHistory?: RoundHistory;
 }
 export interface Item {
   status: ItemState;
@@ -61,6 +64,7 @@ export function traversal(v: unknown): v is Traversal {
         "baseRevision" in v.round &&
         validateId(v.round.baseRevision) &&
         (!("headRevision" in v.round) || validateId(v.round.headRevision)))) &&
+    (!("roundHistory" in v) || validateRoundHistory(v.roundHistory)) &&
     (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
