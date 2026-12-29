@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
-import { buildWorkItemStart, chooseWorkType, readTicket } from "../src/api/index.ts";
+import { buildWorkItemStart, chooseWorkType, readTicket, selectReadyTicket } from "../src/api/index.ts";
 import { entry, project } from "./project.ts";
 
 const { projectId } = project;
@@ -20,6 +20,23 @@ const reviewed: WorkTypePackEntry = {
     ],
   },
   stageBindings: [implement, { ...implement, stageId: "review", primaryRole: "validator" }, ship],
+};
+const report: WorkTypePackEntry = {
+  ...entry,
+  description: "Explain the repository's structure.",
+  humanInteraction: "autonomous",
+  mergePolicy: "forbidden",
+  definition: {
+    ...entry.definition,
+    typeId: "overview",
+    initialStage: "investigate",
+    stages: [{ stageId: "investigate" }],
+    edges: [
+      { edgeId: "done", from: "investigate", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
+    ],
+    permittedEffectClasses: [],
+  },
+  stageBindings: [{ ...implement, stageId: "investigate", primaryRole: "researcher" }],
 };
 const authorship = {
   connectorInstanceId: "tracker",
@@ -56,7 +73,12 @@ const issue: WorkSourceIssue = {
   comments: [comment],
   relations: [],
 };
-function read(changes: Partial<WorkSourceIssue> = {}, scope = project, identifier = "EX-1") {
+function read(
+  changes: Partial<WorkSourceIssue> = {},
+  scope = project,
+  identifier = "EX-1",
+  workType?: WorkTypePackEntry,
+) {
   return readTicket(
     {
       async getIssue(ref: WorkSourceIssueRef) {
@@ -66,6 +88,7 @@ function read(changes: Partial<WorkSourceIssue> = {}, scope = project, identifie
     },
     scope,
     identifier,
+    workType,
   );
 }
 
@@ -398,6 +421,39 @@ test("refuse research as a project's kind, even if its stages are a change", () 
     ok: false,
     error: "unsupported_work_type",
   });
+});
+
+test("a ticket can request a one-stage report from a project that requires review", async () => {
+  assert.deepEqual(chooseWorkType(project.workType, [reviewed, report], "overview"), { ok: true, value: report });
+  const result = await read({}, project, "EX-1", report);
+  assert.ok(result.ok);
+  assert.match(result.value.objective.text, /^Work on the ticket without changing anything\./);
+  const start = buildWorkItemStart({ ...project, workType: "overview" }, report, result.value);
+  assert.ok(start.ok, JSON.stringify(start));
+  assert.deepEqual(Object.keys(start.value.stagePlans), ["investigate"]);
+  assert.equal(start.value.stagePlans.investigate?.tasks[0]?.roleMode, "code");
+});
+
+test("a ticket cannot request a report whose stage writes", async () => {
+  const writing: WorkTypePackEntry = { ...report, stageBindings: [{ ...implement, stageId: "investigate" }] };
+  assert.deepEqual(chooseWorkType(project.workType, [entry, writing], "overview"), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
+  const result = await read();
+  assert.ok(result.ok);
+  assert.equal(buildWorkItemStart({ ...project, workType: "overview" }, writing, result.value).ok, false);
+});
+
+test("a project with research or a report as its own kind cannot start tickets", async () => {
+  for (const typeId of ["research", "overview"]) {
+    const workType = { ...report, definition: { ...report.definition, typeId } };
+    const refusal = { ok: false, error: "unsupported_work_type" };
+    assert.deepEqual(chooseWorkType(typeId, [entry, workType], project.workType), refusal);
+    const unexpected = () => assert.fail("A ticket-only project kind must not read the queue");
+    const reader = { instanceId: project.connectorInstanceId, listQueue: unexpected, getIssueFacts: unexpected };
+    assert.deepEqual(await selectReadyTicket({ reader, project: { ...project, workType: typeId }, workType }), refusal);
+  }
 });
 
 test("owner ticket reads accept startable states without checking blockers", async () => {

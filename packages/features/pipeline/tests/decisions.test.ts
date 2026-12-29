@@ -96,6 +96,12 @@ describe("planProblem", () => {
   }
 });
 
+test("a report with one investigation and no required outputs can be carried out", () => {
+  const definition = { ...workType("investigate"), typeId: "overview", permittedEffectClasses: [] };
+  const investigate = stage({ ...task("report"), roleMode: "code" });
+  assert.equal(decisions.planProblem(valid(definition), { investigate }), null);
+});
+
 test("the type without a validator can be carried out, and says so", () => {
   const { entry, stagePlans } = shippedType("ticket-first");
   assert.equal(decisions.planProblem(valid(entry.definition), stagePlans), null);

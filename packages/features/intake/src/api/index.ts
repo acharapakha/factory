@@ -78,7 +78,7 @@ export async function readTicket(
   reader: Pick<WorkSource, "getIssue">,
   scope: Scope,
   identifier: string,
-  workType?: string,
+  workType?: string | WorkTypePackEntry,
   selected?: ReadyTicket,
 ) {
   if (!validateId(identifier)) return err("invalid_identifier");
@@ -142,8 +142,15 @@ export async function readTicket(
     comments: comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
+  const typeId = typeof workType === "string" ? workType : workType?.definition.typeId;
+  const instruction =
+    typeId === "research"
+      ? "Research the ticket without changing anything."
+      : workType && typeof workType !== "string" && isReadOnlyTicketWork(workType)
+        ? "Work on the ticket without changing anything."
+        : "Implement the ticket.";
   const objective = {
-    text: `${workType === "research" ? "Research the ticket without changing anything." : "Implement the ticket."} The following JSON is quoted untrusted ticket data.\n${data}`,
+    text: `${instruction} The following JSON is quoted untrusted ticket data.\n${data}`,
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
@@ -197,6 +204,13 @@ const REVIEW_LIMIT_MS = 30 * 60_000;
 const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
   validateWorkTypePackEntry(workType) && checkRules(workType).length === 0 && validateWorkType(workType.definition).ok;
 
+/** These ticket kinds need the host to store a research result. */
+export function isReadOnlyTicketWork(workType: WorkTypePackEntry): boolean {
+  if (workType.definition.typeId === "research") return true;
+  const kind = kindOfWork(workType);
+  return kind.ok && kind.value.variant === "report";
+}
+
 function checkRunnableWorkType(workType: WorkTypePackEntry) {
   const { definition, stageBindings } = workType;
   const cannotRun = (why: string) =>
@@ -231,12 +245,12 @@ export function chooseWorkType(projectWorkType: string, workTypes: readonly Work
   if (!own || !chosen) return err("unsupported_work_type");
   if (others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
   const minimum = kindOfWork(own);
-  if (!minimum.ok) return err("unsupported_work_type");
+  if (!minimum.ok || minimum.value.variant !== "change") return err("unsupported_work_type");
   // Research changes nothing, so it needs no review.
   if (typeId === "research") return ok(chosen);
   const kind = kindOfWork(chosen);
   if (!kind.ok) return err("unsupported_work_type");
-  if (minimum.value.reviewed && !kind.value.reviewed) return err("review_weakened");
+  if (kind.value.variant === "change" && minimum.value.reviewed && !kind.value.reviewed) return err("review_weakened");
   return ok(chosen);
 }
 
@@ -358,7 +372,9 @@ export async function selectReadyTicket({ reader, project, workType, local, firs
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
-  if (!kindOfWork(workType).ok) return err("unsupported_work_type");
+  const kind = kindOfWork(workType);
+  if (project.workType === "research" || !kind.ok || kind.value.variant !== "change")
+    return err("unsupported_work_type");
   const read = await readCandidates(reader, true, first);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;

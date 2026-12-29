@@ -15,6 +15,7 @@ import type { Digest } from "@acharapakha/factory-contracts/digest";
 import {
   buildWorkItemStart,
   chooseWorkType,
+  isReadOnlyTicketWork,
   type ReadyTicket,
   readTicket,
 } from "@acharapakha/factory-features/intake/api";
@@ -203,16 +204,16 @@ export async function admitAuto(
   if (!(await isProjectActive(context))) return refused("project_suspended");
   const chosen = chooseWorkType(project.workType, workTypes, selected.workType);
   if (!chosen.ok) return refused(chosen.error);
-  const research = chosen.value.definition.typeId === "research";
-  if (research && !researchAvailable) return refused("result_unavailable");
+  const readOnly = isReadOnlyTicketWork(chosen.value);
+  if (readOnly && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  // Research runs on the project's own profile, whatever the lead is bound to.
+  // Use the project's own account for read-only admission.
   const { choices: _, ...own } = project;
-  const [first, ...others] = await leadAccounts(context, research ? own : project);
+  const [first, ...others] = await leadAccounts(context, readOnly ? own : project);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await readTrackerVersion(context);
-  const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
+  const ticket = await readTicket(reader, project, selected.identifier, chosen.value, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
   const submit = ({ account, writers }: WriterAccount) =>
@@ -316,11 +317,11 @@ export function intakeBindings({
           }
           return decline(chosen.error);
         }
-        if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
+        if (isReadOnlyTicketWork(chosen.value) && !researchAvailable) return decline("result_unavailable");
         const release = await matchingRelease(context, shippedPacks);
         if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
-        const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
+        const ticket = await readTicket(reader, project, ticketRef, chosen.value);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
