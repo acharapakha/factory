@@ -87,7 +87,9 @@ test("a file that names no model takes every role's model from the machine", () 
   const pool = modelProfiles([{ id: "somebody", models: [model] }]);
   const used = withModels(project, pool);
   assert.deepEqual(used.storedProfiles, pool);
-  for (const role of ["lead", "validator", "researcher"]) assert.equal(used.bindings[role]?.chain.length, 1, role);
+  const [coding, review, research] = Object.keys(pool);
+  const chosen = { lead: { chain: [coding] }, validator: { chain: [review] }, researcher: { chain: [research] } };
+  assert.deepEqual(used.bindings, chosen);
 });
 
 // Why: half a choice would be ignored without a word.

@@ -2262,18 +2262,23 @@ test("a project file without a model is set up again with another provider, and 
   const { projectId, file, run, refused } = project("no-model-lines");
   writeFileSync(file, readFileSync(file, "utf8").replace(/^(provider|profileId|model|effort): .*\n/gm, ""));
   assert.match(await refused(), /No installed and signed-in program offers a model/);
-  const digests = new Set();
+  let first: string | undefined;
   for (const [provider, model, installed] of [
     ["codex", "test", installCodex("1.0.0", ["test"])],
     ["agy", "gemini-test", installAgy("1.6.1")],
   ] as const) {
-    await run({ env: { ...installed, FACTORY_MODELS: JSON.stringify(pool(provider, model)) } });
+    const found = pool(provider, model);
+    await run({ env: { ...installed, FACTORY_MODELS: JSON.stringify(found) } });
     const { db, scope } = await open("worker", projectId);
     assert.ok(scope.ok);
-    digests.add((await readProjectSetup(scope.value))?.digest);
+    const setup = await readProjectSetup(scope.value);
     await db.close();
+    assert.ok(setup?.snapshot);
+    first ??= setup.digest;
+    assert.equal(setup.digest, first);
+    const [coding] = Object.keys(found);
+    assert.deepEqual(setup.snapshot.values["project.bindings.{role}"].lead, { chain: [coding] });
   }
-  assert.equal(digests.size, 1);
 });
 
 // Why: the owner must learn which program to put back, and by which name.
