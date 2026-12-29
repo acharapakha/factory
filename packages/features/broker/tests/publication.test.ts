@@ -420,7 +420,7 @@ test("a new approval still waits for the check that failed on this head", async 
   assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
 });
 
-test("a join can close a released merge after the base moves, but never a publication", async () => {
+test("a released merge alone closes itself after the base moves, and a join never closes a publication", async () => {
   for (const f of [publication(true), mergeOnly()]) {
     const merging = f.proposal.steps.length === 1;
     await f.ready();
@@ -440,16 +440,8 @@ test("a join can close a released merge after the base moves, but never a public
     });
     f.remote.draft = false;
     const close = joinAfterPush(f, request);
-    const text = f.remote.bodyDigest;
-    f.remote.bodyDigest = digest("edited");
+    assert.equal(f.store.op.plan.tag, merging ? "refused" : "in_progress");
     assert.equal(await close(), null);
-    f.remote.bodyDigest = text;
-    const proof = await close();
-    assert.deepEqual(
-      proof,
-      merging ? { headRevision: head, baseSha: base, prNumber: 7, representationDigest: text } : null,
-    );
-    assert.deepEqual(await close(), proof);
   }
 });
 

@@ -7,7 +7,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -188,6 +188,17 @@ export async function until<T>(
     if (answer !== undefined) return answer;
   }
   throw new Error(`${what} did not happen in ${within / 1000} s`);
+}
+
+/**
+ * Whether the ticket's pull request was opened. Read it before the status: the request to publish waits for a moment,
+ * too, until the fixed rule answers it. Once the pull request is there, a waiting request is the one for the merge.
+ */
+export function isPublished(folder: string, itemId: string): boolean {
+  const remote = join(folder, "remote.json");
+  if (!existsSync(remote)) return false;
+  const { pulls } = JSON.parse(readFileSync(remote, "utf8"));
+  return pulls.some(({ headRef }: { headRef: string }) => headRef === `factory/${itemId}`);
 }
 
 /** The owner's terminal program. A code is typed at a terminal that doesn't show it. `output` gets what it prints. */

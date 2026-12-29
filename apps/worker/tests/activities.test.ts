@@ -31,10 +31,11 @@ test("the worker's list holds exactly what the features' workflows call", () => 
 
 test("a settings snapshot supplies step reminders without an owner settings layer", () => {
   const read = `
+    import { githubReadGuide } from "@acharapakha/factory-connectors/github";
     import { stepReader } from "./src/bindings/service.ts";
     const place = { hostname: "github.com", account: "reader", repo: { owner: "example", name: "shop" } };
     const snapshot = { values: { "human_step.remind_schedule": ["1h"] } };
-    const reader = stepReader(place, "shop", { digest: "setup", snapshot });
+    const reader = stepReader(githubReadGuide(place), "shop", { digest: "setup", snapshot });
     console.log(JSON.stringify(reader?.reminders));
   `;
   const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", read], {
