@@ -442,7 +442,7 @@ export const suggestionAnswers = declare<[string], C.AnswerSuggestion & { answer
   "callback",
   `select a.number,a.result_digest,a.choice,c.receipt->>'acceptedAt' as answered_at
    from public.suggestion_answers a
-   join public.command_receipts c using(project_id,command_key)
+   join public.command_receipts c on c.command_key=a.command_key
    where a.item_id=$1`,
   ({ number, result_digest: resultDigest, choice, answered_at: at }) => {
     const saved = { number, resultDigest, choice };
