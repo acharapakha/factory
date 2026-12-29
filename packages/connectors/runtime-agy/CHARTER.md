@@ -28,6 +28,7 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `resume` continues a conversation opened by the same runtime for the same project, assignment, rules and installed program.
   It starts in the new turn's private folder with that turn's tools and token.
   A different conversation reported by the program fails the turn with `session_changed`.
+- `agyProvider.prices` supplies the published prices for its models.
 - `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
   The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
   It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.
@@ -42,6 +43,12 @@ It is made of these parts, which the entry point also gives to the tests:
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. On a machine without `/usr/bin/curl` it ends with `curl_missing`, because it then could not see an open network. A cause such as `login_refused` or `provider_limit` is thrown.
 - `openSession(plan)` gives a handle for one turn. The caller supplies the program.
 - `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
+
+## Prices
+
+The list uses standard rates in USD per million tokens from [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+Both cache-write fields use the fresh-input rate because Gemini lists no separate write rate.
+Prices are listed by exact model name with the `-low`, `-medium`, `-high` and `-xhigh` effort suffixes.
 
 ## How the program works closed
 

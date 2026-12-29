@@ -30,6 +30,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
+import { agyPriceList } from "./prices.ts";
 import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program, programReader, readVersion, userHome } from "./program.ts";
 import { askAgy } from "./question.ts";
@@ -213,6 +214,7 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
 export const agyProvider: ProviderConnector<typeof agyRuntime> = {
   id: "agy",
   title: "Antigravity",
+  prices: agyPriceList,
   trace: { providerName: "google.gemini", models: ["gemini-4-hydrogen-low", "gemini-4-neon-high"] },
   install: "Install Antigravity's program agy, on a Mac with brew install --cask antigravity-cli.",
   signIn: "Run agy and sign in.",
