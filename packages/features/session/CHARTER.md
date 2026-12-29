@@ -366,7 +366,23 @@ One scan runs at a time beside the turn, with five seconds for each message and 
 - For a `poc/*` destination, use the fork point as base and retain the returned commit and stable patch IDs, including the combined patch ID. A null ID means an empty diff. Ordinary pushes refuse PoC sources, ancestry and matching patches. Partial squashes and rewrites can have different patch IDs.
 - Only after all four checks pass does `stage` receive the validated `ChangeSummary` and corresponding diff bytes. The result binds the verdict digests to the checked head. Errors carry fixed codes.
 
-`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`. By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`. The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network. With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`. Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`. Everything after `-- ` is one literal path. A path with no changes is refused. Git shows the diff as text even for files marked binary. If the diff is cut, the reviewer is told to ask file by file. For a new file whose diff is still cut, `read_file` can show the contents in parts. If a change remains unreadable, the reviewer is told to answer `ask_owner` with reason `unsure` and name the file. The agent's CLI on the host has no other way to act.
+`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
+By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
+The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
+With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
+Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
+Everything after `-- ` is one literal path.
+A path with no changes is refused.
+Git shows the diff as text even for files marked binary.
+The full diff omits files marked with `linguist-generated` in the base commit and names them as generated and checked by CI.
+Files matching `*.lock` and files named `pnpm-lock.yaml` or `package-lock.json` stay in the patch.
+If the attributes cannot be read or the list would fill the answer, the full patch is used.
+The stat includes all changed files, and a diff for a literal path can still show a generated file.
+If the diff is cut, the reviewer is told to ask file by file.
+For a new file whose diff is still cut, `read_file` can show the contents in parts.
+If an ordinary change remains unreadable, the reviewer is told to answer `ask_owner` with reason `unsure` and name the file.
+A generated file named by the tool is no reason for `unsure`, and reviewers still report any problems they see in it.
+The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
 - **Paths** are relative to `/workspace`. `read_file` and `search` also accept `/etc/factory/skills`. A program in the container opens the path first and then checks where the open file really is. The host never touches the files.
