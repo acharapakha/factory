@@ -71,14 +71,20 @@ test("a non-UUID in the register never reaches the confirmation prompt", (t) => 
 
 test("only the owner's current session can answer for a known detection", (t) => {
   const run = incident(t);
-  for (const mode of ["delegated", "member", "other-installation"]) {
+  for (const mode of ["delegated", "member", "other-installation", "web"]) {
     const denied = run(clear, "yes", mode);
     assert.equal(denied.status, 1);
     assert.equal(denied.stdout, "");
   }
   assert.equal(run(["false-positive", randomUUID()], "yes").status, 1);
   assert.equal(run(clear, "yes", "renewed").status, 1);
-  assert.equal(run([...clear, "--yes"], "", "delegated").status, 1);
+});
+
+test("incident confirmation requires an answer in a terminal", (t) => {
+  const run = incident(t);
+  assert.equal(run(clear, "yes", "pipe").status, 1);
+  assert.equal(run([...clear, "--yes"], "", "pipe").status, 1);
+  assert.equal(run([...clear, "--yes"], "yes").status, 1);
 });
 
 test("a false positive needs the configured answer before the five-minute deadline", (t) => {
@@ -102,9 +108,7 @@ test("removal confirms one exact target with the installation’s chosen method 
   }
   assert.equal(run(remove, "no").status, 1);
   assert.equal(run(remove, "yes").status, 0);
-  assert.equal(run([...remove, "--yes"], "").status, 0);
   assert.equal(run(remove, "yes", "require-code").status, 1);
-  assert.equal(run([...remove, "--yes"], "", "require-code").status, 1);
   assert.equal(run(remove, code, "spent").status, 1);
   assert.equal(run(remove, code, "require-code").status, 0);
 });

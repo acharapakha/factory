@@ -1646,7 +1646,7 @@ export async function runProject(
     (args.length === 3 || (args.length === 5 && (args[3] === "accept" || args[3] === "by-hand")));
   const abandon = args[0] === "abandon" && args.length === 2;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
-  const length = args.length - Number(args.at(-1) === "--yes");
+  const length = args.at(-2) === "--yes" ? args.length - 2 : args.length;
   const add =
     args[0] === "settings" && args[1] === "add" && (length === 5 || (length === 7 && args[5] === "--command-id"));
   const questions =
@@ -1664,7 +1664,7 @@ export async function runProject(
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);

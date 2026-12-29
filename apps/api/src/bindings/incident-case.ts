@@ -68,9 +68,7 @@ export function checkRegister(record: Register) {
   return cases;
 }
 
-export function question(record: Register, words: string[]) {
-  const yes = words.at(-1) === "--yes";
-  const args = yes ? words.slice(0, -1) : words;
+export function question(record: Register, args: string[]) {
   const [action, detectionId, target, reference] = args;
   const current = checkRegister(record).find((c) => c.detectionId === detectionId && !c.clearedAt);
   if (!current) throw new Error();
@@ -99,6 +97,6 @@ export function question(record: Register, words: string[]) {
   ) {
     description = `Confirm ${target === "empty" ? "no affected entries" : `removal of entry ${target}`} for rotation ${rotationEvidenceDigest}`;
   } else throw new Error();
-  const scope = digest(["incident", record.installation, record.generation, current, words]);
-  return { current, scope, description, rotation, yes, removal: action === "confirm" };
+  const scope = digest(["incident", record.installation, record.generation, current, args]);
+  return { current, scope, description, rotation, removal: action === "confirm" };
 }

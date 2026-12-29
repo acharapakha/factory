@@ -20,6 +20,7 @@ type Subject = NonNullable<ReturnType<typeof projectChangeSubject>>;
 interface ProofHost {
   readonly approvalCode: boolean;
   ownerScope(principal: ClientPrincipal, ref: string): Promise<ProjectContext | undefined>;
+  review?(preview: string, digest: string): "yes" | undefined;
   stepUp(owner: ProjectContext): Promise<
     Pick<StepUp, "challenge" | "verify"> & {
       /** Database time sampled by the connector in its last transaction. */
@@ -29,7 +30,7 @@ interface ProofHost {
   readAnswer(preview: string): Promise<string>;
 }
 
-function subjectDigest(subject: Subject) {
+function subjectDigest(subject: Omit<Subject, "commandId">) {
   const plain: JsonValue = JSON.parse(JSON.stringify(subject));
   return digest(plain);
 }
@@ -44,14 +45,12 @@ export function checkedProjectChange(change: ProjectChange, proof: StepUpState, 
 }
 
 function preview(subject: Subject) {
-  const { projectId, projectVersion, expectedRevision, commandId } = subject;
-  const action =
-    subject.operation === "archive"
-      ? `Archive ${projectId} permanently. Earlier tickets and changes stay readable.\nProject version ${projectVersion} → ${projectVersion + 1}`
-      : subject.operation === "allow_questions"
-        ? `Take back these denials of ${projectId} for new tickets: ${subject.removals.join(", ")}.${subject.removals.includes(QUESTION_DENY) ? " Agents may then ask questions. Open tickets continue without the tool." : ""}\nProject revision ${expectedRevision} → ${expectedRevision + 1}`
-        : `Add ${JSON.stringify(subject.path)} to policy.protected_paths for ${projectId}. Existing protections stay. This cannot be undone.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`;
-  return `${action}\nCommand ${commandId}\n`;
+  const { projectId, projectVersion, expectedRevision } = subject;
+  return subject.operation === "archive"
+    ? `Archive ${projectId} permanently. Earlier tickets and changes stay readable.\nProject version ${projectVersion} → ${projectVersion + 1}`
+    : subject.operation === "allow_questions"
+      ? `Take back these denials of ${projectId} for new tickets: ${subject.removals.join(", ")}.${subject.removals.includes(QUESTION_DENY) ? " Agents may then ask questions. Open tickets continue without the tool." : ""}\nProject revision ${expectedRevision} → ${expectedRevision + 1}`
+      : `Add ${JSON.stringify(subject.path)} to policy.protected_paths for ${projectId}. Existing protections stay. This cannot be undone.\nProject revision ${expectedRevision} → ${expectedRevision + 1}`;
 }
 
 function instant(value: number): value is Instant {
@@ -71,6 +70,10 @@ export async function confirmProjectChange(
   if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
     return err("not_owner");
 
+  // A retry can generate a new command ID. The challenge still binds the whole subject.
+  const { commandId, ...scope } = subject;
+  const text = preview(subject);
+  const reviewed = host.review?.(text, subjectDigest(scope));
   const { approvalCode } = host;
   const connector = await host.stepUp(owner);
   const approvalId = projectChangeId(projectId);
@@ -79,7 +82,7 @@ export async function confirmProjectChange(
   const issuedAt = connector.sampledAt();
   if (!instant(issuedAt)) return err("unavailable");
   const issued = issueChallenge({ challengeId: challenge.value, approvalId, aggregateDigest, issuedAt });
-  const input = await host.readAnswer(preview(subject));
+  const input = reviewed ?? (await host.readAnswer(`${text}\nCommand ${commandId}\n`));
   if (approvalCode && !/^[0-9]{6}$/.test(input)) return err("invalid_input");
   const answer = await connector.verify(challenge.value, input, aggregateDigest);
   if (!answer.ok) return err(answer.error.kind);

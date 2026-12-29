@@ -15,6 +15,7 @@ const clientAuth = () => ({
     value: {
       ...principal(answered && mode === "renewed" ? "replacement" : "owner"),
       verifiedOwnerChannel: mode !== "delegated",
+      ...(mode === "web" && { channel: "web" }),
     },
   }),
 });
@@ -51,7 +52,7 @@ mock.module("@acharapakha/factory-platform-db", {
   },
 });
 
-Object.assign(process.stdout, { isTTY: true });
+Object.assign(process.stdout, { isTTY: mode !== "pipe" });
 Object.assign(process.stdin, {
   isTTY: true,
   setRawMode(raw: boolean) {

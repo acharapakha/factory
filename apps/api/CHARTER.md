@@ -217,15 +217,18 @@ The setup can't know which recovery codes an approval has used, so a used one st
 ### Project change confirmation
 
 Set `FACTORY_PROJECT_FILE` to the project file in force.
-The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes]` when the release serves the tool and the project alone denies it or a skill of the release.
+The settings explanation and history offer `project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>]` when the release serves the tool and the project alone denies it or a skill of the release.
 It names every denial that it takes back.
 Only tickets started after confirmation get them.
 
-The local operator shows the project UUID, change, revision and command ID before asking the owner to confirm.
+In a terminal the operator shows the project UUID, change, revision and command ID before asking the owner to confirm.
 Only a project with `approvalCode: true` requires six hidden digits in an interactive terminal and shares the installation owner's spent codes and lockout with approvals.
-Otherwise the owner can type `yes` or supply `--yes` with the owner's terminal login.
+Otherwise the owner can type `yes` in a terminal.
+Without a terminal the first call shows the change and its digest and issues no challenge.
+With the owner's terminal login, `--yes <digest>` confirms only the same change while the code is off.
 A confirmation expires after five minutes.
-Incident confirmation uses the installation's choice, which requires a code if any current project requires one.
+Incident confirmation always requires a terminal and a readable file for every project that is not archived.
+If any of those projects requires a code, so does the incident.
 
 The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 

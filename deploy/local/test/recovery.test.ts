@@ -1529,6 +1529,15 @@ async function confirmation(t: TestContext) {
   return { ...home, incident, one };
 }
 
+test("another project file cannot authorize a plain yes for a missing project", async (t) => {
+  const { incident, one, put, putJson, snapshot } = await confirmation(t);
+  const inventory = snapshot({});
+  inventory.projects.push(...snapshot({ projectId: id(2) }).projects);
+  putJson("inventory", inventory);
+  put("apps/api/src/main.ts", 'if (process.env.FACTORY_APPROVAL_CODE !== "false") process.exit(1);');
+  assert.equal(incident("false-positive", one).status, 1);
+});
+
 test("interrupting Postgres startup cancels confirmation and takes the stack down", async (t) => {
   const { incident, one, put, root } = await confirmation(t);
   put("interrupt", "");

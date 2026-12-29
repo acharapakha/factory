@@ -210,4 +210,4 @@ export async function projectSettings(args: readonly string[], env: Env): Promis
 }
 
 export const settingsUsage =
-  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes] or project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes].";
+  "project settings explain|history <project UUID> <settings key> or project settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or project settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].";

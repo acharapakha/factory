@@ -2582,9 +2582,10 @@ test("the owner allows questions with the project and the revision alone", (t) =
   const stranger = settings("allow-questions", crypto.randomUUID(), "7");
   assert.equal(stranger.stdout, "");
   assert.match(stranger.stderr, /No project file names/);
+  const digest = `sha256:${"a".repeat(64)}`;
   for (const command of [
-    ["allow-questions", projectId, "7", "--yes"],
-    ["add", projectId, "policy.protected_paths", "tools/**", "--command-id", "retry", "--yes"],
+    ["allow-questions", projectId, "7", "--yes", digest],
+    ["add", projectId, "policy.protected_paths", "tools/**", "--command-id", "retry", "--yes", digest],
     ["explain", projectId, "policy.hard_deny"],
   ]) {
     const { stdout, stderr } = settings(...command);

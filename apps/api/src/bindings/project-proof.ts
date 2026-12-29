@@ -19,17 +19,24 @@ export async function proveProjectChange(
   change: ProjectChange,
   repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">,
   env: Env,
-  { approvalCode, yes }: { approvalCode: boolean; yes: boolean },
+  { approvalCode, yes }: { approvalCode: boolean; yes: string | undefined },
   terminal = createProcessTerminal(),
 ) {
-  if (yes && approvalCode) throw new SetupProblem("This project requires an authenticator code. Omit --yes.");
-  if (!yes && !terminal.isTTY) throw new SetupProblem("Confirm the project change in an interactive terminal.");
   try {
     const result = await confirmProjectChange(change, {
       approvalCode,
       async ownerScope(principal, ref) {
         const scope = await repositories.resolveScope(principal, ref);
         return scope.ok && isOwner(scope.value) ? scope.value : undefined;
+      },
+      review(preview, digest) {
+        if (terminal.isTTY && yes === undefined) return;
+        terminal.write(`${preview}\nDigest: ${digest}\n`);
+        if (approvalCode)
+          throw new SetupProblem("Enter the authenticator code in an interactive terminal without --yes.");
+        if (yes === undefined) throw new SetupProblem("Review the change and repeat with --yes <digest>.");
+        if (yes !== digest) throw new SetupProblem("The digest differs. Review the current change.");
+        return "yes";
       },
       async stepUp(owner) {
         const clock = stepUpStore(owner);
@@ -53,7 +60,6 @@ export async function proveProjectChange(
       },
       async readAnswer(preview) {
         terminal.write(preview);
-        if (yes) return "yes";
         return approvalCode
           ? terminal.readHidden("Authenticator code (hidden): ")
           : terminal.readHidden("Type yes to confirm: ", true);

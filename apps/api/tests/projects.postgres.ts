@@ -2621,7 +2621,7 @@ test("project confirmation and approvals share the owner's codes and lockout", a
           return code;
         },
       };
-      const prove = () => proveProjectChange(change, db, process.env, {approvalCode: true, yes: false}, terminal);
+      const prove = () => proveProjectChange(change, db, process.env, {approvalCode: true, yes: undefined}, terminal);
       await assert.rejects(prove, /stepup enroll/);
       assert.equal(output, "");
       const seed = randomBytes(20);
@@ -3040,29 +3040,39 @@ test("settings changes and permanent archive take only the answer chosen in the 
     ["launcher", "archive", projectId],
   ]) {
     const answer = (reply: string) => {
-      const flag = reply === "--yes";
-      const attempt = start(flag ? [...args, reply] : args, { env: options, terminal: !flag });
-      if (!flag) attempt.child.stdin.end(`${reply}\n`);
+      const attempt = start(args, { env: options, terminal: true });
+      attempt.child.stdin.end(`${reply}\n`);
       return attempt.ended;
     };
+    const script = (...flags: string[]) => start([...args, ...flags], { env: options }).ended;
     const before = await rows(projectId);
     writeFileSync(local, `${original}approvalCode: true\n`);
     writeFileSync(seed, enrolled, { mode: 0o600 });
     const refused = await answer("yes");
     assert.ok(!refused.ok, refused.output);
     assert.match(refused.output, /Authenticator code/);
-    assert.ok(!(await answer("--yes")).ok);
+    assert.match((await script("--yes", digest("change"))).output, /authenticator code/);
     rmSync(seed);
     writeFileSync(local, original);
     if (args[1] === "allow-questions")
       assert.doesNotMatch((await setting(projectId, "explain", hardDeny, options)).questions, /enroll/);
+    const preview = await script();
+    assert.ok(!preview.ok, preview.output);
+    const reviewed = preview.output.match(/Digest: (sha256:[a-f0-9]{64})/)?.[1] ?? assert.fail(preview.output);
+    assert.ok(!(await script("--yes")).ok);
     const cancelled = await answer("no");
     assert.ok(!cancelled.ok, cancelled.output);
     assert.match(cancelled.output, /Type yes to confirm/);
     assert.deepEqual(await rows(projectId), before);
-    const result = await answer("yes");
+    if (args[1] === "archive") {
+      await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
+      const stale = await script("--yes", reviewed);
+      assert.ok(!stale.ok, stale.output);
+      assert.match(stale.output, /Project version .*\nDigest: sha256:/);
+      assert.ok(!stale.output.includes(reviewed));
+    }
+    const result = args[1] === "add" ? await script("--yes", reviewed) : await answer("yes");
     assert.ok(result.ok, result.output);
-    assert.match(result.output, /Type yes to confirm/);
     assert.match(result.output, /"disposition": "applied"/);
   }
   assert.equal(await lifecycle(projectId), 4);
@@ -3630,7 +3640,9 @@ test("questions survive a deferred update until a setup that no longer serves th
   assert.deepEqual(await snapshot(), before);
   assert.match(await offer(), /allow-questions .* 1/);
   const args = ["settings", "allow-questions", projectId, "1", "--command-id", "deferred"];
-  const result = await start([...args, "--yes"], { env }).ended;
+  const { output } = await start(args, { env }).ended;
+  const reviewed = output.match(/Digest: (\S+)/)?.[1] ?? assert.fail(output);
+  const result = await start([...args, "--yes", reviewed], { env }).ended;
   assert.ok(result.ok, result.output);
   const after = await snapshot();
   assert.deepEqual(after.values, {

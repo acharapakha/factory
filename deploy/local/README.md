@@ -285,8 +285,8 @@ These commands require the owner’s own `FACTORY_TOKEN`. These commands start o
 - Otherwise revoke the credential at its issuer. Run `node deploy/local/incident.ts rotation DETECTION TIME REFERENCE` with the UTC time in `YYYY-MM-DDTHH:mm:ss.sssZ` form and a UUID pointing to the evidence. Only the digest of that pair goes into the register.
 - Check a single removal target with `node deploy/local/incident.ts confirm DETECTION ENTRY`, or use `empty` for an explicitly empty set. This check changes no entries and grants no reusable approval. A real incident stays blocked pending remediation.
 
-All three confirmations ask for a six-digit code if any project that hasn’t been archived has `approvalCode: true`.
-Otherwise type `yes` after checking the preview, or append `--yes` when running with the owner’s login.
+All three confirmations require a terminal and a readable file for every project that hasn’t been archived.
+After checking the preview, enter a six-digit code if any of those projects has `approvalCode: true`. Otherwise type `yes`.
 
 ## When something changed while a ticket is open
 
@@ -368,8 +368,9 @@ node deploy/local/factory.ts project settings add "$projectId" policy.protected_
 Give a relative path, or end it with `/**` for a subtree. The addition is permanent. Check the path, project, revision and command ID in the preview before typing `yes`.
 With `approvalCode: true` in this project’s file, enter six digits from your authenticator instead.
 
-For this command, `settings allow-questions` and `project archive`, a program using the owner’s terminal login can append `--yes` after any `--command-id <id>`.
-The flag works only when the project accepts a plain `yes`.
+Without a terminal, this command, `settings allow-questions` and `project archive` print the change and its digest and stop.
+If the project accepts a plain `yes`, review the change and repeat the command with `--yes <digest>` after any `--command-id <id>`.
+A different digest stops the command and shows the current change.
 
 While the factory is being started, updated or backed up, `settings add` refuses and changes nothing.
 
