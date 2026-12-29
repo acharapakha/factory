@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -92,9 +92,9 @@ test("an empty home is told everything it lacks, and once it has it the factory 
       encoding: "utf8",
     }).trim();
 
-  // The first setup leaves this note with the project that it made.
+  // The first setup leaves this note with the file that it wrote.
   const note = join(at.home, ".starts-tickets");
-  writeFileSync(note, /^projectId: (\S+)/m.exec(readFileSync(join(at.home, "project.yaml"), "utf8"))?.[1] ?? "");
+  copyFileSync(join(at.home, "project.yaml"), note);
   const stop = await started("", boardApp);
   while (existsSync(note)) await setTimeout(500);
   const mode = await run(process.execPath, ["apps/cli/src/main.ts", "admission"], { cwd: repository, env });

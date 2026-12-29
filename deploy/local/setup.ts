@@ -143,15 +143,20 @@ async function ticketsToDo(tracker: TrackerSettings, env: NodeJS.ProcessEnv) {
   try {
     const queue = await reader?.listQueue();
     if (!queue?.ok) return;
-    return queue.value.tickets
+    const toDo = queue.value.tickets
       .filter(({ category }) => category === "unstarted")
       .map(({ key, title }) => `${key} ${title.replace(/\p{C}/gu, " ")}`);
+    // A list that was cut can hide the ones that would start.
+    return toDo.length || queue.value.complete ? toDo : undefined;
   } finally {
     await reader?.dispose?.();
   }
 }
 
-/** Holds the new project's ID until its automatic starts are on: the first start can fail after the file was written. */
+/**
+ * Holds the new project's file as it was written until its automatic starts are on: the first start can fail after that.
+ * A file that its owner changed meanwhile can name other tickets, and those need their own yes.
+ */
 const startsLater = ({ home }: Places) => join(home, ".starts-tickets");
 const automaticStarts = (projectId: string) => ["--project", projectId, "admission", "auto", "--max-open", "1"];
 
@@ -188,7 +193,9 @@ export async function firstProject(
   const projectId = randomUUID();
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
   const text = newProjectFile({ projectId, ...found }, defaults);
-  if (found.automatic) writePrivate(startsLater(at), projectId);
+  // Its owner had time to write one meanwhile.
+  if (hasProject(at)) return;
+  if (found.automatic) writePrivate(startsLater(at), text);
   writePrivate(file, text);
   const starts = found.automatic
     ? "Starts: ready tickets start by themselves, one at a time."
@@ -199,7 +206,13 @@ export async function firstProject(
 /** Once the factory runs. Only a project that the first setup made has the note, so every other one keeps its mode. */
 export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout: string) {
   if (!existsSync(startsLater(at))) return;
-  const command = automaticStarts(readFileSync(startsLater(at), "utf8"));
+  const text = readFileSync(startsLater(at), "utf8");
+  const projectId = /^projectId: (\S+)$/m.exec(text)?.[1];
+  if (!projectId || readFileSync(join(at.home, "project.yaml"), "utf8") !== text) {
+    rmSync(startsLater(at));
+    return "The project file was changed, so no ticket starts by itself.";
+  }
+  const command = automaticStarts(projectId);
   const done = await ask(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], pick(env, PLAIN));
   if (done === undefined) return `Ready tickets don't start by themselves yet. Run: factory ${command.join(" ")}`;
   rmSync(startsLater(at), { force: true });

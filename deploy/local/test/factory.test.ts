@@ -1579,7 +1579,7 @@ test("the local guide explains the problems of project setup", () => {
   const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
   assert.match(guide, /A provider account address appears in this repository.*Take the address out/);
   assert.match(guide, /has invalid profile settings.*project check/);
-  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 1/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*The project file/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.

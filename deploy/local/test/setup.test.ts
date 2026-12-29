@@ -2,7 +2,17 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -11,7 +21,7 @@ import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { CONNECTORS, type Connector, githubEntry } from "../connectors.ts";
 import { places } from "../factory.ts";
 import { readProjects } from "../projects.ts";
-import { findSetUp, firstProject, hasProject } from "../setup.ts";
+import { findSetUp, firstProject, hasProject, startTickets } from "../setup.ts";
 
 const worker = (name: string, ready = true): Connector => ({
   id: name,
@@ -94,7 +104,13 @@ test("with one of each nothing is asked, and the written file is one that a star
     assert.deepEqual(only.claims.teams.length, 1);
     assert.doesNotMatch(readFileSync(file, "utf8"), /provider|model|effort|profileId/);
     assert.ok(existsSync(join(at.data, "tickets/TASK")));
-    assert.equal(readFileSync(join(at.home, ".starts-tickets"), "utf8"), only.project.projectId);
+    const note = join(at.home, ".starts-tickets");
+    assert.equal(readFileSync(note, "utf8"), readFileSync(file, "utf8"));
+
+    // Other tickets than those that were agreed to need a yes of their own.
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll("TASK", "OTHER"));
+    assert.match((await startTickets(at, { HOME: user }, "/none")) ?? "", /was changed, so no ticket starts/);
+    assert.ok(!existsSync(note));
   }
 });
 

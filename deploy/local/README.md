@@ -20,7 +20,7 @@ On the first start it makes the private folders in `~/.factory`, lists what is s
 - **Questions:** only if there is a choice, by name. Without a terminal nothing is asked: the start ends with one line of JSON that holds `missing` and `choose`.
 - **Starts:** ready tickets start by themselves, one at a time. If your tracker already has tickets marked as to do, it asks first.
 
-It says what it chose. A project file that is there is never changed. To choose again before the first ticket, remove `~/.factory/project.yaml` and start again.
+It says what it chose. A project file that is there is never changed. To change it later, edit `~/.factory/project.yaml`.
 
 At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and any known account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 

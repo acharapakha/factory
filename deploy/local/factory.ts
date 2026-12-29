@@ -1092,10 +1092,14 @@ async function lookAtMachine(
       for (const sentence of result.missing) requirements.add(sentence);
     } else Object.assign(apiEnv, result.env);
   }
-  if (projects.some((project) => needs(project, "claude")) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
+  const needsClaude = projects.some((project) => needs(project, "claude"));
+  // Before the first look at the models nobody knows yet which programs a project uses.
+  const unknown = projects.some(({ profiles }) => !Object.keys(profiles).length);
+  if ((needsClaude || unknown) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
     const claudeProgram = installed(env, "claude");
     if (claudeProgram) apiEnv.FACTORY_CLAUDE_PROGRAM = claudeProgram;
-    else requirements.add("The Claude program is not installed. Install Claude Code, run claude and enter /login");
+    else if (needsClaude)
+      requirements.add("The Claude program is not installed. Install Claude Code, run claude and enter /login");
   }
   missing.push(...requirements);
   if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
@@ -1347,7 +1351,7 @@ export async function up(
   const mode = resume ? "resume" : "start";
   // A folder that is gone from a used home is said first: setup must not make a new one in its place.
   const whole = homeProblem === undefined && !privateFolders(at).some(folderProblem);
-  const first = kind === "start" && whole && !hasProject(at);
+  const first = kind === "start" && whole && !testVariables(env).length && !hasProject(at);
   const noProject = first ? await firstProject(at, env, REPOSITORY) : undefined;
   const { stack, state, machine, projects, commit, config, settings, room } = await checkPrerequisites(
     at,
