@@ -222,7 +222,8 @@ async function removable(
   denied: readonly string[] = [],
   ...kept: (readonly string[] | undefined)[]
 ) {
-  const skills = (await readRuntimeRelease(ctx))?.manifest.skills.map(({ family }) => `skill:${family}`);
+  const release = await readRuntimeRelease(ctx);
+  const skills = release?.revoked ? [] : release?.manifest.skills.map(({ family }) => `skill:${family}`);
   return denied.filter(
     (entry) => entry === QUESTION_DENY || (skills?.includes(entry) && !kept.some((list) => list?.includes(entry))),
   );

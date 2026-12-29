@@ -27,6 +27,7 @@ import type { Tx } from "../transaction.ts";
 import type { ProjectTag } from "./projects.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
 import { invalid, stale } from "./refusal.ts";
+import { runtimeReleaseOf } from "./releases.ts";
 import {
   latest,
   lockSettings,
@@ -206,8 +207,13 @@ export function applyChange(
       const next = patch["policy.hard_deny"];
       const removed = prior.filter((entry) => !next.includes(entry));
       // The release of an open ticket may not have these skills, so its next start would fail.
-      if (removed.some((entry) => entry.startsWith("skill:")) && (await tx.query(hasOpenItem))[0])
-        throw new ProvisionError("ticket_open");
+      const skills = removed.filter((entry) => entry.startsWith("skill:"));
+      if (skills.length > 0) {
+        if ((await tx.query(hasOpenItem))[0]) throw new ProvisionError("ticket_open");
+        const release = await runtimeReleaseOf(tx);
+        const served = release?.revoked === false ? release.manifest.skills.map(({ family }) => `skill:${family}`) : [];
+        if (!skills.every((entry) => served.includes(entry))) stale();
+      }
       values["policy.hard_deny"] = next;
       await tx.query(holdQuestions, projectId, layer.revision);
     } else {
