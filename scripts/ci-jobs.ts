@@ -3,9 +3,10 @@
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
-// Only pull_request, draft and merge_group need the changed paths, each ended by NUL.
+// Only pull_request, draft and merge_group need the changed paths, each ended by NUL. BASE names the commit they are
+// compared with.
 // A proven push needs the release packages. Other pushes and dispatches run everything.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -497,7 +498,7 @@ export function wholeRun(event: string, changed: readonly string[]): string | un
       [SHELL, "scripts/isolation-reporter.ts", "packages/testkit/src/isolation-manifest.ts"].includes(path)
     )
       return path;
-    if (isText(path) || deleted(path)) continue;
+    if (isText(path) || deleted(path) || exported(path)) continue;
     if (!existsSync(path) || isUnexplained(path)) return `${path} (nothing shows who reads it)`;
   }
   return undefined;
@@ -561,9 +562,33 @@ type Needs = Record<string, { result: string; outputs: Record<string, string> }>
 /** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
 const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
 export const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
+/** Subpaths that each lead to one source file, and nothing else that Node allows. */
+const isPlain = (exports: unknown): exports is Record<string, string> =>
+  typeof exports === "object" &&
+  exports !== null &&
+  !Array.isArray(exports) &&
+  Object.entries(exports).every(
+    ([name, file]) => /^\.(\/[^*]+)?$/.test(name) && typeof file === "string" && /^\.\/[^*]+\.ts$/.test(file),
+  );
+/**
+ * The newly exported files, when that is all that differs between a package's manifest and BASE. They stand for the
+ * manifest then. A redirected or lost export can change what others get, so it isn't one. discover decides the same way.
+ */
+function exported(path: string): string[] | undefined {
+  const { BASE: base } = process.env;
+  if (!base || !/^(apps|packages)\/[^/]+\/package\.json$/.test(path) || !existsSync(path)) return;
+  const { status, stdout } = spawnSync("git", ["show", `${base}:${path}`], { encoding: "utf8" });
+  if (status !== 0) return;
+  const { exports: before = {}, ...rest } = JSON.parse(stdout);
+  const { exports: after = {}, ...now } = JSON.parse(readFileSync(path, "utf8"));
+  if (!isDeepStrictEqual(rest, now) || !isPlain(before) || !isPlain(after)) return;
+  const added = Object.keys(after).filter((name) => !Object.hasOwn(before, name));
+  if (added.length === 0 || !isDeepStrictEqual({ ...after, ...before }, after)) return;
+  return added.map((name) => join(dirname(path), after[name] ?? ""));
+}
 const globalChange = (path: string) =>
   path === "scripts/ci-jobs.ts" ||
-  /(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) ||
+  (/(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) && !exported(path)) ||
   !/^(?:apps\/|packages\/|docs\/|deploy\/local\/|images\/|scripts\/|[^/]+\.md$|\.github\/dependabot\.yml$)/.test(path);
 
 /** Packages whose full scripts discover must request. */
@@ -710,7 +735,7 @@ function changedFiles(event: string, file: string): string[] {
   const text = readFileSync(file, "utf8");
   const changed = text.split("\0");
   if (changed.pop() !== "") throw new Error("The list of changed files is cut off");
-  return changed;
+  return unique([...changed, ...changed.flatMap((path) => exported(path) ?? [])]);
 }
 
 if (process.argv[1] === import.meta.filename) {
