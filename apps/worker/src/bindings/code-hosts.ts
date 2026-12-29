@@ -23,7 +23,7 @@ interface CodeHostEntry {
   readonly id: string;
   place(repository: Repository): Place | undefined;
   // Methods, so that GitHub's entry, which takes its own fuller place, fits here.
-  open(place: Place, checkLogs: CheckLogs): WorkerHost & { dispose?(): Promise<void> };
+  open(place: Place, checkLogs?: CheckLogs): WorkerHost & { dispose?(): Promise<void> };
   readGuide(place: Place): ReturnType<typeof githubReadGuide>;
 }
 
@@ -46,7 +46,7 @@ export function chooseCodeHost(
   if (!place) throw new Error(`The connector ${name} can't read the repository's IDs`);
   return {
     place,
-    open: (checkLogs: CheckLogs) => entry.open(place, checkLogs),
+    open: (checkLogs?: CheckLogs) => entry.open(place, checkLogs),
     readGuide: () => entry.readGuide(place),
   };
 }

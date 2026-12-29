@@ -222,7 +222,14 @@ node apps/api/src/main.ts project setup project.yaml
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. The command's answer says in one sentence that the factory merges an approved change itself, directly into the target branch, and which reviews and resolved conversations GitHub requires there. For a branch that requires a merge queue it says instead that the factory can't use one, so those merges will be refused. If GitHub doesn't require checks and an up-to-date branch there, the same line says so. If the rules can't be read, it says that. That never refuses a setup and changes nothing on GitHub.
 
-`src/bindings/trackers.ts` lists the ticket trackers. The `connector` of a project's `work-source` picks one by its name. Setup refuses each name that isn't in the list, also one that nothing uses yet. At its start the API looks at the first tracker of each project that it serves and can read, and names one that isn't in the list. Neither opens another tracker instead. Setup also refuses each code host but `connector-github`.
+`src/bindings/code-hosts.ts` is the one list of code hosts, for setup, repository claims and pull request links.
+The `code-host` connector whose `connectorInstanceId` matches a repository's `codeHostInstanceId` picks the entry by its name, and setup refuses each `code-host` name that isn't in the list, also one that nothing uses yet.
+
+`src/bindings/trackers.ts` lists the ticket trackers.
+The `connector` of a project's `work-source` picks one by its name.
+Setup refuses each name that isn't in the list, also one that nothing uses yet.
+At its start the API looks at the first tracker of each project that it serves and can read, and names one that isn't in the list.
+Neither opens another tracker instead.
 
 The first entry is Linear (`src/bindings/linear-tracker.ts`). Its `connectorInstanceId` is `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. Ordinary setup skips that call for an unchanged active project.
 

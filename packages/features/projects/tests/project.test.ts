@@ -519,15 +519,23 @@ test("count the way to merge in the file digest only when it is there", async ()
 });
 
 // Why: two projects must never take tickets of one team, and a stored project must keep its key.
-test("claim the teams of a project's tracker", () => {
-  const teams = (connector: string, connectorInstanceId: string) => {
+test("claim the repositories and the teams of a project's tracker", () => {
+  const claims = (
+    connector: string,
+    connectorInstanceId: string,
+    name: (repository: { externalRepoId: string }) => string | undefined = ({ externalRepoId }) => externalRepoId,
+  ) => {
     const tracker = `{port: work-source, connector: ${connector}, slot: main, requiredCapabilities: [], connectorInstanceId: "${connectorInstanceId}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}`;
     const parsed = parseProjectFile(file.replace("  connectors: [", `  connectors: [${tracker}, `), defaults);
     assert.ok(parsed.ok, JSON.stringify(parsed));
-    return claimsOf(parsed.value).teams;
+    return claimsOf(parsed.value, (_configuration, repository) => name(repository));
   };
-  assert.deepEqual(teams("connector-linear", "linear:agent:organization:user"), ['["organization","team"]']);
-  assert.deepEqual(teams("connector-other-2", "other:site:user"), ['["other:site:user","team"]']);
+  assert.deepEqual(claims("connector-linear", "linear:agent:organization:user"), {
+    repositories: ["remote"],
+    teams: ['["organization","team"]'],
+  });
+  assert.equal(claims("connector-linear", "linear:agent:organization:user", () => undefined).repositories, undefined);
+  assert.deepEqual(claims("connector-other-2", "other:site:user").teams, ['["other:site:user","team"]']);
   // A Linear connector without an organization claims nothing that could be compared.
-  assert.equal(teams("connector-linear", "linear:agent:organization"), undefined);
+  assert.equal(claims("connector-linear", "linear:agent:organization").teams, undefined);
 });

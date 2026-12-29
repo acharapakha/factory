@@ -3,10 +3,9 @@ import { openForOwner } from "../../apps/api/src/bindings/commands.ts";
 import { databaseLogin, openDatabase } from "../../apps/api/src/bindings/database.ts";
 import { clientAuth } from "../../apps/api/src/bindings/logins.ts";
 import { clock } from "../../apps/worker/src/bindings/activities.ts";
-import { githubCodeHost } from "../../packages/connectors/github/src/index.ts";
+import { chooseCodeHost } from "../../apps/worker/src/bindings/code-hosts.ts";
 import { validateId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { answerFoundPush, readRecovery, recoverShipment } from "../../packages/features/broker/src/activities/index.ts";
-import { githubRepository } from "../../packages/features/projects/src/api/index.ts";
 import { readProjectSetup } from "../../packages/platform-db/src/index.ts";
 import { recheckText } from "./recheck-text.ts";
 
@@ -23,18 +22,18 @@ async function recheck(env: NodeJS.ProcessEnv) {
   try {
     const context = await openForOwner(db, login.value, projectId);
     if (!context) throw new Error();
-    const [target, ...others] = (await readProjectSetup(context))?.setup.configuration.repos ?? [];
-    const place = target && githubRepository(target);
-    if (!target || !place || others.length) throw new Error();
-    const { hostname, account, repo } = place;
-    const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
+    const configuration = (await readProjectSetup(context))?.setup.configuration;
+    const [target, ...others] = configuration?.repos ?? [];
+    if (!configuration || !target || others.length) throw new Error();
+    const { place, open } = chooseCodeHost(configuration, target);
+    const host = open();
     try {
       const deps = {
         host,
         clock,
         context,
         connectorInstanceId: target.codeHostInstanceId,
-        repositories: [{ ...repo, defaultBranch: target.baseRef }],
+        repositories: [{ ...place.repo, defaultBranch: target.baseRef }],
       };
       const before = await readRecovery(context, operationId);
       const outcome = await (answer ? answerFoundPush(deps, operationId, answer) : recoverShipment(deps, operationId));
@@ -43,7 +42,7 @@ async function recheck(env: NodeJS.ProcessEnv) {
       const recorded = changed || observations !== before.observations;
       return { outcome, text: recheckText([projectId, operationId], outcome, { changed, recorded, found, answer }) };
     } finally {
-      await host.dispose();
+      await host.dispose?.();
     }
   } finally {
     await close();

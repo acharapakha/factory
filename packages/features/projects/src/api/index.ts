@@ -31,7 +31,6 @@ export { choosesModels, modelProfiles, parseWorkerProfiles, withModels } from ".
 export {
   claimsOf,
   enabledProviders,
-  githubRepository,
   machineDefaults,
   type Packs,
   ProgramFailure,

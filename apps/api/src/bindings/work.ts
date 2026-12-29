@@ -1,4 +1,3 @@
-import { pullRequestUrl } from "@acharapakha/factory-connectors/github";
 import {
   type OwnerCommand,
   type RunId,
@@ -24,6 +23,7 @@ import {
   readWorkPath,
   START_NOT_DELIVERED,
 } from "@acharapakha/factory-platform-db";
+import { pullRequestUrl } from "./code-hosts.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type Handler, OperationProblem } from "./http.ts";
 

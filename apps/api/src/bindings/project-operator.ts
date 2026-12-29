@@ -14,6 +14,7 @@ import {
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
+import { repositoryName } from "./code-hosts.ts";
 import { databaseLogin, openDatabase } from "./database.ts";
 import { loadStepUpCredentials, StepUpSetupError } from "./step-up.ts";
 
@@ -85,7 +86,7 @@ export async function projectOperator(verb: "inventory" | "idle", env: Env, tick
   if (verb === "inventory") {
     const projects = result.projects.map(({ setup, ...project }) => ({
       ...project,
-      ...(setup && { claims: claimsOf(setup) }),
+      ...(setup && { claims: claimsOf(setup, repositoryName) }),
     }));
     return JSON.stringify({ ...result, projects });
   }

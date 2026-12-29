@@ -477,3 +477,33 @@ test("a review draft can use the repository of an archived project", (t) => {
   const archived = ["11111111-aaaa-4111-8111-111111111111"];
   assert.equal(readProjects(home, defaults, "", { ...draft, archived }).projects.length, 2);
 });
+
+test("project discovery names an unknown code host or bad repository IDs", (t) => {
+  const { home, folder, write } = installation(t);
+  mkdirSync(folder, { mode: 0o700 });
+  const unused = `    - port: code-host
+      connector: connector-other
+      slot: extra
+      requiredCapabilities: []
+      connectorInstanceId: other:extra
+      enrollmentGeneration: 1
+      configDigest: sha256:${"0".repeat(64)}
+`;
+  for (const [text, sentence] of [
+    [
+      file(1).replace("connector-github", "connector-other"),
+      "The factory has no code host with the name connector-other.",
+    ],
+    [
+      file(1).replace("  connectors:\n", `  connectors:\n${unused}`),
+      "The factory has no code host with the name connector-other.",
+    ],
+    [
+      file(1).replace("octo:repo1", "repo1"),
+      "A repository needs codeHostInstanceId github:gh:<hostname>:<account> and externalRepoId <owner>:<name>.",
+    ],
+  ] as const) {
+    const target = write("projects/one.yaml", text);
+    assert.throws(() => readProjects(home, defaults), { message: `${target}: ${sentence}` });
+  }
+});
