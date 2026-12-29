@@ -110,7 +110,9 @@ describe("host workspace", () => {
       /every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/,
     );
     expect(f.specs[0]?.prompt ?? "").toMatch(/Commit your work/);
-    expect(f.specs[0]?.prompt ?? "").toMatch(/subject.*two to six short sentences.*whole change/);
+    expect(f.specs[0]?.prompt ?? "").toMatch(
+      /subject.*two to six short sentences.*own instructions.*## .*whole change/,
+    );
     expect(f.specs[0]?.prompt ?? "").toMatch(/ticket's code, a link to it or any of its text/);
     if (!f.state.head) expect.unreachable();
     expect(result.wipCommit).toBe(f.state.head);
