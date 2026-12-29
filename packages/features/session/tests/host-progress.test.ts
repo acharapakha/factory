@@ -530,8 +530,8 @@ for (const mode of [
     } else assert.equal(objective, text.objective);
   });
 
-// Why: the work of the try before was finished and only clashed with the target branch. Begun anew, it would be paid twice.
-for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
+// Why: the work of the try before was finished and only clashed or met a joined-review objection. Begun anew, it would be paid twice.
+for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
   test(`a new try begins with the finished change of the one before (${mode})`, { timeout: 10000 }, async (t) => {
     const f = watching(t);
     const { git, source, baseRevision } = repository(f, mode);
@@ -541,20 +541,35 @@ for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
     git(source, "add", ".");
     const change = `${git(source, "diff", "--cached", "--binary", "--full-index", "--no-renames")}\n`;
     git(source, "reset", "-q", "--hard");
-    if (mode !== "no clash") writeFileSync(join(source, "file"), "theirs\n");
+    if (mode !== "no clash" && mode !== "objected") writeFileSync(join(source, "file"), "theirs\n");
     git(source, "commit", "--allow-empty", "-qam", "target");
     const target = git(source, "rev-parse", "HEAD");
     const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
-    f.launch.workspace = { repository: "repo", baseRevision: target, earlier: { diffDigest: hash(change), labels } };
+    const objection =
+      mode === "objected" || mode === "unusable" || mode === "rejected"
+        ? JSON.stringify({
+            summary: "Joined change misses a check.",
+            reasons: [{ code: "not_the_ticket", text: "Fix the joined file.", paths: ["file"] }],
+            omittedReasons: 0,
+          })
+        : undefined;
+    f.launch.workspace = {
+      repository: "repo",
+      baseRevision: target,
+      earlier: { diffDigest: hash(change), labels, ...(objection && { objection }) },
+    };
     const index = `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`;
     const stored = mode === "unusable" ? change.replaceAll(/^index .*$/gm, index) : change;
     f.options.reproduction = {
-      read: async (digest) => (digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined),
+      read: async (digest) => {
+        if (mode === "rejected") throw new Error("unreadable");
+        return digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined;
+      },
       open: () => assert.fail("nothing is reproduced"),
     };
     const host = await f.open();
     await host.ready();
-    const used = mode === "clash" || mode === "no clash";
+    const used = mode === "clash" || mode === "no clash" || mode === "objected";
     assert.equal(git(f.workspace, "rev-parse", "HEAD"), target);
     assert.notEqual(target, baseRevision);
     assert.equal(existsSync(path("new")), used);
@@ -566,7 +581,11 @@ for (const mode of ["clash", "no clash", "unusable", "gone"] as const)
     await host.run(execution);
     const objective = f.inputs[0]?.objective.text ?? "";
     if (!used) assert.equal(objective, text.objective);
-    else assert.match(objective, /tried before.*uncommitted changes/);
+    else if (mode === "objected") {
+      assert.match(objective, /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s);
+      assert.doesNotMatch(objective, /clashed/);
+      assert.ok(objection && objective.endsWith(`\n${objection}`));
+    } else assert.match(objective, /tried before.*clashed.*uncommitted changes/);
   });
 
 for (const reason of ["stopped", "deadline"] as const)
