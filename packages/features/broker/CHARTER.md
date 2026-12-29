@@ -39,10 +39,17 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
-`brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
-A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
-`publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
+`brokerStore(context, { resolve, access })` is the store on the project's database.
+Both functions read storage only through the `read` they receive.
+`publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
+A private path is the home folder of whoever runs the worker, as that exact text.
+Other spellings and other people's folders aren't searched for.
+`publicationFindings(source)` gives the gate both searches.
+A missing path search stays unknown.
+`pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks.
+When the last commit body has `## ` headings, those bounded sections lead the pull request with sanitized prose, one-level nested lists and safe `mermaid` blocks (unsafe ones become plain code blocks), and `Summary` lists only the changed files.
+A dispatch gives `resolve` the text its operation was approved with, to keep it.
+`readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
 
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended the operation for a failed check.
 A failed queue group keeps its own tested commit and checks beside the approved head.

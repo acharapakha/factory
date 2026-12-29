@@ -316,6 +316,7 @@ The read-only researcher can also return a triage finding or a single test for t
   A review can import the previous reviewed commit from a sealed mirror before the read-only mount.
   The checkout and answer stay on the new head.
   The content pins the optional local repository identity and base commit, model, effort, sandbox image digest, skill IDs and digests, and rules.
+  A writer's prompt asks for a commit body of one short paragraph, or `## ` sections when the user's instructions name pull request sections, omitting any section that does not apply.
   With `workspace.start` the clone begins at the commit of an earlier turn, taken from that turn's mirror, and the agent is told so.
   The change still counts from the base commit, and a turn that adds nothing to that start made none.
   The first stage of a new round receives its reason at the beginning of its rules.
