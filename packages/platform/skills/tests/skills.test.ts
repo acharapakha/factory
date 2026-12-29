@@ -20,11 +20,14 @@ function root(t: TestContext, name: string) {
 }
 
 // A session host refuses files whose digest differs from the pinned one.
-test("the shipped skill is listed with the digest a session host computes", async () => {
+test("the shipped skills are listed with the digest a session host computes", async () => {
   const skills = await listSkills();
   assert.deepEqual(
     skills.map((s) => [s.name, s.files.map((f) => f.path)]),
-    [["least-change", ["SKILL.md"]]],
+    [
+      ["least-change", ["SKILL.md"]],
+      ["tdd", ["SKILL.md"]],
+    ],
   );
   const [skill] = skills;
   assert.ok(skill?.files[0]);

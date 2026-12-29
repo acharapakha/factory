@@ -2,10 +2,11 @@ name: ci
 # One pipeline, drawn as a graph on the run page:
 #
 #   prepare ──┬── lint
+#             ├── typecheck (every package in one job)
 #             ├── boundaries (charter checks, workflow bundles, machine-file checks, scenarios, protected-paths summary)
 #             ├── cross-package (tests that read files outside their package)
-#             └── package / <typecheck dependents, full checks for touched packages and on full runs>:
-#                 typecheck and test (shards run in parallel) → build → smoke
+#             └── package / <each touched package, all on full runs>:
+#                 test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── the long jobs chosen by scripts/ci-jobs.ts from their subjects and proof files:
@@ -51,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Frozen install once (every later job restores this exact node_modules), then
-    # list the workspace packages for the matrix below (on a PR, the affected ones).
+    # list the workspace packages for the matrix below (on a PR, the changed ones).
     outputs:
       proof: ${{ steps.proof.outputs.run }}
       packages: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
@@ -162,6 +163,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  typecheck:
+    permissions:
+      contents: read
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: 2
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+          GIT_CONFIG_KEY_1: advice.detachedHead
+          GIT_CONFIG_VALUE_1: "false"
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          mode: restore
+      # Every package, since each check takes about a second and a job for each took far longer to start. One that fails
+      # doesn't stop the others, and the last lines name it.
+      - run: pnpm run typecheck --continue --output-logs=errors-only
+
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
     # import is in scope. Runs PR-controlled code and fixtures: read-only token, not persisted.
@@ -190,8 +214,20 @@ jobs:
       # All packs together: a pull request that changes only one pack does not select contracts.
       - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
       # The client package also holds texts of the terminal, whose changes do not select the contracts package.
+      # It is compared with the one released last, which the cache keeps.
+      - id: client
+        run: |
+          version=$(node packages/contracts/scripts/client-package.ts released)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/client.tgz
+          key: client-${{ steps.client.outputs.version }}
       - run: pnpm --filter @acharapakha/factory-contracts client-package check
         env:
+          CLIENT_ARCHIVE: ${{ runner.temp }}/client.tgz
           GH_TOKEN: ${{ github.token }}
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
@@ -621,6 +657,7 @@ jobs:
         prepare,
         audit,
         lint,
+        typecheck,
         boundaries,
         security,
         cross-package,
@@ -650,7 +687,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          check-latest: true
+          check-latest: ${{ github.event_name == 'workflow_dispatch' }}
           package-manager-cache: false
       - if: github.event_name == 'push' && needs.prepare.outputs.proof
         env:
@@ -710,7 +747,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          check-latest: true
+          check-latest: ${{ github.event_name == 'workflow_dispatch' }}
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - id: check
@@ -749,6 +786,7 @@ jobs:
         prepare,
         audit,
         lint,
+        typecheck,
         boundaries,
         security,
         cross-package,
@@ -781,7 +819,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          check-latest: true
+          check-latest: ${{ github.event_name == 'workflow_dispatch' }}
           package-manager-cache: false
       - if: success() && !cancelled()
         run: node scripts/full-run.ts

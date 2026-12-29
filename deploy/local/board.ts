@@ -119,7 +119,7 @@ const newer = (tag: string, than: string | undefined) =>
 
 export type Board = { program: string } | { problem: string };
 
-/** Pin the actual version for this whole start, including restarts by the supervisor. */
+/** Checks the installed board. Its path goes through `current`, so each start of the program takes the installed one. */
 export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv): Board {
   try {
     if (FACTORY_BOARD_APP) return { program: check(resolve(FACTORY_BOARD_APP)) };
@@ -129,7 +129,8 @@ export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv
     const selected = version(readlinkSync(current));
     const folder = join(web, selected);
     if (!intact(folder)) throw new Error("The board changed.");
-    return { program: check(folder, selected) };
+    check(folder, selected);
+    return { program: join(current, "main.js") };
   } catch (error) {
     if (error instanceof BoardProblem) return { problem: error.message };
     return {
@@ -165,7 +166,7 @@ export function boardProgram(board: Board, env: Program["env"], port: number): P
       cwd: repository,
       env,
       ready: /^Board ready: /,
-      aside: `To get it back, stop the factory and start it again. If another program uses port ${port}, stop that first, and enter no code at the board's address until then.`,
+      aside: `To get it back, stop the factory and start it again. If a newly installed board does not start, install the earlier version first. If another program uses port ${port}, stop that first, and enter no code at the board's address until then.`,
     },
   ];
 }
@@ -276,10 +277,12 @@ function place(home: string, tag: string, archive: Buffer, onlyNewer = false) {
   }
 }
 
-export async function installBoard(home: string, requested?: string) {
+/** `end` ends the board of a running factory, and says whether there was one. */
+export async function installBoard(home: string, requested?: string, end?: () => Promise<boolean>) {
   const { tag, download } = await findRelease(requested);
   place(home, tag, await download());
-  return `Board ${tag} is installed for the next start.`;
+  if (!(await end?.())) return `Board ${tag} is installed for the next start.`;
+  return `Board ${tag} is installed. The running board was ended, for the factory to start the installed one.`;
 }
 
 /**

@@ -276,6 +276,14 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
   assert.equal(a.variant, "applied");
   assert.equal(a.resultingRef.id, "item-one-2");
   assert.equal(b.variant === "refused" && b.reason, "earlier_try");
+  const before = (itemId: string) => readTogether(context, (read) => read.tryBefore(itemId));
+  assert.equal(await before("item-one-1"), null);
+  assert.partialDeepStrictEqual(await before("item-one-2"), {
+    itemId: "item-one-1",
+    status: "failed",
+    endReason: "base_clash:package.json",
+    ticket: { objective: { text: "Quoted ticket" } },
+  });
 
   await recordAdmission(context, a.resultingRef.provenanceRef, {
     variant: "dismissed",
@@ -284,6 +292,8 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
   const third = await again();
   assert.equal(third.variant, "applied");
   assert.equal(third.resultingRef.id, "item-one-3");
+  // Only the try directly before counts, not the clash of the first one.
+  assert.partialDeepStrictEqual(await before("item-one-3"), { itemId: "item-one-2", status: null });
   await ends(3, "scan_failed");
   assert.deepEqual(await again(), {
     ...refused("earlier_try"),

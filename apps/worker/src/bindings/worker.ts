@@ -45,6 +45,8 @@ export interface WorkerConfig {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  /** The user's own folder, whose instructions are added to the rules of a run. */
+  readonly ownRoot?: string;
   readonly database: DatabasePlace;
 }
 
@@ -91,6 +93,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     passthrough: programsMayApprove(env, projectId),
     reviewApproval: reviewMayApprove(env, projectId),
     helpers: env.FACTORY_HELPERS === "on",
+    ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: folder("FACTORY_OWN_ROOT") }),
     database: {
       host: setting("PGHOST"),
       port,

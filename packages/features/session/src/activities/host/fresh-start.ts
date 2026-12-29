@@ -1,5 +1,5 @@
 import { addAbortListener } from "node:events";
-import type { AssemblyReceipt } from "@acharapakha/factory-contracts";
+import type { AssemblyReceipt, Digest } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { Prepared } from "./prepare.ts";
@@ -33,6 +33,10 @@ while read -r -d '' oldmode mode old oid status; do
     printf '\0'
   fi
 done`;
+
+// Files with conflict markers count as laid down. The agent has to join them.
+const merge = `git apply --3way --whitespace=nowarn - && exit
+[ -n "$(git diff --name-only --diff-filter=U)" ]`;
 
 interface Earlier {
   projectId: string;
@@ -112,7 +116,12 @@ export function freshStarts(host: SessionHostOptions) {
     if (held.size > 8 && oldest !== undefined) held.delete(oldest);
   }
 
-  async function apply(writer: Sandbox, revision: string, patch: Uint8Array) {
+  async function apply(
+    writer: Sandbox,
+    revision: string,
+    patch: Uint8Array,
+    argv = ["git", "apply", "--whitespace=nowarn", "-"],
+  ) {
     const runner = commandRunner(writer);
     const run = (argv: string[], stdin?: Uint8Array) =>
       runner
@@ -121,7 +130,7 @@ export function freshStarts(host: SessionHostOptions) {
           AbortSignal.timeout(limitMs),
         )
         .catch(() => undefined);
-    const result = await run(["git", "apply", "--whitespace=nowarn", "-"], patch);
+    const result = await run(argv, patch);
     if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
     report("progress_apply_failed");
     // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
@@ -137,6 +146,13 @@ export function freshStarts(host: SessionHostOptions) {
       "progress_apply_failed",
     );
     return false;
+  }
+
+  /** Lays the finished change of the ticket's try before over today's target branch. */
+  async function goOn(writer: Sandbox, revision: string, diffDigest: Digest) {
+    const patch = await host.reproduction?.read(diffDigest);
+    if (!patch || !(await apply(writer, revision, patch, ["sh", "-c", merge]))) return;
+    return "This ticket was tried before. The change was finished, but it clashed with the target branch, which had moved. It is in /workspace as uncommitted changes. Files that `git status` shows as unmerged hold conflict markers: keep what both sides meant. Check the change against the ticket and commit what is good.";
   }
 
   async function take(receipt: AssemblyReceipt, revision: string | undefined, writer: Sandbox | undefined) {
@@ -159,5 +175,5 @@ export function freshStarts(host: SessionHostOptions) {
     }
     return `${note} Check the work, go on from there and take a different step.`;
   }
-  return { captureWork, keep, take };
+  return { captureWork, keep, take, goOn };
 }

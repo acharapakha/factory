@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -17,7 +18,9 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
 
   // The command itself, with this package as the last release and then with a release that differs from it.
   const check = (tarball: string) => {
-    const releases = JSON.stringify([{ tag_name: `client-v${release.version}`, draft: false }]);
+    const digest = `sha256:${createHash("sha256").update(readFileSync(tarball)).digest("hex")}`;
+    const assets = [{ name: `factory-client-${release.version}.tgz`, digest }];
+    const releases = JSON.stringify([{ tag_name: `client-v${release.version}`, draft: false, assets }]);
     const answers = `import { readFileSync } from "node:fs";
       globalThis.fetch = async (url) => new Response(url.includes("api.github.com") ? ${JSON.stringify(releases)} : readFileSync(${JSON.stringify(tarball)}));`;
     const stand = `data:text/javascript,${encodeURIComponent(answers)}`;
@@ -182,13 +185,18 @@ test("the newest release is the one to compare with", async (t) => {
   mkdirSync(join(root, "package"));
   writeFileSync(join(root, "package/package.json"), "{}");
   const tarball = execFileSync("tar", ["-czf", "-", "-C", root, "package"]);
+  const digest = `sha256:${createHash("sha256").update(tarball).digest("hex")}`;
   const asked: string[] = [];
   const answer = (tags: string[], status = 200) =>
     t.mock.method(globalThis, "fetch", async (url: string) => {
       asked.push(url);
       if (url.startsWith("https://api.github.com/"))
         return Response.json(
-          tags.map((tag_name) => ({ tag_name, draft: tag_name === "client-v2.0.0" })),
+          tags.map((tag_name) => ({
+            tag_name,
+            draft: tag_name === "client-v2.0.0",
+            assets: [{ name: `factory-${tag_name.replace("-v", "-")}.tgz`, digest }],
+          })),
           { status },
         );
       return new Response(tarball);
@@ -198,15 +206,41 @@ test("the newest release is the one to compare with", async (t) => {
   answer([]);
   assert.equal(await lastReleased(folder), undefined);
   answer([], 403);
-  await assert.rejects(lastReleased(folder), /HTTP 403/);
+  await assert.rejects(lastReleased(folder, 0), /HTTP 403/);
   answer(["client-v2.0.0", "client-v1.10.0", "client-v1.9.0", "client-vnext", "other-v3.0.0"]);
   assert.equal(await lastReleased(folder), join(folder, "package"));
   assert.ok(existsSync(join(folder, "package/package.json")));
   assert.match(asked.at(-1) ?? "", /client-v1\.10\.0\/factory-client-1\.10\.0\.tgz$/);
+
+  // CI keeps the package. One that differs from the release is never used.
+  const kept = join(root, "kept.tgz");
+  process.env.CLIENT_ARCHIVE = kept;
+  t.after(() => delete process.env.CLIENT_ARCHIVE);
+  for (const [before, downloads] of [
+    [undefined, 1],
+    [tarball, 0],
+    ["other", 1],
+  ] as const) {
+    if (before) writeFileSync(kept, before);
+    asked.length = 0;
+    assert.equal(await lastReleased(folder), join(folder, "package"));
+    assert.equal(asked.filter((url) => url.endsWith(".tgz")).length, downloads);
+    assert.deepEqual(readFileSync(kept), tarball);
+  }
+  rmSync(kept);
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.startsWith("https://api.github.com/")
+      ? Response.json([
+          { tag_name: "client-v1.0.0", draft: false, assets: [{ name: "factory-client-1.0.0.tgz", digest }] },
+        ])
+      : new Response("other"),
+  );
+  await assert.rejects(lastReleased(folder), /The checksum of factory-client-1\.0\.0\.tgz/);
+  assert.ok(!existsSync(kept));
 });
 
 // One lost connection must not stop a change that has nothing to do with the client.
-test("a lost connection is tried again, a refusal is not", async (t) => {
+test("a lost connection and a refusal are tried again, a missing release is not", async (t) => {
   let asked = 0;
   const answers = (...answer: (() => Response)[]) => {
     asked = 0;
@@ -225,9 +259,15 @@ test("a lost connection is tried again, a refusal is not", async (t) => {
   answers(lost);
   await assert.rejects(lastReleased("unused", 0), /ECONNRESET from https:\/\/api\.github\.com\//);
   assert.equal(asked, 4);
-  answers(() => new Response("", { status: 403 }));
-  await assert.rejects(lastReleased("unused", 0), /HTTP 403/);
-  assert.equal(asked, 1);
+  for (const [status, times] of [
+    [403, 4],
+    [429, 4],
+    [404, 1],
+  ] as const) {
+    answers(() => new Response("", { status }));
+    await assert.rejects(lastReleased("unused", 0), new RegExp(`HTTP ${status}`));
+    assert.equal(asked, times);
+  }
   // A broken token makes fetch quote it.
   answers(() => {
     throw new TypeError("secret is an invalid header value");

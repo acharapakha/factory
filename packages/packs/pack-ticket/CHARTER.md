@@ -1,14 +1,14 @@
 ---
 kind: pack
 name: ticket
-purpose: "Read-only research and two ticket work types that are implemented and shipped, one of them after a review."
+purpose: "Read-only research and retro, and two ticket work types that are implemented and shipped, one of them after a review."
 imports: []
 external: []
 ---
 
 # pack-ticket (pack)
 
-Defines read-only research and two ticket work types: one that is implemented and shipped without a validator, and the same with a review in between.
+Defines read-only research, a read-only retro and two ticket work types: one that is implemented and shipped without a validator, and the same with a review in between.
 
 ## Boundary
 
@@ -24,6 +24,7 @@ Defines read-only research and two ticket work types: one that is implemented an
 - `work-types/ticket-first.yaml` declares `ticket_without_validation`: implement, then ship. No second agent validates the work, which its type ID says on every item. Its merge policy is `human_only`, it requires no output or checkpoint, and its stages add no tool of their own.
 - `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. The reviewer reads the finished change without editing it. The desk may accept an independent review as approval of that exact version. Even a failed review leads to ship, where the change waits for another approval. Before approval the gate can send a correctable objection to the writer. A returned change goes through review again, and so does one that was joined with its target branch after the review, up to three times. If it can't go back any more, the objection stays on the card.
 - `work-types/research.yaml` requires a brief, an owner direction and a report. Neither stage permits effects.
+- `work-types/retro.yaml` requires no output or checkpoint. Its one stage, `investigate`, runs the researcher and permits no effects, and a completed run delivers the item. The report's findings hold at most three suggestions.
 
 In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. With a review, the gate shares that same allowance for review findings. The writer receives the owner's notes, the scanned check output or the review finding. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.
 

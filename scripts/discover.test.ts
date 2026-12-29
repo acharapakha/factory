@@ -51,7 +51,7 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   assert.match(invalid.stderr, /ci\.testShards must be an integer/);
 });
 
-// Why: a dependency can break a caller’s types without changing its tests.
+// Why: a package that is left out of the list is not tested before the merge.
 test("discover selects what a pull request changes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "discover-change-"));
   const output = `${root}.output`;
@@ -81,8 +81,8 @@ test("discover selects what a pull request changes", (t) => {
   git("init", "-q");
   git("add", ".");
   git("commit", "-qm", "first");
-  const selected = (path: string) => {
-    change(path, "changed\n");
+  const selected = (path: string, text = "changed\n") => {
+    change(path, text);
     git("add", ".");
     git("commit", "-qm", path);
     writeFileSync(output, "");
@@ -96,7 +96,27 @@ test("discover selects what a pull request changes", (t) => {
   };
   assert.deepEqual(selected("docs/page.md"), []);
   const full = (name: string) => [name, ["build", "test", "typecheck"], ["1/1"]];
-  assert.deepEqual(selected("packages/one/cases.json"), [full("one"), ["other", ["typecheck"], []]]);
+  assert.deepEqual(selected("packages/one/cases.json"), [full("one")]);
+  // As scripts/ci-jobs.ts: new plain exports change their own package, and anything else in a manifest changes all.
+  const manifest = JSON.parse(readFileSync(join(root, "packages/one/package.json"), "utf8"));
+  const exporting = (changed: object) =>
+    selected("packages/one/package.json", JSON.stringify({ ...manifest, ...changed }));
+  const first = { ".": "./index.ts" };
+  assert.deepEqual(exporting({ exports: first }), [full("one")]);
+  for (const changed of [
+    { exports: { ".": "./other.ts" } },
+    { exports: { ".": "./other.ts", "./any/*": "./*.ts" } },
+    { exports: { "./*": "./index.ts" } },
+    { exports: ["./index.ts"] },
+    // The map before has to be plain, too.
+    { exports: first },
+    { exports: { ...first, "./tsconfig.json": "./tsconfig.json" } },
+    { exports: null },
+    { exports: { import: "./index.ts" } },
+    { exports: false },
+    { exports: first, version: "1.0.1" },
+  ])
+    assert.deepEqual(exporting(changed), [full("one"), full("other")], JSON.stringify(changed));
   assert.deepEqual(selected("scripts/tool.ts"), []);
   assert.deepEqual(selected("scripts/ci-jobs.ts"), [full("one"), full("other")]);
   assert.deepEqual(selected(".nvmrc"), [full("one"), full("other")]);
