@@ -699,6 +699,21 @@ test("a run that a newer one replaced doesn't hide the failure of the newer one"
   assert.equal((await base.read()).kind, "available");
 });
 
+// Why: a merge queue leaves two runs on every commit of the target branch, and the later one skips most jobs.
+test("the merge queue's run of the base commit is compared, not the one after the push", async () => {
+  const f = fixture();
+  const { run } = f.base;
+  const push = { ...run, id: 9, url: `${root}/actions/runs/9`, check_suite_id: 19, event: "push", head_branch: "main" };
+  const listed = (...rows: object[]) =>
+    f.json(`${root}/actions/runs?head_sha=${baseSha}&per_page=100`, { total_count: rows.length, workflow_runs: rows });
+  listed(push, { ...run, event: "merge_group" });
+  const result = await f.read();
+  assert.equal(result.kind, "available");
+  assert.equal(result.passed.runId, run.id);
+  listed(push, { ...run, event: "workflow_dispatch" });
+  assert.partialDeepStrictEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+});
+
 test("retains a failed suite with no check runs and refuses a partial diagnosis", async () => {
   const f = twice();
   const failed = f.suite(99, "startup_failure", 0);
