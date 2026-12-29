@@ -10,6 +10,7 @@ import {
   databaseEnv,
   fileProblem,
   folderProblem,
+  InvalidFactoryHome,
   localProjects,
   onlyStart,
   type Places,
@@ -138,7 +139,8 @@ async function run(at: Places, args: string[]) {
 
 try {
   await run(places(), process.argv.slice(2));
-} catch {
-  console.error("Incident command incomplete. Check the register and confirm shutdown before proceeding.");
+} catch (error) {
+  if (error instanceof InvalidFactoryHome) console.error(error.message);
+  else console.error("Incident command incomplete. Check the register and confirm shutdown before proceeding.");
   process.exitCode = 1;
 }

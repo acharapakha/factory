@@ -5,7 +5,7 @@
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:c609ba539e8ee84c53bab85fd514d611264153811cdd068eb903ba41959fcc65",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:2f82a19814f5a699e35db69840703aee7abf1f8ef370b93186fc552e5d7c0054"
+    "compat/v1/openapi.compat.v1.json": "sha256:fff604ba85e86f60a056f2564abe7e7a54f30446e4842b2bdd41f8a516733e92"
   },
   "families": {
     "attach/v1": {
@@ -21328,6 +21328,42 @@
               "next": { "type": "string", "minLength": 1, "maxLength": 512 }
             }
           }
+        },
+        "urn:factory:tools:OwnToolInput:1": {
+          "name": "OwnToolInput",
+          "digest": "sha256:22d128107b8805a5faa03d4d5359cec9dcd4088383d07f56b466e1fbfe0b8ebb",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:tools:OwnToolInput:1",
+            "title": "OwnToolInput",
+            "description": "A call to an approved user tool.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "input"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+              "input": {
+                "type": "object",
+                "x-factory-map": { "key": "^[\\s\\S]*$" },
+                "additionalProperties": false,
+                "patternProperties": { "^[\\s\\S]*$": {} }
+              }
+            }
+          }
+        },
+        "urn:factory:tools:OwnToolResult:1": {
+          "name": "OwnToolResult",
+          "digest": "sha256:4f00f0a49e94c351775e19efd8dda9f75729c972cc4159a806b375101a148648",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:tools:OwnToolResult:1",
+            "title": "OwnToolResult",
+            "description": "The tool's standard output as text.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": { "text": { "type": "string", "maxLength": 262144 } }
+          }
         }
       },
       "declarations": {
@@ -21912,7 +21948,11 @@
               "next": "Commit any current changes and end your turn. A fresh writer run follows the decision and any helpers."
             }
           }
-        ]
+        ],
+        "urn:factory:tools:OwnToolInput:1": [
+          { "name": "read-page", "value": { "name": "wiki", "input": { "page": "home" } } }
+        ],
+        "urn:factory:tools:OwnToolResult:1": [{ "name": "read-page", "value": { "text": "Welcome to the wiki." } }]
       }
     },
     "usage/v1": {

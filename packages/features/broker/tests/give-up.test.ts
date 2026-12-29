@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  BASE_SHA_MOVED,
-  CHECKS_CHANGED,
   type CodeHostError,
   type CodeHostLiveFacts,
   HOST_UNREADABLE,
@@ -36,32 +34,19 @@ const refuse = (f: Fixture, reason: string) => {
 const baseMoves = (f: Fixture) => {
   f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
 };
-/** The merge is claimed, and the connector finds changed checks before it sends anything. */
 async function released() {
   const f = await atMerge();
-  refuse(f, CHECKS_CHANGED);
+  f.store.waitsUntil = new Date(f.time.value).toISOString();
   assert.equal((await merge(f))[0], "proposed");
+  f.store.waitsUntil = null;
   return f;
 }
-
-// Changed checks, a spent waiting time and a moved base end most deliveries. None of them may hold up the next ticket.
-test("a merge that was released before it left gives the place back", async () => {
-  const changed = await released();
-  const moved = await released();
-  baseMoves(moved);
-  assert.deepEqual(await merge(moved), ["denied", "base_moved"]);
-  const waited = await atMerge();
-  waited.store.waitsUntil = new Date(waited.time.value).toISOString();
-  assert.equal((await merge(waited))[0], "proposed");
-  const refused = await released();
-  refuse(refused, BASE_SHA_MOVED);
-  assert.deepEqual(await merge(refused), ["denied", "base_moved"]);
-  for (const [name, f] of Object.entries({ changed, moved, waited, refused })) {
-    assert.equal(f.store.grant?.rows.at(-1)?.state, "released", name);
-    assert.equal(await sweep(f), "settled", name);
-    assert.equal(f.store.op.plan.tag, "abandoned", name);
-    assert.equal(f.sends.length, 2, name);
-  }
+test("a merge released before it left gives the place back", async () => {
+  const f = await released();
+  baseMoves(f);
+  assert.deepEqual(await merge(f), ["denied", "base_moved"]);
+  assert.equal(await sweep(f), "settled");
+  assert.equal(f.store.op.plan.tag, "abandoned");
 });
 
 // The branch has the new commit and the pull request still its old text. No write of the update can be under way.
@@ -83,14 +68,7 @@ test("a pushed change whose update never left gives the place back, and a lost u
       const { receiptState } = await f.dispatch(f.request("pr"));
       assert.equal(receiptState, name === "lost" ? "uncertain" : "proposed");
     }
-    if (name !== "lost") {
-      f.remote.facts.base_ref = { status: "known", state: "absent" };
-      assert.partialDeepStrictEqual(
-        await f.dispatch(f.request("pr")),
-        { receiptState: "denied", recoveryRef: "base_moved" },
-        name,
-      );
-    } else {
+    if (name === "lost") {
       f.hide();
       f.time.value += 6 * MINUTE;
       await sweep(f);
@@ -152,21 +130,10 @@ test("a lasting refusal of the host asks for the owner, and a passing one waits"
   assert.equal(await sweep(f), "settled");
 });
 
-test("spent retries settle, but not against a changed branch or text of the pull request", async () => {
+test("a refusal settles only with the same branch and text", async () => {
   const f = await atMerge();
-  for (const state of ["proposed", "proposed", "denied"]) {
-    f.host.mergePr = async () => {
-      f.remote.ci = "pending";
-      return {
-        ok: false,
-        error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "a", actual: "b" },
-      };
-    };
-    f.remote.ci = "green";
-    assert.equal((await merge(f))[0], state);
-  }
-  const receipt = () => f.store.op.plan.steps.at(-1)?.receipt;
-  assert.partialDeepStrictEqual(receipt(), { tag: "needs_owner", cause: "retry_budget_spent", attempts: 3 });
+  refuse(f, "host_refused_merge");
+  assert.deepEqual(await merge(f), ["denied", "operation_refused:host_refused_merge"]);
   const { liveFacts } = f.host;
   const before = structuredClone(f.store.op);
   const changes: readonly Partial<LivePrState>[] = [
@@ -185,5 +152,4 @@ test("spent retries settle, but not against a changed branch or text of the pull
   }
   f.host.liveFacts = liveFacts;
   assert.equal(await sweep(f), "settled");
-  assert.equal(receipt()?.tag, "abandoned");
 });

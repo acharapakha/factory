@@ -34,7 +34,9 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   if (plan === undefined) throw ApplicationFailure.nonRetryable(`stage ${stageId} has no plan`, "invalid_request");
   const deferred = ships(plan) && plan.tasks.length === 0;
   const prefix = deferred ? "trv_after_approval_" : "trv_";
-  const scope = { projectId, itemId, traversalId: `${prefix}${uuid4()}` };
+  const earlierReview = stageId === "review" && state.secondLookAt;
+  const traversalId = earlierReview ? `trv_second_look_${earlierReview}` : `${prefix}${uuid4()}`;
+  const scope = { projectId, itemId, traversalId };
   state.traversalSeq += 1;
   state.tasks = Object.fromEntries(
     plan.tasks.map(({ taskId }) => [taskId, { tag: "pending", assignmentId: taskId }] as const),
@@ -46,7 +48,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   state.approval = null;
   state.operation = null;
   run.outsideMerged = false;
-  run.reviewReturn = state.stage?.traversal.stageId === "review" ? "available" : null;
+  run.reviewReturn = state.stage?.traversal.stageId === "review" && !state.secondLookAt ? "available" : null;
   state.stage = {
     tag: "pending",
     traversal: { itemId, stageId, traversalSeq: state.traversalSeq },
@@ -84,7 +86,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       await run.joinRuns();
       const { runtime, tag, helpersOn, bigChange } = await selectRuntime(run, scope, trigger);
       const reviewer: TaskPlan | undefined = plan.tasks[0];
-      if (stageId === "review" && bigChange && reviewer && plan.tasks.length === 1) {
+      if (stageId === "review" && !earlierReview && bigChange && reviewer && plan.tasks.length === 1) {
         const second = secondReviewer(reviewer.taskId) as AssignmentId;
         plan = { ...plan, tasks: [reviewer, { ...reviewer, taskId: second }] };
         state.tasks[second] = { tag: "pending", assignmentId: second };

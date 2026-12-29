@@ -43,6 +43,7 @@ export async function emptyHome() {
     ...process.env,
     ...ports,
     HOME: user,
+    FACTORY_HOME: join(user, ".factory"),
     // The stand-ins are found first, so no part can start the real programs.
     PATH: `${user}:${process.env.PATH}`,
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
@@ -53,7 +54,7 @@ export async function emptyHome() {
   };
   const outside = join(user, "outside");
   mkdirSync(outside);
-  return { user, env, outside, at: places(join(user, ".factory")) };
+  return { user, env, outside, at: places(env.FACTORY_HOME) };
 }
 
 const write = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600 });

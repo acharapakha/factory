@@ -9,15 +9,16 @@ import {
 import { acceptedOwn, addOwn, listOwn, type OwnKind, undoOwn } from "@acharapakha/factory-platform/own";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 
-/** The entries, each with whether it is on. A tool waits always: only a connector can get the owner's yes so far. */
+/** The entries, each with whether it is on. A connector or tool waits until the owner accepts exactly its files. */
 async function entriesWithState(root: string) {
   const entries = await listOwn(root);
   const accepted = new Set<string>();
-  if (entries.some(({ kind }) => kind === "connector"))
-    for (const kind of ["work-source", "worker-runtime"] as const)
-      for (const { name, digest } of (await acceptedOwn(root, kind)).accepted) accepted.add(`${name} ${digest}`);
+  if (entries.some(({ kind }) => kind === "connector" || kind === "tool"))
+    for (const group of ["work-source", "worker-runtime", "tool"] as const)
+      for (const { kind, name, digest } of (await acceptedOwn(root, group)).accepted)
+        accepted.add(`${kind} ${name} ${digest}`);
   return entries.map(({ kind, name, digest, commit, time, why }) => {
-    const waits = kind === "tool" || (kind === "connector" && !accepted.has(`${name} ${digest}`));
+    const waits = (kind === "connector" || kind === "tool") && !accepted.has(`${kind} ${name} ${digest}`);
     return { kind, name, state: waits ? ("waiting" as const) : ("on" as const), commit, time, why };
   });
 }

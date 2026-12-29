@@ -56,6 +56,7 @@ export interface ShipResolver {
     source: ShipSource,
     read: Reads,
     firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
+    reviewer?: ShipSnapshot["reviewer"],
   ): Promise<
     Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput" | "reviewer"> & {
       critical: Omit<
@@ -190,7 +191,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
     const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
-    const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
+    const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed, reviewer);
     const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
     return {
       ...facts,

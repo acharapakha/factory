@@ -54,6 +54,37 @@ test("the MCP client lists and calls every tool with validated, scanned results"
   assert.equal(scans.length, 8);
 });
 
+test("a writing run can call its own tool, while a review has no own tool", async (t) => {
+  const own_tool = t.mock.fn(async (_run: ReturnType<typeof run>, { input }: { input: Record<string, unknown> }) =>
+    ok({ text: String(input.page) === "protected" ? held : "A page" }),
+  );
+  const forRun = (tools: string[]) =>
+    connect(t, {
+      ...options(run(tools)),
+      catalogue: toolCatalogue,
+      handlers: { own_tool },
+    });
+  const writer = await forRun(["own_tool"]);
+  assert.deepEqual(
+    (await writer.listTools()).tools.map(({ name }) => name),
+    ["own_tool"],
+  );
+  const call = (client: typeof writer, page: string) =>
+    client.callTool({ name: "own_tool", arguments: { name: "wiki", input: { page } } });
+  assert.deepEqual((await call(writer, "home")).structuredContent, { text: "A page" });
+  const reviewer = await forRun([]);
+  assert.deepEqual((await reviewer.listTools()).tools, []);
+  for (const [reply, code] of [
+    [await call(writer, held), "quarantined"],
+    [await call(writer, "protected"), "quarantined"],
+    [await call(reviewer, "home"), "access_denied"],
+  ] as const) {
+    assert.ok(validateProblem(reply.structuredContent));
+    assert.equal(reply.structuredContent.code, code);
+  }
+  assert.equal(own_tool.mock.callCount(), 2);
+});
+
 // An agent can report progress, never pass authority or credentials along with it.
 test("checkpoint scans each short step and returns no agent text", async (t) => {
   const current = run(["checkpoint"]);

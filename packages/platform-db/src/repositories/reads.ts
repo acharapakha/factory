@@ -216,13 +216,15 @@ export function reads(tx: Tx, projectId: string) {
     researchReport: async (itemId: string) => (await tx.query(researchReport, known(itemId), null))[0] ?? null,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
+    /** The individual answers before combining or shortening the reasons of a big change. */
+    reviewRuns: (itemId: string, traversalId: string) => tx.query(lastReviews, known(itemId), known(traversalId)),
     /**
      * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
      * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
      * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false) {
-      const rows = await tx.query(lastReviews, known(itemId));
+      const rows = await tx.query(lastReviews, known(itemId), null);
       const [first, ...others] = rows
         .filter(({ traversalId }) => traversalId === rows[0]?.traversalId)
         .toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));

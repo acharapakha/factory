@@ -7,6 +7,7 @@ import {
   type CodeHostResult,
   HEAD_SHA_MOVED,
   type OpenPrRequest,
+  PR_CHANGED,
   PR_NOT_OPEN,
   type PrReceipt,
   type UpdatePrRequest,
@@ -21,10 +22,10 @@ import {
 } from "./facts.ts";
 import { fail, invalid, ok, record } from "./http.ts";
 import { SETTLE_TIME } from "./limits.ts";
-import { mergeGuard, prepareMerge } from "./merge.ts";
+import { mergeGuard, mergePr as sendMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
 import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
-import { failure, history, probeError, probeMerge, probePr, validDigest, validOperation } from "./probes.ts";
+import { failure, probeError, probeMerge, probePr, validDigest, validOperation } from "./probes.ts";
 import { parseGuardPolicy, verifyGuard } from "./protection.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
@@ -120,12 +121,8 @@ async function change(
     if (protection.status !== "known" || protection.protected) return violation("poc_pr_to_protected_forbidden");
   }
   let marker: string;
-  let prHead: string | undefined;
   if (opening) {
     marker = operationMarker(req.operationId);
-    const existing = await history(s, repo, head, base, marker);
-    if (!existing.ok) return unreadable();
-    if (existing.value.length) return ambiguous(operation);
   } else {
     const result = await readPr(s, repo, req.prNumber);
     if (!result.ok) return unreadable();
@@ -138,14 +135,14 @@ async function change(
       pr.baseRef !== base ||
       pr.representationDigest !== req.expectedPreviousRepresentationDigest
     )
-      return precondition("pr_representation_changed");
+      return precondition(PR_CHANGED);
     marker = result.value.marker;
-    prHead = pr.headSha;
+    if (pr.headSha !== expectedHeadSha) {
+      const live = await lookupBranchRef(s, head);
+      if (live.state === "present" && live.sha !== expectedHeadSha) return precondition(HEAD_SHA_MOVED);
+      return unreadable();
+    }
   }
-  const live = await lookupBranchRef(s, head);
-  if (live.state !== "present") return unreadable();
-  if (live.sha !== expectedHeadSha) return precondition("head_sha_moved");
-  if (prHead !== undefined && prHead !== live.sha) return unreadable();
   const { title, body } = normalizePrText(req);
   const payload = { title, body: body + marker };
   const response = opening
@@ -274,8 +271,7 @@ export function pullOperations(
       if (!validPolicy(req)) return invalid("mergePolicy");
       const denied = mergeGuard(req);
       if (denied) return denied;
-      const approved = { ...req, requiredChecksOnHead: [...req.requiredChecksOnHead] };
-      return write(req.repo, "merge", prepareMerge(approved, now));
+      return write(req.repo, "merge", (_, send) => sendMerge(req, send));
     },
     async probePr(input) {
       if (!input) return failure("invalid_spec");

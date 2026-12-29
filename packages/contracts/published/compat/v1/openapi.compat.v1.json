@@ -5585,6 +5585,36 @@
         }
       }
     },
+    "/schemas/tools/OwnToolInput/v1": {
+      "post": {
+        "operationId": "OwnToolInput_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OwnToolInput_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OwnToolInput_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/tools/OwnToolResult/v1": {
+      "post": {
+        "operationId": "OwnToolResult_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OwnToolResult_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OwnToolResult_v1" } } }
+          }
+        }
+      }
+    },
     "/schemas/work/SuggestionWorkList/v1": {
       "post": {
         "operationId": "SuggestionWorkList_v1",
@@ -12426,6 +12456,30 @@
           },
           "updatedAt": { "$ref": "#/components/schemas/Instant_v1" }
         }
+      },
+      "OwnToolInput_v1": {
+        "title": "OwnToolInput",
+        "description": "A call to an approved user tool.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "input"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+          "input": {
+            "type": "object",
+            "x-factory-map": { "key": "^[\\s\\S]*$" },
+            "additionalProperties": false,
+            "patternProperties": { "^[\\s\\S]*$": {} }
+          }
+        }
+      },
+      "OwnToolResult_v1": {
+        "title": "OwnToolResult",
+        "description": "The tool's standard output as text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": { "text": { "type": "string", "maxLength": 262144 } }
       },
       "PipelineAskInput_v1": {
         "title": "PipelineAskInput",

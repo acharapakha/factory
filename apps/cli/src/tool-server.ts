@@ -351,7 +351,7 @@ export function toolServer(): McpServer {
   );
   tool(
     "connector_check",
-    "Run the suite on the connector in .factory/own/connectors/<id> in the user's home folder. It gives the failed cases or says that all passed, and can take 2 minutes. Continue a long report with next as from.",
+    "Run the suite on the connector in own/connectors/<id> under FACTORY_HOME (default ~/.factory). It gives the failed cases or says that all passed, and can take 2 minutes. Continue a long report with next as from.",
     { id: { type: "string", pattern: "^[a-z0-9-]+$", description: "The folder's name." }, from },
     ["id"],
     (input) => ({ words: ["connector", "check", word(input.id)] }),

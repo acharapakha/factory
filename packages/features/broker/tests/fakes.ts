@@ -361,15 +361,73 @@ export function fixture(existing = false, branch = defaultBranch) {
       return { ok: true, value: { ...payload, body, safe: true, stripped: [], digest: digest({ ...payload, body }) } };
     },
     pushBranch: async (input) => {
+      if (input.expectedOldSha !== remote.ref)
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", reason: "Stale ref lease", expected: "approved", actual: "changed" },
+        };
       writes(input);
       remote.ref = input.headSha;
       return { ok: true, value: { branch, headSha: head, previousSha: input.expectedOldSha } };
     },
     openPr: pr,
-    updatePr: pr,
+    updatePr: async (input) => {
+      if (
+        remote.draft ||
+        remote.bodyDigest !== input.expectedPreviousRepresentationDigest ||
+        (remote.prHead ?? remote.ref) !== input.expectedHeadSha
+      )
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            reason:
+              remote.draft || remote.bodyDigest !== input.expectedPreviousRepresentationDigest
+                ? "pr_representation_changed"
+                : "host_unreadable",
+            expected: "approved",
+            actual: "changed",
+            notSent: true,
+          },
+        };
+      return pr(input);
+    },
     closePr: async () => ({ ok: true, value: undefined }),
-    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
-    readQueue: noQueue,
+    mirrorIncludes: async () => {
+      const fact = remote.facts.headIncludesBase;
+      return !fact || (fact.status === "known" ? fact.includesBase : null);
+    },
+    readQueue: async ({ repo, prNumber }) => {
+      const read = await host.liveFacts({
+        repo,
+        prNumber,
+        effectClass: "merge",
+        branch,
+        headSha: head,
+        baseBranch: "main",
+      });
+      if (!read.ok) return read;
+      const { pr_state, base_ref, checkedAtMs } = read.value;
+      if (pr_state.status !== "known" || base_ref.status !== "known")
+        return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
+      const { pr } = pr_state;
+      const current = {
+        status: "not_queued",
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        observedAtMs: checkedAtMs,
+      } as const;
+      return {
+        ok: true,
+        value: {
+          pr,
+          current,
+          baseTip: base_ref.state === "present" ? base_ref.sha : null,
+          pullRequestId: "pull",
+          enabled: false,
+        },
+      };
+    },
     enqueuePr: noQueue,
     dequeuePr: noQueue,
     mergePr: async (input) => {
@@ -380,10 +438,6 @@ export function fixture(existing = false, branch = defaultBranch) {
           prNumber: 7,
           merged: true,
           mergeCommitSha: merged,
-          firstParentSha: base,
-          headSha: head,
-          baseRef: "main",
-          representationDigest: remote.bodyDigest,
         },
       };
     },

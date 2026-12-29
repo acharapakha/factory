@@ -21,6 +21,7 @@ export const SERVED_TOOLS: readonly string[] = [
   "checkpoint",
   "evidence_read",
   "get_work_context",
+  "own_tool",
   "pipeline_ask",
   "pipeline_read",
   "record_evidence",

@@ -252,7 +252,7 @@ export function ghCredentials(
       );
     }
     const role = await readRole();
-    return role.ok ? ok({ ...session, grantedPermissions: role.value, recheck: readRole }) : role;
+    return role.ok ? ok({ ...session, grantedPermissions: role.value }) : role;
   }
 
   async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {

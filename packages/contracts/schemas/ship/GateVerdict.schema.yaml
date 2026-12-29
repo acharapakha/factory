@@ -39,3 +39,6 @@ oneOf:
         description: The review was of the commit before a join, and it raised no objection.
         type: boolean
       approvalScope: { $ref: "urn:factory:security:ApprovalScope:1" }
+      secondLook:
+        description: The objection to this version can be checked again before merge approval.
+        type: boolean
