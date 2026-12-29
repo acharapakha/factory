@@ -185,7 +185,7 @@ test("an agent installs this repository and runs a package's tests, with the reg
   expect(install.exitCode, install.out).toBe(0);
   const tests = await one.inside("pnpm", "--filter", "@acharapakha/factory-ports", "test");
   expect(tests.exitCode, tests.out).toBe(0);
-  expect(tests.out).toMatch(/pass [1-9]/);
+  expect(tests.out).toMatch(/^ *[1-9]\d* pass$/m);
   // The store and node_modules stay out of the agent's change.
   const status = await one.inside("git", "-c", "safe.directory=/workspace", "status", "--porcelain");
   expect(status).toStrictEqual({ out: "", exitCode: 0 });
