@@ -80,7 +80,8 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
 
 /** What the ship gate needs from a stored operation, read from the broker's private body. */
 export function readShipment(body: unknown) {
-  const { attempts, observations, plan, source, proposal, approvalId, viaQueue } = decode(body);
+  const op = decode(body);
+  const { attempts, observations, plan, source, proposal, approvalId, viaQueue } = op;
   const mergeStep = proposal.steps.find((s) => s.actionContract === "merge");
   const proved = (stepId: string) => plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag === "verified";
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
@@ -89,8 +90,17 @@ export function readShipment(body: unknown) {
   const seen = proof?.observation;
   const merge =
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
+  const sent = plan.steps.find((s) => s.stepKey === mergeStep?.stepId)?.receipt;
   return {
     ...publicationFindings(source),
+    prNumber: op.verifiedPrNumber,
+    /** The factory's own merge may have been sent or may still come from the queue. A proved one counts, too. */
+    mergeUnsettled:
+      sent !== undefined &&
+      (sent.applied === "unknown" ||
+        sent.tag === "dispatching" ||
+        answered(op, sent.stepKey) ||
+        (op.queued === true && plan.tag === "in_progress")),
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:

@@ -1673,6 +1673,8 @@ test("a queued merge waits behind another change and proves its real first paren
     assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "in_merge_queue" });
   assert.deepEqual(f.calls, ["main", head]);
   assert.equal(f.sends.length, 2);
+  // The queue can merge at any time now, and no proof says so yet.
+  assert.partialDeepStrictEqual(readShipment(f.store.op), { mergeUnsettled: true, completion: null });
   const { liveFacts, probeMerge } = f.host;
   f.host.liveFacts = async (target) => {
     const read = await liveFacts(target);
@@ -1716,6 +1718,8 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
     assert.equal(answer.receiptState, "denied");
     assert.equal(answer.recoveryRef, reason === "manual" ? undefined : "base_moved");
     assert.equal(f.store.grant?.state.tag, reason === "manual" ? "approved" : "voided");
+    // Out of the queue and denied: a later merge is somebody else's.
+    assert.equal(readShipment(f.store.op).mergeUnsettled, false);
     assert.deepEqual(f.calls, ["main", head]);
     const { projectId, itemId, traversalId } = f.proposal.scope;
     assert.ok(itemId && traversalId);

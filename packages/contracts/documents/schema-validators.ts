@@ -1812,6 +1812,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "mergeRevision",
   "mergeRule",
   "mergeStepId",
+  "mergedOutside",
   "message",
   "messageId",
   "messages",

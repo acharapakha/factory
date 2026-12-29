@@ -2141,7 +2141,7 @@
       "family": "security",
       "name": "AcceptedRevision",
       "major": 1,
-      "digest": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
+      "digest": "sha256:5bf6537c9fa3c0019a1bbb7cceed9d09de101e3e44cc9e976019603a55ac38a9"
     },
     "urn:factory:security:ApprovalEvidenceBundle:1": {
       "family": "security",
@@ -3706,7 +3706,7 @@
       "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
       "output": ["urn:factory:security:AcceptedRevision:1"],
       "outputDigests": {
-        "urn:factory:security:AcceptedRevision:1": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
+        "urn:factory:security:AcceptedRevision:1": "sha256:5bf6537c9fa3c0019a1bbb7cceed9d09de101e3e44cc9e976019603a55ac38a9"
       },
       "identity": "operationKey",
       "authority": "policyDecision",

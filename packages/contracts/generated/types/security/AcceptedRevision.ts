@@ -27,4 +27,8 @@ export interface AcceptedRevision {
    */
   parents: Id[];
   snapshotLabels: Labels;
+  /**
+   * Somebody outside the factory merged the approved commit. The code host's statement alone proves it.
+   */
+  mergedOutside?: true;
 }

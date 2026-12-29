@@ -90,6 +90,10 @@ and uses the actual first parent, which can differ from the approved base.
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before
   the cancel. Any other voided approval is refused.
+  A merge without the broker's proof counts when the code host says that the verified pull request merged exactly
+  the approved head into the approved branch. The record says `mergedOutside`, and its first parent can be newer than
+  the approved base. It is refused while the factory's own merge may be open. That and the approval are checked
+  again in the transaction that stores it.
 - `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
   The gate and the worker use `selectedFailure` to match the job to a failed check and classify its attempts.
   The worker's optional evidence reader helps determine the failure's `cause`, which stays `unknown` if evidence is missing or late.

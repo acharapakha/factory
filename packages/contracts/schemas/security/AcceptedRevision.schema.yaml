@@ -45,3 +45,6 @@ properties:
     uniqueItems: true
     x-factory-set: true
   snapshotLabels: { $ref: "urn:factory:common:Labels:1" }
+  mergedOutside:
+    description: Somebody outside the factory merged the approved commit. The code host's statement alone proves it.
+    const: true

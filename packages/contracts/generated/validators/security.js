@@ -63,6 +63,11 @@ const schema31 = {
       "x-factory-set": true,
     },
     snapshotLabels: { $ref: "urn:factory:common:Labels:1" },
+    mergedOutside: {
+      description:
+        "Somebody outside the factory merged the approved commit. The code host's statement alone proves it.",
+      const: true,
+    },
   },
 };
 const schema32 = {
@@ -1409,8 +1414,25 @@ function validate20(
         errors = vErrors.length;
       }
     }
+    if (data.mergedOutside !== undefined) {
+      if (true !== data.mergedOutside) {
+        const err38 = {
+          instancePath: instancePath + "/mergedOutside",
+          schemaPath: "#/properties/mergedOutside/const",
+          keyword: "const",
+          params: { allowedValue: true },
+          message: "must be equal to constant",
+        };
+        if (vErrors === null) {
+          vErrors = [err38];
+        } else {
+          vErrors.push(err38);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err38 = {
+    const err39 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -1418,9 +1440,9 @@ function validate20(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err38];
+      vErrors = [err39];
     } else {
-      vErrors.push(err38);
+      vErrors.push(err39);
     }
     errors++;
   }
