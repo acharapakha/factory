@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
+import { type AgentReport, commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { shownProject } from "./project-text.ts";
@@ -221,7 +221,7 @@ export function receiptOutcome(
   }
 }
 
-interface Options {
+interface Options extends Pick<CallOptions, "onAgentReports"> {
   readonly clock?: Clock;
   readonly env?: NodeJS.ProcessEnv;
   readonly requestMs?: number;
@@ -234,7 +234,16 @@ interface Options {
 
 export function createCommands(
   binding: () => Binding,
-  { requestMs = 30_000, dispositionMs = 2_000, projectMs = 20_000, signal, checkLogin, clock, env }: Options = {},
+  {
+    requestMs = 30_000,
+    dispositionMs = 2_000,
+    projectMs = 20_000,
+    signal,
+    checkLogin,
+    clock,
+    env,
+    onAgentReports,
+  }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
@@ -559,7 +568,7 @@ export function createCommands(
       project: string | undefined,
       operations: readonly string[],
       run: (
-        scope: Awaited<ReturnType<typeof discover>>,
+        scope: Awaited<ReturnType<typeof discover>> & { readonly reports: readonly AgentReport[] },
         call: CallOptions,
         binding: Awaited<ReturnType<typeof context>>["binding"],
       ) => Promise<Outcome>,
@@ -568,7 +577,16 @@ export function createCommands(
       try {
         const { client, binding } = await context();
         const scope = await discover(client, project, operations);
-        return await run(scope, request, binding);
+        // Each status can be read again while the item moves. Keep only the last answer's notes.
+        const view = { ...scope, reports: [] as readonly AgentReport[] };
+        const call = {
+          ...request,
+          onAgentReports(reports: readonly AgentReport[]) {
+            view.reports = reports;
+            onAgentReports?.(reports);
+          },
+        };
+        return await run(view, call, binding);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
         const stopped = sends === before ? unreachable(error) : undefined;

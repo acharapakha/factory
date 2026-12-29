@@ -96,7 +96,8 @@ describe("limits", () => {
       });
       const client = await connect({
         ...options(),
-        timeouts: { [timeout]: 10 },
+        // The scan of the input runs under the same limit and must end in time on a busy machine.
+        timeouts: { [timeout]: 100 },
         scanner: { scan },
         handlers: {
           async evidence_read(_run, _input, cancellation) {

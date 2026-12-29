@@ -4,6 +4,7 @@ import type {
   WorkReason as Reason,
   WorkStatus as Work,
 } from "../../generated/index.ts";
+import { type AgentReport, agentNotes } from "./agent-report.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
 
@@ -11,6 +12,7 @@ export type { Progress, Reason, Work };
 
 interface Facts {
   readonly work: Work;
+  readonly reports?: readonly AgentReport[] | undefined;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
@@ -127,7 +129,7 @@ export function agentTask({ tasks }: Work) {
   );
 }
 
-function agent(item: Work, stage: string, nobody: string): Sentence {
+function agent({ work: item, reports }: Facts, stage: string, nobody: string, at: number): Sentence {
   const step = stage === "implement" || stage === "validate" || stage === "review" ? stages[stage] : stages.other;
   const work = fill(step.work, { stage });
   const then = step.next + nobody;
@@ -140,8 +142,12 @@ function agent(item: Work, stage: string, nobody: string): Sentence {
     case "attached":
       return { now: fill(now.preparing, { work }), next: fill(next.preparing, { nobody }) };
     case "idle":
-    case "in_turn":
-      return { now: fill(now.working, { work }), next: then };
+    case "in_turn": {
+      const notes = reports && agentNotes(item, reports, at);
+      if (notes && notes.count > 1)
+        return { now: `${notes.count} agents are working on ${work}. ${notes.text}.`, next: then };
+      return { now: fill(now.working, { work: notes ? `${work}: ${notes.text}` : work }), next: then };
+    }
     case "recovering":
       return { now: fill(now.interrupted, { work }), next: fill(next.interrupted, { nobody }) };
     case "awaiting_input":
@@ -172,7 +178,7 @@ function running(facts: Facts, at: number, nobody: string): Sentence {
   const stage = facts.work.stage?.stageId;
   if (stage === undefined) return { now: now.noStage, next: next.noStage };
   if (stage === "ship") return { now: now.ship, next: fill(next.ship, { nobody }) };
-  return agent(facts.work, stage, nobody);
+  return agent(facts, stage, nobody, at);
 }
 
 /** A worker that is off records nothing. After this long it is more likely off than busy. */

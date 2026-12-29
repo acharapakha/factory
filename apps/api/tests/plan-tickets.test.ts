@@ -491,6 +491,8 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
           await realTimers.setImmediate();
           return value;
         }
+        // Advancing the fake clock also expires deadlines on in-flight SDK requests.
+        await httpChecked.promise;
         jest.advanceTimersByTime(ms);
         await realTimers.setImmediate();
         return value;
@@ -983,8 +985,8 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
         },
       },
     );
-    if (env.PLAN_CHECK_HTTP === "1") {
-      try {
+    try {
+      if (env.PLAN_CHECK_HTTP === "1") {
         const client = createClient({ baseUrl: "http://127.0.0.1:8080", token: "token-owner", projectId: PROJECT_ID });
         for (const spec of specs) {
           if (
@@ -996,11 +998,11 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
           const res = await client.getResearchResult(spec.itemId);
           record(`readable ${spec.itemId} ${res.result.variant}`);
         }
-      } finally {
-        httpChecked.resolve();
       }
+    } finally {
+      httpChecked.resolve();
+      await Promise.race([closed.promise, crashed.promise]);
     }
-    await Promise.race([closed.promise, crashed.promise]);
     return { events, errors: errors.join("") };
   } finally {
     output.mockRestore();

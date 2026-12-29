@@ -48,12 +48,18 @@ const WORK = workPage([
 ]);
 
 /** The tools of a chat against a service whose list of work answers or fails. */
-async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fails"; padding?: string } = {}) {
+async function chat({
+  work = "answers",
+  padding = "",
+}: {
+  work?: "answers" | "fails" | "reviewing";
+  padding?: string;
+} = {}) {
   const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
-    const send = (body: unknown, status = 200) =>
+    const send = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
       response
-        .writeHead(status, { "content-type": "application/json", "cache-control": "no-store" })
+        .writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers })
         .end(JSON.stringify(body));
     if (pathname === "/versions") return send(VERSIONS);
     if (pathname === "/v1/capabilities")
@@ -75,6 +81,24 @@ async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fa
         revision: REVISION,
       };
       return send({ projectId: "proj-1", key: "EX-1", answer });
+    }
+    if (pathname.startsWith(`${PROJECT}/work`) && work === "reviewing") {
+      const page = workPage([["EX-1", "item-1", "running"]]);
+      const row = page.items[0] ?? expect.unreachable();
+      const items = ["first", "second"].map((runId) => ({
+        assignmentId: runId,
+        state: "running",
+        run: { runId, phase: "in_turn" },
+      }));
+      row.status.stage = { stageId: "review", traversalSeq: 1, state: "running" };
+      row.status.tasks = { variant: "known", items, omitted: 0 };
+      const at = new Date(Date.now() - 125_000).toISOString();
+      return send(pathname === `${PROJECT}/work` ? page : row.status, 200, {
+        "Factory-Agent-Reports": JSON.stringify([
+          { runId: "first", at, line: "Progress: checking tests | 60% | 15 min" },
+          { runId: "second", at, line: "Progress: reading code | 30% | 8 min" },
+        ]),
+      });
     }
     if (pathname === `${PROJECT}/work`) return work === "answers" ? send(WORK) : send({}, 500);
     const itemId = /^\/v1\/projects\/proj-1\/work\/([^/]+)$/.exec(pathname)?.[1];
@@ -142,5 +166,15 @@ describe("tool start", () => {
     const { isError, json } = await call("status", { item: "EX-1" });
     expect(isError, JSON.stringify(json)).toBe(false);
     expect([json.itemId, json.status]).toStrictEqual(["item-3", "failed"]);
+  });
+
+  it("the list and a single status show both reviewers in now", async () => {
+    const { call } = await chat({ work: "reviewing" });
+    const list = await call("status");
+    const one = await call("status", { item: "item-1" });
+    expect(list.isError, JSON.stringify(list)).toBe(false);
+    expect(one.isError, JSON.stringify(one)).toBe(false);
+    expect(list.json.items[0].now).toBe(one.json.now);
+    expect(one.json.now).toMatch(/checking tests, 60 % done.*said 2 min ago.*reading code, 30 % done.*said 2 min ago/);
   });
 });

@@ -70,6 +70,7 @@ describe("host review", () => {
     if (!spec?.tools?.length) expect.unreachable();
     expect(spec.tools).toStrictEqual(["mcp__sandbox__read_file", "mcp__sandbox__search", "mcp__sandbox__run"]);
     if (!spec.tools.every((tool) => f.pins.expectedTools.includes(tool))) expect.unreachable();
+    expect(spec.prompt).toMatch(/every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/);
     expect(spec.prompt).not.toMatch(/[Cc]ommit your work|commit message/);
     expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([approve]);
     // The seal covers the answer, and the host can still read its own journal.

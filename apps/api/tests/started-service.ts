@@ -39,7 +39,7 @@ import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { baseUrl, service } from "./fixtures/http.ts";
 import { boot } from "./fixtures/readiness.ts";
 
-const runnerKey = "synthetic-runner-key".padEnd(43, "-");
+const runnerKey = "synthetic-runner-key".padEnd(43, "x");
 const password = "synthetic-postgres-password";
 const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 const ownerPrincipal = principal("owner");
@@ -168,7 +168,6 @@ export function startedServiceTests(cli: {
       ...spendBindings(db),
       ...ticketBindings(db, source),
       ...talkBindings(db, build),
-      ...workBindings(db, build),
     ];
     const gateway: ActorRef = { actorId: "gateway", instanceId: project.projectId, kind: "service" };
     for (const served of [project, ...others]) served.grants.set(gateway.actorId, 2);
@@ -181,6 +180,7 @@ export function startedServiceTests(cli: {
       runner = runnerSettings(env);
       const handle = service(options, [
         ...bindings,
+        ...workBindings(db, build, runner),
         ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
       ]);
       send = handle;
@@ -860,6 +860,52 @@ export function startedServiceTests(cli: {
         [],
       ]);
       expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
+    });
+
+    it("only scanned progress reaches list and status for the owner and chat", async () => {
+      const { phase, grant, say, factory, seedItem, enableChat, terminalOf, items, traversalRuns, runId, logicalTurn } =
+        await watchService();
+      const itemId = "item-watch";
+      await grant(1);
+      await phase("in_turn");
+      await seedItem(itemId);
+      items.set(itemId, {
+        item_id: itemId,
+        status: "running",
+        depth: 0,
+        work_type: "ticket-first",
+        cohort: { variant: "stable" },
+        manifest_id: null,
+        fact_ref: "started",
+        revision: "1",
+        route: [{ stageId: "implement", traversalId: "visit", traversalSeq: 1 }],
+        edges: [],
+        links: [],
+        end_reason: null,
+        ci_wait_until: null,
+      });
+      traversalRuns.push({
+        item_id: itemId,
+        traversal_id: "visit",
+        run_id: runId,
+        assignment_id: logicalTurn.assignmentId,
+        provider: "codex",
+        phase: "in_turn",
+        head_revision: null,
+      });
+      await say("Private details.\nProgress: checking tests | 60% | 15 min");
+      const chat = enableChat();
+      for (const result of [await factory("status", itemId), await terminalOf(chat, "list", "--json")]) {
+        expect(result.code, result.output).toBe(0);
+        expect(result.output).toMatch(/checking tests, 60 % done, about 15 more minutes/);
+        expect(result.output).not.toMatch(/Private details/);
+      }
+      for (const [sequence, protectedValue] of [runnerKey, password].entries()) {
+        await say(`Progress: ${protectedValue} | 30% | 7 min`, sequence + 2);
+        const status = await factory("status", itemId);
+        expect(status.code, status.output).toBe(0);
+        expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % done/);
+      }
     });
 
     // A second scan at the public address protects values known only to the API.

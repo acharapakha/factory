@@ -74,6 +74,7 @@ export async function execute(
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
+      "About every 3 minutes and when you begin another part, write one line in a normal message before your next tool call, exactly like “Progress: writing tests | 60% | 15 min”. Use a short activity (up to 60 English letters, spaces or hyphens) and honest whole estimates of percent done (0-100) and minutes left (0-1440). Both may go up or down.",
       ...(factoryTools.includes("checkpoint")
         ? [
             "Before each larger step call checkpoint with what you do now and what you expect next, in plain words. Skip single commands. Continue working if the tool is unavailable.",

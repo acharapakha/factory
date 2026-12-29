@@ -18,8 +18,16 @@ export async function streamText(store: HostQuestions, messages: string[][], tar
   const key = randomBytes(32).toString("base64url");
   const server = await serveHostQuestions(new Map([[projectId, store]]), key);
   cleanups.defer(() => server.close());
+  return textTurn(
+    messages,
+    target,
+    new Observer(undefined, publishTurns({ url: server.url, projectId, key })),
+    provider,
+  );
+}
+
+export function textTurn(messages: string[][], target: typeof execution, worker: Observer, provider?: string) {
   const f = fixtureHost(undefined, target, provider, cleanups);
-  const worker = new Observer(undefined, publishTurns({ url: server.url, projectId, key }));
   const updates: TurnObservation[] = [];
   worker.on("message", (value: TurnObservation | string) => {
     if (typeof value !== "string") updates.push(value);
