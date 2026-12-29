@@ -24,9 +24,12 @@ import {
 } from "./fixture.ts";
 
 describe("server", () => {
-  afterEach(closeGatewayFixtures);
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeGatewayFixtures();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Why: the host must discover and call exactly the installed tools through the standard HTTP transport.

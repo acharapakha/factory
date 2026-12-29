@@ -47,10 +47,13 @@ const invalidCounts = {
 } as const;
 
 describe("host journal", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    mock.restore();
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
   });
 
   it("usage recovery starts in the background and retries only its snapshot after a network error", async () => {

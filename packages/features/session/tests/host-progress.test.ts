@@ -113,10 +113,13 @@ function repository(f: Watching, mode: string) {
 }
 
 describe("host progress", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    mock.restore();
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
   });
 
   it("a reviewer can read for a long time and gets ten fresh minutes after the last parallel tool closes", async () => {

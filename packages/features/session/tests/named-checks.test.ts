@@ -137,10 +137,13 @@ const point = { file: "added.mjs", what: "The new file. The value can be changed
 const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
 
 describe("named checks", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    mock.restore();
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
   });
 
   // Why: whoever approves relies on these facts, so they must be about the commit alone and about the right old code.

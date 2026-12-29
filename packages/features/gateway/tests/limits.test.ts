@@ -16,9 +16,12 @@ async function partial(url: string, extra: string) {
 }
 
 describe("limits", () => {
-  afterEach(closeGatewayFixtures);
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeGatewayFixtures();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Why: an incomplete header block never reaches the ordinary HTTP request listener.
