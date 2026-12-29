@@ -78,6 +78,12 @@ describe("connector", () => {
     expect(runtime.text).toContain("export interface ConformanceProvider");
   });
 
+  it("the worker-runtime guide gives the absolute RuntimeFault import path on its first page", async () => {
+    const { json } = await agent.call("connector_guide", { kind: "worker-runtime" });
+    const modulePath = join(EXAMPLE, "../../src/worker-runtime/index.ts");
+    expect(json.untrustedText).toContain(`import { RuntimeFault } from ${JSON.stringify(modulePath)};`);
+  });
+
   it("a check that passes says so", async () => {
     connector("connector-example");
     const { isError, json } = await agent.call("connector_check", { id: "connector-example" });

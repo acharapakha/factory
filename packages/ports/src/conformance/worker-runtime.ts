@@ -30,6 +30,7 @@ import { fail } from "./failure.ts";
  * - `hold`: an initialization, then the pipes stay open until the process is stopped.
  * - `launch_blocked`: the launch does not return until it is cancelled.
  * - `mixed_tools`: three tool calls that end `ok`, `denied` and `error`, in that order, then a completion.
+ *   A program with `distinguishesDenied: false` reports both unsuccessful calls as failures.
  * - `bad_utf8`: assistant text holding a byte that is not UTF-8, then a completion.
  * - `failed_exit`: a complete turn, after which the process exits with a failure.
  */
@@ -61,6 +62,8 @@ export interface ConformanceRuntime<V extends RuntimeValues> {
   readonly resumes?: false;
   /** True when the runtime completes a turn only after an answer that follows the last call. `completed` then ends in one. */
   readonly answersLast?: true;
+  /** False when the program reports denial and failure the same way. Both must yield `error`. */
+  readonly distinguishesDenied?: false;
   /** A reference for `resume`; for a resumable runtime, `wrong_session` names a different one. */
   readonly ref: V["sessionRef"];
   /** A valid input for one turn. */
@@ -389,16 +392,13 @@ export function workerRuntimeCases<V extends RuntimeValues>(
     define(
       "denied and failed tool calls keep their status",
       "a refused or failed call must never be recorded as performed",
-      async ({ runtime, spec, input, play }) => {
+      async ({ runtime, spec, input, play, distinguishesDenied }) => {
         play("mixed_tools");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        if (
-          !isDeepStrictEqual(
-            events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : [])),
-            ["ok", "denied", "error"],
-          )
-        )
-          fail();
+        const denied = distinguishesDenied === false ? "error" : "denied";
+        const statuses = events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : []));
+        if (!isDeepStrictEqual(statuses, ["ok", denied, "error"]))
+          fail(`expected ok for the successful call, ${denied} for the denied call, and error for the failed call`);
         if (events[events.length - 1]?.type !== "turn.completed") fail();
       },
     ),

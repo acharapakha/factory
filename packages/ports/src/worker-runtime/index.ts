@@ -313,9 +313,11 @@ type TokenRates = readonly [
 
 /**
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
- * provider's {@link WorkerRuntime}.
+ * provider's {@link WorkerRuntime}. Project setup supplies only {@link ProviderProgramOptions} to an own connector.
  */
-export interface ProviderConnector<Open = ProviderOpen> {
+export interface ProviderConnector<
+  Open = (options: ProviderProgramOptions & Partial<ProviderOpenOptions>) => HostRuntime,
+> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
