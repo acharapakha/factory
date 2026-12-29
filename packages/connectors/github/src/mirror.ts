@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { type CodeHostRepo, type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
+import { type CodeHostResult, GIT_OBJECT_ID, type RepositoryMirror } from "@acharapakha/factory-ports/code-host";
 import { type Access, authorization, environment, flags, validBranch } from "./git.ts";
 import type { GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, ok, unavailable, validRepo } from "./http.ts";
-
-export interface RepositoryMirror {
-  readonly repo: CodeHostRepo;
-  /** The one branch the copy holds. */
-  readonly branch: string;
-  /** Absolute path of the bare copy. Its folder belongs to this user alone. */
-  readonly path: string;
-}
 
 // The content is untrusted. Refuse broken objects here, before a run starts from them. Upkeep would outlive the call.
 const settings = [...flags, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
