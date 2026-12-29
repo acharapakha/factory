@@ -68,7 +68,7 @@ export async function acceptOwn(
         await fs.rm(temporary, { force: true });
       }
     },
-    true,
+    { waitForLock: true },
   );
   return stored ?? false;
 }
@@ -100,7 +100,7 @@ export async function acceptedOwn(
         }
         return { accepted, waiting };
       },
-      true,
+      "approvals",
     )) ?? { accepted: [], waiting: [] }
   );
 }

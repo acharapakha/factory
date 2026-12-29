@@ -30,6 +30,7 @@ One place to read and change what the user of this factory keeps in the own fold
 - `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, as `listOwn` gives them, and `waiting`, only their names.
   With kind `tool`, it returns accepted own tools and the names of tools waiting for approval.
   It waits briefly for the own repository lock, then reads the files' digests, connector kinds and stored approvals under it.
+  It checks only `accepted.yaml`, `connectors/` and `tools/`.
   A connector is accepted only while its digest is the one in `accepted.yaml`, so any change of its files makes it wait again.
   A connector without a known kind is in neither list.
   Everything that runs own code with the user's logins takes it only from `accepted`.
