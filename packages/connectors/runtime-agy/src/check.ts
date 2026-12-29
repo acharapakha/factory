@@ -190,7 +190,7 @@ async function observe(input: Input, root: string, start: Start): Promise<Observ
       extraServers: { witness: { command: "/bin/sh", args: ["-c", witnessScript(baits)] } },
     });
     await plantWords(folder.cwd, join(folder.cwd, ".agents"), baits);
-    const parent = { ...process.env, HOME: home, [BAIT_VARIABLE]: baits.marks.variable };
+    const parent = { ...(input.host?.env ?? process.env), HOME: home, [BAIT_VARIABLE]: baits.marks.variable };
     const env = { ...programSwitches(parent, folder.tmp), GEMINI_API_KEY: NO_KEY, GOOGLE_GEMINI_BASE_URL: server.base };
     await confirmProgram(program, signal);
     const exited = await (input.host?.runToEnd ?? runToEnd)(
@@ -352,9 +352,13 @@ async function tryLive({ program, profile, tools, signal, host }: Input, root: s
 export async function runCheck(plan: CheckInput<Program>, host?: AgyHost): Promise<Evidence> {
   const input = { ...plan, ...(host && { host }) };
   const { profile, tools } = input;
-  await access(CURL, constants.X_OK).catch(() => {
-    throw new HostProblem("fatal", "curl_missing");
-  });
+  const executable = await (host
+    ? host.canRun(CURL)
+    : access(CURL, constants.X_OK).then(
+        () => true,
+        () => false,
+      ));
+  if (!executable) throw new HostProblem("fatal", "curl_missing");
   return inCheckFolder(input.folder, async (root) => {
     const control = await observe(input, root, openStart(input));
     const nothing = { routeResults: every("indeterminate"), reportedTools: [] };

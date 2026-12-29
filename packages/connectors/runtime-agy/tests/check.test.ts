@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
+import {
+  checkAbove,
+  checkUserPrograms,
+  fixSettings,
+  outcomeOf,
+  runCheck,
+} from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import { alive, type Installed, install, PROFILE, TOOLS, until } from "./fake.ts";
 
@@ -15,6 +21,27 @@ beforeEach(() => {
 afterEach(() => fake.dispose());
 
 const refusal = (reason: string) => (error: unknown) => error instanceof HostProblem && error.reason === reason;
+
+test("a check without executable curl is refused", async () => {
+  const program = await fake.program();
+  const canRun = async (path: string) => {
+    expect(path).toBe("/usr/bin/curl");
+    return false;
+  };
+  await expect(
+    runCheck(
+      {
+        program,
+        profile: PROFILE,
+        tools: TOOLS,
+        folder: join(fake.root, "checks"),
+        signal: new AbortController().signal,
+      },
+      { ...fake.host, canRun },
+    ),
+  ).rejects.toMatchObject(refusal("curl_missing"));
+});
+
 const check = async () => {
   const evidence = await fake.check();
   const routes = (value: string) =>
@@ -24,9 +51,7 @@ const check = async () => {
 
 // Why: a release rests on a pass, so a pass must rest on an open control, all routes and the exact tools.
 test("a closed program passes and leaves nothing", async () => {
-  process.env.FACTORY_TEST_PARENT = "secret";
   const { evidence, routes, outcome } = await check();
-  delete process.env.FACTORY_TEST_PARENT;
   expect(outcome, JSON.stringify(evidence)).toBe("isolated");
   expect(routes("blocked").length).toBe(11);
   expect([...evidence.reportedTools].sort()).toStrictEqual([...TOOLS].sort());
@@ -289,9 +314,11 @@ describe("a user's own programs", () => {
   });
 
   test("a run folder in a repository is refused", async () => {
-    await checkAbove(join(fake.root, "runs"));
+    await checkAbove(join(fake.root, "runs"), fake.host);
     mkdirSync(join(fake.root, ".git"));
-    await expect(checkAbove(join(fake.root, "runs"))).rejects.toMatchObject(refusal("run_folder_in_repository"));
+    await expect(checkAbove(join(fake.root, "runs"), fake.host)).rejects.toMatchObject(
+      refusal("run_folder_in_repository"),
+    );
   });
 });
 

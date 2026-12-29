@@ -20,11 +20,11 @@ export const askAgy =
       if (!profile) return undefined;
       const root = await mkdtemp(join(tmpdir(), "agy-question-"));
       try {
-        await checkAbove(root);
+        await checkAbove(root, host);
         const cwd = join(root, "work");
         await mkdir(cwd, { mode: 0o700 });
         await writeQuestionAgent(cwd, rules);
-        const env = programSwitches({ ...process.env, HOME: host?.home ?? userHome() }, root);
+        const env = programSwitches({ ...(host?.env ?? process.env), HOME: host?.home ?? userHome() }, root);
         const args = questionArguments(profile, join(root, "gemini"));
         const input = programInput(text);
         const end = await (host?.runBounded ?? runBounded)(

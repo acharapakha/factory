@@ -1,6 +1,8 @@
+import { dirname, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import type { AgyHost } from "@acharapakha/factory-connectors/runtime-agy";
 import { readLines } from "@acharapakha/factory-platform/host-program";
+import { pathMissing } from "../src/program.ts";
 import type { Control, Launch } from "./fake.ts";
 import { execute } from "./fake-agy.ts";
 
@@ -97,6 +99,9 @@ export function memoryHost(
 
   return {
     home,
+    canRun: async () => true,
+    pathMissing: (path) => (path.startsWith(dirname(home) + sep) ? pathMissing(path) : Promise.resolve(true)),
+    env: { FACTORY_TEST_PARENT: "secret" },
     launch,
     runBounded,
     runBriefly: async (command, timeout, signal) => {

@@ -343,8 +343,8 @@ const privateAcl = [
   "mask::rwx",
   "other::---",
   "default:user::rwx",
-  `default:user:${process.getuid?.()}:rwx`,
-  "default:user:10001:rwx",
+  // When the runner is uid 10001, both grants are the same ACL entry.
+  ...new Set([`default:user:${process.getuid?.()}:rwx`, "default:user:10001:rwx"]),
   "default:group::---",
   "default:mask::rwx",
   "default:other::---",

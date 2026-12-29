@@ -7,5 +7,8 @@ export interface AgyHost {
   readonly runBounded: typeof runBounded;
   readonly runBriefly: typeof runBriefly;
   readonly runToEnd: typeof runToEnd;
+  readonly canRun: (path: string) => Promise<boolean>;
+  readonly pathMissing: (path: string) => Promise<boolean>;
+  readonly env: Readonly<NodeJS.ProcessEnv>;
   readonly home: string;
 }
