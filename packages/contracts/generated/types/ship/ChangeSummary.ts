@@ -32,5 +32,6 @@ export interface ChangeSummary {
     command: string;
     end: CheckEnd;
     oldCode?: CheckEnd;
+    output?: string;
   }[];
 }

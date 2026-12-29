@@ -286,18 +286,18 @@ export async function finish(
   let { quota, lastMessage } = first;
   let now = await standing(host, p, request, first.end);
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
+  const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
     final && revision && content.workspace && !isHelper && !delegating
-      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, extra)
+      ? await runNamedChecks(box, objective, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
   const ran = await check(now);
   let checks = ran?.checks;
-  const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   // A correction has its own points to follow, so only the first pass gets the look.
   const { baseRevision, start } = content.workspace ?? {};
   const looks = now.final && !now.isHelper && !now.delegating && !start;
   const notes = [
-    ran && (await failedChecks(ran, clean)),
+    ran && failedChecks(ran),
     looks &&
       baseRevision &&
       now.wipCommit &&

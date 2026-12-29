@@ -160,6 +160,8 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
   ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
+  ["    …", '    "Error: assertion failed"', "box"],
+  ["    Its output is not shown.", "", "box"],
   ["  NOT FINISHED (…): …", '  NOT FINISHED (time limit): "pnpm test"', "box"],
   [". On the old code it failed, as it should.", '  passed: "a". On the old code it failed, as it should.', "box"],
   [

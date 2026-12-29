@@ -88,3 +88,38 @@ test("results from before a join say so, and without results the line stays the 
   assert.deepEqual(checkLines(undefined, quoted, true), none);
   assert.deepEqual(checkLines([], quoted, true), none);
 });
+
+// Why: the approval card needs the failure tail, while public pull request text must never carry command output.
+test("failed command output is quoted when requested, noted when absent, and omitted unless asked for", () => {
+  const given: string[] = [];
+  const checks = [
+    { command: "a", end: passed, oldCode: failed },
+    { command: "b", end: { variant: "exited", exitCode: 2 } satisfies CheckEnd, output: "first\nsecond" },
+    { command: "c", end: failed, oldCode: failed },
+    { command: "d", end: failed, output: "" },
+    { command: "e", end: unfinished("time_limit") },
+  ];
+  assert.deepEqual(lines(checks), [
+    HEADING,
+    '  passed: "a". On the old code it failed, as it should.',
+    '  FAILED with exit code 2: "b"',
+    '  FAILED with exit code 1: "c". On the old code it failed, as it should.',
+    '  FAILED with exit code 1: "d"',
+    '  NOT FINISHED (time limit): "e"',
+  ]);
+  assert.deepEqual(
+    checkLines(checks, (text) => `<${given.push(text)}:${text}>`, false, true),
+    [
+      HEADING,
+      "  passed: <1:a>. On the old code it failed, as it should.",
+      "  FAILED with exit code 2: <2:b>",
+      "    <3:first>",
+      "    <4:second>",
+      "  FAILED with exit code 1: <5:c>. On the old code it failed, as it should.",
+      "    Its output is not shown.",
+      "  FAILED with exit code 1: <6:d>",
+      "  NOT FINISHED (time limit): <7:e>",
+    ],
+  );
+  assert.deepEqual(given, ["a", "b", "first", "second", "c", "d", "e"]);
+});
