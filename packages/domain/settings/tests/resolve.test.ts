@@ -6,6 +6,7 @@ import {
   type SettingsKeyMeta,
   type SettingsPatchForProject,
   type SettingsPatchForUser,
+  settingsDefaults,
   settingsKeyMeta,
   validateSettingsPatchForMachine,
   validateSettingsPatchForProject,
@@ -764,6 +765,28 @@ test("work types that are not active set no binding and may not repeat", () => {
     [["x1"], "work_type"],
   );
   mustFail("repeated type", withPack({ workTypes: [a, a] }), "invalid_input");
+});
+
+// Why: the file of a work type sets the pace of each stage; with one pace for all, a stage that needs a closer look would not get it.
+test("each stage checks in as its file says unless a value is stored for the stage", () => {
+  const [implement, validate, ship] = SAMPLE_WORK_TYPE.stageBindings;
+  assert.ok(implement && validate && ship);
+  const lines = { everyTurns: 4, everyMinutes: 20, sameFailureRepeats: 2, spendPercent: 50 };
+  const triggers = (activeStage: typeof implement, layers?: ResolutionInputs["layers"]) => {
+    const { values, provenance } = mustResolve(withPack({ activeStage }, layers));
+    return [values["check_in.triggers"], provenance["check_in.triggers"].layer];
+  };
+  const set = { every_turns: 4, every_minutes: 20, same_failure_repeats: 2, spend_fraction: 0.5 };
+  assert.deepEqual(triggers({ ...implement, checkInTriggers: lines }), [set, "stage"]);
+  assert.deepEqual(triggers({ ...validate, checkInTriggers: { ...lines, everyTurns: 9 } }), [
+    { ...set, every_turns: 9 },
+    "stage",
+  ]);
+  assert.deepEqual(triggers(ship), [settingsDefaults["check_in.triggers"], "defaults"]);
+
+  const stored = { ...set, every_turns: 30 };
+  const layers = { stage: { revision: 1, values: { "check_in.triggers": stored } } };
+  assert.deepEqual(triggers({ ...implement, checkInTriggers: lines }, layers), [stored, "stage"]);
 });
 
 // Why: inputs reach this function from stored rows; a part it does not know must be refused, never skipped, and never thrown on.

@@ -240,6 +240,21 @@ function presetValue(p: C.PolicyPreset, k: Key): unknown {
 const notLooser = (k: C.OrderedSettingsKey, from: unknown, to: unknown): boolean =>
   ["equal", "tighter"].includes(C.compareSettings(k, from, to).relation);
 
+/** What the file of a work type sets for a stage. It names the triggers differently and gives a percentage. */
+function stageDefaults(stage: C.StageBinding | undefined): C.SettingsPatchFor<"stage"> | undefined {
+  const lines = stage?.checkInTriggers;
+  return (
+    lines && {
+      "check_in.triggers": {
+        every_turns: lines.everyTurns,
+        every_minutes: lines.everyMinutes,
+        same_failure_repeats: lines.sameFailureRepeats,
+        spend_fraction: lines.spendPercent / 100,
+      },
+    }
+  );
+}
+
 export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly SettingsError[]> {
   if (!isPlainObject(inputs) || !isPlainObject(inputs.host) || !isPlainObject(inputs.pack))
     return err([{ code: "invalid_input", detail: "inputs" }]);
@@ -303,7 +318,12 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
   else {
     for (const l of C.SETTINGS_LAYERS) {
       if (l === "defaults") continue;
-      const packValues = l === "work_type" ? pack.activeWorkType?.settingsDefaults : undefined;
+      const packValues =
+        l === "work_type"
+          ? pack.activeWorkType?.settingsDefaults
+          : l === "stage"
+            ? stageDefaults(pack.activeStage)
+            : undefined;
       if (packValues && Object.keys(packValues).length > 0)
         add(l, { revision: defRev, values: packValues }, "pack_overlay");
       const inp = raw[l];
