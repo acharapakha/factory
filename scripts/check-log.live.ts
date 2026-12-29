@@ -1,5 +1,6 @@
 // Run by hand on a known failed head. Never print check names, the extract or upstream errors.
-import { readCheckLog, workerGitHub } from "../apps/worker/src/bindings/check-log.ts";
+import { checkLogs, readCheckLog } from "../apps/worker/src/bindings/check-log.ts";
+import { githubEntry } from "../packages/connectors/github/src/index.ts";
 import { openScanner } from "../packages/platform/scan/src/index.ts";
 
 async function probe() {
@@ -21,10 +22,9 @@ async function probe() {
   const scanner = await openScanner({ binaryPath: FACTORY_SCANNER });
   if (!scanner.ok) return "Scanner unavailable";
   const repo = { owner, name };
-  const host = workerGitHub(
-    { gh: { hostname: "github.com", account, allowedRepos: [repo] } },
-    scanner.value,
-    FACTORY_ACCOUNT_FILE,
+  const host = githubEntry.open(
+    { hostname: "github.com", account, repo },
+    checkLogs(scanner.value, FACTORY_ACCOUNT_FILE),
   );
   try {
     const checks = await host.getChecks(repo, headSha);

@@ -253,11 +253,13 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
         if (ownerInput.length && !isDeepStrictEqual(ownerInput, review.ownerInput))
           throw new StorageRefusal("late_answer", "the assessment missed owner input");
         // A no that came after the assessment is in no mark, so this approval would forget it.
-        const sentByProgram =
+        const sentBack =
           before?.tag === "denied" &&
-          (await area.returns(itemId)).some((entry) => entry.approvalId === before.scope.approvalId && entry.program);
+          (await area.returns(itemId)).some(
+            (entry) => entry.approvalId === before.scope.approvalId && entry.kind === "sent_back",
+          );
         const saidNo =
-          (before?.tag === "denied" && !sentByProgram) || (before?.tag === "voided" && before.cause === "revoked");
+          (before?.tag === "denied" && !sentBack) || (before?.tag === "voided" && before.cause === "revoked");
         if (saidNo && !review.knowsOfNo) throw new StorageRefusal("late_answer", "the owner said no meanwhile");
         // A denial ends its pass, so only a later one may ask again. The stage may not have heard of it yet.
         const pass = before?.tag === "denied" ? earlier.get(before.scope.approvalId) : undefined;

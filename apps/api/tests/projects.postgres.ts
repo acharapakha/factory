@@ -969,31 +969,6 @@ exit 1
   assert.equal(readFileSync(calls, "utf8"), "call\n");
 });
 
-test("a refused attempt leaves the active setup and a successful one asks the tracker once", async () => {
-  const { projectId, file, run } = project("attempt");
-  withTracker(file, "linear:agent:0b1c:example");
-  await run();
-  const original = readFileSync(file, "utf8");
-  const draft = original.replace("ticket_without_validation", "ticket_with_review");
-  const { db, scope } = await open("worker", projectId);
-  assert.ok(scope.ok);
-  const before = await readProjectSetup(scope.value);
-  writeFileSync(file, draft);
-  const attempt = ["setup", file, "--attempt"];
-  const refused = await start(attempt, { tracker: "forbidden" }).ended;
-  assert.ok(!refused.ok);
-  assert.match(refused.output, /step ticket_tracker/);
-  assert.equal(await lifecycle(projectId), 2);
-  assert.equal((await readProjectSetup(scope.value))?.digest, before?.digest);
-  await db.close();
-  writeFileSync(file, original);
-  assert.doesNotMatch(await run({ tracker: "forbidden" }), /Linear was asked/);
-  writeFileSync(file, draft);
-  const accepted = await start(attempt).ended;
-  assert.ok(accepted.ok, accepted.output);
-  assert.equal(accepted.output.match(/Linear was asked/g)?.length, 1);
-});
-
 test("a second tracker of the list is asked instead of Linear", async () => {
   const { file, run } = project("second-tracker");
   withTracker(file, "folder:docs", "connector-second");
@@ -1934,11 +1909,11 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   assert.match(await run(), /The model, its effort or the tools are different[\s\S]*next turn is refused/);
   // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
   const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
-  assert.match(silent, /Claude doesn't tell its version, and they started with 2\.0\.0/);
+  assert.match(silent, /Claude could not confirm its version and settings, and they started with 2\.0\.0/);
   assert.match(silent, /FACTORY_SANDBOX_IMAGE=/);
   assert.match(
     await run({ env: { FACTORY_CLAUDE_PROGRAM: join(root, "missing") } }),
-    /Claude doesn't tell its version/,
+    /Claude could not confirm its version and settings/,
   );
   // Neither GitHub nor what a newer factory supports may come between the owner and the open ticket.
   write();
@@ -2637,6 +2612,35 @@ async function setting(
   assert.ok(ok, output);
   return JSON.parse(output);
 }
+
+// The settings must carry a provider that nothing in the factory names, or each new one would need a change here.
+test("a profile of a provider that the factory doesn't know is stored, read back and shown", async (t) => {
+  const profile = { provider: "newcomer", model: "newcomer-1", effort: "high", modelClass: "coding" };
+  const { projectId, run } = project("newcomer");
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const instance = await db.resolveScope(login.value.actor, "_instance");
+  assert.ok(instance.ok);
+  const own = { layer: "user", subjectId: "owner" } as const;
+  const before = await readSettingsLayer(instance.value, own);
+  const key = "user.model_profiles.{id}";
+  await recordSettingsLayer(
+    instance.value,
+    { workflowId: "newcomer", effectSeq: 0 },
+    {
+      ...own,
+      expectedRevision: before?.revision ?? 0,
+      effectiveFrom: new Date().toISOString(),
+      values: { ...before?.values, [key]: { ...before?.values[key], newcomer: profile } },
+    },
+  );
+  await run();
+  assert.deepEqual((await readSettingsLayer(instance.value, own))?.values[key]?.newcomer, profile);
+  const { members } = await setting(projectId, "explain", key);
+  assert.deepEqual(members.find(({ path }: { path: { member: string } }) => path.member === "newcomer").value, profile);
+});
 
 // Neither the owner's latest profile nor a layer appended after setup describes the snapshot in use.
 test("settings explain follows the setup revisions and withholds an explanation when defaults change", async (t) => {

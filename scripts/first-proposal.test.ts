@@ -190,7 +190,7 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     assert.equal(pull.body.match(/<!--/g)?.length, 1);
     assert.match(
       pull.body,
-      /\n\nThis change was made by the factory .*\n\n<!-- factory:open-pr:sha256:[0-9a-f]{64} -->$/,
+      /\n\nThis change was made by the factory\\?\.\n\n<!-- factory:open-pr:sha256:[0-9a-f]{64} -->$/,
     );
   });
 

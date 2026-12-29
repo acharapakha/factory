@@ -2,6 +2,7 @@
 // seeds it from the base commit, independently of the files submitted for review.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { digest } from "../src/digest.ts";
 import { DOCUMENTS, formatJson } from "./documents.ts";
@@ -64,6 +65,57 @@ export interface Snapshot {
 export const isBaseline = new Ajv2020({ strict: true }).compile<BaselineDoc>(
   JSON.parse(readFileSync(join(import.meta.dirname, "baseline.schema.json"), "utf8")),
 );
+/**
+ * The one change of a published schema that is made on purpose. A model profile named its provider from a closed list,
+ * so each new provider would have needed a new major version. No published client reads the list, so it became any
+ * valid ID. The base takes the change in these three schemas before the comparison. Everything else, also inside them,
+ * is compared as strictly as before.
+ */
+const CLOSED_PROVIDER = { type: "string", enum: ["claude", "codex", "agy"] };
+const OPEN_PROVIDER = { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" };
+/** Every published schema that spells the list out. The others refer to one of these. */
+const PROFILE_SCHEMAS = ["EffectiveSettings", "SettingsPatch", "SettingsValues"];
+const PROFILE_FIELDS = ["effort", "model", "modelClass", "provider"];
+
+/** The value with the provider of each model profile opened, and nothing else changed. */
+function openProvider(value: Json): Json {
+  if (Array.isArray(value)) return value.map(openProvider);
+  if (!isObject(value)) return value;
+  const next = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, openProvider(child)]));
+  const { properties } = value;
+  if (
+    isObject(properties) &&
+    isDeepStrictEqual(Object.keys(properties).sort(), PROFILE_FIELDS) &&
+    isDeepStrictEqual(properties.provider, CLOSED_PROVIDER)
+  )
+    next.properties = { ...properties, provider: OPEN_PROVIDER };
+  return next;
+}
+
+/** Call this only with a base whose digests were checked. */
+export function withOpenProvider(base: Snapshot): Snapshot {
+  const documents = new Map<string, OpenApiDocument>();
+  const files: Record<string, string> = {};
+  for (const [path, document] of base.documents) {
+    const schemas = Object.entries(document.components.schemas).map(([name, schema]) => [
+      name,
+      PROFILE_SCHEMAS.some((id) => name === `${id}_v1`) ? openProvider(schema) : schema,
+    ]);
+    const opened = { ...document, components: { ...document.components, schemas: Object.fromEntries(schemas) } };
+    documents.set(path, opened);
+    files[path] = digest(opened);
+  }
+  const families = structuredClone(base.doc.families) as Record<string, FamilyBaseline>;
+  for (const family of Object.values(families))
+    for (const [id, entry] of Object.entries(family.schemas)) {
+      if (!PROFILE_SCHEMAS.some((name) => id === `urn:factory:settings:${name}:1`)) continue;
+      const schema = openProvider(entry.schema);
+      if (!isObject(schema)) throw new Error(`invalid schema ${id}`);
+      family.schemas[id] = { ...entry, digest: digest(schema), schema };
+    }
+  return { documents, doc: { ...base.doc, files, families } };
+}
+
 const isDraft = (s: JsonObject): boolean => typeof s.$comment === "string" && /\blifecycle:\s*draft\b/.test(s.$comment);
 const byKey = <T>(xs: readonly T[], k: (x: T) => string): T[] =>
   [...xs].sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0));
@@ -299,7 +351,7 @@ export function writeBaselines(root: string): readonly string[] {
       if (!isDocument(old) || digest(old) !== doc.files[rel]) throw new Error(`missing or modified ${rel}`);
       documents.set(rel, old);
     }
-    seed = { doc, documents };
+    seed = withOpenProvider({ doc, documents });
   }
   const { doc, documents } = buildBaselines(col, current, seed);
   for (const [rel, data] of documents) {

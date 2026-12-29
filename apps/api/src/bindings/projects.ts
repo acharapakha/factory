@@ -151,12 +151,13 @@ const PROGRAMS = {
   codex: { title: "Codex", runtime: codexRuntime, variable: "FACTORY_CODEX_PROGRAM" },
   agy: { title: "Antigravity", runtime: agyRuntime, variable: "FACTORY_AGY_PROGRAM" },
 } as const;
-const programOf = (provider: string) =>
-  provider === "codex" || provider === "agy" ? PROGRAMS[provider] : PROGRAMS.claude;
+const programOf = (provider: string) => Object.entries(PROGRAMS).find(([id]) => id === provider)?.[1];
+const titleOf = (provider = "") => programOf(provider)?.title ?? provider;
 
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
 function programReader(
   program: string,
+  runtime: (typeof PROGRAMS)[keyof typeof PROGRAMS]["runtime"],
   profile: { provider: string; model: string; effort: string },
   helpers: boolean,
   line?: number,
@@ -166,7 +167,6 @@ function programReader(
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
-  const { runtime } = programOf(profile.provider);
   try {
     const reader = runtime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
     return () => reader.pins().catch(() => null);
@@ -248,12 +248,19 @@ function readProject(
   for (const repo of repos) github(repo);
   const tracker = trackerOf(connectors, trackers);
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
-    const { variable: name } = programOf(profile.provider);
+    const known = programOf(profile.provider);
+    if (!known) {
+      const titles = Object.values(PROGRAMS).map(({ title }) => title);
+      throw new SetupProblem(
+        `Profile ${id} names a provider that this factory has no connector for. It has one for ${titles.join(", ")}.`,
+      );
+    }
+    const { variable: name, runtime } = known;
     const program = env ? env[name]?.trim() : "/nonexistent";
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
     if (profile.provider !== "claude" && !isAbsolute(program))
       throw new SetupProblem(`${name} must be an absolute path`);
-    const read = programReader(program, profile, helpers, project.profileLines[id]);
+    const read = programReader(program, runtime, profile, helpers, project.profileLines[id]);
     return { id, read };
   });
   const pins = async () => {
@@ -272,7 +279,7 @@ export interface Outside {
   trackers: readonly TrackerEntry[];
 }
 
-async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy, mergeRule, trackers }: Outside) {
+async function setUp(file: string, env: Env, { namespace, copy, mergeRule, trackers }: Outside) {
   const places = env.FACTORY_AGENT_PLACES;
   if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
     throw new SetupProblem("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
@@ -345,7 +352,6 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
       now: () => new Date().toISOString(),
     };
     const input = {
-      attempt,
       project,
       helpers,
       owner,
@@ -376,7 +382,6 @@ const fileProblems: Record<string, string> = {
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",
-  unsupported_profile_provider: "Only Claude, Codex and Antigravity (agy) profiles are supported.",
   duplicate_profile: "This ID already names the primary profile.",
   invalid_model_class: "Choose a model class used by a role in the installed packs.",
   model_class_mismatch: "The profile's model class doesn't match this role.",
@@ -458,29 +463,22 @@ const listed = (text: string | undefined) => (text === undefined ? [] : [text]);
 
 /** What the owner can do about each part that open tickets need and this machine no longer has. */
 const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: string) => string> = {
-  claude: ({ needed, installed }) =>
+  program: ({ provider, needed, installed }) =>
     (installed === null
-      ? `Claude doesn't tell its version, and they started with ${needed}. Run claude --version to see why.`
-      : `Claude is version ${installed}, and they started with ${needed}.`) +
+      ? `${titleOf(provider)} could not confirm its version and settings, and they started with ${needed}. ` +
+        `Run ${provider} --version to see why, and check the model and effort.`
+      : `${titleOf(provider)} is version ${installed}, and they started with ${needed}.`) +
     " To let their agents go on, install that version.",
-  codex: ({ needed, installed }) =>
-    installed === null
-      ? `Codex could not confirm its settings. Check the model, effort and version ${needed}.`
-      : `Codex is version ${installed}. The tickets started with ${needed}.`,
-  agy: ({ needed, installed }) =>
-    installed === null
-      ? `Antigravity could not confirm its settings. Check the model, effort and version ${needed}.`
-      : `Antigravity is version ${installed}. The tickets started with ${needed}.`,
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
   // The adapter version comes with the build. It says nothing about the model.
-  session: ({ needed, installed }) =>
+  session: ({ provider, needed, installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
       : needed === installed
         ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${programOf(needed.split("-")[0] ?? "").title} in another way (${installed}) than they began with (${needed}). ` +
+        : `This factory starts ${titleOf(provider)} in another way (${installed}) than they began with (${needed}). ` +
           "Go back to the earlier build of the factory to restore those settings.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
@@ -505,7 +503,7 @@ function stepAdvice({ step, cause }: SetupStepFailed) {
   if (cause instanceof SetupProblem) return [cause.message];
   if (cause instanceof ProgramFailure) {
     const { provider, profileId } = cause;
-    const program = programOf(provider).title;
+    const program = titleOf(provider);
     if (!profileId) return [`${program} changed during setup. Wait for the update to finish.`];
     return [
       `For profile ${profileId}, run ${provider} --version and check the model and effort. Remove the profile if unused.`,
@@ -551,8 +549,7 @@ export async function projectCommand(
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
-  const attempt = verb === "setup" && args[2] === "--attempt";
-  if ((verb !== "setup" && verb !== "check") || !file || args.length !== (attempt ? 3 : 2))
+  if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
       `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
@@ -569,7 +566,7 @@ export async function projectCommand(
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
-  const { projectId, kept, image, notes } = await setUp(file, attempt, env, {
+  const { projectId, kept, image, notes } = await setUp(file, env, {
     namespace: ensureNamespace,
     copy: copyFromGitHub,
     mergeRule: mergeRuleOnGitHub,
