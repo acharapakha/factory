@@ -391,7 +391,7 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
 const sinks = { timing: { run: { fn: () => {} } } };
 
 export class Lab {
-  env: TestWorkflowEnvironment;
+  readonly env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
   readonly #replayed: ReturnType<typeof forReplay>;
   #count = 0;
@@ -463,7 +463,7 @@ export class Lab {
       historySoftLimit: 10_000,
       ...given,
     };
-    const run = worker.runUntil(async () => {
+    await worker.runUntil(async () => {
       const handle = await this.env.client.workflow.signalWithStart("WorkItemWorkflow", {
         workflowId: `wi/${itemId}`,
         taskQueue: itemId,
@@ -472,18 +472,16 @@ export class Lab {
         signalArgs: [intakeSignal()],
       });
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
-      await script(item);
+      try {
+        await script(item);
+      } catch (error) {
+        // An activity that is on its way when the worker stops is never finished. The shared server would then skip no
+        // more time, and the next test that sleeps would hang.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        throw error;
+      }
       await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
     });
-    try {
-      await run;
-    } catch (error) {
-      // An activity that the stopped worker never finished keeps this server from skipping time, and the next test that
-      // sleeps would hang.
-      await this.env.teardown();
-      this.env = await TestWorkflowEnvironment.createTimeSkipping();
-      throw error;
-    }
   }
 }
 
