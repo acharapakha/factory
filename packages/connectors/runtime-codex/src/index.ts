@@ -34,6 +34,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
+import { codexPriceList } from "./prices.ts";
 import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
 import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
@@ -214,6 +215,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 export const codexProvider: ProviderConnector<typeof codexRuntime> = {
   id: "codex",
   title: "Codex",
+  prices: codexPriceList,
   trace: { providerName: "openai", models: ["gpt-6-luna", "gpt-6-sol"] },
   install: "Run npm install -g @openai/codex.",
   signIn: "Run codex login.",

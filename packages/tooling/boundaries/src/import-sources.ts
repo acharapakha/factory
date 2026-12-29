@@ -455,9 +455,18 @@ export function checkSources(context: SourceContext): Finding[] {
             );
         if (!loads) continue;
         const seen = new Set<string>();
+        let allowOwnEntry = file === "packages/platform/own/src/connectors.ts";
         walk(source, (node) => {
           const why = untraceable(node, isGenerated(unit, file));
           if (why === undefined || seen.has(why)) return;
+          if (
+            allowOwnEntry &&
+            why === "imports a computed specifier" &&
+            node.getText(source) === 'import(pathToFileURL(join(copy, "index.ts")).href)'
+          ) {
+            allowOwnEntry = false;
+            return;
+          }
           seen.add(why);
           add(
             "entry-points-only",

@@ -29,12 +29,19 @@ Runs the Codex program that is installed and logged in on this machine, one proc
   If the program answers with another thread, the turn fails with `session_changed`.
   After a thread mismatch, `conversation_too_long`, or when the program can't open the thread, the next resume is refused with `session_unknown`, so that the host starts a new one.
 - `pollQuota(account)` asks the installed program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
+- `codexProvider.prices` supplies the published prices for its models.
 - `codexProvider.ask` picks the fast model from the installed program's bundled list and runs one ephemeral turn with its closed catalogue, script runner disabled and no tool servers or run token.
   The rules go in a private file and the question goes on standard input.
   A failed or timed-out turn gives nothing.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. Both must answer at the start, or the turn ends with `tool_server_unavailable`.
 - One tool call may take two hours. The model's script stops waiting after 30 seconds and the model has to go on waiting, which its instructions tell it. A turn that ends while a call is open fails with `call_left_open`: nobody knows what that call did.
+
+## Prices
+
+The list uses standard-speed rates in USD per million tokens from [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
+Both cache-write fields use the 30-minute rate because usage reports omit the cache lifetime.
+The higher rate for a single request above 272,000 input tokens is omitted because turn usage sums multiple requests.
 
 ## How the program works closed
 
