@@ -86,6 +86,13 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   writeFileSync(file, chosen);
   assert.deepEqual(await start(), own);
 
+  const none = original.replace(/^(provider|profileId|model|effort): .*\n/gm, "");
+  assert.notEqual(none, original);
+  writeFileSync(file, none);
+  answers("6.3");
+  assert.deepEqual(await start(), now("6.3"));
+  assert.notEqual(readFileSync(join(f.root, "first-models"), "utf8"), "");
+
   writeFileSync(join(f.at.home, "models.json"), "{}");
   const refused = await f.launch("up");
   assert.match(refused.text(), /models\.json can't be read\. Remove it/);

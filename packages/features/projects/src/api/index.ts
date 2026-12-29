@@ -18,7 +18,7 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar, stringify } from "yaml";
 import { mergeWayOf } from "../merge-way.ts";
-import { profilesKey, readProfiles } from "../profiles.ts";
+import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
@@ -141,13 +141,13 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   }
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
-  const { projectId, provider, workType, allowedTeamIds, configuration } = input;
+  const { projectId, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
   const { settings = {}, approvalCode = true, allowedHosts, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
-  if (typeof provider !== "string") return fail("unsupported_provider", "provider");
+  if (typeof input.provider !== "string" && !namesNoModel(input)) return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   // Refuse the default before looking for bindings for a role chosen only at ticket start.
   if (workType === "research") return err({ code: "ticket_only", line: line("workType"), workType });
@@ -198,7 +198,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
   const parsed = readProfiles(input, work && roles.has("validator"));
   if (!parsed.ok) return fail(parsed.error.code, ...parsed.error.path);
-  const { profileId, primary, profiles, review, reviewId, extraIds } = parsed.value;
+  const { provider, profileId, primary, profiles, review, reviewId, extraIds } = parsed.value;
   const profileLines: Record<string, number> = {};
   for (const id of extraIds) {
     if (!defaults.pack.roles?.some((role) => role.modelClass === profiles[id]?.modelClass))
@@ -220,7 +220,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
         return fail("inactive_role", ...path);
       bindings[role] = binding;
     }
-  } else {
+  } else if (primary) {
     bindings.lead = { chain: [profileId] };
     if (review) bindings.validator = { chain: [reviewId] };
   }
@@ -277,15 +277,15 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
           isNode(node) && node.range ? lines.linePos(node.range[0]).line : line("settings", "policy.hard_deny"),
       }),
       projectId,
-      provider: primary.provider,
+      provider,
       profileId,
-      /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
-      model: { model: primary.model, effort: primary.effort },
+      /** What the profile runs, if the file names it. It belongs to the owner's settings, so it is not part of the project's own. */
+      model: primary && { model: primary.model, effort: primary.effort },
       profiles,
       profileLines,
       legacy,
       explicit,
-      storedProfiles: legacy ? { [profileId]: primary } : profiles,
+      storedProfiles: legacy && primary ? { [profileId]: primary } : profiles,
       profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
       bindings,
       workType,
@@ -355,15 +355,16 @@ export function draftProjectFile(
   const generated = generatedModel(project);
   if (generated) delete settings[bindingsKey];
   const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];
-  if (!primary) return;
   const declaredIds = generated ? [] : Object.keys(project.profileLines);
   const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
   const text = stringify({
     ...target,
-    provider: project.provider,
-    profileId: project.profileId,
-    model: primary.model,
-    effort: primary.effort,
+    ...(primary && {
+      provider: project.provider,
+      profileId: project.profileId,
+      model: primary.model,
+      effort: primary.effort,
+    }),
     ...(Object.keys(profiles).length && { profiles }),
     workType: project.workType,
     approvalCode: launch.approvalCode,

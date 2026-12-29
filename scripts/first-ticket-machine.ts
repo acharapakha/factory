@@ -77,6 +77,7 @@ export function ownerSteps(at: Places) {
         [/^approvalCode: false$/gm, `approvalCode: ${approvalCode}`],
         [/^workType: ticket_without_validation$/gm, `workType: ${workType}`],
         [/<uuid>/g, randomUUID()],
+        [/^# (provider|profileId|model|effort): /gm, "$1: "],
         [/<a model[^>]*>/g, "a-model"],
         [/<team ID>/g, "team-1"],
         [/<account[^>]*>/g, "octo"],

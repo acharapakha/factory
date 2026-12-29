@@ -2216,6 +2216,17 @@ test("a project with Codex as its main provider needs no Claude profile", async 
   }
 });
 
+/** What a start hands to the setup when one provider offers one strong model. */
+const pool = (id: string, model: string) =>
+  modelProfiles([
+    {
+      id,
+      models: [
+        { model, effort: "high", tier: "strong", strengths: ["coding", "review"], description: "", beyondPlan: false },
+      ],
+    },
+  ]);
+
 // A new model on the machine must not look like a change of the file, and the file's own profile takes no work then.
 test("the models of this machine take every role, whatever the project file says about models", async () => {
   const { projectId, run } = project("machine-models");
@@ -2229,21 +2240,7 @@ test("the models of this machine take every role, whatever the project file says
   await run();
   const before = await digest();
   for (const model of ["first", "second"]) {
-    const found = modelProfiles([
-      {
-        id: "codex",
-        models: [
-          {
-            model,
-            effort: "high",
-            tier: "strong",
-            strengths: ["coding", "review"],
-            description: "",
-            beyondPlan: false,
-          },
-        ],
-      },
-    ]);
+    const found = pool("codex", model);
     await run({ env: { ...installCodex("1.0.0", [model]), FACTORY_MODELS: JSON.stringify(found) } });
     const [coding, review, research] = Object.keys(found);
     const roles = await setting(projectId, "explain", "project.bindings.{role}");
@@ -2258,6 +2255,25 @@ test("the models of this machine take every role, whatever the project file says
     });
     assert.equal(await digest(), before);
   }
+});
+
+// Why: the project's stored identity must not follow what is installed, or the next start would find another project.
+test("a project file without a model is set up again with another provider, and needs one that offers a model", async () => {
+  const { projectId, file, run, refused } = project("no-model-lines");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^(provider|profileId|model|effort): .*\n/gm, ""));
+  assert.match(await refused(), /No installed and signed-in program offers a model/);
+  const digests = new Set();
+  for (const [provider, model, installed] of [
+    ["codex", "test", installCodex("1.0.0", ["test"])],
+    ["agy", "gemini-test", installAgy("1.6.1")],
+  ] as const) {
+    await run({ env: { ...installed, FACTORY_MODELS: JSON.stringify(pool(provider, model)) } });
+    const { db, scope } = await open("worker", projectId);
+    assert.ok(scope.ok);
+    digests.add((await readProjectSetup(scope.value))?.digest);
+    await db.close();
+  }
+  assert.equal(digests.size, 1);
 });
 
 // Why: the owner must learn which program to put back, and by which name.

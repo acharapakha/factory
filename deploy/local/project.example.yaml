@@ -5,11 +5,11 @@
 projectId: <uuid>
 
 # The factory finds the models of every installed program (claude, codex, agy) and draws from them for each ticket.
-# These lines count only if you name the roles yourself, or until a program has answered once. The README says how.
-provider: claude
-profileId: main
-model: <a model name that this program knows>
-effort: high
+# So this file names none. The README says how to choose models yourself. That needs all four of these lines:
+# provider: claude
+# profileId: main
+# model: <a model name that this program knows>
+# effort: high
 
 # How you approve a merge. false: you confirm it with a plain yes, and so can every program that has your login.
 # true: each approval needs a 6-digit code from your authenticator app. Without this line it is true.

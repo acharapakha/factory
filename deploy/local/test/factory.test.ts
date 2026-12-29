@@ -1590,20 +1590,26 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 11, 41, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 41, /);
+  const filled = example.replace("<uuid>", PROJECT).replace(/<[^>]*>/g, "x");
+  write(filled);
+  const automatic = { ...machine.project, profiles: {}, file: join(user, "project.yaml") };
+  assert.deepEqual(readProject(at), automatic);
   write(
     example
+      .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
       .replace("<uuid>", PROJECT)
       .replace(/<a model[^>]*>/, "a-model")
       .replace(/<[^>]*>/g, "x"),
   );
   assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
-  write("projectId: x\n");
+  write("projectId: x\nmodel: a-model\n");
   assert.match(String(readProject(at)), /needs the lines/);
 });
 
 const reviewWithCodex = () =>
   readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", PROJECT)
     .replace(/<[^>]*>/g, "example")
     .replace("profileId: main", `"profileId": ${"a".repeat(64)}`)
@@ -1908,6 +1914,7 @@ test("the update check reports missing prerequisites while the installed factory
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
   const project = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", PROJECT)
     .replace(/<[^>]*>/g, "value")
     .replace("effort: high", "effort: bogus");

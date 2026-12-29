@@ -238,6 +238,10 @@ function readProject(
     throw new SetupProblem("FACTORY_MODELS must hold the model profiles of this machine.");
   const project =
     models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
+  if (env && !Object.keys(project.storedProfiles).length)
+    throw new SetupProblem(
+      "No installed and signed-in program offers a model. Sign in to one, then start the factory again.",
+    );
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
   // All of them, also one that nothing uses yet: after the first ticket the setup can't be changed any more.
