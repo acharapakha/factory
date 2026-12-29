@@ -1397,7 +1397,7 @@
       "family": "pipeline",
       "name": "RoundState",
       "major": 1,
-      "digest": "sha256:dde565a235dda266c6d062d3082fe9b11cbd7868b0ded4d85e8134a73a12eaf0"
+      "digest": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -4761,7 +4761,7 @@
       "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
       "output": ["urn:factory:pipeline:RoundState:1"],
       "outputDigests": {
-        "urn:factory:pipeline:RoundState:1": "sha256:dde565a235dda266c6d062d3082fe9b11cbd7868b0ded4d85e8134a73a12eaf0"
+        "urn:factory:pipeline:RoundState:1": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
       },
       "identity": "none",
       "authority": "workflowControl",

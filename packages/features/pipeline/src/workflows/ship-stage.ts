@@ -9,6 +9,7 @@ import type {
   Id,
   RecordAcceptedInput,
   Scope,
+  StageEvidence,
   StepReconciliation,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -355,10 +356,7 @@ export async function ship(
         if (end === "not_started") break;
         if (end !== "complete") return end;
         if (!acceptance) {
-          const used = state.usedApprovals.at(-1);
-          if (used) used.published = true;
-          state.pushProved = true;
-          await run.operationClosed();
+          await finishPublication(run, operationKey);
           continue;
         }
         // The operation proves the merge even if the separate acceptance write loses its answer.
@@ -369,14 +367,7 @@ export async function ship(
           outputs: [],
           checkpoints: [],
         };
-        run.merged = { operationId: proposed.operationId, evidence };
-        const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
-        // A stored revision proves this ship only when it names the approval just used.
-        if (accepted?.integrityDecisionRef !== approvalId)
-          return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
-        const { revisionRef } = accepted;
-        run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
-        return verifyMain(run, scope, revisionRef);
+        return finishMerge(run, scope, acceptance, proposed.operationId, evidence);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
@@ -418,6 +409,32 @@ async function waitForOutsideReview(
   }
 
   return result;
+}
+
+export async function finishPublication(run: ItemRun, operationKey: Id): Promise<void> {
+  const { state } = run;
+  const used = state.usedApprovals.findLast((approval) => approval.operationKey === operationKey);
+  if (used) used.published = true;
+  state.pushProved = true;
+  await run.operationClosed();
+}
+
+export async function finishMerge(
+  run: ItemRun,
+  scope: StageScope,
+  acceptance: RecordAcceptedInput,
+  operationId: Id,
+  evidence: StageEvidence,
+): Promise<GateExit> {
+  const { approvalId } = acceptance;
+  run.merged = { operationId, evidence };
+  const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
+  // A stored revision proves this ship only when it names the approval just used.
+  if (accepted?.integrityDecisionRef !== approvalId)
+    return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+  const { revisionRef } = accepted;
+  run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
+  return verifyMain(run, scope, revisionRef);
 }
 
 async function verifyMain(

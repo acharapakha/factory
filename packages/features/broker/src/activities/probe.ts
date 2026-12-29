@@ -284,7 +284,7 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
-export async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+async function observeStep(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
   // The whole read has to come after the settle time. What appears while it runs may be missing from it.
   const at = deps.clock.now();
   const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
@@ -302,8 +302,13 @@ export async function readProbe(deps: Probes, op: BrokerOperation, stepId: strin
       ? { ...found, authoritative: type === "probe_absent_authoritative" }
       : found;
   const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
-  op.observations.push(observation);
   return { observation, at, type, settlesAt };
+}
+
+export async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+  const proof = await observeStep(deps, op, stepId, current);
+  op.observations.push(proof.observation);
+  return proof;
 }
 
 function look(deps: BrokerDependencies, input: StepProbeRequest) {
@@ -345,40 +350,79 @@ async function checkRound(
   previous: Observation | undefined,
 ): ReturnType<typeof checkStep> {
   const saved = receipt(op, stepId);
-  if (saved.tag === "needs_owner" && saved.invocation !== "released" && saved.lastDispatchAt !== undefined)
-    move(op, stepId, { type: "round_reconcile" });
-  else if (saved.tag === "needs_owner" && saved.invocation === "released" && saved.applied === "not_applied") {
-    const attempt = op.attempts.findLast(({ request }) => request.stepId === stepId);
-    if (attempt)
-      move(op, stepId, {
-        type: "round_absence_proved",
-        evidenceRef: previous?.ref ?? attempt.request.dispatchAttemptId,
-      });
+  if (saved.tag === "verified" || saved.tag === "abandoned") return { result: required(previous, "no_probe").result };
+  if (
+    previous &&
+    judgedProbe(previous.result) === "probe_absent_authoritative" &&
+    (saved.tag === "proposed" ||
+      (saved.tag === "denied" && saved.applied === "not_applied") ||
+      (saved.tag === "needs_owner" && saved.invocation === "released" && saved.applied === "not_applied"))
+  ) {
+    if (saved.tag === "needs_owner") move(op, stepId, { type: "round_absence_proved", evidenceRef: previous.ref });
+    closeShipment(op, previous.ref);
+    return { result: previous.result };
   }
-  const current = beginProbe(op, stepId);
-  if (current.tag === "observed" || current.tag === "reconciling") {
-    if (previous && judgedProbe(previous.result) === "probe_present_matching") {
-      await verify(tx, op, previous);
-      return { result: previous.result };
-    }
-    if (op.viaQueue && step(op, stepId).action === "merge") {
-      const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
-      const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
-      if (!queue?.ok || queue.value.current.status === "waiting")
-        return { result: { code: "queue_unsettled", retryable: true } };
-    }
-    const proof = await readProbe(deps, op, stepId, current);
-    if (proof.type === "probe_present_matching") return recordProbe(deps, tx, op, proof, true);
-    if (proof.type === "probe_absent_authoritative") {
-      await settle(tx, op, stepId, false);
-      move(op, stepId, { type: "round_absence_proved", evidenceRef: proof.observation.ref });
-    }
-    // An inconclusive read leaves the reservation and receipt in place for the workflow's next round probe.
-    return { result: proof.observation.result };
+
+  const attempts = op.attempts.filter(({ request }) => request.stepId === stepId);
+  const refused = attempts.findLast(({ answer, reason }) => answer?.receiptState === "denied" && reason);
+  if (
+    refused &&
+    !op.queued &&
+    !previous &&
+    !partialState(op.plan.steps).unresolved.length &&
+    attempts.every(
+      (attempt) =>
+        !attempt.receipt &&
+        (attempt.check?.result !== "allowed" || (attempt === refused && attempt.authorization?.tag === "allowed")),
+    )
+  ) {
+    const { dispatchAttemptId } = refused.request;
+    closeShipment(op, dispatchAttemptId);
+    return { result: { code: "shipment_refused", retryable: false, observationRef: dispatchAttemptId } };
   }
-  const status = await recover(deps, tx, "round");
-  const found = op.observations.findLast((observation) => observation.stepId === stepId);
-  return { result: found?.result ?? { code: status, retryable: status !== "settled" } };
+
+  if (!("lastDispatchAt" in saved) || saved.lastDispatchAt === undefined)
+    return { result: { code: "step_not_dispatched", retryable: true } };
+  let queuedMerge: string | undefined;
+  if (op.viaQueue && step(op, stepId).action === "merge") {
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+    const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
+    if (!queue?.ok || queue.value.current.status === "waiting")
+      return { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
+    if (queue.value.current.status === "merged") queuedMerge = queue.value.current.mergeCommitSha;
+    if (op.queued && saved.tag === "proposed" && !queuedMerge && queue.value.current.status !== "removed")
+      return { result: { code: "queue_unsettled", retryable: true } };
+  }
+  const proof =
+    previous && judgedProbe(previous.result) === "probe_present_matching"
+      ? { observation: previous, type: "probe_present_matching" }
+      : await observeStep(deps, op, stepId, saved);
+  const { observation, type } = proof;
+  if (type !== "probe_present_matching" && type !== "probe_absent_authoritative") return { result: observation.result };
+
+  if (saved.tag === "proposed" && type === "probe_present_matching") {
+    const evidence = observation.observation?.evidence;
+    if (
+      !queuedMerge ||
+      evidence?.probe !== "pr_merged_at_sha" ||
+      evidence.mergeCommitSha !== queuedMerge ||
+      !op.attempts.some(({ request, check }) => request.stepId === stepId && check?.result === "allowed")
+    )
+      return { result: { code: "queue_unsettled", retryable: true } };
+    move(op, stepId, { type: "queued_merge_verified" });
+  } else {
+    if (saved.tag === "needs_owner" && saved.invocation !== "released") move(op, stepId, { type: "round_reconcile" });
+    const current = beginProbe(op, stepId);
+    if (type === "probe_present_matching") await verify(tx, op, observation);
+    else {
+      if (current.tag === "reconciling" && current.invocation === "reserved") await settle(tx, op, stepId, false);
+      if (current.tag === "reconciling" || current.tag === "needs_owner")
+        move(op, stepId, { type: "round_absence_proved", evidenceRef: observation.ref });
+      closeShipment(op, observation.ref);
+    }
+  }
+  if (observation !== previous) op.observations.push(observation);
+  return { result: observation.result };
 }
 
 function beginProbe(op: BrokerOperation, stepId: string) {
@@ -624,9 +668,15 @@ function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
     if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
   }
   op.resolution = resolution;
+  closeShipment(op, decisionRef);
+  if (!deliveryClosed(op)) throw new Refusal("invalid_transition");
+}
+
+/** Close using the evidence already stored with the attempt or observation. */
+export function closeShipment(op: BrokerOperation, decisionRef: string) {
+  if (partialState(op.plan.steps).unresolved.length) throw new Refusal("shipment_unresolved");
   stopPartial(op);
   if (op.plan.tag === "needs_owner") abandon(op, decisionRef);
-  if (!deliveryClosed(op)) throw new Refusal("invalid_transition");
 }
 
 function stopPartial(op: BrokerOperation) {
@@ -769,45 +819,19 @@ async function closeEndedPull(
   );
 }
 
-export async function recover(
-  deps: Probes,
-  tx: BrokerTransaction,
-  from: "ended" | "round" = "ended",
-): Promise<"pending" | "needs_owner" | "settled"> {
+export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {
   const op = required(tx.operation, "unknown_operation");
-  const owner = from === "ended" ? tx.verifiedOwner : undefined;
+  const owner = tx.verifiedOwner;
   const decisionRef = randomUUID();
   const merge = op.steps.find((s) => s.action === "merge");
-  // An ended item takes its entry out. A live round waits for the entry's result.
+  // An ended item takes its entry out.
   if (op.viaQueue && op.verifiedPrNumber && merge && receipt(op, merge.facts.stepId).tag !== "verified") {
     const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
     const queue = await deps.host.readQueue(target).catch(() => null);
     if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
     if (queue.value.current.status === "waiting") {
-      if (from === "ended")
-        await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
+      await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
       return "pending";
-    }
-    const stepId = merge.facts.stepId;
-    const current = receipt(op, stepId);
-    if (from === "round" && current.tag === "proposed") {
-      if (
-        queue.value.current.status === "merged" &&
-        op.attempts.some(({ request, check }) => request.stepId === stepId && check?.result === "allowed")
-      ) {
-        const proof = await readProbe(deps, op, stepId, current);
-        const evidence = proof.observation.observation?.evidence;
-        if (
-          proof.type === "probe_present_matching" &&
-          evidence?.probe === "pr_merged_at_sha" &&
-          evidence.mergeCommitSha === queue.value.current.mergeCommitSha
-        ) {
-          move(op, stepId, { type: "queued_merge_verified" });
-          return "settled";
-        }
-        return "pending";
-      }
-      if (op.queued && queue.value.current.status !== "removed") return "pending";
     }
   }
   // Recheck released writes for late arrivals. Later edits cannot undo a verified step.

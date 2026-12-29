@@ -19,7 +19,7 @@ import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
-import { type DeliveryPlace, recordedNo, ship } from "./ship-stage.ts";
+import { type DeliveryPlace, finishPublication, recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
 /** Shared by the original writer, every helper and the closing runs. An explicit stage limit wins. */
@@ -132,12 +132,50 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       trigger = error.trigger;
     }
   }
-  const exited = await run.stage({
-    type: "all_gates_resolved",
-    findings: "findingId" in exit ? [exit.findingId] : [],
-  });
+  return routeStage(run, def, scope.traversalId, exit);
+}
+
+export async function resumePublication(
+  run: ItemRun,
+  def: ValidWorkType,
+  traversalId: Id,
+  operationKey: Id,
+): Promise<NextStage> {
+  const { state } = run;
+  const { projectId, itemId } = state;
+  await finishPublication(run, operationKey);
+  state.shipPhase = "planning";
+  const scope = { projectId, itemId, traversalId };
+  const deferred = state.stagePlans[state.nextStageId]?.tasks.length === 0;
+  const place: DeliveryPlace = {
+    released: false,
+    takeTurn: (approval) =>
+      deferred || place.released
+        ? takeTurn(run, { ...scope, claimId: approval.approvalId }, approval)
+        : Promise.resolve(true),
+  };
+  return routeShip(run, def, scope, await ship(run, def, scope, place));
+}
+
+export async function routeShip(
+  run: ItemRun,
+  def: ValidWorkType,
+  scope: Parameters<typeof ship>[2],
+  exit: GateExit,
+): Promise<NextStage> {
+  return routeStage(run, def, scope.traversalId, exit.result === "shipped" ? await assess(run, scope, exit) : exit);
+}
+
+async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exit: GateExit): Promise<NextStage> {
+  const { state } = run;
+  const findings = "findingId" in exit ? [exit.findingId] : [];
+  const exited =
+    state.stage?.tag === "exited"
+      ? { ...state.stage, findings }
+      : await run.stage({ type: "all_gates_resolved", findings });
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
-  state.closedTraversalId = scope.traversalId;
+  state.stage = exited;
+  state.closedTraversalId = traversalId;
   const next = nextStage(def, exited, exit, state.edgeCounters);
   if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
     await run.running();
