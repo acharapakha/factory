@@ -239,6 +239,8 @@ export interface CodeHostUnknownFact {
 /** Reasons that can be gone a moment later. The others say something lasting about the host or the login. */
 const PASSING_REASONS: ReadonlySet<CodeHostUnknownFactReason> = new Set(["timeout", "upstream_error"]);
 
+export const unknownForNow = (fact: CodeHostUnknownFact) => PASSING_REASONS.has(fact.reason);
+
 /** Whether a read failed in a way that says nothing yet about one of these facts. */
 export function unreadForNow(
   read: CodeHostResult<CodeHostLiveFacts>,
@@ -250,7 +252,7 @@ export function unreadForNow(
   }
   return names.some((name) => {
     const fact = read.value[name];
-    return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
+    return fact.status === "unknown" && unknownForNow(fact);
   });
 }
 
@@ -347,7 +349,11 @@ export type TriggersExecutorFact = (
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
   | CodeHostUnknownFact
-) & { readonly listeners?: WorkflowListeners };
+) & {
+  readonly listeners?: WorkflowListeners;
+  /** Workflow and local action definitions on the target and default branches, even when jobs are unknown. */
+  readonly workflowDigest?: Sha256Digest;
+};
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }
@@ -455,6 +461,14 @@ export interface CodeHostLiveFacts {
 }
 
 export type BranchPushPolicy = "standard" | "poc_only";
+
+export interface RepositoryMirror {
+  readonly repo: CodeHostRepo;
+  /** The one branch the copy holds. */
+  readonly branch: string;
+  /** Absolute path of the bare copy. Its folder belongs to this user alone. */
+  readonly path: string;
+}
 
 export interface PushBranchRequest {
   readonly repo: CodeHostRepo;
@@ -894,6 +908,11 @@ export interface CodeHost {
   health(repo?: CodeHostRepo): Promise<CodeHostHealth>;
   render(req: RenderRequest): CodeHostResult<RenderedBody>;
   liveFacts(target: CodeHostLiveFactsTarget): Promise<CodeHostResult<CodeHostLiveFacts>>;
+  /**
+   * Makes or updates a bare copy of one branch and gives the commit that this call fetched. A failed fetch is an error,
+   * never the commit of an earlier call.
+   */
+  mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: GitObjectId }>>;
   pushBranch(req: PushBranchRequest): Promise<CodeHostResult<PushReceipt>>;
   probeRef(req: ProbeRefRequest): Promise<CodeHostProbeOutcome>;
   openPr(req: OpenPrRequest): Promise<CodeHostResult<PrReceipt>>;

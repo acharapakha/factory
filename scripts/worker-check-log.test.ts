@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -99,7 +99,6 @@ function fixture(t: TestContext, scan: Scanner["scan"] = async () => ({ ok: true
     },
     { scan },
     file,
-    ["claude", "codex"],
   );
   t.after(() => host.dispose());
   function read(text = "failed", publicVisibility = true) {
@@ -162,19 +161,13 @@ test("an unreadable GitHub login gives no evidence", async (t) => {
   assert.deepEqual(await read(), { kind: "unavailable", reason: "identity_unknown" });
 });
 
-test("a missing, shared, linked or incomplete account file withholds the next extract", async (t) => {
+// Why: the file can change while the worker runs. An address that nobody knows must not cost the evidence.
+test("each reading uses the addresses known at that moment and goes on without any", async (t) => {
   const { file, read } = fixture(t);
-  assert.equal((await read()).kind, "available");
-  writeFileSync(file, "primary@example.org");
-  assert.deepEqual(await read(), withheld);
-  writeFileSync(file, accounts);
-  chmodSync(file, 0o644);
-  assert.deepEqual(await read(), withheld);
+  writeFileSync(file, "claude: new@example.org\n");
+  assert.deepEqual(await read("New@example.org"), withheld);
   rmSync(file);
-  assert.deepEqual(await read(), withheld);
-  writeFileSync(`${file}-other`, accounts, { mode: 0o600 });
-  symlinkSync(`${file}-other`, file);
-  assert.deepEqual(await read(), withheld);
+  assert.equal((await read()).kind, "available");
 });
 
 test("a finding, failed scan or exception withholds the whole extract", async (t) => {

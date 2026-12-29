@@ -12,19 +12,10 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { matchProtected } from "@acharapakha/factory-domain/policy";
-import { EXACT_LIMITS, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
+import { EXACT_LIMITS, exceedsDecodeDepth, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import {
-  exhausted,
-  filesystemFailure,
-  GitFailed,
-  Interrupted,
-  mirror,
-  objectId,
-  ScanOverflow,
-  TooLarge,
-} from "./git.ts";
-import { type ScanHost, type ScanReason, scan, scanContent, withhold } from "./scan.ts";
+import { exhausted, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
+import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
 
@@ -71,7 +62,7 @@ type CheckedPush = {
   readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
   readonly poc?: PocRecord;
 };
-export type PushError = {
+type PushError = {
   readonly kind:
     | PushReason
     | "quarantine_failed"
@@ -237,14 +228,26 @@ function resolveCommitLinks(
   return { symlinks, targets, unsafeLink };
 }
 
-async function collect(input: PushInput, joined: boolean, add: (bytes: Buffer) => void) {
+/** Content that leaves with the push. */
+interface Part {
+  readonly bytes: Buffer;
+  /** Each content that stood in the same file before a commit of the push, or `undefined` where the file was new. */
+  readonly before?: ReadonlySet<string | undefined>;
+  readonly patch?: true;
+}
+
+async function collect(input: PushInput, joined: boolean, add: (part: Part) => void) {
   const { baseRevision, headRevision } = input;
   const git = mirror(input.mirrorPath, headRevision.length);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
   const combined = await git.changes(baseRevision, headRevision);
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
-  const blobs = new Set(combined.blobs);
+  const blobs = new Map<string, Set<string | undefined>>();
+  function addBlobs(change: typeof combined) {
+    for (const { id, before } of change.blobs) blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
+  }
+  addBlobs(combined);
   type Change = typeof combined;
   const pushChanges = new Set([combined]);
   const scopeChanges = new Set<Change>();
@@ -258,32 +261,32 @@ async function collect(input: PushInput, joined: boolean, add: (bytes: Buffer) =
     commitChanges.set(key, change);
     return change;
   }
-  add(combined.patch);
+  add({ bytes: combined.patch, patch: true });
   for (const { id, parent, parents } of commits) {
     // A join can have the pushed change as first parent. Its diff against that parent belongs to main.
     const target = input.joins?.includes(id) ? parents[1] : undefined;
     const change = joined && id === headRevision ? combined : await changes(target ?? parent, id);
     pushChanges.add(change);
     patches.push(change.patch);
-    if (change !== combined) add(change.patch);
-    add(await git.read("commit", id));
+    if (change !== combined) add({ bytes: change.patch, patch: true });
+    add({ bytes: await git.read("commit", id) });
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
     const listing = await git.tree(id);
     commitTrees.set(id, indexLinks(listing));
     const fresh = listing.names.filter((path) => !names.has(path));
-    add(Buffer.from(fresh.join("\n")));
+    add({ bytes: Buffer.from(fresh.join("\n")) });
     for (const path of fresh) names.add(path);
     for (const { path } of change.files) paths.add(path);
-    for (const blob of change.blobs) blobs.add(blob);
+    addBlobs(change);
   }
   // Deleted paths may only exist in the base.
   const changed = [...paths];
-  add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
+  add({ bytes: Buffer.from(changed.filter((path) => !names.has(path)).join("\n")) });
   const blobBytes = new Map<string, Buffer>();
-  for (const blob of blobs) {
+  for (const [blob, before] of blobs) {
     const bytes = await git.read("blob", blob);
     blobBytes.set(blob, bytes);
-    add(bytes);
+    add({ bytes, before });
   }
 
   const start = input.scope?.startHead;
@@ -350,8 +353,6 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
   refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
-  /** Throws whatever stopped the check. Otherwise only an interruption throws, and the rest gives its step. */
-  readonly raw?: true;
   /** Gets the content before its scan, and nothing once the scan has an answer. */
   scanning?(bytes: Buffer | undefined): void;
   /** Gets why a scan came to no result: a fixed code, never anything of the content. */
@@ -385,20 +386,55 @@ function scanInterruption(error: ScanError): string | undefined {
   }
 }
 
+const linesOf = (bytes: Buffer) => bytes.toString("latin1").split("\n");
+
+/**
+ * The line with only the end of each word that is encoded too deeply for a scan, as much of it as can be scanned. The
+ * end of an old line stays because it can name a value on the next line.
+ */
+const shallow = (line: string) =>
+  line.replace(/\S+/g, (word) => {
+    const deep = (text: string) => exceedsDecodeDepth(Buffer.from(text, "latin1"));
+    if (!deep(word)) return word;
+    let end = word.slice(-200);
+    while (deep(end)) end = end.slice(1);
+    return end;
+  });
+
+/** Tells the lines that a part only repeats. Every commit is scanned, so what stood there before one is known already. */
+async function oldLines({ git }: Collected, part: Part): Promise<(line: string) => boolean> {
+  // An added line begins with a plus sign. A hunk header can quote an old line.
+  if (part.patch) return (line) => /^(?:[ -]|@@ )/.test(line);
+  const versions: Set<string>[] = [];
+  for (const id of part.before ?? [])
+    versions.push(new Set(id === undefined ? [] : linesOf(await git.read("blob", id))));
+  return (line) => versions.every((version) => version.has(line));
+}
+
 async function scanPush(
   host: Inspector,
-  parts: Buffer[],
+  collected: Collected,
+  parts: readonly Part[],
   bytes: Buffer,
 ): Promise<PushReason | "too_large" | undefined> {
   host.scanning?.(bytes);
-  for (const part of parts) {
-    let result: Awaited<ReturnType<Scanner["scan"]>>;
+  async function scanRules(content: Buffer): Promise<Awaited<ReturnType<Scanner["scan"]>>> {
     try {
-      result = await host.scanner.scan(part);
+      return await host.scanner.scan(content);
     } catch {
       host.failed?.("threw");
       throw new Interrupted("scan", "failed");
     }
+  }
+  for (const part of parts) {
+    let result = await scanRules(part.bytes);
+    const tooDeep = result?.ok === false && result.error?.kind === "decode-depth-exceeded";
+    const lines = linesOf(part.bytes);
+    let isOld = (_line: string) => false;
+    if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length)))
+      isOld = await oldLines(collected, part);
+    if (tooDeep)
+      result = await scanRules(Buffer.from(lines.map((l) => (isOld(l) ? shallow(l) : l)).join("\n"), "latin1"));
     if (result?.ok !== true) {
       host.failed?.(result?.error?.kind ?? "report-malformed");
       const cause = result?.error && scanInterruption(result.error);
@@ -409,7 +445,12 @@ async function scanPush(
       host.failed?.("report-malformed");
       return "scan_failed";
     }
-    if (result.value.length) return "secret_detected";
+    const added = result.value.some(({ startLine, endLine, endColumn }) => {
+      const found = lines.slice(startLine - 1, endLine);
+      // gitleaks leaves the column at 0 when it doesn't know where a finding ends.
+      return endColumn < 1 || !found.length || !found.every(isOld);
+    });
+    if (added) return "secret_detected";
   }
   return host.exact(bytes);
 }
@@ -500,24 +541,24 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
   if (input.scope && headRevision === baseRevision && input.scope.startHead !== baseRevision)
     return err({ kind: "out_of_scope" });
-  const parts: Buffer[] = [];
+  const parts: Part[] = [];
   let size = 0;
   let collected: Collected | undefined;
   try {
     collected = await collect(input, host.joined === true, (part) => {
-      if (!part.length) return;
-      size += part.length + 1;
-      if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part);
+      if (!part.bytes.length) return;
+      size += part.bytes.length + 1;
+      if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part.bytes);
       parts.push(part);
     });
   } catch (error) {
     if (!(error instanceof ScanOverflow)) throw error;
-    parts.push(error.prefix);
+    parts.push({ bytes: error.prefix });
     size = EXACT_LIMITS.maxInputBytes;
   }
   const newline = Buffer.of(10);
   const bytes = Buffer.concat(
-    parts.flatMap((part) => [part, newline]),
+    parts.flatMap((part) => [part.bytes, newline]),
     size,
   );
   if (!collected) {
@@ -539,7 +580,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   };
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
-  const failure = await scanPush(host, parts, bytes);
+  const failure = await scanPush(host, collected, parts, bytes);
   host.scanning?.(undefined);
   if (failure) return host.refuse(bytes, failure);
   if (input.scope) {
@@ -584,39 +625,11 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
     if (result.ok) cleanup = undefined;
     return result;
   } catch (error) {
-    if (error instanceof Interrupted || host.raw) throw error;
+    if (error instanceof Interrupted) throw error;
     return err({ step: error instanceof GitFailed ? error.step : step });
   } finally {
     const path = cleanup;
     if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
-  }
-}
-
-/** One check for the composer, which classifies what stopped it by itself. Content without a finished scan is withheld. */
-export async function checkChange(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
-  let unscanned: Buffer | undefined;
-  const inspector: Inspector = {
-    scanner: host.scanner,
-    stage: (summary, bytes) => host.stage(summary, bytes),
-    raw: true,
-    exact: (bytes) => scanContent(host, bytes),
-    async refuse(bytes, reason) {
-      if (reason !== "too_large") return withhold(host, bytes, reason);
-      const withheld = await withhold(host, bytes, "scan_failed");
-      if (!withheld.ok && withheld.error.kind === "scan_failed") throw new TooLarge();
-      return withheld;
-    },
-    scanning: (bytes) => {
-      unscanned = bytes;
-    },
-  };
-  try {
-    const result = await check(inspector, request);
-    if (result.ok) return result;
-    return err("step" in result.error ? { kind: "untrusted_fetch" } : result.error);
-  } catch (error) {
-    if (unscanned) await withhold(host, unscanned, "scan_failed");
-    throw error;
   }
 }
 

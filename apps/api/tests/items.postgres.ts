@@ -2394,7 +2394,7 @@ test("a start picks a released work type without weakening review or changing an
     variant: "ref",
     recoveryRef: "unsupported_work_type",
   });
-  assert.deepEqual((await start("unreleased", "EX-1", "owner", "ticket")).decline?.recovery, {
+  assert.deepEqual((await start("unreleased", "EX-1", "owner", "secret_incident")).decline?.recovery, {
     variant: "ref",
     recoveryRef: "unsupported_work_type",
   });

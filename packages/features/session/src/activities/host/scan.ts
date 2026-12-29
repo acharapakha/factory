@@ -51,7 +51,7 @@ export async function scan(
   return failure === "too_large" ? "scan_failed" : failure;
 }
 
-export async function scanContent(
+async function scanContent(
   host: Pick<ScanHost<string>, "projectId" | "store" | "activeValues">,
   bytes: Uint8Array,
   failed?: Failed,
@@ -85,12 +85,7 @@ export async function scanContent(
     }
 
     const { provider, rotated, runToken, accountEmails = [] } = host.activeValues();
-    if (
-      !Array.isArray(provider) ||
-      !Array.isArray(rotated) ||
-      !Array.isArray(accountEmails) ||
-      (provider.length === 0 && accountEmails.length === 0)
-    )
+    if (!Array.isArray(provider) || !Array.isArray(rotated) || !Array.isArray(accountEmails))
       return "values_unavailable";
     for (const values of [provider, rotated, [runToken]]) {
       for (const value of values) {

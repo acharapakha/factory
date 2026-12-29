@@ -17,11 +17,12 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
-  parseAccountEmails,
   profileCheck,
+  readAccountEmails,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
+import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -153,8 +154,8 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and all listed account
- * addresses. A sandbox gets no secret, so there is no secret store to read.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all known
+ * account addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
@@ -165,12 +166,8 @@ export async function openSessionHost(
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
 ) {
-  const { dataRoot, live, proxy, image, claude } = settings;
-  const accounts = parseAccountEmails(
-    await privateText(settings.accountFile, "Write the provider addresses into this file"),
-    Object.values(settings.profiles).map(({ provider }) => provider),
-  );
-  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const { dataRoot, live, proxy, image, claudeProgram } = settings;
+  const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key, projectId });
@@ -237,14 +234,13 @@ export async function openSessionHost(
       reports?.invalidate(id);
     },
     accountKind: "cli_login",
-    accountEmails: accounts.value,
+    accountEmails,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) =>
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
     createRuntime(options) {
-      if (options.provider === "claude" && claude.program)
-        return claudeRuntime({ ...options, program: claude.program });
+      if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
       if (options.provider === "agy" && settings.agyProgram)
@@ -264,9 +260,12 @@ export async function openSessionHost(
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
     },
-    skill: async () => {
-      throw new Error("No skill is installed on this machine");
-    },
+    skill: (id, digest) =>
+      readSkill(id, digest).catch((error: Error) => {
+        // The host keeps the text of an error to itself.
+        report(error.message);
+        throw error;
+      }),
     readLaunch: readers.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
@@ -294,7 +293,7 @@ export async function openSessionHost(
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
     ...observe(live.url, key, projectId, opening),
-    ...tracing?.(key, accounts.value),
+    ...tracing?.(key, accountEmails),
     used: answers.used,
     async facts(execution) {
       const staged = await answers.staged(execution);
@@ -314,8 +313,9 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
-    ask: async (question, timeoutMs, signal) =>
-      claude.program ? askClaude(claude.program, question, timeoutMs, signal) : undefined,
+    ...(claudeProgram && {
+      ask: (question, timeoutMs, signal) => askClaude(claudeProgram, question, timeoutMs, signal),
+    }),
     reproduction: {
       async read(digest) {
         // Retry only the read. The test itself must run at most once.
@@ -333,7 +333,11 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...digests].map((s) => Buffer.from(s)),
+          protectedValues: [
+            key,
+            ...digests,
+            ...accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+          ],
         }),
     },
     progress: report,

@@ -864,7 +864,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   );
   assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
-  write(undefined, "ticket");
+  write(undefined, "secret_incident");
   assert.match(await refused(), /needs a validator/);
   assert.equal(await lifecycle(projectId), undefined);
 
@@ -1033,7 +1033,7 @@ for (const holds of ["author", "file"] as const)
   test(`setup refuses the second account address in a repository's ${holds}`, async () => {
     const { projectId, refused } = project(`names-${holds}`);
     const text = await refused({ holds });
-    assert.match(text, /provider account address appears in this repository.*isn't open yet/);
+    assert.match(text, /provider account address appears in this repository.*Take the address out of .*isn't open yet/);
     assert.doesNotMatch(text, /owner@example/i);
     assert.equal(await lifecycle(projectId), 5);
   });
@@ -2194,6 +2194,23 @@ test("setup warns about a changed program or model list used by the validator", 
   assert.match(await run({ env: installCodex("1.0.0", ["test"], "changed") }), /next turn is refused/);
 });
 
+// Without Claude, setup, the reader of the settings and research must all find the project's own provider switched on.
+test("a project with Codex as its main provider needs no Claude profile", async () => {
+  for (const name of ["codex-alone", "codex-beside-agy"]) {
+    const { projectId, file, write, run } = project(name);
+    const beside = name === "codex-beside-agy";
+    write(beside ? '"project.bindings.{role}": { lead: { chain: [codex-lead] } }' : undefined);
+    const text = readFileSync(file, "utf8")
+      .replace("provider: claude\nprofileId: main", "provider: codex\nprofileId: codex-main")
+      .replace("model: claude-test-1", "model: test");
+    const lead = "profiles:\n  codex-lead: { provider: agy, model: gemini-test, effort: high, modelClass: coding }\n";
+    writeFileSync(file, beside ? text + lead : text);
+    await run({ env: { ...installCodex("1.0.0", ["test"]), ...(beside && installAgy("1.6.1")) } });
+    const provider = await setting(projectId, "explain", "machine.providers.codex");
+    assert.equal(provider.contributors[0].value.adapter, "codex");
+  }
+});
+
 // Why: the owner must learn which program to put back, and by which name.
 test("setup names Antigravity when an open ticket needs its earlier version", async () => {
   const { projectId, file, write, run } = project("antigravity");
@@ -2324,11 +2341,8 @@ test("setup pins every profile, shares components and keeps the pools across cha
     appendFileSync(file, `profiles:\n  ${entries.join("\n  ")}\n`);
   };
   configure(extras);
-  const single = join(root, "single");
-  writeFileSync(single, "owner@example.invalid", { mode: 0o600 });
-  assert.match(await refused({ env: { ...env, FACTORY_ACCOUNT_FILE: single } }), /FACTORY_ACCOUNT_FILE.*per provider/);
-  assert.equal(await lifecycle(projectId), undefined);
-  await run({ env: { ...env, FACTORY_AGENT_PLACES: "4" } });
+  // Nobody named an account address, and setup asks for none.
+  await run({ env: { ...env, FACTORY_AGENT_PLACES: "4", FACTORY_ACCOUNT_FILE: join(root, "missing") } });
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
   assert.ok(scope.ok);

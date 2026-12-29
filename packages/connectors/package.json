@@ -12,7 +12,6 @@
     "./artifacts-fs": "./artifacts-fs/src/index.ts",
     "./attach-tmux": "./attach-tmux/src/index.ts",
     "./client-auth-file": "./client-auth-file/src/index.ts",
-    "./comms-cli": "./comms-cli/src/index.ts",
     "./container-docker": "./container-docker/src/index.ts",
     "./github": "./github/src/index.ts",
     "./linear": "./linear/src/index.ts",

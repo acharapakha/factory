@@ -1,22 +1,12 @@
 export { profileCheck } from "../../questions.ts";
-export { parseAccountEmails } from "./accounts.ts";
+export { readAccountEmails } from "./accounts.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
-export {
-  type Composition,
-  type CompositionError,
-  type CompositionHost,
-  type CompositionRequest,
-  composeHelpers,
-} from "./compose.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
 export { canAbandonTurn } from "./journal.ts";
 export { liveAnswers } from "./live.ts";
 export {
-  CompositionRemovalError,
-  compositionPath,
-  removeEndedCompositions,
   removeEndedMirrors,
   removeMirrors,
 } from "./mirrors.ts";

@@ -7,30 +7,15 @@ import {
   type EdgeCounters,
   resolveRoutingOutcome,
   route,
-  type SpawnIntent,
   type StageEvent,
   type StageState,
-  spawnOnAsk,
   stageTransition,
   type TraversalSignals,
   validateWorkType,
 } from "../src/index.ts";
-import { assignmentId, itemId } from "./ids.ts";
-
-interface Exit {
-  exitFindings?: readonly string[];
-  taskFailed?: boolean;
-}
+import { itemId } from "./ids.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
-
-export function ticket() {
-  return flow("pack-ticket/work-types/ticket.yaml", "ticket");
-}
-
-export function incident() {
-  return flow("pack-core/work-types/secret-incident.yaml", "secret_incident");
-}
 
 export function readPack(path: string) {
   const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(new URL(path, packs)));
@@ -41,15 +26,15 @@ export function readPack(path: string) {
   return entry;
 }
 
-function flow(path: string, typeId: string) {
-  const entry = readPack(path);
+export function incident() {
+  const entry = readPack("pack-core/work-types/secret-incident.yaml");
   const { stageBindings } = entry;
   assert.deepEqual(checkRules(entry.definition), []);
   const result = validateWorkType(entry.definition);
   assert.ok(result.ok, JSON.stringify(result));
   const def = result.value;
   const { definition } = def;
-  assert.equal(definition.typeId, typeId);
+  assert.equal(definition.typeId, "secret_incident");
   let current = definition.initialStage;
   let traversalSeq = 0;
   let counters: EdgeCounters = {};
@@ -68,10 +53,10 @@ function flow(path: string, typeId: string) {
     return next.value.state;
   }
 
-  function take(stageId: string, signals: TraversalSignals = { findings: [] }, exit: Exit = {}) {
+  function take(stageId: string, signals: TraversalSignals = { findings: [] }) {
     assert.equal(current, stageId);
     const stage = binding(stageId);
-    if (typeId === "secret_incident") assert.deepEqual(stage.allowedDetourRoles, []);
+    assert.deepEqual(stage.allowedDetourRoles, []);
     const traversal = { itemId: itemId("item-1"), stageId, traversalSeq: ++traversalSeq };
     const runtime = { runtimeDigest: "set-1", componentDigests: ["component-1"] };
     const resolving = step(
@@ -79,13 +64,8 @@ function flow(path: string, typeId: string) {
       { type: "stage_entered" },
     );
     const running = step(resolving, { type: "runtime_resolved", ...runtime });
-    const gating = step(
-      running,
-      exit.taskFailed
-        ? { type: "task_failed_after_retries", assignmentId: assignmentId("asg-1") }
-        : { type: "all_tasks_done" },
-    );
-    const findings = exit.exitFindings ?? signals.findings.map((f) => f.findingId);
+    const gating = step(running, { type: "all_tasks_done" });
+    const findings = signals.findings.map((f) => f.findingId);
     const exited = step(gating, { type: "all_gates_resolved", findings });
     assert.equal(exited.tag, "exited");
     assert.deepEqual(exited.findings, findings);
@@ -105,19 +85,6 @@ function flow(path: string, typeId: string) {
         assert.ok(binding(current).permittedEffectClasses.includes(action), action);
       }
     },
-    ask(role: string, intent: SpawnIntent) {
-      const asked = spawnOnAsk({
-        def,
-        stageId: current,
-        counters,
-        extensions: [],
-        target: { variant: "task", role },
-        intent,
-      });
-      assert.ok(asked.ok && asked.value.decision === "take");
-      counters = asked.value.counters;
-      return asked.value;
-    },
     advance(stageId: string, next: string, signals?: TraversalSignals) {
       const taken = take(stageId, signals);
       assert.equal(taken.edge.to.variant, "stage");
@@ -125,8 +92,8 @@ function flow(path: string, typeId: string) {
       assert.equal(current, next);
       return taken;
     },
-    finish(stageId: string, outcomeId: string, successful: boolean, signals?: TraversalSignals, exit?: Exit) {
-      const taken = take(stageId, signals, exit);
+    finish(stageId: string, outcomeId: string, successful: boolean, signals?: TraversalSignals) {
+      const taken = take(stageId, signals);
       assert.deepEqual(taken.edge.to, { variant: "terminate", outcomeId });
       assert.deepEqual(
         definition.terminationOutcomes.filter((o) => o.outcomeId === outcomeId),

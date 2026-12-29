@@ -54,7 +54,7 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
       prNumber: required(op.verifiedPrNumber, "missing_pr_proof"),
       expectedHeadSha: headRevision,
       expectedBaseRef: baseBranch,
-      expectedBaseSha: baseRevision,
+      ...(!op.viaQueue && { expectedBaseSha: baseRevision }),
       expectedPrRepresentationDigest: mergeDigest(op.proposal, op.source, snapshot.rendered),
       mergeMethod,
     });
@@ -110,7 +110,7 @@ function matches(
       e.prNumber === op.verifiedPrNumber &&
       e.merged &&
       (!written || ("mergeCommitSha" in written && written.mergeCommitSha === e.mergeCommitSha)) &&
-      e.firstParentSha === baseRevision
+      (op.viaQueue === true || e.firstParentSha === baseRevision)
     );
   if (action === "update_pr") return e.probe === "pr_matches_digest" && e.prNumber === openPr;
   return e.probe === "pr_exists_matching";
@@ -597,7 +597,7 @@ function abandon(op: BrokerOperation, decisionRef: string) {
 }
 
 /**
- * Only for ended items. Never send or retry a write. The operator binding verifies the owner. The project's own store
+ * Only for ended items. Never send or retry a write, only take a change out of the merge queue. The operator binding verifies the owner. The project's own store
  * refuses an item that is still at work, and whoever passes another one has to do the same.
  */
 export function recoverShipment(
@@ -612,6 +612,17 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
   const op = required(tx.operation, "unknown_operation");
   const owner = tx.verifiedOwner;
   const decisionRef = randomUUID();
+  const merge = op.steps.find((s) => s.action === "merge");
+  // The item has ended, and the host would still merge a change that waits in its queue. The next sweep looks again.
+  if (op.viaQueue && op.verifiedPrNumber && merge && receipt(op, merge.facts.stepId).tag !== "verified") {
+    const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
+    const queue = await deps.host.readQueue(target).catch(() => null);
+    if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
+    if (queue.value.status === "waiting") {
+      await deps.host.dequeuePr({ ...target, entryId: queue.value.entry.id }).catch(() => null);
+      return "pending";
+    }
+  }
   // Recheck released writes for late arrivals. Later edits cannot undo a verified step.
   const probes = [];
   for (const { stepKey, receipt: state } of op.plan.steps) {

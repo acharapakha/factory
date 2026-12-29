@@ -16,11 +16,9 @@ import { type MainHost, verifyMain, verifyRepair } from "./verify-main.ts";
 /** The policy rules the app uses to gather the gate's facts and to check a program's approval again. */
 export { contentMatters, joinLabels, matchProtected } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
-export { conflictFinding, MAX_CONFLICT_FINDING_BYTES } from "./conflict.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, joinsOf, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export { matchPlan, planMerge, planPublication, planShip, stepProblem } from "./plan.ts";
-export { type QueueApproval, type QueueObservation, queueProof } from "./queue-proof.ts";
 export type { CiReturns } from "./return-ci.ts";
 export type { ReviewReturns } from "./return-review.ts";
 export { MAX_REVIEW_FINDING_BYTES, reviewFinding } from "./review-findings.ts";

@@ -63,7 +63,7 @@ describe("WorkItemWorkflow", () => {
   test("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");
     const plan = (id: string) =>
-      stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+      stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
     let pending = 0;
     let chosen = false;
     await lab.item(
@@ -119,7 +119,7 @@ describe("WorkItemWorkflow", () => {
     test(`bug route ends after ${end} without shipping`, async () => {
       const { entry } = shippedType("bug");
       const plan = (id: string) =>
-        stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+        stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
       let calls = 0;
       const host = await Worker.create({
         connection: lab.env.nativeConnection,
@@ -210,7 +210,7 @@ describe("WorkItemWorkflow", () => {
   test("a cancelled bug closes only after its reproduction is over", async () => {
     const { entry } = shippedType("bug");
     const plan = (id: string) =>
-      stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+      stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
     const started = Promise.withResolvers<void>();
     const over = Promise.withResolvers<void>();
     const host = await Worker.create({

@@ -59,7 +59,7 @@ function untouched({ project, launch }: Read) {
 }
 
 /** What works in this project, or undefined if its owner chose several models or another program. */
-function workingProfile({ project: { bindings, profiles, explicit } }: Read) {
+function workingProfile({ project: { provider, bindings, profiles, explicit } }: Read) {
   const lead = bindings.lead?.chain[0] ? profiles[bindings.lead.chain[0]] : undefined;
   if (!explicit) return lead;
   const alike = Object.entries(bindings).every(([role, binding]) => {
@@ -67,7 +67,7 @@ function workingProfile({ project: { bindings, profiles, explicit } }: Read) {
     return (
       ["lead", "validator"].includes(role) &&
       !binding?.distinct_provider_from &&
-      profile?.provider === "claude" &&
+      profile?.provider === provider &&
       profile.model === lead?.model &&
       profile.effort === lead.effort
     );
@@ -126,7 +126,7 @@ export function changeFile(
           continue;
         }
         const id = review ? `${own}-review` : own;
-        const profile = { provider: "claude", ...wanted, modelClass: review ? "review" : "coding" };
+        const profile = { provider: project.provider, ...wanted, modelClass: review ? "review" : "coding" };
         for (const [key, value] of Object.entries(profile)) doc.setIn(["profiles", id, key], value);
         bound[role] = { chain: [id] };
       }

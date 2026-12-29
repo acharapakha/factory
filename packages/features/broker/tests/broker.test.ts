@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
-import { type ChecksSummary, type CodeHostLiveFacts, host_unreadable } from "@acharapakha/factory-ports/code-host";
+import {
+  type ChecksSummary,
+  type CodeHostLiveFacts,
+  host_unreadable,
+  type QueueStatus,
+} from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { brokerActivities, closeForJoin, readFailedMerge } from "../src/activities/index.ts";
+import {
+  brokerActivities,
+  closeForJoin,
+  readFailedMerge,
+  readShipment,
+  recoverShipment,
+} from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
-import { base, fixture, head, old } from "./fakes.ts";
+import { base, fixture, head, merged, old } from "./fakes.ts";
 
 // A slow lock or push must not look like a lost worker, even when the host gives no progress reports.
 test("dispatch keeps heartbeating through a slow reservation and push and stops on return", async (t) => {
@@ -452,9 +463,9 @@ const checksOf = (checks: Partial<ChecksSummary>) => ({
   status: "known" as const,
   checks: { headSha: head, overall: "green" as const, entries: [passedCheck("test")], ...checks },
 });
-async function atMerge(requiredChecks = ["test"]) {
+async function atMerge(requiredChecks = ["test"], repairsTarget?: true) {
   const f = fixture();
-  f.store.source.requiredChecks = requiredChecks;
+  Object.assign(f.store.source, { requiredChecks, ...(repairsTarget && { repairsTarget }) });
   await f.ready();
   await f.send("push");
   await f.send("pr");
@@ -591,13 +602,28 @@ test("a merge whose failed check also fails on the target waits until the target
   assert.deepEqual(await ask(61, "failed"), ["denied", "base_moved"]);
   assert.equal(f.sends.length, 2);
 
-  for (const own of [target("green", passedCheck("test")), target("failed", { ...failed, name: "other" })]) {
-    const f = await atMerge();
+  for (const [own, repairsTarget] of [
+    [target("green", passedCheck("test"))],
+    [target("failed", { ...failed, name: "other" })],
+    [target("failed", failed), true], // The repair would wait for itself.
+  ] as const) {
+    const f = await atMerge(undefined, repairsTarget);
     const ask = mergeAsker(f);
     f.remote.baseChecks = own;
     assert.deepEqual(await ask(0, "failed"), red);
     assert.deepEqual(await ask(6, "failed"), redForGood);
   }
+});
+
+// Why: a repair delivers beside another change, and the host doesn't compare the target when it merges.
+test("a merge waits while another operation has a write out, unless the target has moved", async () => {
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  f.store.otherWrite = true;
+  assert.deepEqual(await ask(0, "green"), ["proposed", undefined]);
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  assert.deepEqual(await ask(1, "green"), ["denied", "base_moved"]);
+  assert.deepEqual([f.store.grant?.state.tag, f.sends.length], ["voided", 2]);
 });
 
 // Why: nobody can tell from the checks when a new run began. So the last look at the failure decides, not the clock.
@@ -1087,15 +1113,17 @@ test("a failure that only the connector saw counts from then on", async () => {
   assert.deepEqual(await ask(5, "failed"), redForGood);
 });
 
-// Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't
-// help, also when nobody can tell yet what the new commit is. A target branch that can't be read says nothing.
-test("a target branch that moved voids the approval at once and says so", async () => {
+// Why: a known move stops the push and merge even while ancestry is unreadable. The pull request can wait for
+// that reading, but a missing branch stops every step.
+test("a moved or missing target is distinguished from one that cannot be read", async () => {
   const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
+  const wait = ["proposed", "host_unreadable", "approved"] as const;
+  const deny = ["denied", "base_moved", "voided"] as const;
   for (const step of ["push", "pr", "merge"]) {
-    for (const [base_ref, state, reason, approval] of [
-      [{ status: "known", state: "present", sha: old }, "denied", "base_moved", "voided"],
-      [{ status: "known", state: "absent" }, "denied", "base_moved", "voided"],
-      [{ status: "unknown", reason: "timeout" }, "proposed", "host_unreadable", "approved"],
+    for (const [base_ref, expected] of [
+      [{ status: "known", state: "present", sha: old }, step === "pr" ? wait : deny],
+      [{ status: "known", state: "absent" }, deny],
+      [{ status: "unknown", reason: "timeout" }, wait],
     ] as const) {
       const f = fixture();
       await f.ready();
@@ -1105,6 +1133,7 @@ test("a target branch that moved voids the approval at once and says so", async 
       Object.assign(f.remote.facts, { base_ref, headIncludesBase: ancestry });
       const request = f.request(step);
       const answer = await f.dispatch(request);
+      const [state, reason, approval] = expected;
       assert.deepEqual([step, answer.receiptState, answer.recoveryRef], [step, state, reason]);
       assert.deepEqual(await f.dispatch(request), answer);
       assert.equal(f.store.grant?.state.tag, approval);
@@ -1568,4 +1597,215 @@ test("a join refuses another traversal or approval and a changed, draft, closed 
     assert.equal(f.store.op.resolution, undefined);
     assert.equal(f.store.op.plan.tag, "in_progress");
   }
+});
+
+async function atQueue() {
+  const f = await atMerge();
+  const calls: string[] = [];
+  const enqueuedAt = new Date(f.time.value).toISOString();
+  const entry = {
+    id: "entry",
+    state: "queued",
+    position: 1,
+    enqueuedAt,
+    headSha: head,
+    groupBaseSha: null,
+    groupHeadSha: null,
+  } as const;
+  const facts = { headSha: head, baseRef: "main", observedAtMs: f.time.value };
+  const removed = (reason: string): QueueStatus => ({
+    ...facts,
+    status: "removed",
+    reason,
+    removedAt: enqueuedAt,
+    groupHeadSha: null,
+  });
+  // A removal left by an earlier operation must not rule this one out.
+  let current = removed("manual");
+  f.host.mergeRule = async (_, branch) => {
+    calls.push(branch);
+    return { ok: true, value: { requiresMergeQueue: true } };
+  };
+  f.host.readQueue = async () => ({ ok: true, value: current });
+  f.host.enqueuePr = async ({ expectedHeadSha }) => {
+    calls.push(expectedHeadSha);
+    current = { ...facts, status: "waiting", entry };
+    return { ok: true, value: entry };
+  };
+  f.host.dequeuePr = async ({ entryId }) => {
+    calls.push(entryId);
+    current = removed("manual");
+    return { ok: true, value: current };
+  };
+  const ask = () => f.dispatch(f.request("merge"));
+  return {
+    ...f,
+    ask,
+    calls,
+    remove(reason: string) {
+      current = removed(reason);
+    },
+  };
+}
+
+// Why: the group can include a change that landed after approval. Its real parent must reach the gate.
+test("a queued merge waits behind another change and proves its real first parent", async () => {
+  const f = await atQueue();
+  f.remote.prBase = old;
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
+  f.remote.ci = "pending";
+  assert.equal((await f.ask()).receiptState, "proposed");
+  assert.deepEqual(f.calls, ["main"]);
+  f.remote.ci = "green";
+  for (let i = 0; i < 4; i++)
+    assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "in_merge_queue" });
+  assert.deepEqual(f.calls, ["main", head]);
+  assert.equal(f.sends.length, 2);
+  const { liveFacts, probeMerge } = f.host;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    assert.ok(read.ok && read.value.pr_state.status === "known");
+    const pr = { ...read.value.pr_state.pr, state: "closed", merged: true } as const;
+    return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
+  };
+  f.host.probeMerge = async (input) => {
+    assert.equal(input.expectedBaseSha, undefined);
+    const proof = await probeMerge(input);
+    assert.ok(
+      proof.ok && proof.result.variant === "present_matching" && proof.result.evidence.probe === "pr_merged_at_sha",
+    );
+    return { ok: true, result: { ...proof.result, evidence: { ...proof.result.evidence, firstParentSha: old } } };
+  };
+  assert.equal((await f.ask()).receiptState, "uncertain");
+  const proof = await f.probe("merge", "reconciling");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  await f.api["effect.reconcile.v1"]({
+    operationId: f.store.op.operationId,
+    stepId: "merge",
+    scope: f.proposal.scope,
+    variant: "probe",
+    probeEvidenceRef: proof.evidenceRef,
+    reconcileAttempt: 1,
+  });
+  assert.partialDeepStrictEqual(readShipment(f.store.op).completion, {
+    mergedRevision: merged,
+    firstParent: old,
+    queued: true,
+  });
+});
+
+// Why: only a failure of the group calls for a join. An owner removing the change must be obeyed.
+for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
+  test(`a queued merge removed for ${reason} stops`, async () => {
+    const f = await atQueue();
+    await f.ask();
+    f.remove(reason);
+    const answer = await f.ask();
+    assert.equal(answer.receiptState, "denied");
+    assert.equal(answer.recoveryRef, reason === "manual" ? undefined : "base_moved");
+    assert.equal(f.store.grant?.state.tag, reason === "manual" ? "approved" : "voided");
+    assert.deepEqual(f.calls, ["main", head]);
+    const { projectId, itemId, traversalId } = f.proposal.scope;
+    assert.ok(itemId && traversalId);
+    if (reason !== "manual")
+      assert.ok(
+        await closeForJoin(f.deps, {
+          projectId,
+          itemId,
+          traversalId,
+          stageId: "ship",
+          number: 1,
+          requestId: "join",
+          pushed: { operationId: answer.operationId, approvalId: "approval" },
+        }),
+      );
+  });
+}
+
+// Why: the host can merge on its own until it confirms removal. A failed cleanup must retry.
+test("a queued merge leaves the queue when its approval is gone", async () => {
+  const f = await atQueue();
+  await f.ask();
+  const grant = f.store.grant;
+  assert.ok(grant);
+  grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
+  const request = f.request("merge");
+  const remove = f.host.dequeuePr;
+  f.host.dequeuePr = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(f.dispatch(request));
+  f.host.dequeuePr = remove;
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  assert.deepEqual(f.calls, ["main", head, "entry"]);
+});
+
+const sweep = (f: Awaited<ReturnType<typeof atQueue>>) =>
+  recoverShipment({ ...f.deps, endedItems: f.store }, f.store.op.operationId);
+
+// Why: an enqueue can succeed before the reply is lost, and the host merges on its own. When the item ends first, by
+// a cancel, a withdrawal or the time limit, only the sweep can still take the change out.
+test("a queued merge survives a lost answer, and the sweep of an ended item removes it", async () => {
+  const f = await atQueue();
+  const put = f.host.enqueuePr;
+  f.host.enqueuePr = async (input) => {
+    await put(input);
+    throw new Error("lost");
+  };
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  assert.deepEqual(f.calls, ["main", head]);
+  assert.equal(await sweep(f), "pending");
+  assert.deepEqual(f.calls, ["main", head, "entry"]);
+  assert.equal(await sweep(f), "settled");
+  // A repeated sweep must keep the same answer after the place has been given back.
+  assert.equal(await sweep(f), "settled");
+});
+
+// Why: a worker that stops leaves an unclear dispatch. The probe then proves only that nothing was merged yet, and the
+// change still waits in the queue.
+test("the sweep removes a queued merge also after an unclear dispatch was probed", async () => {
+  const f = await atQueue();
+  await f.ask();
+  const { readQueue } = f.host;
+  f.host.readQueue = async (target) => {
+    f.store.failCommit = true;
+    return readQueue(target);
+  };
+  const request = f.request("merge");
+  await assert.rejects(f.dispatch(request));
+  f.host.readQueue = readQueue;
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
+  f.time.value += 3_600_000;
+  await f.probe("merge", "reconciling");
+  assert.equal(await sweep(f), "pending");
+  assert.ok(f.calls.includes("entry"));
+});
+
+// Why: a broken target makes every change on it red. Once it is repaired, only a join shows whether the change is good.
+test("a red change is joined with a moved target before it goes into a queue", async () => {
+  const f = await atQueue();
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  f.remote.ci = "failed";
+  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
+  assert.deepEqual(f.calls, ["main"]);
+});
+
+// Why: a rule that can't be read just now must not send a direct merge that a queue refuses for good.
+test("without a required queue CI still leads to one direct merge", async () => {
+  const f = await atMerge();
+  let reads = 0;
+  f.host.mergeRule = async () => {
+    const requiresMergeQueue = reads++ === 0 && ({ status: "unknown", reason: "upstream_error" } as const);
+    return { ok: true, value: { requiresMergeQueue } };
+  };
+  const ask = () => f.dispatch(f.request("merge"));
+  assert.partialDeepStrictEqual(await ask(), { receiptState: "proposed", recoveryRef: "host_unreadable" });
+  f.remote.ci = "pending";
+  assert.equal((await ask()).receiptState, "proposed");
+  f.remote.ci = "green";
+  await f.send("merge");
+  assert.equal(reads, 2);
+  assert.partialDeepStrictEqual(f.sends[2], { expectedBaseSha: base, expectedHeadSha: head });
 });

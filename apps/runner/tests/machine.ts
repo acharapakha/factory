@@ -12,6 +12,9 @@ import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-fea
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const ACCOUNT = "owner@example.invalid";
 export const KEY = "k".repeat(43);
+export const MAIN = {
+  profile: { provider: "claude", model: "claude-haiku-5-5", effort: "low", modelClass: "coding" },
+};
 const packages = fileURLToPath(new URL("../../../packages/", import.meta.url));
 // In one piece, so that the choice of the CI jobs finds who reads this folder.
 const stand = fileURLToPath(new URL("../../../packages/connectors/runtime-claude/tests/", import.meta.url));
@@ -95,13 +98,11 @@ export function machine(
     FACTORY_PROJECTS: PROJECT,
     TEMPORAL_ADDRESS: "127.0.0.1:1",
     FACTORY_ACCOUNT_FILE: file("account", `${ACCOUNT}\n`),
-    FACTORY_CLAUDE_EFFORT: "low",
-    FACTORY_CLAUDE_MODEL: "claude-haiku-5-5",
     FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version, research),
     FACTORY_DATA_ROOT: data,
     FACTORY_DOCKER_SOCKET: join(home, "no-docker"),
     FACTORY_MCP_URL: "http://127.0.0.1:1/mcp/v1",
-    FACTORY_PROFILE_ID: "profile",
+    FACTORY_PROFILES: JSON.stringify(MAIN),
     FACTORY_RUNNER_KEY_FILE: file("key", KEY),
     FACTORY_RUNNER_URL: "http://127.0.0.1:1",
     FACTORY_SANDBOX_IMAGE: `sandbox-base@sha256:${"a".repeat(64)}`,

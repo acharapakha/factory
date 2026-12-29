@@ -84,6 +84,7 @@ export interface ShipSnapshot {
     /** The ticket of the item and its comments. */
     ownSources: readonly string[];
     ticketNamed: readonly string[];
+    privatePaths: CriticalGateFacts["privatePaths"];
     takenBack: boolean | "unknown";
     sentBack: boolean;
     unanswered?: readonly string[];
@@ -133,6 +134,7 @@ export interface MergeSnapshot {
     baseBranch: string;
     mergedRevision: string;
     firstParent: string;
+    queued?: true;
   };
   parent?: AcceptedRevision;
 }

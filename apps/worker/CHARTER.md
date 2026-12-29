@@ -46,8 +46,6 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 ## Interface
 
-The same periodic pass removes combined helper mirrors and unfinished copies under `host/composed/` once their item has ended.
-
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 
 | Setting                                                                  | Meaning                                                                                                                             |
@@ -60,7 +58,7 @@ The same periodic pass removes combined helper mirrors and unfinished copies und
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
 | `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
-| `FACTORY_ACCOUNT_FILE`                                                   | The runner's private file of provider addresses, required for scanning pull request text and failed check logs                      |
+| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing      |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
 | `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                         |
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                           |
@@ -68,9 +66,10 @@ The same periodic pass removes combined helper mirrors and unfinished copies und
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
-- `src/bindings/check-log.ts` binds the scanner to GitHub on github.com. Each read needs the private addresses for all providers in the release. A failed scan or unreadable file withholds the extract. A scanned extract is always untrusted and is sensitive unless two reads prove the repository public. The broker supplies the first read for a refused merge. The second comes with the log.
+- `src/bindings/check-log.ts` binds the scanner to GitHub on github.com. Each read looks for the addresses that are in the account file then. A failed scan withholds the extract. A scanned extract is always untrusted and is sensitive unless two reads prove the repository public. The broker supplies the first read for a refused merge. The second comes with the log.
 - For a repair, `check-log.ts` reads the accepted commit and its first parent again, looking past failures that predate the change. It checks visibility through `liveFacts` before requesting the log. Only a scanned finding for a repeated failure can start work. A sensitive extract stays in the activity. The check name always carries its untrusted source.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
+- In every project, only a service recorded via `publication-rule` can use the fixed rule. Before each send the worker checks the approved scope, stored mark and evidence again. Only a push followed by opening or updating a pull request qualifies. Neither switch grants a client authority under that name.
 - The worker passes the review switch to the desk and checks it again before dispatch. Only a service recorded via `agent-review` can use it. A client with that name still needs passthrough. Both paths check current owner input and critical paths.
 - `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed. A repair needs the original intake for the ticket name, tracker ID and sources. The check counts as outside text.
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
@@ -99,7 +98,7 @@ When a worker dies during dispatch, Temporal retries the same request after 30 s
 - Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
 - An open item stays with the build it started on.
 - Nothing revokes a release or starts a successor to a stopped run. The item can replace a run that safely gave up its role after a limit or outage.
-- A run that waits for a slot doesn't show in the item's status. A run that ends at a plan limit nobody can read counts as a failed one, so its item ends as `task_failed_after_retries`. Only the run's history in Temporal names `quota_unreadable`.
+- A run that waits for a slot doesn't show in the item's status.
 
 ## State
 

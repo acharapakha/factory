@@ -69,6 +69,7 @@ const REASONS = [
   "ci_never_started",
   "ci_only_skipped",
   "host_unreadable",
+  "in_merge_queue",
   // Stages and routes.
   "runtime_revoked",
   "no_change_summary",
@@ -115,6 +116,7 @@ const REASONS = [
   "rejected",
   "sent_back",
   "review_after_join",
+  "review_objected",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",

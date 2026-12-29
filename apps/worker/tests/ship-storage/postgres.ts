@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { before, type TestContext, test } from "node:test";
+import { before, beforeEach, type TestContext, test } from "node:test";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
@@ -140,6 +140,9 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
+  const noQueue = async (): Promise<never> => {
+    throw new Error("No merge queue");
+  };
   const host: BrokerDependencies["host"] = {
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
@@ -235,6 +238,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       }
       throw new Error("connection reset");
     },
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: noQueue,
+    enqueuePr: noQueue,
+    dequeuePr: noQueue,
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;
@@ -345,6 +352,13 @@ async function asOperator(text: string, values: readonly unknown[]) {
   }
 }
 /** More items like the seeded ones, copied before a test changes these. */
+// All tests share the project, and some leave a write with an unknown result. No merge is sent beside one.
+beforeEach(() =>
+  asOperator("update public.step_invocations set state='released' where project_id=$1 and state='reserved'", [
+    projectId,
+  ]),
+);
+
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
@@ -551,7 +565,7 @@ async function factory(
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
-    ticketNamed: async () => [],
+    privateText: async () => ({ ticketNamed: [], privatePaths: [] }),
     shipment: (body) => readShipment(after.body ?? body),
   });
   const gate = shipActivities(gateStore, host, undefined, undefined, {
@@ -574,7 +588,7 @@ async function factory(
         title: "Title",
         body: "Body",
         ...(itemId.startsWith("item-") && {
-          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [] },
+          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [], privatePaths: [] },
         }),
         requiredChecks: ["test"],
         labels,
@@ -2369,13 +2383,14 @@ test("a later pass joins the correction and refuses a push from the previous pas
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// Why: even if the item ends before another join, nobody should have to free its place by hand.
+// Why: even if the item ends before another join, nobody should have to free its place by hand. A move stops the push
+// or the merge. The update is stopped only by a missing target or by other workflow files on it.
 for (const [step, sent] of [
   ["push", []],
   ["pr", ["push"]],
   ["merge", ["push", "update"]],
 ] as const)
-  test(`a target that moves again before the ${step} of a joined push frees the place and leaves the pull request`, async (t) => {
+  test(`a joined push refused at ${step} for base_moved frees the place and leaves the pull request`, async (t) => {
     const item = `joined-again-${step}`;
     const { f, joined, operationId, send } = await joinPushed(t, item);
     if (step !== "push") {
@@ -2391,7 +2406,11 @@ for (const [step, sent] of [
     f.host.liveFacts = async (target) => {
       const read = await liveFacts(target);
       if (!read.ok) return read;
-      return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
+      const base_ref =
+        step === "pr"
+          ? ({ status: "known", state: "absent" } as const)
+          : ({ status: "known", state: "present", sha: foreign } as const);
+      return { ok: true, value: { ...read.value, base_ref } };
     };
     assert.partialDeepStrictEqual(await send(step), { receiptState: "denied", recoveryRef: "base_moved" });
     await failDelivery(f.service, item);

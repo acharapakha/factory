@@ -267,12 +267,10 @@ for (const [kind, code] of [
   ["google_cloud", "google_cloud_unsupported"],
   ["api_key", "api_key_unsupported"],
   ["unknown", "account_kind_unsupported"],
-  ["cli_login", "account_email_required"],
 ] as const)
   test(`closed start: ${code}`, async (t) => {
     const f = fixtureHost(t);
     f.options.accountKind = kind;
-    if (kind === "cli_login") f.options.accountEmails = [];
     const a = await f.open(false);
     const result = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
@@ -1212,6 +1210,24 @@ test("a test release's skill mounts", async (t) => {
   const a = await f.open();
   assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "ready");
   await a.end();
+});
+
+// The agent reads a skill only if it is told to.
+test("the prompt tells the agent to read its skills, and says nothing without one", async (t) => {
+  for (const skills of [["sample"], []]) {
+    const f = fixtureHost(t);
+    const { manifest } = aRelease({ skills: Object.fromEntries(skills.map((name) => [name, "text"])) });
+    f.launch.skills = manifest.skills.map(({ family, digest }) => ({ skillId: family, digest }));
+    f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("text"), executable: false }];
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    const prompt = f.specs[0]?.prompt ?? "";
+    const sentence = "Read the SKILL.md in each of these folders before you start: /etc/factory/skills/sample.";
+    assert.equal(prompt.split("\n").includes(sentence), skills.length > 0);
+    assert.equal(prompt.includes("/etc/factory/skills"), skills.length > 0);
+    await a.end();
+  }
 });
 
 // After process loss the new worker cannot turn an old provision into a fresh dispatch.

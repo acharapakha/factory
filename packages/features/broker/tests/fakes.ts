@@ -92,6 +92,7 @@ export class Memory implements BrokerStore {
   operation: BrokerOperation | null = null;
   grant: BrokerApproval | null = null;
   waitsUntil: string | null = null;
+  otherWrite = false;
   access: BrokerAccess = {
     identity: "valid",
     access: "allow",
@@ -147,6 +148,7 @@ export class Memory implements BrokerStore {
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,
         waitsUntil: async () => this.waitsUntil,
+        otherWrite: async () => this.otherWrite,
       };
       const answer = await work(tx);
       if (this.failCommit) {
@@ -273,6 +275,9 @@ export function fixture(existing = false, branch = defaultBranch) {
       },
     } as const;
   };
+  const noQueue = async (): Promise<never> => {
+    throw new Error("No merge queue");
+  };
   const host: BrokerHost = {
     manifest: () =>
       CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
@@ -299,7 +304,7 @@ export function fixture(existing = false, branch = defaultBranch) {
           repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
           audience: { status: "known", members: [], teams: [], appInstallations: [] },
           integrations: { status: "known", webhooks: [], appInstallations: [] },
-          triggers_executor: { status: "known", triggeredJobs: [] },
+          triggers_executor: { status: "known", triggeredJobs: [], workflowDigest: digest("workflows") },
           ref_state: remote.ref
             ? { status: "known", state: "present", sha: remote.ref }
             : { status: "known", state: "absent" },
@@ -360,6 +365,10 @@ export function fixture(existing = false, branch = defaultBranch) {
     },
     openPr: pr,
     updatePr: pr,
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: noQueue,
+    enqueuePr: noQueue,
+    dequeuePr: noQueue,
     mergePr: async (input) => {
       writes(input);
       return {

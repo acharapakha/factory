@@ -41,15 +41,17 @@ export function reviewReturns(
       item?.status !== "running" ||
       current?.stageId !== stageId ||
       current.traversalId !== traversalId ||
-      previous?.stageId !== "review" ||
-      (await lastJoin(read, request))
+      previous?.stageId !== "review"
     )
       return null;
     const review = await read.review(itemId);
     if (review?.traversalId !== previous.traversalId || review.phase !== "completed" || !review.answer) return null;
     const change = await writer(request, read);
     if (!change || change.headRevision !== review.headRevision) return null;
-    return { change, review };
+    // A join before the gate changes the assessed commit. The objection is still about the writer's own.
+    const joined = await lastJoin(read, request);
+    const assessed = joined ? await read.changeSummary(itemId, joined.headRevision) : change;
+    return assessed && { change, review, assessed };
   }
 
   return {
@@ -75,6 +77,7 @@ export function reviewReturns(
       const {
         change: { assignmentId, headRevision, diffDigest },
         review,
+        assessed,
       } = found;
       return {
         headRevision,
@@ -89,8 +92,8 @@ export function reviewReturns(
           const provenanceId = digest(["review", request.itemId, request.traversalId, review.runId]);
           const finding = {
             assignmentId,
-            headRevision,
-            diffDigest,
+            headRevision: assessed.headRevision,
+            diffDigest: assessed.diffDigest,
             digest: hash,
             size: bytes.length,
             provenance: {

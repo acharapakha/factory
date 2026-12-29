@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,6 +156,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     workflow: guard,
     bypassActors: [],
   };
+  let served: string | undefined;
   const calls: string[] = [];
   const overrides = new Map<string, (r: Request) => Response | undefined>();
   function pull(number: number) {
@@ -212,8 +214,17 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             getWebhookSecret: async () => credential(secret),
           },
         }),
-    gitExec: async ({ args, env }) => {
+    gitExec: async ({ args, env, cwd }) => {
       if (gh) git.push({ args, env });
+      if (served !== undefined) {
+        const local = ["-c", `url.${served}.insteadOf=https://github.com/octo/widget.git`, ...args];
+        const { status, stdout } = spawnSync("git", local, {
+          cwd,
+          env: { ...env, GIT_ALLOW_PROTOCOL: "file" },
+          encoding: "utf8",
+        });
+        return { code: status, stdout };
+      }
       if (args[0] === "init") return { code: 0, stdout: "" };
       if (args.includes("cat-file")) {
         const id = args.at(-1) ?? "";
@@ -505,6 +516,9 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       timeout = target;
     },
     getMergeMutationCount: async () => mutations,
+    serveRepository: async (folder) => {
+      served = folder;
+    },
     dispose: host.dispose,
   };
   return {
@@ -1982,4 +1996,22 @@ test("the address of a pull request names the host of the login that opened it",
   ] as const)
     assert.equal(pullRequestUrl(instance, repo, 7), address, instance);
   assert.equal(pullRequestUrl("github:installation:34", { owner: "octo/..", name: "widget" }, 7), undefined);
+});
+
+// Why: the queue chooses the first parent. Only the approved head and branch can prove this merge.
+test("a queued merge proves the pull request head behind another change", async () => {
+  const h = seeded();
+  const { expectedBaseSha: _, ...approved } = merge;
+  await h.mutateRemotePr(1, { merged: true, mergeCommitSha: mergedSha });
+  h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
+    json({ sha: mergedSha, parents: [{ sha: thirdSha }, { sha: nextSha }] }),
+  );
+  const proof = await h.host.probeMerge(approved);
+  assert.ok(proof.ok && proof.result.variant === "present_matching");
+  assert.equal(proof.result.evidence.firstParentSha, thirdSha);
+  for (const change of [{ baseRef: "other" }, { baseRef: "main", headSha: secondSha }]) {
+    await h.mutateRemotePr(1, change);
+    const conflict = await h.host.probeMerge(approved);
+    assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
+  }
 });

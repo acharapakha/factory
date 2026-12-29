@@ -1,7 +1,6 @@
-import fs, { lstat, readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { type Digest, type RunId, validateDigest } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import type { RunId } from "@acharapakha/factory-contracts";
 import { MAX_RUNS } from "../../questions.ts";
 import { runOf } from "./journal.ts";
 
@@ -43,48 +42,4 @@ export async function removeEndedMirrors(
     for (const runId of await ended(runs.slice(from, from + MAX_RUNS)))
       await removeMirrors(root, mirrors.get(runId) ?? []);
   return unknown;
-}
-
-const itemFolder = (itemId: string) => digest(itemId).slice(7);
-
-/** A private namespace outside the turn mirrors. Hash item IDs so case-insensitive hosts keep them apart. */
-export function compositionPath(root: string, itemId: string, key: Digest) {
-  if (!isAbsolute(root) || !validateDigest(key)) throw new Error("Invalid composition path");
-  return join(root, "composed", itemFolder(itemId), key.slice(7));
-}
-
-/** Only the folder names are safe to report. The underlying failures can include private paths. */
-export class CompositionRemovalError extends AggregateError {
-  constructor(failures: Error[]) {
-    super(failures, failures.map((failure) => failure.message).join(". "));
-  }
-}
-
-/** List before asking about active items. This also collects unfinished copies left by a dead worker. */
-export async function removeEndedCompositions(root: string, active: () => Promise<readonly string[]>) {
-  if (!isAbsolute(root)) throw new Error("The mirror folder must be an absolute path");
-  const folder = join(root, "composed");
-  let names: string[];
-  try {
-    if (!(await lstat(folder)).isDirectory()) throw new Error("Expected a composition folder");
-    names = await readdir(folder);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  if (!names.length) return;
-  const keep = new Set((await active()).map(itemFolder));
-  const failures: Error[] = [];
-  for (const name of names) {
-    if (!/^[0-9a-f]{64}$/.test(name) || keep.has(name)) continue;
-    const path = join(folder, name);
-    try {
-      if (!(await lstat(path)).isDirectory()) throw new Error("Expected an item folder");
-      await fs.rm(path, { recursive: true, force: true });
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "ENOENT")
-        failures.push(new Error(`Could not remove composition folder ${name}`, { cause }));
-    }
-  }
-  if (failures.length) throw new CompositionRemovalError(failures);
 }
