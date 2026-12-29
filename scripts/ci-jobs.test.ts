@@ -242,6 +242,7 @@ test("the long jobs follow their subjects and proof files", () => {
     "scripts/runner-reproduction.live.ts": ["live-path runner-session"],
     "scripts/first-ticket-program.ts": ["live-path projects crash", "live-path first-ticket after the push"],
     "apps/api/src/bindings/project-requests.ts": ["launcher-tests", "live-path projects beside"],
+    "packages/platform/own/src/accept.ts": ["launcher-tests"],
     "apps/migrate/src/main.ts": ["local-stack", "isolation setup", "isolation projects", "live-path factory-up"],
     "apps/proxy/src/main.ts": ["images", representative],
     "packages/connectors/container-docker/src/index.ts": ["images", "container-runtime", "live-path runner-session"],
