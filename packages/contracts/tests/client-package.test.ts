@@ -18,7 +18,9 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
 
   // The command itself, with this package as the last release and then with a release that differs from it.
   const check = (tarball: string) => {
-    const releases = JSON.stringify([{ tag_name: `client-v${release.version}`, draft: false, assets: [] }]);
+    const digest = `sha256:${createHash("sha256").update(readFileSync(tarball)).digest("hex")}`;
+    const assets = [{ name: `factory-client-${release.version}.tgz`, digest }];
+    const releases = JSON.stringify([{ tag_name: `client-v${release.version}`, draft: false, assets }]);
     const answers = `import { readFileSync } from "node:fs";
       globalThis.fetch = async (url) => new Response(url.includes("api.github.com") ? ${JSON.stringify(releases)} : readFileSync(${JSON.stringify(tarball)}));`;
     const stand = `data:text/javascript,${encodeURIComponent(answers)}`;
@@ -225,6 +227,16 @@ test("the newest release is the one to compare with", async (t) => {
     assert.equal(asked.filter((url) => url.endsWith(".tgz")).length, downloads);
     assert.deepEqual(readFileSync(kept), tarball);
   }
+  rmSync(kept);
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.startsWith("https://api.github.com/")
+      ? Response.json([
+          { tag_name: "client-v1.0.0", draft: false, assets: [{ name: "factory-client-1.0.0.tgz", digest }] },
+        ])
+      : new Response("other"),
+  );
+  await assert.rejects(lastReleased(folder), /The checksum of factory-client-1\.0\.0\.tgz/);
+  assert.ok(!existsSync(kept));
 });
 
 // One lost connection must not stop a change that has nothing to do with the client.

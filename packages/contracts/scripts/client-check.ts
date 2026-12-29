@@ -78,7 +78,7 @@ export async function newestRelease(pause = 3000, end = AbortSignal.timeout(60_0
 
 /**
  * The package released last, unpacked into the empty `folder`. Undefined before the first release. CI names a file in
- * CLIENT_ARCHIVE that it keeps for the next runs. It is used only with the checksum that GitHub gives for the release.
+ * CLIENT_ARCHIVE that it keeps for the next runs. Kept or downloaded, it has to match the checksum of the release.
  */
 export async function lastReleased(folder: string, pause = 3000, limit = 120_000): Promise<string | undefined> {
   // For all requests together. The job in CI has five minutes.
@@ -88,10 +88,12 @@ export async function lastReleased(folder: string, pause = 3000, limit = 120_000
   const name = `factory-client-${newest.version}.tgz`;
   const digest = newest.release.assets.find((asset) => asset.name === name)?.digest;
   const { CLIENT_ARCHIVE: kept } = process.env;
+  const fits = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}` === digest;
   let file = kept && existsSync(kept) ? readFileSync(kept) : undefined;
-  if (!file || `sha256:${createHash("sha256").update(file).digest("hex")}` !== digest) {
+  if (!file || !fits(file)) {
     const url = `https://github.com/${REPOSITORY}/releases/download/client-v${newest.version}/${name}`;
     file = await download(url, {}, pause, end);
+    if (!fits(file)) throw new Error(`The checksum of ${name} is not the one of its release.`);
     if (kept) writeFileSync(kept, file);
   }
   writeFileSync(join(folder, name), file);
