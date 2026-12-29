@@ -63,6 +63,8 @@ describe("item start", () => {
     let readable = false;
     let broken = false;
     let restoreOnRestart = false;
+    const accessRounds: string[] = [];
+    let countAccessRounds = false;
     let copies = 0;
     let waiting = Promise.withResolvers<string>();
     let credentialReads = 0;
@@ -117,6 +119,10 @@ describe("item start", () => {
     const bound: ImplementedActivity[] = [
       // Every observation uses a fresh GitHub reader.
       implementActivity("humanDesk.openStep.v1", async (input) => {
+        if (countAccessRounds) {
+          accessRounds.push(input.stepId);
+          if (accessRounds.length === 2) denial = undefined;
+        }
         if (broken) throw new ActivityContractError("invalid_request", "humanDesk.openStep.v1", []);
         return desk["humanDesk.openStep.v1"](input);
       }),
@@ -279,16 +285,26 @@ describe("item start", () => {
     if ((await readItemIntake(context, held))?.record.disposition !== "admitted") expect.unreachable();
 
     denial = "auth_failed";
-    restoreOnRestart = true;
+    countAccessRounds = true;
     working = Promise.withResolvers<void>();
     const again = await next("again");
+    await env.sleep("2m");
+    expect(accessRounds).toHaveLength(2);
+    expect(new Set(accessRounds).size).toBe(2);
+    countAccessRounds = false;
     await env.skipUntil(working.promise);
     expect((await readItemIntake(context, again))?.record.disposition).toBe("admitted");
-    expect<unknown>(copies).toBe(7);
-    await relay();
+    expect<unknown>(copies).toBe(8);
+    expect(await step(again)).toStrictEqual([
+      { state: "done", waiter: "done" },
+      { state: "done", waiter: "done" },
+    ]);
+    expect(await relay()).toBe("delivered");
+    expect(await relay()).toBe("delivered");
     await cancel("end-again", again);
     await result(again);
 
+    restoreOnRestart = true;
     broken = true;
     denial = "auth_failed";
     working = Promise.withResolvers<void>();

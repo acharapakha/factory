@@ -469,11 +469,16 @@ function projectLauncher() {
 }
 
 describe("factory", () => {
-  afterEach(cleanHomes);
-
-  afterEach(() => {
-    mock.restore();
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await cleanHomes();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+      children.clear();
+      behavior.clear();
+      fileFailures.clear();
+    }
   });
 
   beforeEach(() => {
@@ -482,12 +487,6 @@ describe("factory", () => {
     copyFileSync(join(repository, "packages/contracts/client-release.json"), contractFile);
     for (const file of ["factory-client.json", "main.js"])
       copyFileSync(join(repository, "scripts/stand-in-board", file), join(BOARD.FACTORY_BOARD_APP, file));
-  });
-
-  afterEach(() => {
-    children.clear();
-    behavior.clear();
-    fileFailures.clear();
   });
 
   // Why: the worker needs the migrated database, and a stop in the wrong order takes the database from under it.

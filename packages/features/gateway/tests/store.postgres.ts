@@ -258,10 +258,12 @@ const expire = (project: LiveProject, token: string) =>
   ]);
 
 describe("store", () => {
-  afterEach(closeLiveProjects);
-
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeLiveProjects();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Even simultaneous calls at the limit cannot replace or publish a step as evidence.

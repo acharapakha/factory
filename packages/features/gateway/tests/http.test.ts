@@ -27,9 +27,12 @@ async function refused(response: Response, status: number, code: string) {
 const call = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "pipeline_read" } });
 
 describe("http", () => {
-  afterEach(closeGatewayFixtures);
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeGatewayFixtures();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Why: discovery itself reveals the run's capabilities. No failed request should count as host discovery.

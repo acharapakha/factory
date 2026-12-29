@@ -65,10 +65,12 @@ async function setup() {
 }
 
 describe("admission", () => {
-  afterEach(closeLiveProjects);
-
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeLiveProjects();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Why: the first turn is built from the stored ticket, so an admitted item must have it, and its base must be fixed.

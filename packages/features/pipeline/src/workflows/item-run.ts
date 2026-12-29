@@ -108,7 +108,7 @@ export class ItemRun {
   /** A lost receipt may have committed the move. Adopt it only if storage confirms it. */
   pendingMove?: ItemState;
   #cancelCause?: Cause;
-  merged?: { operationId: string; evidence: StageEvidence };
+  merged?: { operationId: string; evidence?: StageEvidence };
   /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
   reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
   /** A revocation that came while an effect was under way. */
@@ -752,14 +752,15 @@ export class ItemRun {
 
   /** Admission owns this child alone. Its result, never the closing signal, lets the same intake try again. */
   async restoreAccess(intakeId: Id) {
-    const { projectId, itemId } = this.state;
+    const { projectId, itemId, continuedRuns } = this.state;
     const assignmentId = intakeId as AssignmentId;
     const scope = { projectId, itemId, assignmentId };
+    const commandId = (roundsEnabled() ? `access-${continuedRuns}-${intakeId}` : intakeId) as CommandId;
     const answer = await this.finish(
       this.call.requestHumanStep({
         scope,
         assignmentId,
-        commandId: intakeId as CommandId,
+        commandId,
         origin: {
           variant: "missing_credential",
           bindingRef: "repository_read",

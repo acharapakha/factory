@@ -50,7 +50,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 ## Interface
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
-The writer receives that diff with its labels and any verified, scanned objection to the same change.
+The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
 A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.

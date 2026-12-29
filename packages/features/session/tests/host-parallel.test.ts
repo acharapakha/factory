@@ -83,9 +83,12 @@ function pair() {
 }
 
 describe("host parallel", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("stopping one of two executing runs leaves the other free to seal and replay", async () => {

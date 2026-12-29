@@ -452,6 +452,7 @@ describe("view programs", () => {
     };
   }
 
+  let releaseClose: (() => void) | undefined;
   let testRoot: string;
   beforeEach(() => {
     testRoot = makeRoot();
@@ -465,6 +466,8 @@ describe("view programs", () => {
   }
 
   afterEach(async () => {
+    releaseClose?.();
+    releaseClose = undefined;
     try {
       const errors: unknown[] = [];
       for (const cleanup of fixtureCleanups.splice(0).reverse()) {
@@ -585,7 +588,7 @@ describe("view programs", () => {
   // Why: renderer loss must close viewers, fail further appends and require a clean start.
   it("losing the pane makes the view unavailable even when loss is reported late", async () => {
     const reportLoss = Promise.withResolvers<void>();
-    fixtureCleanups.push(() => reportLoss.resolve());
+    releaseClose = reportLoss.resolve;
     const { root, view, start, watch } = fixture(testRoot);
     let holdLoss = false;
     const clientClosed = Promise.withResolvers<void>();

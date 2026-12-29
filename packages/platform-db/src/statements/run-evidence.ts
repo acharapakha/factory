@@ -118,19 +118,15 @@ export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.As
   },
 );
 /** The round that contains the run's traversal, even after the route has moved past the entry. */
-export const objectiveRound = declare<[string], { sequence: number; startedAt: string }>(
+export const objectiveRound = declare<[string], { sequence: number; carryExpected: boolean }>(
   "callback",
-  `select b.sequence,b.queued_at
+  `select b.sequence,t.sequence=b.sequence and step->'round' ? 'headRevision' as carry_expected
   from public.runs r join public.items_projection i using(project_id,item_id)
   join public.stage_turns t using(project_id,item_id,traversal_id)
   join public.stage_turns b on (b.project_id,b.item_id)=(r.project_id,r.item_id) and b.sequence<=t.sequence
-  where r.run_id=$1 and exists (
-    select from jsonb_array_elements(i.route) step where step->'round'->>'traversalId'=b.traversal_id)
-  order by b.sequence desc limit 1`,
-  ({ sequence, queued_at: at }) => {
-    if (!(at instanceof Date)) throw new Error("Missing round start time");
-    return { sequence: counter(sequence), startedAt: at.toISOString() };
-  },
+  join lateral jsonb_array_elements(i.route) step on step->'round'->>'traversalId'=b.traversal_id
+  where r.run_id=$1 order by b.sequence desc limit 1`,
+  ({ sequence, carry_expected }) => ({ sequence: counter(sequence), carryExpected: carry_expected === true }),
 );
 
 /** Earlier passes through the run's stage in this round. A successor in the same pass is not one. */

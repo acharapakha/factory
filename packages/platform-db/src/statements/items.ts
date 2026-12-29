@@ -256,6 +256,58 @@ export const pendingShipment = declare<[string], string>(
   },
 );
 
+export const roundShipment = declare<
+  [string, string],
+  {
+    operationId: string;
+    operationKey: string;
+    traversalId: string;
+    stepId: string;
+    merged: boolean;
+    publication: boolean;
+  }
+>(
+  "callback",
+  `select o.operation_id, o.operation_key, o.proposal->'scope'->>'traversalId' as traversal_id, s.step_id,
+     (o.state='complete' and o.proposal->>'effectClass'='merge') as merged,
+     (o.state='in_progress' and o.proposal->>'effectClass'='open_pr' and s.pull) as publication
+   from public.operations o
+   join lateral (
+     select step_id, (facts->>'action' in ('open_pr','update_pr') and receipt->>'tag'='proposed') as pull
+     from public.steps s where (s.project_id,s.operation_id)=(o.project_id,o.operation_id)
+     order by case
+       when receipt->>'tag' in ('dispatching','observed','uncertain','reconciling') then 0
+       when receipt->>'tag' = 'needs_owner' then 1
+       when receipt->>'tag' <> 'verified' then 2
+       else 3 end, ordinal
+     limit 1
+   ) s on true
+   where o.proposal->'scope'->>'itemId'=$1 and (
+     (o.proposal->'scope'->>'traversalId'=$2 and o.state='complete' and o.proposal->>'effectClass'='merge')
+     or o.operation_id in (select operation_id from (${shipments}) e where item_id=$1)
+   )
+   order by merged desc, o.operation_id limit 1`,
+  ({
+    operation_id: operationId,
+    operation_key: operationKey,
+    traversal_id: traversalId,
+    step_id: stepId,
+    merged,
+    publication,
+  }) => {
+    if (
+      !validateId(operationId) ||
+      !validateId(operationKey) ||
+      !validateId(traversalId) ||
+      !validateId(stepId) ||
+      typeof merged !== "boolean" ||
+      typeof publication !== "boolean"
+    )
+      throw new Error("Invalid round shipment");
+    return { operationId, operationKey, traversalId, stepId, merged, publication };
+  },
+);
+
 // Completed publications no longer hold a turn. Retry cleanup separately from the release checks.
 export const endedPublications = declare<[string | null], string>(
   "callback",

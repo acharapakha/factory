@@ -41,10 +41,10 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels.
   The bug reproducer gets the triage finding.
   The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report.
-  A finding before shipping explains one more pass of that assignment, even if the owner or a failed check also sent the change back.
+  Within a round, only a finding recorded with a return of that round can explain a pass.
   Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number.
   Only an automatic return proves a push.
-  A later ordinary finding gets the usual wording.
+  Outside a round, a later ordinary finding gets the usual wording.
   A review counts all returns and its own findings, but quotes no finding.
   The content goes to the project's file store first and is then registered with the labels of everything it was made from.
   The digest, ordered membership and owner citations are bound together.

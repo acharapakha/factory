@@ -1,6 +1,12 @@
 // Which change a new round of an item is given, with the worker's own resolver.
 import { describe, expect, it } from "bun:test";
-import { type ChangeSummary, type Labels, type ReviewAnswer, validateRunId } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  type Labels,
+  type ReviewAnswer,
+  validateItemId,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { shipping } from "../src/bindings/shipping.ts";
@@ -12,7 +18,7 @@ const joined = "d".repeat(40);
 const diff = digest("diff");
 const joinedDiff = digest("joined diff");
 const labels: Labels = { untrusted: true, sensitive: false, uSources: ["website"], sSources: [] };
-const { carry, lastChange, reviewed, writer } = shipping({
+const ship = shipping({
   ...options,
   accountEmails: async () => ["secret@example.org"],
   scanner: {
@@ -24,6 +30,7 @@ const { carry, lastChange, reviewed, writer } = shipping({
     }),
   },
 });
+const { carry, lastChange, reviewed, writer } = ship;
 const join = {
   request: { traversalId: "writer", number: 1 },
   writerTraversalId: "writer",
@@ -93,6 +100,29 @@ describe("earlier try", () => {
   it("a round ignores a join based on a foreign branch head", async () => {
     const foreign = { ...join, joined: { ...join.joined, from: "4".repeat(40) } };
     expect(await lastChange(first, reads({}, { joins: [foreign] }))).toBe(headRevision);
+  });
+
+  const unusable: Partial<ChangeSummary>[] = [
+    { truncated: true },
+    { labels: { ...labels, sensitive: true, sSources: ["private"] } },
+  ];
+  it.each(unusable)("starts on the refreshed base when the saved change cannot be carried (%j)", async (summary) => {
+    const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "workflow_failed" };
+    const db = reads(summary, { joins: [join] });
+    const { itemId } = run;
+    if (!validateItemId(itemId)) expect.unreachable();
+    const workspace = await ship.workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      {
+        ...db,
+        item: async () => ({ ...item, route: [{ stageId: "writer", traversalId: "writer", round }] }),
+        continuation: async () => null,
+        review: async () => {
+          throw new Error("Protected objection must not be read");
+        },
+      },
+    );
+    expect(workspace).toStrictEqual({ repository: change.repository, baseRevision: moved });
   });
 
   it("only verified review words about this commit accompany the change", async () => {

@@ -215,23 +215,24 @@ describe("git programs", () => {
   const stall = (timeoutMs: number, delayExit = false) => startStalledPush(cleanup, timeoutMs, delayExit);
 
   const cleanup: (() => void)[] = [];
-  afterEach(() => {
-    const errors: unknown[] = [];
-    for (const close of cleanup.splice(0).reverse()) {
-      try {
-        close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
-  });
   let kill: ReturnType<typeof spyOn<typeof process, "kill">>;
   beforeEach(() => {
     kill = spyOn(process, "kill").mockReturnValue(true);
   });
   afterEach(() => {
-    kill.mockRestore();
+    try {
+      const errors: unknown[] = [];
+      for (const close of cleanup.splice(0).reverse()) {
+        try {
+          close();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   afterAll(() => rmSync(root, { recursive: true, force: true }));

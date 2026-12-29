@@ -151,6 +151,9 @@ async function atQueue(alone = false, repairsTarget?: true) {
     notQueued() {
       current = { ...facts, status: "not_queued" };
     },
+    merged() {
+      current = { ...facts, status: "merged", mergeCommitSha: merged };
+    },
     remove(reason: string, tested?: string) {
       current = removed(reason, tested);
     },
@@ -1436,6 +1439,25 @@ describe("broker", () => {
       firstParent: old,
       queued: true,
     });
+  });
+
+  it("round recovery waits for a queued merge and proves it without another send", async () => {
+    const f = await atQueue(true);
+    expect(await f.ask()).toMatchObject({ receiptState: "proposed", recoveryRef: "in_merge_queue" });
+    const { operationId } = f.store.op;
+    const probe = () =>
+      f.api["effect.probe.v1"]({
+        operationId,
+        stepId: "merge",
+        scope: f.proposal.scope,
+        from: "round",
+      });
+    await expect(probe()).resolves.toMatchObject({ code: "pending" });
+    f.merged();
+    await expect(probe()).resolves.toMatchObject({ variant: "present_matching" });
+    expect(f.store.op.plan.tag).toBe("complete");
+    expect(f.calls).toStrictEqual(["main", head]);
+    expect(f.sends).toHaveLength(0);
   });
 
   // Why: the queue still holds the change then, so a merge that comes later is the factory's own.

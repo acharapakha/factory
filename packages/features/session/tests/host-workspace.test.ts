@@ -87,9 +87,12 @@ function delegatedHost(
 }
 
 describe("host workspace", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Losing the clone must never lose a checked commit needed for shipping.

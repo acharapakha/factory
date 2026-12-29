@@ -62,7 +62,10 @@ DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 - Possibly applied stays possibly applied: a step whose call succeeded or was ambiguous carries `applied: "unknown"` through retries, owner decisions and cancels, and is listed as unresolved; only an authoritative absence sets it back to `not_applied`. So a cancel after an ambiguous dispatch waits for the owner and never ends `refused`.
 - An owner retry fails closed: it emits `request_authorization` with what the last invocation holds (`released`, `reserved` or `consumed`) and releases nothing. Unmatched probes back off from 30 s, doubling, to at most 10 min.
 - Authority: a definite failure, an attempt that ended without effect, or an authoritative absence of a reserved invocation emits `release_authority`; an authoritative absence after `observed` and every owner retry emit `request_authorization`.
-- A conflicting or inconclusive probe preserves the dispatch time for an owner check. Only `owner_abandon` with `absenceProved` on a reserved invocation records a new proof of absence and releases that use.
+- A conflicting or inconclusive probe preserves the dispatch time for a later check.
+  At a round boundary, an unsettled invocation returns to reconciliation and an authoritative absence releases its reservation.
+  An owner can also record a proof of absence and release a reservation with `owner_abandon` and `absenceProved`.
+  A matching probe can verify a merge that the approved operation previously put in the host's queue.
 - `found_after_release` takes a released or denied step to the owner once its effect is there after all. The caller sends it only together with the owner's answer. `owner_abandon` with `handled: "by_hand"` keeps the effect unknown and unresolved, and marks that nobody waits for it.
 - An absence is authoritative only when the probe says so, the class declares a settle time other than `never`, and that time has passed since the last dispatch. Anything else is `probe_absent_nonauth_or_unavailable` and never leads to another dispatch.
 

@@ -155,7 +155,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping. A published delegation requires a final, even after refusal. For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
 - `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable`, `helper_time_over` and `stage_time_over`, because an item stores what follows only after its runs have closed.
-  - `pipeline.readRound.v1` reads the stored position, owner decision and latest finished head.
+  - A round begins with `pipeline.readRound.v1`, which reads the stored position, owner decision, latest finished head and delivery facts so the workflow can finish a proved merge or settle an outstanding shipment under its old traversal before starting new work.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number.
     A repeat gets the same number.
     An owner command is named by its delivery key and must be stored.
@@ -217,7 +217,7 @@ with fixed kinds and carry no turn content or decision evidence.
   An incomplete publication or a refused merge can end the round.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **Before admission**, a missing GitHub login or read permission holds the ticket without a task.
-  One child checks access.
+  One child per access round checks access under a request ID that stays fixed on replay.
   Its success lets the same intake fetch once more.
   A refused step or another loss of access starts the next round with the same intake.
   Cancellation withdraws the waiter and waits for the child to end.

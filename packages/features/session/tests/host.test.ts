@@ -227,10 +227,13 @@ function settingsWrites(file: string) {
 }
 
 describe("host", () => {
-  afterEach(closeHostFixtures);
-  afterEach(() => {
-    mock.restore();
-    jest.useRealTimers();
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
   });
 
   it("a runtime without a probe starts work with its installed start options", async () => {

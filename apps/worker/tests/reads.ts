@@ -7,6 +7,7 @@ function unexpected(): never {
 export function database(rows: Partial<Reads>): Reads {
   return {
     item: unexpected,
+    roundShipment: unexpected,
     canClosePublication: unexpected,
     publicationUpdates: unexpected,
     repairWaits: unexpected,

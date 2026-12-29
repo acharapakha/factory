@@ -611,8 +611,15 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       remarks,
       deliveries,
       earlierPasses,
+      carryOmitted:
+        round?.carryExpected &&
+        launch.writer === true &&
+        !!launch.workspace &&
+        !launch.delegation &&
+        !launch.workspace.start &&
+        !launch.workspace.continueFrom &&
+        !launch.workspace.earlier,
       round: round && {
-        ...round,
         priorReturns: history.reduce((max, row) => (row.prior ? Math.max(max, row.number) : max), 0),
       },
       published: !reviewing && (await tx.query(hasPublication, stored.run.itemId)).length > 0,
