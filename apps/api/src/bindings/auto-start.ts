@@ -22,8 +22,8 @@ const ONE_TICKET = new Set([
   // The queue was read well, so this ticket's own answer is bad. One with too many comments ends here.
   "malformed_payload",
 ]);
-/** When research meets one of these, a ticket of another kind may still start. */
-const RESEARCH_ONLY = new Set([
+/** After these refusals, a ticket of the project's kind may still start. */
+const KIND_SPECIFIC = new Set([
   "result_unavailable",
   "unsupported_work_type",
   "invalid_work_type",
@@ -32,6 +32,7 @@ const RESEARCH_ONLY = new Set([
   "quota_limited",
   "profile_missing",
   "profile_not_checked",
+  "unsatisfiable_diversity",
 ]);
 
 type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
@@ -101,7 +102,15 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
     while (!stopped && places > 0) {
-      const selected = await selectReadyTicket({ reader: kept, project, workType: workType.value, local, first });
+      const selected = await selectReadyTicket({
+        reader: kept,
+        project,
+        workType: workType.value,
+        workTypes: setup.workTypes,
+        local,
+        first,
+        onLabelRefusal: report,
+      });
       if (!selected.ok) {
         report(selected.error);
         break;
@@ -110,8 +119,8 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         if (selected.value.reason !== "no_eligible_candidate") report(selected.value.reason);
         break;
       }
-      const { key, ticket } = selected.value;
-      const result = await admitAuto(context, setup, ticket, ready, passed, researchAvailable);
+      const { key, ticket, labeled } = selected.value;
+      const result = await admitAuto(context, setup, ticket, ready, passed, researchAvailable, labeled);
       if (result.variant === "applied") {
         process.stderr.write(`Started ticket ${key} automatically as item ${result.resultingRef.id}.\n`);
         local.set(ticket.id, "working");
@@ -121,7 +130,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       // Only an ended try needs the owner, so only that line names its ticket.
       report(result.reason, result.reason === "earlier_try" ? key : undefined);
       const [code = ""] = result.reason.split(":", 1);
-      if (!ONE_TICKET.has(result.reason) && !(ticket.workType === "research" && RESEARCH_ONLY.has(code))) break;
+      if (!ONE_TICKET.has(result.reason) && !(ticket.workType !== project.workType && KIND_SPECIFIC.has(code))) break;
       local.set(ticket.id, "failed");
     }
     return true;
@@ -143,9 +152,13 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
           process.stderr.write(
             code === "incomplete_queue"
               ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
-              : key === undefined
-                ? `No automatic start for ${projectId} (${code}).\n`
-                : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+              : code === "conflicting_work_types"
+                ? `Ticket ${key} cannot start automatically because its labels select different kinds of work.\n`
+                : code === "work_type_not_allowed"
+                  ? `Ticket ${key} cannot start automatically because its label selects a kind of work this project cannot start.\n`
+                  : key === undefined
+                    ? `No automatic start for ${projectId} (${code}).\n`
+                    : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
           );
         reasons.add(entry);
       };

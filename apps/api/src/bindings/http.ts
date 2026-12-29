@@ -32,6 +32,15 @@ export type Handler = (
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
+export class JsonWithHeaders {
+  readonly body: unknown;
+  readonly headers: Readonly<Record<string, string>>;
+  constructor(body: unknown, headers: Readonly<Record<string, string>>) {
+    this.body = body;
+    this.headers = headers;
+  }
+}
+
 type BindClientAuth = (credential: string, signal: AbortSignal) => ClientAuth<ClientPrincipal>;
 type LoginFailure = "unauthenticated" | "login_unavailable";
 const titles = {
@@ -346,7 +355,7 @@ export async function startHttp(
       route.operationId === "GetWorkPath";
     if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
-    let answer = result;
+    let answer: unknown = result;
     if (route.operationId === "GetTicket" && isChat(principal)) {
       const scanned = await scan(result);
       if (scanned === "quarantined")
@@ -355,6 +364,10 @@ export async function startHttp(
     }
     if (privateText || researchRead || route.operationId === "GetTicket")
       response.setHeader("cache-control", "no-store");
+    if (answer instanceof JsonWithHeaders) {
+      for (const [name, value] of Object.entries(answer.headers)) response.setHeader(name, value);
+      answer = answer.body;
+    }
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }

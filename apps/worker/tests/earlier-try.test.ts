@@ -18,6 +18,10 @@ const SETUP = `
     scanner: { scan: async (b) => ({ ok: true, value: b.includes("SECRET_KEY") ? [{}] : [] }) },
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
   });
+  const join = {
+    request: { traversalId: "s1", number: 1 }, writerTraversalId: "w", result: { variant: "joined" },
+    joined: { from: head, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "mirror" },
+  };
   const given = (before = {}, now = {}, summary = {}, extra = {}) => clashed("second", {
     tryBefore: async () => before && ({ itemId: "first", status: "failed", endReason: "base_clash:package.json", workType: "work",
       ticket: { objective: { text: text("1") } }, ...before }),
@@ -44,10 +48,11 @@ function run(body: string) {
   assert.equal(status, 0, stderr);
 }
 
-// Why: finished work that only clashed was thrown away and paid for again. Anything else has to start from nothing.
-test("only a try that follows a clash, on an unchanged ticket, is given the finished change with its labels", () => {
-  run(`
-    const change = await given();
+for (const endReason of ["base_clash:package.json", "head_moved"])
+  test(`a new try after ${endReason} gets the writer's finished change on the same ticket`, () => {
+    run(`
+    const before = { endReason: ${JSON.stringify(endReason)} };
+    const change = await given(before);
     assert.equal(change.diffDigest, diff);
     assert.equal(change.objection, undefined);
     assert.deepEqual(new Set(change.labels.uSources), new Set(["website", "pass before"]));
@@ -55,12 +60,28 @@ test("only a try that follows a clash, on an unchanged ticket, is given the fini
       ["first try", null],
       ["another end", { endReason: "scan_failed" }],
       ["cancelled", { status: "cancelled" }],
-      ["another ticket text", { ticket: { objective: { text: text("1", "Other") } } }],
-      ["another kind of work", { workType: "other" }],
-      ["bug work", { workType: "bug" }, { workType: "bug" }],
-      ["cut summary", {}, {}, { truncated: true }],
-      ["private sources", {}, {}, { labels: { ...labels, sensitive: true, sSources: ["mail"] } }],
+      ["another ticket text", { ...before, ticket: { objective: { text: text("1", "Other") } } }],
+      ["another kind of work", { ...before, workType: "other" }],
+      ["bug work", { ...before, workType: "bug" }, { workType: "bug" }],
+      ["cut summary", before, {}, { truncated: true }],
+      ["private sources", before, {}, { labels: { ...labels, sensitive: true, sSources: ["mail"] } }],
     ]) assert.equal(await given(...facts), undefined, why);
+    `);
+  });
+
+test("a try after head_moved gets the recorded join and its labels", () => {
+  run(`
+    const change = await given({ endReason: "head_moved" }, {}, {}, { joins: [join] });
+    assert.equal(change.diffDigest, joinedDiff);
+    assert.equal(change.objection, undefined);
+    assert.deepEqual(new Set(change.labels.uSources), new Set(["website", "pass before"]));
+  `);
+});
+
+test("a try after head_moved rejects a join based on a foreign branch head", () => {
+  run(`
+    const foreign = { ...join, joined: { ...join.joined, from: "4".repeat(40) } };
+    assert.equal(await given({ endReason: "head_moved" }, {}, {}, { joins: [foreign] }), undefined);
   `);
 });
 
@@ -71,10 +92,6 @@ test("a try after an objection to the joined change gets the joined diff, object
     const answer = {
       schemaVersion: 1, headRevision: joined, diffDigest: joinedDiff, answer: "ask_owner",
       summary: "Joined change breaks an edge case.", reasons: [reason], lookedAt: ["a.ts"],
-    };
-    const join = {
-      request: { traversalId: "s1", number: 1 }, writerTraversalId: "w", result: { variant: "joined" },
-      joined: { from: head, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "mirror" },
     };
     const review = { runId: "reviewer", traversalId: "r2", phase: "completed", headRevision: joined, answer };
     const objected = (before = {}, extra = {}) => given({ endReason: "review_objected", ...before }, {}, {}, { joins: [join], review, ...extra });

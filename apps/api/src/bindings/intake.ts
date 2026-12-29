@@ -197,14 +197,19 @@ export async function admitAuto(
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
   researchAvailable?: boolean,
+  labeled?: WorkTypePackEntry,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
   if (!(await isProjectActive(context))) return refused("project_suspended");
-  const chosen = chooseWorkType(project.workType, workTypes, selected.workType);
-  if (!chosen.ok) return refused(chosen.error);
-  const readOnly = isReadOnlyTicketWork(chosen.value);
+  let chosen = labeled;
+  if (!chosen) {
+    const fallback = chooseWorkType(project.workType, workTypes, selected.workType);
+    if (!fallback.ok) return refused(fallback.error);
+    chosen = fallback.value;
+  }
+  const readOnly = isReadOnlyTicketWork(chosen);
   if (readOnly && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
@@ -213,9 +218,9 @@ export async function admitAuto(
   const [first, ...others] = await leadAccounts(context, readOnly ? own : project);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await readTrackerVersion(context);
-  const ticket = await readTicket(reader, project, selected.identifier, chosen.value, selected);
+  const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
-  const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
+  const prepared = prepare(context, project, chosen, ticket.value, release, passed);
   const submit = ({ account, writers }: WriterAccount) =>
     submitIntake(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },

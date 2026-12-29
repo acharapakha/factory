@@ -24,7 +24,7 @@ import {
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
-import { bodiesOfItems, read as effect, publications } from "../statements/effects.ts";
+import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
 import { acceptedOnRoute, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
@@ -89,6 +89,9 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    canClosePublication: async (operationId: string) =>
+      (await tx.query(items.endedPublications, known(operationId))).length > 0,
+    publicationUpdates: (itemId: string) => tx.query(publicationUpdates, known(itemId)),
     async repairWaits(itemIds: readonly string[]) {
       return new Map(
         (await tx.query(repairWaits, REPAIR_SOURCE, itemIds)).map(({ itemId, reason }) => [itemId, reason]),

@@ -6,6 +6,7 @@ import { validateCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
+import { TICKET_LABEL_REFUSALS_HEADER } from "./words/index.ts";
 
 export interface ClientOptions {
   readonly baseUrl: string;
@@ -20,6 +21,8 @@ export interface ClientOptions {
 
 export interface CallOptions {
   readonly signal?: AbortSignal;
+  /** For getTicketQueue, receives the label refusal codes in ticket order when the server gives them. */
+  readonly onTicketLabelRefusals?: (codes: string) => void;
   /** Milliseconds for this call. Defaults to 30 seconds per request or two minutes for the entire poll. */
   readonly timeoutMs?: number;
 }
@@ -218,6 +221,10 @@ export function transport({
     };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
+    if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
+      const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
+      if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);
+    }
     notify(response, secrets);
     return value;
   }

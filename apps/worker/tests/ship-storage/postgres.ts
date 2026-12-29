@@ -126,6 +126,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     : null;
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
+  let isClosed = false;
   const checks = { failed: false, at };
   const pull = { head: pushed, base: undefined as string | undefined };
   const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
@@ -200,7 +201,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
                 status: "known",
                 pr: {
                   prNumber,
-                  state: isMerged ? "closed" : "open",
+                  state: isMerged || isClosed ? "closed" : "open",
                   merged: isMerged,
                   draft: false,
                   headRef: branch,
@@ -237,6 +238,13 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         pr = input;
       }
       throw new Error("connection reset");
+    },
+    closePr: async ({ prNumber, expectedHeadSha }) => {
+      assert.equal(prNumber, 7);
+      assert.equal(ref, expectedHeadSha);
+      assert.ok(pr && !isMerged && !isClosed);
+      isClosed = true;
+      return { ok: true, value: undefined };
     },
     mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
     readQueue: noQueue,
@@ -511,16 +519,21 @@ async function factory(
     body?: object;
     access?: "acl_deny";
     published?: boolean;
+    updatedFrom?: { expectedOldRevision: string; expectedPreviousRepresentationDigest: ReturnType<typeof digest> };
     waited: number;
   } = { waited: 0 };
   const comparison = { available: true };
+  const sourceFor = () => ({
+    ...shipSource(branch, tip),
+    ...(after.updatedFrom && { openPr: 7, ...after.updatedFrom }),
+  });
   const gateStore = shipStore(service, {
     closeForJoin: (input) => {
       joins.closed += 1;
       return closeForJoin(probes, input);
     },
     source: async () => ({
-      ...(lookup?.look().source ?? shipSource(branch, tip)),
+      ...(lookup?.look().source ?? sourceFor()),
       ...(after.published && { openPr: 7, expectedOldRevision: tip.head }),
     }),
     join: async () => {
@@ -581,7 +594,7 @@ async function factory(
       const { traversalId } = proposal.scope;
       assert.equal((await read.item(itemId))?.route.at(-1)?.traversalId, traversalId);
       if (lookup) return lookup.look().input;
-      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource(branch, tip);
+      const { repository, textVisibility, prDigest, destinations, ...source } = sourceFor();
       return {
         ...source,
         destination: "inside",
@@ -902,6 +915,91 @@ test("publication pins a separate source and assessment for the same stage reque
   assert.deepEqual(await plan(f.request), answer);
   assert.deepEqual(await plan({ ...f.request, requestId: "no-summary" }), { variant: "not_now" });
   await assert.rejects(plan({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+
+  f.tip.head = head;
+  const { operationId } = await f.broker["effect.propose.v1"](proposal);
+  assert.ok(operationId);
+  await f.approve(result);
+  assert.equal((await f.dispatch("push", result, operationId)).receiptState, "observed");
+  await f.probe("push", "observed", operationId);
+  assert.equal((await f.dispatch("pr", result, operationId)).receiptState, "uncertain");
+  await settle(f, "pr", operationId);
+
+  const corrected = "e".repeat(40);
+  await asOperator(
+    `insert into public.change_summaries
+      select project_id,item_id,$2::text,summary_digest,jsonb_set(body,'{headRevision}',to_jsonb($2::text))
+      from public.change_summaries where item_id=$1 and head_revision=$3`,
+    [f.request.itemId, corrected, head],
+  );
+  const current = await f.host.liveFacts({
+    repo,
+    branch: "factory/item-publication",
+    baseBranch: "main",
+    headSha: head,
+    prNumber: 7,
+    effectClass: "update_pr",
+  });
+  assert.ok(current.ok && current.value.pr_state.status === "known");
+  f.after.updatedFrom = {
+    expectedOldRevision: head,
+    expectedPreviousRepresentationDigest: current.value.pr_state.pr.representationDigest,
+  };
+  f.tip.head = corrected;
+  const next = await plan({ ...f.request, requestId: "corrected-publication" });
+  assert.equal(next.variant, "planned");
+  const update = next.plan.proposal;
+  const proposed = await f.broker["effect.propose.v1"](update);
+  assert.ok(proposed.operationId);
+  const updated = await f.gate["gate.assess.v1"]({
+    gateKind: "ship",
+    scope: update.scope,
+    operationKey: update.operationKey,
+  });
+  assert.equal(updated.variant, "owner_required");
+  await f.approve(updated);
+  assert.equal((await f.dispatch("push", updated, proposed.operationId)).receiptState, "observed");
+  await f.probe("push", "observed", proposed.operationId);
+  assert.equal((await f.dispatch("pr", updated, proposed.operationId)).receiptState, "uncertain");
+  await settle(f, "pr", proposed.operationId);
+
+  const { closePr, liveFacts } = f.host;
+  let unreadable = true;
+  f.host.liveFacts = async (target) => {
+    if (unreadable) throw new Error("offline");
+    return liveFacts(target);
+  };
+  let closes = 0;
+  f.host.closePr = async (target) => {
+    const reply = await closePr(target);
+    assert.equal(target.expectedHeadSha, corrected);
+    closes++;
+    return reply;
+  };
+  const seen: string[] = [];
+  const sweep = () =>
+    recoverStageTurns(f.service, {
+      signal: new AbortController().signal,
+      inspect: async () => ({ state: "open" }),
+      report: (line) => assert.fail(line),
+      clean: async () => assert.fail("no turn to clean"),
+      probe: async (id) => {
+        if (id !== operationId) return;
+        seen.push(id);
+        assert.equal(await f.recover(f.service, id), "settled");
+      },
+    });
+  await sweep();
+  assert.deepEqual(seen, []);
+  await failDelivery(f.service, f.request.itemId);
+  await sweep();
+  assert.equal(closes, 0);
+  unreadable = false;
+  await sweep();
+  assert.equal(closes, 1);
+  await sweep();
+  assert.deepEqual(seen, [operationId, operationId]);
+  assert.equal(closes, 1);
 });
 
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
@@ -1260,8 +1358,7 @@ async function abandonedMerge(t: TestContext) {
         report: (line) => assert.fail(line),
         clean: async () => assert.fail("delivery does not occupy a host"),
         probe: async (id) => {
-          assert.equal(id, f.operationId);
-          await f.recover();
+          if (id === f.operationId) await f.recover();
         },
       });
     const held = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item && t.held);
@@ -1617,7 +1714,9 @@ test("an answer about a push that was never given up spends its use and frees th
         w.kind === "work_item" && w.itemId === item ? { state: "closed", runs: [] } : { state: "open" },
       report: (line) => assert.fail(line),
       clean: async () => assert.fail("delivery does not occupy a host"),
-      probe: async () => assert.equal(await f.recover(), "needs_owner"),
+      probe: async (id) => {
+        if (id === f.operationId) assert.equal(await f.recover(), "needs_owner");
+      },
     });
   // The worker may be stopped, so the owner's own look has to record the conflict as well.
   assert.equal(await f.recover(f.desk), "needs_owner");

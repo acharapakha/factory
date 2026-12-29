@@ -1,6 +1,8 @@
 // The tracker can rename a ticket while a local try is still running.
-import { type TicketList, validateId } from "@acharapakha/factory-contracts";
+import { type TicketList, validateId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+
+import { kindOfWork } from "./kind.ts";
 
 type Ticket = TicketList["tickets"][number];
 interface Identity {
@@ -15,6 +17,44 @@ interface Candidate extends Identity {
 /** A ticket with such a title asks for a plan. An automatic start runs it as research. */
 export function isPlanTitle(title: string | undefined): boolean {
   return title?.startsWith("Plan:") === true;
+}
+
+/** A read-only kind gives every stage a code researcher and grants no effects or gates. */
+export function isReadOnlyWorkType({ definition, mergePolicy, stageBindings }: WorkTypePackEntry): boolean {
+  return (
+    mergePolicy === "forbidden" &&
+    definition.permittedEffectClasses.length === 0 &&
+    stageBindings.length > 0 &&
+    stageBindings.every(
+      ({ primaryRole, allowedDetourRoles, gates, permittedEffectClasses }) =>
+        primaryRole === "researcher" &&
+        allowedDetourRoles.length === 0 &&
+        gates.length === 0 &&
+        permittedEffectClasses.length === 0,
+    )
+  );
+}
+
+/** Only exact, configured IDs have meaning. The errors never include tracker labels. */
+export function selectLabeledWorkType(
+  labels: readonly string[] | undefined,
+  project: WorkTypePackEntry,
+  workTypes: readonly WorkTypePackEntry[],
+) {
+  if (!Array.isArray(labels)) return ok(undefined);
+  const matches = workTypes.filter(({ definition }) => labels.includes(definition.typeId));
+  const [chosen] = matches;
+  if (!chosen) return ok(undefined);
+  if (matches.some(({ definition }) => definition.typeId !== chosen.definition.typeId))
+    return err("conflicting_work_types" as const);
+  if (matches.length === 1) {
+    if (isReadOnlyWorkType(chosen)) return ok(chosen);
+    const kind = kindOfWork(chosen);
+    if (kind.ok && kind.value.variant === "report") return ok(chosen);
+    const stages = new Set(chosen.definition.stages.map(({ stageId }) => stageId));
+    if (kind.ok && project.definition.stages.every(({ stageId }) => stages.has(stageId))) return ok(chosen);
+  }
+  return err("work_type_not_allowed" as const);
 }
 
 export type LocalCandidateState = "working" | "unconfirmed_done" | "failed" | "completed";

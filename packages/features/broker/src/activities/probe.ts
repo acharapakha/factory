@@ -20,14 +20,16 @@ import {
   partialState,
   type StepState,
 } from "@acharapakha/factory-domain/effects";
-import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether, recordActivity } from "@acharapakha/factory-platform-db";
 import {
   BASE_MOVED,
   type CodeHostProbeObservation,
   type CodeHostProbeOutcome,
+  HOST_UNREADABLE,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
+import { isOperation } from "../stored-operation.ts";
 import { invalidate, pushStands, settleInvocation } from "./authority.ts";
 import { fingerprint, isBoundOperation, listed, mergeDigest } from "./facts.ts";
 import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
@@ -596,16 +598,130 @@ function abandon(op: BrokerOperation, decisionRef: string) {
   op.plan = end.value.state;
 }
 
-/**
- * Only for ended items. Never send or retry a write, only take a change out of the merge queue. The operator binding verifies the owner. The project's own store
- * refuses an item that is still at work, and whoever passes another one has to do the same.
- */
-export function recoverShipment(
+/** Only for ended items. The project's store checks the item status. A substitute store must do the same. */
+export async function recoverShipment(
   deps: Probes & ({ context: ProjectContext } | { endedItems: BrokerDependencies["store"] }),
   operationId: string,
 ) {
   const store = "endedItems" in deps ? deps.endedItems : recoveryStore(deps.context);
-  return store.transaction(operationId, (tx) => recover(deps, tx));
+  const { status, target, itemId } = await store.transaction(operationId, async (tx) => {
+    const status = await recover(deps, tx);
+    const op = required(tx.operation, "unknown_operation");
+    return {
+      status,
+      target: status === "settled" ? publishedPull(deps, op, "open_pr") : null,
+      itemId: op.proposal.scope.itemId,
+    };
+  });
+  if (!target) return status;
+
+  if ("context" in deps) {
+    const heads = await readTogether(deps.context, async (read) => {
+      if (!(await read.canClosePublication(operationId))) return null;
+      const heads = new Set([target.headSha]);
+      if (itemId) {
+        for (const body of await read.publicationUpdates(itemId)) {
+          if (
+            !isOperation(body) ||
+            body.proposal.scope.itemId !== itemId ||
+            body.proposal.scope.projectId !== deps.context.projectId
+          )
+            throw new Refusal("invalid_stored_operation");
+          const update = publishedPull(deps, body, "update_pr");
+          if (
+            update &&
+            update.prNumber === target.prNumber &&
+            update.branch === target.branch &&
+            isDeepStrictEqual(update.repo, target.repo)
+          )
+            heads.add(update.headSha);
+        }
+      }
+      return heads;
+    });
+    if (heads && (await closeEndedPull(deps, target, heads))) {
+      await recordActivity(
+        deps.context,
+        {
+          workflowId: `publication-cleanup/${operationId}`,
+          effectSeq: 0,
+          operation: "publication-cleanup",
+          input: operationId,
+        },
+        async () => ({ result: true }),
+      );
+    }
+  } else {
+    await closeEndedPull(deps, target, new Set([target.headSha]));
+  }
+  return status;
+}
+
+function publishedPull(deps: Probes, op: BrokerOperation, action: "open_pr" | "update_pr") {
+  const { push, pull, merge } = deliverySteps(op);
+  const prNumber = op.verifiedPrNumber;
+  if (
+    !push ||
+    pull?.action !== action ||
+    (action === "open_pr" ? op.source.openPr !== null : op.source.openPr !== prNumber) ||
+    !prNumber ||
+    !isBoundOperation(op) ||
+    !listed(deps, op.source) ||
+    [push, pull].some((s) => s.destination.connectorInstanceId !== deps.connectorInstanceId) ||
+    (merge && !partialState(op.plan.steps).notApplied.includes(merge.facts.stepId))
+  )
+    return null;
+
+  for (const {
+    facts: { stepId },
+  } of [push, pull]) {
+    const proof = op.observations.findLast((o) => o.stepId === stepId)?.observation;
+    if (
+      receipt(op, stepId).tag !== "verified" ||
+      proof?.variant !== "present_matching" ||
+      !matches(op, stepId, proof) ||
+      (stepId === pull.facts.stepId && proof.evidence.prNumber !== prNumber)
+    )
+      return null;
+  }
+
+  const { repo, branch, headRevision: headSha, baseBranch } = op.source;
+  return { repo, branch, headSha, baseBranch, prNumber };
+}
+
+/** A temporary host failure leaves the cleanup eligible for the next sweep. */
+async function closeEndedPull(
+  deps: Probes,
+  target: NonNullable<ReturnType<typeof publishedPull>>,
+  heads: ReadonlySet<string>,
+): Promise<boolean> {
+  const { repo, branch, prNumber } = target;
+  const read = await deps.host.liveFacts({ ...target, effectClass: "open_pr", skipWorkflows: true }).catch(() => null);
+  if (!read?.ok || read.value.pr_state.status === "unknown" || read.value.ref_state.status === "unknown") {
+    console.warn("Could not read the pull request or branch for ended shipment cleanup.");
+    return read !== null && !unreadForNow(read, ["pr_state", "ref_state"]);
+  }
+  const { pr_state: found, ref_state: ref } = read.value;
+  if (found.status !== "known" || ref.status !== "known" || ref.state !== "present" || !heads.has(ref.sha)) return true;
+  const { pr } = found;
+  if (pr.prNumber !== prNumber || pr.state !== "open" || pr.merged !== false || pr.headRef !== branch) return true;
+  if (pr.headSha !== ref.sha) {
+    console.warn("The pull request head and branch disagree during ended shipment cleanup.");
+    return false;
+  }
+
+  const comment = "The factory closed this pull request after the work item ended without merging the change.";
+  const closed = await deps.host.closePr({ repo, prNumber, expectedHeadSha: ref.sha, comment }).catch(() => null);
+  if (closed?.ok) return true;
+  const error = closed?.error;
+  console.warn("Could not close the pull request for an ended shipment.", error?.kind ?? "unreadable");
+  return (
+    error !== undefined &&
+    error.kind !== "ambiguous" &&
+    error.kind !== "rate_limited" &&
+    !(error.kind === "unavailable" && error.retryable) &&
+    !(error.kind === "precondition_failed" && error.reason === HOST_UNREADABLE)
+  );
 }
 
 export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {

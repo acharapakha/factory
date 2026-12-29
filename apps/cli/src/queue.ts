@@ -27,6 +27,7 @@ function ticketLines(
   { key, title, url, priority, createdAt, dependsOn }: Ticket,
   project: string | undefined,
   tries: readonly LastTry[],
+  labelRefusal?: string,
 ): string[] {
   const last = tries.find((one) => one.key === key);
   const open = dependsOn.filter(({ state }) => state !== "closed");
@@ -39,6 +40,7 @@ function ticketLines(
           `    An earlier try ended: ${last.ended}. It isn't started by itself again. See why with: ${commandLine(project, "status", last.itemId)}`,
         ]
       : []),
+    ...(labelRefusal ? [`    ${labelRefusal}`] : []),
     ...(open.length ? [`    Waits for: ${open.map(({ key, state }) => `${key} (${state})`).join(", ")}`] : []),
     ...(cancelled.length
       ? [
@@ -122,6 +124,7 @@ export function queueText(
   project: string | undefined,
   admission?: Admission,
   tries: readonly LastTry[] = [],
+  labelRefusals: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
   const again = commandLine(project, "queue");
@@ -138,7 +141,9 @@ export function queueText(
   const { tickets, complete, backlog } = answer.list;
   const automatic = admission?.mode === "auto";
   const todo = tickets.filter(({ state }) => state === "unstarted");
-  const ready = todo.filter(({ ready }) => ready);
+  const dependencyReady = todo.filter(({ ready }) => ready);
+  const ready = dependencyReady.filter(({ key }) => !labelRefusals.has(key));
+  const refused = todo.filter(({ key }) => labelRefusals.has(key));
   // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
   const offer = refreshFrom === undefined && !asking ? ` Ask again now with: ${again} --refresh` : "";
   return [
@@ -157,15 +162,21 @@ export function queueText(
           "The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.",
         ]),
     ...group("Ready", ready, project, tries),
+    ...(refused.length
+      ? [
+          `Cannot start automatically: ${refused.length}`,
+          ...refused.flatMap((ticket) => ticketLines(ticket, project, tries, labelRefusals.get(ticket.key))),
+        ]
+      : []),
     ...group(
       "Waiting for other tickets",
-      todo.filter(({ ready }) => !ready),
+      todo.filter(({ key, ready }) => !ready && !labelRefusals.has(key)),
       project,
       tries,
     ),
     `Already in progress, in the tracker or this factory: ${inProgress(tickets.filter(({ state }) => state !== "unstarted"))}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
-    startLine(open, complete && ready.length === 0, project, admission),
+    startLine(open, complete && dependencyReady.length === 0, project, admission),
   ].join("\n");
 }
 
@@ -178,7 +189,23 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
     async run({ args, options, project }) {
       if (args.length !== 0) return { status: "usage", message: `use ${PROGRAM} queue [--refresh]` };
       return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
-        const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, call);
+        let codes: string | undefined;
+        const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, {
+          ...call,
+          onTicketLabelRefusals: (value) => {
+            codes = value;
+          },
+        });
+        const tickets = queue.answer?.list.tickets;
+        const labelRefusals = new Map<string, string>();
+        if (tickets && codes?.length === tickets.length) {
+          for (const [index, { key, state }] of tickets.entries()) {
+            if (state !== "unstarted") continue;
+            if (codes[index] === "c") labelRefusals.set(key, "Its labels select different kinds of work.");
+            if (codes[index] === "d")
+              labelRefusals.set(key, "Its label selects a kind of work this project cannot start automatically.");
+          }
+        }
         // Only a queue with an answer ends in a line about starting.
         const [items, admission] = queue.answer
           ? await Promise.all([newestItems(scope, call), admissionState(scope, call)])
@@ -187,7 +214,7 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
         const open = items?.find(({ status }) => !FREE.includes(status.status));
         const tries = items && queue.answer && lastTries(queue.answer.list.tickets, items);
         const data = { ...queue, ...(tries && { lastTries: tries }) };
-        return { status: "ok", data, text: queueText(queue, open, project, admission, tries) };
+        return { status: "ok", data, text: queueText(queue, open, project, admission, tries, labelRefusals) };
       });
     },
   };

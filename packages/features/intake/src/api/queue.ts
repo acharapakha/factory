@@ -25,8 +25,11 @@ export async function readCandidates(
   return ordered.ok ? ok({ ...ordered.value, complete, backlog }) : ordered;
 }
 
-/** Keep source IDs beside the cached display list. They never go to the client. */
-export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
+/** Keep source IDs and automatic start refusals beside the cached display list. */
+export async function readQueue(
+  reader: Pick<WorkSource, "listQueue">,
+  labelRefusal?: (labels: readonly string[] | undefined) => "c" | "d" | "-",
+) {
   const read = await readCandidates(reader, false);
   if (!read.ok) return read;
   const { ordered, ids, complete, backlog } = read.value;
@@ -48,7 +51,10 @@ export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
     complete,
     backlog,
   };
-  return validateTicketList(list) ? ok({ list, ids }) : err("malformed_payload");
+  if (!validateTicketList(list)) return err("malformed_payload");
+  const refusals =
+    labelRefusal && ordered.map(({ labels, state }) => (state === "unstarted" ? labelRefusal(labels) : "-")).join("");
+  return ok({ list, ids, ...(refusals && /[cd]/.test(refusals) && { refusals }) });
 }
 
 /** Match a running try by source ID even after a rename. Fall back to keys for trackers without IDs. */

@@ -53,7 +53,7 @@ function admit(
           providerAccountRef: accounts[id] ?? "shared-login" };
         return id === "unknown" ? [] : id === "split" ? [pool, pool] : [pool];
       },
-      submitIntake: async (_, { account, build, source: { trackerVersion } }) => {
+      submitIntake: async (_, { account, build, source: { trackerVersion, ticket } }) => {
         if (trackerVersion !== 7) throw new Error("The start names another tracker version");
         const name = account.provider + ":" + account.providerAccountRef;
         tried.push(name);
@@ -63,19 +63,24 @@ function admit(
         if (!start.ok) return { variant: "refused", reason: start.error };
         // Every task of a writer names its role. With a profile instead, the session would be held to that one.
         const { stageBindings } = source.workTypes.find(({ definition }) => definition.typeId === "${workType}");
-        const tasks = stageBindings.filter(({ primaryRole }) => primaryRole === "lead")
-          .flatMap(({ stageId }) => start.value.stagePlans[stageId]?.tasks ?? []);
+        const writing = stageBindings.filter(({ primaryRole }) => primaryRole === "lead");
+        const tasks = writing.flatMap(({ stageId }) => start.value.stagePlans[stageId]?.tasks ?? []);
         const free = tasks.length && tasks.every((task) => task.role === "lead" && task.profileId === undefined);
-        if (chain && "${workType}" !== "research" && !free) throw new Error("The start names one writer");
+        if (chain && writing.length && !free) throw new Error("The start names one writer");
+        if ("${workType}" === "retro") return { ...account, objective: ticket.objective.text };
         return account;
       },
     } });
     const { admitAuto } = await import("./src/bindings/intake.ts");
+    const { chooseLabeledWorkType } = await import("@acharapakha/factory-features/intake/api");
     const { projectId, connectorInstanceId } = project;
     const ticket = { projectId, connectorInstanceId, teamId: "team-1", identifier: "EX-1", id: "id-EX-1",
       sourceRevision: "rev-1", blockerIds: [], workType: "${workType}" };
+    const own = source.workTypes.find(({ definition }) => definition.typeId === project.workType);
+    const label = "${workType}" === "retro" ? chooseLabeledWorkType(["retro"], own, source.workTypes) : undefined;
+    if (label && (!label.ok || !label.value)) throw new Error("The report label was not selected");
     const result = await admitAuto({ projectId }, { ...source, setupDigest: "setup" }, ticket, () => true,
-      () => new Set(checks), ${researchAvailable});
+      () => new Set(checks), ${researchAvailable}, label?.value);
     console.log(JSON.stringify({ result, reads: source.asked.get("EX-1") ?? 0, tried }));
   `;
   return JSON.parse(
@@ -188,4 +193,10 @@ test("research uses the account of the project's own profile, not the lead's", (
     reads: 0,
     tried: [],
   });
+});
+
+test("a report selected by a label starts with a read-only objective", () => {
+  const { result } = admit(true, ["writer"], "retro");
+  assert.ok(result && typeof result === "object" && "objective" in result && typeof result.objective === "string");
+  assert.match(result.objective, /^Work on the ticket without changing anything\./);
 });

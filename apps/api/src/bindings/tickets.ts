@@ -4,22 +4,35 @@ import {
   type TicketQueue,
   validateId,
   validateTicketQueueInput,
+  type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { readQueue, withQueueWork } from "@acharapakha/factory-features/intake/api";
+import { TICKET_LABEL_REFUSALS_HEADER } from "@acharapakha/factory-contracts/words";
+import {
+  chooseLabeledWorkType,
+  chooseWorkType,
+  readQueue,
+  withQueueWork,
+} from "@acharapakha/factory-features/intake/api";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import { open, type Repositories } from "./commands.ts";
-import { type Binding, OperationProblem } from "./http.ts";
+import { type Binding, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
   readonly working: () => Promise<ReadonlyMap<string, string>>;
   readonly reader: Parameters<typeof readQueue>[0];
+  readonly labelRefusal?: Parameters<typeof readQueue>[1];
 }
 interface Known {
   readonly reader: Tracker["reader"];
   asked?: { readonly wall: number; readonly steady: number };
   running?: Promise<void> | undefined;
-  answer?: { readonly at: number; readonly list: TicketList; readonly ids: ReadonlyMap<string, string> };
+  answer?: {
+    readonly at: number;
+    readonly list: TicketList;
+    readonly ids: ReadonlyMap<string, string>;
+    readonly refusals?: string;
+  };
   failure?: { readonly at: number; readonly reason: string } | undefined;
 }
 
@@ -40,17 +53,19 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
   const sinceAsked = ({ asked }: Known) =>
     asked ? Math.max(now() - asked.wall, steady() - asked.steady) : Number.POSITIVE_INFINITY;
 
-  async function ask(known: Known) {
+  async function ask(known: Known, labelRefusal: Tracker["labelRefusal"]) {
     known.asked = { wall: now(), steady: steady() };
     // A reader that throws is broken, and the caller learns no more than that nothing came.
-    const result = await readQueue(known.reader).catch(() => ({ ok: false, error: "unavailable" }) as const);
+    const result = await readQueue(known.reader, labelRefusal).catch(
+      () => ({ ok: false, error: "unavailable" }) as const,
+    );
     const at = now();
     if (result.ok) known.answer = { at, ...result.value };
     known.failure = result.ok ? undefined : { at, reason: result.error };
     known.running = undefined;
   }
 
-  return async (projectId: ProjectId, tracker: Tracker | undefined, askNow: boolean): Promise<TicketQueue> => {
+  return async (projectId: ProjectId, tracker: Tracker | undefined, askNow: boolean) => {
     if (!tracker || !validateId(tracker.name)) return { projectId, asking: false };
     const { reader } = tracker;
     const last = projects.get(projectId);
@@ -60,7 +75,7 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     // A failed question counts too: a tracker that is down must not be asked again by every caller.
     const since = sinceAsked(known);
     const tooEarly = askNow && !known.running && since < GAP_MS;
-    if (!known.running && since >= (askNow ? GAP_MS : FRESH_MS)) known.running = ask(known);
+    if (!known.running && since >= (askNow ? GAP_MS : FRESH_MS)) known.running = ask(known, tracker.labelRefusal);
     if (known.running) {
       const patience = Promise.withResolvers<void>();
       const timer = setTimeout(patience.resolve, patienceMs);
@@ -72,21 +87,27 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     const list = answer?.list.tickets.length
       ? withQueueWork(answer.list, await tracker.working(), answer.ids)
       : answer?.list;
-    return {
+    const body = {
       projectId,
       source: tracker.name,
       asking: running !== undefined,
       ...(tooEarly && { refreshFrom: instant(now() + GAP_MS - since) }),
       ...(answer && list && { answer: { at: instant(answer.at), list } }),
       ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
-    };
+    } satisfies TicketQueue;
+    return answer?.refusals && list
+      ? new JsonWithHeaders(body, { [TICKET_LABEL_REFUSALS_HEADER]: answer.refusals })
+      : body;
   };
 }
 
-type Source = (
-  context: ProjectContext,
-) => Promise<
-  { readonly reader: Tracker["reader"]; readonly project: { readonly connectorInstanceId: string } } | undefined
+type Source = (context: ProjectContext) => Promise<
+  | {
+      readonly reader: Tracker["reader"];
+      readonly project: { readonly connectorInstanceId: string; readonly workType?: string };
+      readonly workTypes?: readonly WorkTypePackEntry[];
+    }
+  | undefined
 >;
 
 async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlyMap<string, string>> {
@@ -109,7 +130,17 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
+        const { workTypes, project } = setup ?? {};
+        const projectKind = project?.workType && workTypes ? chooseWorkType(project.workType, workTypes) : undefined;
+        const labelRefusal: Tracker["labelRefusal"] =
+          projectKind?.ok && workTypes
+            ? (labels) => {
+                const selected = chooseLabeledWorkType(labels, projectKind.value, workTypes);
+                return selected.ok ? "-" : selected.error === "conflicting_work_types" ? "c" : "d";
+              }
+            : undefined;
         const tracker = setup && {
+          labelRefusal,
           name,
           reader: setup.reader,
           working: () => ownWork(context, setup.project.connectorInstanceId),

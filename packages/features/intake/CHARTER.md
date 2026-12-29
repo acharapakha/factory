@@ -29,7 +29,22 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `readTicket(reader, scope, identifier, workType?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues. The preview carries the raw text under the same untrusted labels as the quoted objective. Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them. It is independent of tracker revisions and planning fields.
 - `readQueue(reader)` orders the open tickets through `domain-work` by priority (none last), age and key. It keeps source IDs separate from the display list. `withQueueWork` matches current work by source ID where available and by key otherwise, including dependencies the tracker reported closed.
-- `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector. The tickets in `first` lead those of their priority. Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice. One read checks each eligible candidate and its blockers together without comments. A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make it try the next candidate. If none is left after that, the reason is `candidate_unconfirmed`; with no ready ticket at all it is `no_eligible_candidate`. A ready answer carries the ticket identity, revision, blocker IDs, kind of work and try-one plan. The kind is `research` for a title that starts with `Plan:` and the project's own otherwise. The try-one plan is always that of the project's kind; an automatic start builds its own for the chosen kind. Pass its ticket as the fifth argument to `readTicket` for an automatic start. The full read must still match the selected identity, revision, unstarted state and incoming blockers.
+- `chooseLabeledWorkType(labels, projectKind, workTypes)` checks the label choice and whether the chosen kind can run.
+  The automatic selector and queue use the same check.
+- `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
+  The tickets in `first` lead those of their priority.
+  Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
+  One read checks each eligible candidate and its blockers together without comments.
+  A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make it try the next candidate.
+  If none is left after that, the reason is `candidate_unconfirmed`.
+  With no ready ticket left to verify, the reason is `no_eligible_candidate`.
+  A ready answer carries the ticket identity, revision, blocker IDs, kind of work and try-one plan.
+  An exact label match chooses a runnable read-only kind or a change that keeps every stage of the project's kind.
+  Conflicting or disallowed labels report a refusal for that ticket and selection continues.
+  Without a match, a title starting with `Plan:` chooses research and other titles use the project's kind.
+  The try-one plan is that of the project's kind and automatic admission builds the chosen kind's plan.
+  Pass the chosen work type entry and the selected ticket as the fourth and fifth arguments to `readTicket` for an automatic start.
+  The full read must still match the selected identity, revision, unstarted state and incoming blockers.
 - `chooseWorkType(projectWorkType, workTypes, requested?)` applies the rule set by the owner in the project file.
   A ticket can select a change, a report or the built-in `research` kind.
   It defaults to `projectWorkType`, which must be a change.
@@ -43,7 +58,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   Each single execution stage gets one assignment.
   A review stage has 30 minutes, because at its provider's limit a run waits for days.
   A ship stage gets no agent because the item workflow plans the ship step from the work.
-  Apart from research, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
+  Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.
   Increment the try number to restart an ended item.
 
