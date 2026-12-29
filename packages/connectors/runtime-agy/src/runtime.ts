@@ -163,6 +163,7 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
 export const agyProvider: ProviderConnector<typeof agyRuntime> = {
   id: "agy",
   title: "Antigravity",
+  trace: { providerName: "google.gemini", models: ["gemini-4-hydrogen-low", "gemini-4-neon-high"] },
   install: "Install Antigravity's program agy, on a Mac with brew install --cask antigravity-cli.",
   signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),

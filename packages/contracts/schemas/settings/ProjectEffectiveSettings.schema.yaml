@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:ProjectEffectiveSettings:1
+title: ProjectEffectiveSettings
+description: Settings from the project's recorded setup. An unknown key returns an empty list.
+type: object
+additionalProperties: false
+required: [projectId, settings]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  settings:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [key]
+      properties:
+        key: { $ref: "urn:factory:settings:SettingsKey:1" }
+        # Absent for secret or private keys.
+        value: {}
+        origin: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" }
+        memberOrigins:
+          type: object
+          x-factory-map:
+            key: '^(?!(?:constructor|prototype)(?:\.|$))[a-z][a-z0-9_-]{0,63}(?:\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$'
+          additionalProperties: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" }
+        overridden:
+          description: Earlier contributions for a selected key, when they can be reconstructed.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [origin, value]
+            properties:
+              member: { type: string }
+              origin: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" }
+              value: {}

@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
+import {
+  validateCommonPackDefaults,
+  validatePolicyPreset,
+  validateProjectEffectiveSettings,
+  validateWorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
 import {
   checkWorkType,
@@ -70,6 +75,22 @@ test("resolve a project and report gated changes", () => {
   assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
   assert.equal(parsed.value.values["project.configuration"], "config");
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
+});
+
+test("the effective settings response accepts the resolved caps of a real work type", () => {
+  const path = new URL("../../../packs/pack-ticket/work-types/ticket-with-review.yaml", import.meta.url);
+  const workType: unknown = parse(readFileSync(path, "utf8"));
+  assert.ok(validateWorkTypePackEntry(workType));
+  const resolved = resolve({ ...defaults, pack: { ...defaults.pack, workTypes: [workType] } });
+  assert.ok(resolved.ok);
+  const key = "work_type.{id}.loop_caps.{edge}";
+  const value = resolved.value.values[key];
+  assert.ok(Object.hasOwn(value, "ticket_with_review.ship_review_again"));
+  const memberOrigins = Object.fromEntries(
+    Object.keys(resolved.value.provenance[key]).map((member) => [member, "pack"]),
+  );
+  const answer = { projectId: "0f0e0d0c-0b0a-4908-8706-050403020100", settings: [{ key, value, memberOrigins }] };
+  assert.ok(validateProjectEffectiveSettings(answer), JSON.stringify(validateProjectEffectiveSettings.errors));
 });
 
 test("only a file that names the question deny passes it to a draft", () => {

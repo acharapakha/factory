@@ -13,7 +13,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view
@@ -52,7 +51,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view
@@ -84,7 +82,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view
@@ -117,7 +114,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view
@@ -151,7 +147,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view
@@ -184,7 +179,6 @@ Step merge: vcs.pull_request.merge
   Revision: 0000000000000000000000000000000000000001
   Artifact revision: 0123456789abcdef0123456789abcdef01234567
   Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
-  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
 Can it be undone? Not judged in this view

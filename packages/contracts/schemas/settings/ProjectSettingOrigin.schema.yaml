@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:ProjectSettingOrigin:1
+title: ProjectSettingOrigin
+description: The source of a recorded setting value or map member.
+type: string
+enum: [installation, pack, machine, user, project, work_type, role, stage, session]

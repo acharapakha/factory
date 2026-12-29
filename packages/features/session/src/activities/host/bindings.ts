@@ -85,6 +85,8 @@ export interface SessionHostOptions {
   accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
+  /** Whether to join assistant text pieces from this provider before publishing. Defaults to whole messages. */
+  fragmentedText?(provider: string): boolean;
   onInvalidated?(profileId: string): void;
   createRuntime(options: {
     provider: string;

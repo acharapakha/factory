@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:33980ba833903686282b67a212b6e67bea2dc0728bd0e0070db95e409d75d328",
+    "http/v1/openapi.public.v1.json": "sha256:7847aa52ea1694d1c3fb32a5ded58bf4a5b8a2f0c715163c12e9a223b3c9df9b",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:08a5d5c1b1de23a6e2c12fb8c2a04494bcc93246db7cb54433ad45106cda0d25"
+    "compat/v1/openapi.compat.v1.json": "sha256:97a11b0bc93bb90191f2605cf1b8ed90e979faa42ea619a3a4504dab7316f50a"
   },
   "families": {
     "attach/v1": {
@@ -17264,6 +17264,86 @@
             ],
             "discriminator": { "propertyName": "layer" }
           }
+        },
+        "urn:factory:settings:ProjectEffectiveSettings:1": {
+          "name": "ProjectEffectiveSettings",
+          "digest": "sha256:4558c2a4444726edd41a5c15a544f51a78b7273d66f05757f7c6cb1ed33eeb4c",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:settings:ProjectEffectiveSettings:1",
+            "title": "ProjectEffectiveSettings",
+            "description": "Settings from the project's recorded setup. An unknown key returns an empty list.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "settings"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "settings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["key"],
+                  "properties": {
+                    "key": { "$ref": "urn:factory:settings:SettingsKey:1" },
+                    "value": {},
+                    "origin": { "$ref": "urn:factory:settings:ProjectSettingOrigin:1" },
+                    "memberOrigins": {
+                      "type": "object",
+                      "x-factory-map": {
+                        "key": "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$"
+                      },
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$": {
+                          "$ref": "urn:factory:settings:ProjectSettingOrigin:1"
+                        }
+                      }
+                    },
+                    "overridden": {
+                      "description": "Earlier contributions for a selected key, when they can be reconstructed.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["origin", "value"],
+                        "properties": {
+                          "member": { "type": "string" },
+                          "origin": { "$ref": "urn:factory:settings:ProjectSettingOrigin:1" },
+                          "value": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "urn:factory:settings:ProjectSettingOrigin:1": {
+          "name": "ProjectSettingOrigin",
+          "digest": "sha256:f5a497cc5938fed1a386970c8a752711dbee6fcd9ff4f2cb33f8919ec036f0dc",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:settings:ProjectSettingOrigin:1",
+            "title": "ProjectSettingOrigin",
+            "description": "The source of a recorded setting value or map member.",
+            "type": "string",
+            "enum": ["installation", "pack", "machine", "user", "project", "work_type", "role", "stage", "session"]
+          }
+        },
+        "urn:factory:settings:ProjectSettingsQuery:1": {
+          "name": "ProjectSettingsQuery",
+          "digest": "sha256:d13a81b755d1e264477b158768b2e69786d2bfac15575d78ca3b5b83645dc1eb",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:settings:ProjectSettingsQuery:1",
+            "title": "ProjectSettingsQuery",
+            "description": "Select one catalogue key, or omit it to list the project settings.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "key": { "type": "string", "minLength": 1, "maxLength": 128 } }
+          }
         }
       },
       "declarations": {
@@ -19850,6 +19930,26 @@
               "privilegedGrantRef": "grant-1"
             }
           }
+        ],
+        "urn:factory:settings:ProjectEffectiveSettings:1": [
+          {
+            "name": "settings",
+            "value": {
+              "projectId": "proj-1",
+              "settings": [
+                {
+                  "key": "item.history_soft_limit",
+                  "value": 100,
+                  "origin": "project",
+                  "overridden": [{ "value": 200, "origin": "installation" }]
+                }
+              ]
+            }
+          }
+        ],
+        "urn:factory:settings:ProjectSettingOrigin:1": [{ "name": "installation", "value": "installation" }],
+        "urn:factory:settings:ProjectSettingsQuery:1": [
+          { "name": "key", "value": { "key": "item.history_soft_limit" } }
         ]
       }
     },

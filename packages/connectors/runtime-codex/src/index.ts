@@ -161,6 +161,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 export const codexProvider: ProviderConnector<typeof codexRuntime> = {
   id: "codex",
   title: "Codex",
+  trace: { providerName: "openai", models: ["gpt-6-luna", "gpt-6-sol"] },
   install: "Run npm install -g @openai/codex.",
   signIn: "Run codex login.",
   find: (env) => findProgram("codex", env),

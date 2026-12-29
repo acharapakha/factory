@@ -178,8 +178,11 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         use("../generated/index.ts", `type ${input}`);
         params.push(`filters: ${input}${fields.some((field) => field.required) ? "" : " = {}"}`);
         checks.push(`!validate${input}(filters)`);
-        if (input === "SettingsExplainRequest")
-          bindings.push("result.key === filters.key", "result.member === filters.member");
+        if (o.operationId === "GetEffectiveSettings")
+          bindings.push(
+            "result.projectId === projectId",
+            "(filters.key === undefined || (result.settings.length <= 1 && result.settings.every(({key}) => key === filters.key)))",
+          );
         if (input === "InstanceSettingsExplainRequest")
           bindings.push("result.key === filters.key", "result.member === filters.member");
         if (o.path.endsWith("/work/{id}/conversation")) bindings.push("result.runId === filters.runId");

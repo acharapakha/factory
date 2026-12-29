@@ -12,9 +12,9 @@ A connector is the code between the factory and one tool. Its kind is `work-sour
 3. **Write three files** in `.factory/own/connectors/<id>/` in the user's home folder, the own layer:
    - `connector.yaml` with the lines `id: <id>` and `kind: <kind>`.
    - `index.ts`, the connector. For a tracker, export a plain object named `connector` of type `WorkSourceConnector` with `id`, `title` and `open({ connectorInstanceId, allowedTeamIds, secret })`. Return the work source from `open`, using the instance ID and limiting access to the allowed teams. Keep the tool's server address as a constant in this file and keep its calls behind one small interface.
-   - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool.
+   - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool. If a tracker gives out the IDs of labels, accounts and webhooks itself, add `idFor(name)`: the tool's ID for a name that the suite uses, the same one each time. If one change of a ticket takes several requests, `setFault("post_commit_ambiguous", writes)` says after how many of them the reply is lost.
 4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. For trackers, the check verifies the export and its ID before running the suite.
-5. **Correct it until it passes.** Fix the connector, or the stand-in where it differs from the description. Never make the stand-in answer what the tool can't.
+5. **Correct it until it passes.** Fix the connector, or the stand-in where it differs from the description. Never make the stand-in answer what the tool can't, and give the connector no option that only its stand-in uses. If the suite asks for something that the tool can't say, tell the user instead.
 6. **Tell the user** that it passed, what the tool can't do, and that their yes is needed before the factory uses it.
 
 ## Names
@@ -25,6 +25,7 @@ Use the same name for the folder, the exported `connector.id`, the `id` in `conn
 
 - The folder stands alone. Use relative files and Node's own modules, and from `@acharapakha/factory-ports` only `import type`: its code isn't there to run. No packages, no `node_modules`, no links.
 - The check gives the code no network, no environment and no other files.
+- The `url` of a ticket is the page that a person opens, not the address of the API.
 - Say in `capabilities()` only what the tool can do. An error never carries what the tool said: it can hold a login.
 
 ## Login

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, projectClosed } from "@acharapakha/factory-contracts/words";
+import { commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { shownProject } from "./project-text.ts";
@@ -631,6 +631,42 @@ export function createCommands(
       } catch (error) {
         return knownFailure(error, commandId) ?? { status: "refused", code: "request_failed", commandId };
       }
+    },
+  };
+}
+
+export function settingsVerb(commands: ReturnType<typeof createCommands>): Verb {
+  return {
+    name: "settings",
+    summary: "Show effective project settings and their origins. Name one key to see what it overrides.",
+    usage: "settings [key]",
+    async run({ args, project }) {
+      const [key] = args;
+      if (args.length > 1 || key === "" || (key !== undefined && key.length > 128))
+        return { status: "usage", message: `use ${PROGRAM} settings [key]` };
+      return commands.read(project, ["GetEffectiveSettings"], async ({ client }, call) => {
+        const data = await client.getEffectiveSettings(key === undefined ? {} : { key }, call);
+        const lines = data.settings.flatMap((setting) => {
+          const { origin, memberOrigins, overridden } = setting;
+          const source =
+            origin ??
+            (memberOrigins && Object.keys(memberOrigins).length > 0 ? JSON.stringify(memberOrigins) : undefined);
+          const value = "value" in setting ? JSON.stringify(setting.value) : "[redacted]";
+          const first = `${setting.key} = ${value}${source ? ` (${source})` : ""}`;
+          if (key === undefined || !("value" in setting)) return [first];
+          if (!overridden) return [first, "  Earlier values could not be reconstructed."];
+          return [
+            first,
+            ...overridden.map(
+              ({ member, value, origin }) =>
+                `  Overrode ${JSON.stringify(value)} (${origin})${member === undefined ? "" : ` for ${JSON.stringify(member)}`}`,
+            ),
+          ];
+        });
+        const empty =
+          key === undefined ? "No project settings are recorded." : `No setting named ${JSON.stringify(key)}.`;
+        return { status: "ok", data, text: lines.length ? lines.join("\n") : empty };
+      });
     },
   };
 }

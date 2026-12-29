@@ -427,6 +427,9 @@ export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChall
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
+export type { ProjectEffectiveSettings } from "./types/settings/ProjectEffectiveSettings.ts";
+export type { ProjectSettingOrigin } from "./types/settings/ProjectSettingOrigin.ts";
+export type { ProjectSettingsQuery } from "./types/settings/ProjectSettingsQuery.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
 export type { SettingsChallenge } from "./types/settings/SettingsChallenge.ts";
 export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
@@ -1042,6 +1045,9 @@ export {
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
+  validateProjectEffectiveSettings,
+  validateProjectSettingOrigin,
+  validateProjectSettingsQuery,
   validateSettingsApplyPoint,
   validateSettingsChallenge,
   validateSettingsKey,

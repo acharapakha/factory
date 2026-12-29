@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "settings": [
+      {
+        "key": "item.history_soft_limit",
+        "value": 100,
+        "origin": "project",
+        "overridden": [{ "value": 200, "origin": "installation" }]
+      }
+    ]
+  }
+}

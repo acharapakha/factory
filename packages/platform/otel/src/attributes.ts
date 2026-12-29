@@ -27,7 +27,6 @@ import {
   GEN_AI_PROVIDER_NAMES,
   type GenAiAgentName,
   type GenAiOperationName,
-  type GenAiProviderName,
   type TelemetryErrorCode,
 } from "./names.ts";
 
@@ -58,7 +57,7 @@ export interface IdentityAttrs {
 
 export interface GenAiSpanAttrs extends IdentityAttrs {
   readonly operationName: GenAiOperationName;
-  readonly providerName: GenAiProviderName;
+  readonly providerName?: string;
   /** A model identifier, such as `claude-opus-4`. */
   readonly requestModel: string;
   readonly agentName?: GenAiAgentName;
@@ -138,7 +137,9 @@ export const ALLOWED_ATTRIBUTES: Readonly<Record<string, Check>> = {
 };
 
 /** Checks one attribute against the allowlist. */
-export function allowed(key: string, value: unknown): value is AttributeValue {
+export function allowed(key: string, value: unknown, traceProviderNames?: readonly string[]): value is AttributeValue {
+  if (key === "gen_ai.provider.name" && traceProviderNames)
+    return typeof value === "string" && traceProviderNames.includes(value);
   const check = Object.hasOwn(ALLOWED_ATTRIBUTES, key) ? ALLOWED_ATTRIBUTES[key] : undefined;
   return check?.(value) ?? false;
 }

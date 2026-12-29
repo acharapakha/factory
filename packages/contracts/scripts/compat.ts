@@ -25,6 +25,7 @@ import {
   type OpenApiDocument,
   PUB,
   parseObject,
+  publishedPaths,
   readObject,
   withOpenProvider,
 } from "./baseline.ts";
@@ -305,6 +306,9 @@ export function compatCheck(
   }
   const inputs = new Set<string>();
   const outputs = new Set<string>();
+  const publishedDocuments = new Map(
+    [...base.documents].map(([rel, doc]) => [rel, { ...doc, paths: publishedPaths(doc) }] as const),
+  );
   const uses = (schema: JsonObject, side: ShapeSide, ids: Set<string>) =>
     compareShapes(
       schema,
@@ -320,7 +324,7 @@ export function compatCheck(
       { input: false, output: false },
       () => {},
     );
-  for (const [rel, doc] of base.documents) {
+  for (const [rel, doc] of publishedDocuments) {
     if (rel === COMPAT_REL) continue;
     for (const { schema, input } of httpShapes(doc).values())
       uses(schema, { ...oldSide, document: doc }, input ? inputs : outputs);
@@ -391,7 +395,7 @@ export function compatCheck(
 
   const tmp = mkdtempSync(join(tmpdir(), "contracts-compat-"));
   try {
-    for (const [rel, before] of base.documents) {
+    for (const [rel, before] of publishedDocuments) {
       const b = join(tmp, "base.json");
       const r = join(tmp, "current.json");
       const after = current.get(rel);

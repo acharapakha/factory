@@ -82,11 +82,11 @@ Look, write once, look again in a separate process. If the wanted state is alrea
 
 Three cases cannot pass, because they need facts that Linear's agent tools do not return:
 
-| Case                | Missing fact                                                        |
-| ------------------- | ------------------------------------------------------------------- |
-| Live facts          | The webhooks and integrations of a team                             |
-| Authorship evidence | Whether a comment was edited, who made each change, on whose behalf |
-| Polling windows     | The same facts about authors, on polled tickets and comments        |
+| Case                | Missing fact                            |
+| ------------------- | --------------------------------------- |
+| Live facts          | The webhooks and integrations of a team |
+| Authorship evidence | A separate edit timestamp for comments  |
+| Polling windows     | A separate edit timestamp for comments  |
 
 The tests pin the check where each case stops. They also run each case with only these facts filled in, so everything else in it is checked.
 
