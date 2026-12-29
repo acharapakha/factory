@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  type Digest,
   type EffectProposal,
   type Scope,
   type StepDispatchRequest,
@@ -63,8 +64,8 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
               waitsUntil: async ({ itemId }: Scope) =>
                 itemId === undefined ? null : ((await read.item(itemId))?.ciWaitUntil ?? null),
               // Nothing receives a notification yet, so none is stored. The approval keeps its cause and time.
-              lockApproval: async (approvalId: string) => {
-                const grant = await lock(approvalId);
+              lockApproval: async (approvalId: string, stepScopeDigest?: Digest) => {
+                const grant = await lock(approvalId, stepScopeDigest);
                 return grant && Object.assign(grant, { notifications: [] });
               },
             }),

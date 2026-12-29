@@ -74,7 +74,7 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   An item that the owner stopped meanwhile keeps its join for the resume.
   `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
   The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
-  A join can record the input commit, target and joined commit that the host proved by comparing Git trees.
+  A join can record the input commit, target and joined commit that the host proved by comparing Git trees and the base-relative changes.
   The gate follows those proofs on this pass and asks for another review when a link is missing.
   A reviewer's objection retains its reasons.
   A clash names its files in the reason as far as they fit.
@@ -82,6 +82,7 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
 - A clean join can carry an approved, unused decision of this traversal if the scope, policy, evidence outside the diff and pull request text still agree.
   A denial or a void ends eligibility to carry the decision.
   The new assessment names the original scope digest and the proofs and binds fresh steps to the joined commit.
+  Acceptance uses the assessment pinned when the broker reserves the first use of the carried decision.
   Its subject is the new operation key, so the approval ID still identifies the assessment that the owner saw.
   Updating an already published pull request requires the publication rule to pass again and leaves the merge use available.
   The broker still checks the exact joined head before merge.

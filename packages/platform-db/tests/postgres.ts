@@ -3663,7 +3663,7 @@ describe("platform-db", () => {
         id,
         { scope: { projectId, itemId }, effectClass },
         state,
-        { private: id },
+        { private: id, approvalId: id },
       ]);
       await owner.query(
         `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
@@ -3672,8 +3672,8 @@ describe("platform-db", () => {
       );
     }
     expect(await readTogether(ctx, (read) => read.publications(item))).toStrictEqual([
-      { openedAt: 20, body: { private: "second" } },
-      { openedAt: 10, body: { private: "first" } },
+      { openedAt: 20, body: { private: "second", approvalId: "second" } },
+      { openedAt: 10, body: { private: "first", approvalId: "first" } },
     ]);
     expect(await readTogether(other, (read) => read.publications(item))).toStrictEqual([]);
   });

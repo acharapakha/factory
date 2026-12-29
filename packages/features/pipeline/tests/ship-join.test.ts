@@ -6,7 +6,17 @@ import { activityInfo, CompleteAsyncError, heartbeat } from "@temporalio/activit
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless, withdraw } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, revisionOf, shippedType } from "./harness.ts";
+import {
+  ANOTHER_RUNTIME,
+  AT,
+  approvalScope,
+  DIGEST,
+  type Item,
+  Lab,
+  PROJECT,
+  revisionOf,
+  shippedType,
+} from "./harness.ts";
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -32,6 +42,39 @@ describe("a target branch that moved", () => {
     for (const name of ["gate.planShip.v1", "effect.propose.v1", "approval.request.v1"] as const)
       expect(item.inputs(name).length, name).toBe(1);
   };
+
+  it("a withdrawal during assessment of a clean join asks for a fresh approval", async () => {
+    const { host, fakes } = restless(1, "broker");
+    const assess = fakes["gate.assess.v1"] ?? expect.unreachable();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let retried = false;
+    await lab.item(
+      given,
+      {
+        ...fakes,
+        "gate.assess.v1": async (request) => {
+          const verdict = await assess(request);
+          if (host.base === 1 || retried || verdict.variant !== "owner_required") return verdict;
+          retried = true;
+          started.resolve();
+          await finish.promise;
+          return { ...verdict, approvalScope: approvalScope("appr-1", undefined, request.operationKey) };
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await started.promise;
+        await item.resolveApproval("voided", { voidCause: "revoked" });
+        await item.until("withdrawal recorded", (s) => s.usedApprovals[0]?.answer?.state === "voided");
+        finish.resolve();
+        await approve(item, "appr-1-next");
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(host.sent).toStrictEqual(["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+        expect(item.inputs("approval.request.v1")).toHaveLength(2);
+      },
+    );
+  });
 
   // Why: before a send the last proof still holds. After a send only a verified push and PR allow another join.
   // Each number names the operation the broker must close. A dash means the join keeps the previous proof.

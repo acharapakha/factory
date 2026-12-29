@@ -460,11 +460,13 @@ describe("ship storage", () => {
         "item-favourable",
         "item-outlives",
         "item-carry",
+        "item-retry-assessment",
         "item-scope",
         "item-used",
         "item-late-withdraw",
         "item-before",
         "item-republish",
+        "item-republish-withdrawal",
         "item-text",
         "item-policy",
         "item-withdraw",
@@ -3294,9 +3296,25 @@ describe("ship storage", () => {
     assert.equal(await readTogether(f.service, (read) => programApprovalHolds(read, stored, [])), true);
   });
 
-  for (const name of ["carry", "resolved", "denied", "text", "scope", "policy", "withdraw", "late-withdraw", "used"]) {
+  for (const name of [
+    "carry",
+    "retry-assessment",
+    "resolved",
+    "denied",
+    "text",
+    "scope",
+    "policy",
+    "withdraw",
+    "late-withdraw",
+    "used",
+  ]) {
     it(`review and approval after the target moves: ${name}`, async () => {
-      const { f, approval, itemId, assess } = await reviewed(name, [], true, "b".repeat(40));
+      const { f, approval, itemId, assess } = await reviewed(
+        name,
+        [],
+        true,
+        (name === "retry-assessment" ? "be" : "b").repeat(40).slice(0, 40),
+      );
       const { id, verdict } = approval;
       const expectedDigest = verdict.approvalScope.scopeDigest;
       const commandId = `answer-${name}`;
@@ -3381,7 +3399,7 @@ describe("ship storage", () => {
           assert.deepEqual(f.sent, []);
           return;
         }
-        if (name !== "carry") {
+        if (name !== "carry" && name !== "retry-assessment") {
           assert.notEqual(pass.id, id);
           if (name === "used") return;
           await pass.ask();
@@ -3390,6 +3408,26 @@ describe("ship storage", () => {
         }
         assert.equal(pass.id, id);
         assert.equal(pass.verdict.approvalScope.steps.at(-1)?.artifactRevision, joined);
+      }
+      if (name === "retry-assessment") {
+        // The first assessment deferred CI. The retry sees green and still carries the decision.
+        const { liveFacts } = f.host;
+        f.host.liveFacts = async (request) => {
+          const found = await liveFacts(request);
+          if (!found.ok) return found;
+          const checks_on_head = {
+            status: "known",
+            checks: { headSha: f.tip.head, overall: "green", entries: [] },
+          } as const;
+          return { ok: true, value: { ...found.value, checks_on_head } };
+        };
+        const retry = await assess(f.tip, id);
+        f.host.liveFacts = liveFacts;
+        assert.equal(retry.id, id);
+        assert.equal(retry.operationId, pass.operationId);
+        assert.notEqual(retry.verdict.assessmentRef, pass.verdict.assessmentRef);
+        // Dispatch the one that storage reads second. It must also cover the later steps and acceptance.
+        if (retry.verdict.assessmentRef > pass.verdict.assessmentRef) pass = retry;
       }
       const {
         operationId,
@@ -3417,14 +3455,21 @@ describe("ship storage", () => {
     });
   }
 
-  it("the published change keeps its one merge approval through two clean updates", async () => {
-    const f = await factory("item-republish");
+  const republishCases = [
+    ["the published change keeps its one merge approval through two clean updates", false],
+    ["a completed clean update leaves the merge approval withdrawable", true],
+  ] as const;
+  it.each(republishCases)("%s", async (_name, withdraw) => {
+    const f = await factory(withdraw ? "item-republish-withdrawal" : "item-republish");
     const { itemId } = f.request;
     const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
     assert.ok(summary);
     const plan = asking(f);
     const publish = async (number: number, previousApprovalId?: string) => {
-      const publication = await f.gate["gate.planPublication.v1"]({ ...f.request, requestId: `publish-${number}` });
+      const publication = await f.gate["gate.planPublication.v1"]({
+        ...f.request,
+        requestId: `${itemId}-publish-${number}`,
+      });
       assert.equal(publication.variant, "planned");
       const { proposal } = publication.plan;
       const { operationId } = await f.broker["effect.propose.v1"](proposal);
@@ -3464,7 +3509,10 @@ describe("ship storage", () => {
       f.host.liveFacts = async (request) => {
         const facts = await live(request);
         if (facts.ok)
-          return { ok: true, value: { ...facts.value, base_ref: { status: "known", state: "present", sha: target } } };
+          return {
+            ok: true,
+            value: { ...facts.value, base_ref: { status: "known", state: "present", sha: target } },
+          };
         return facts;
       };
       assert.equal((await f.dispatch("merge", merge.verdict, merge.operationId)).recoveryRef, "base_moved");
@@ -3478,9 +3526,21 @@ describe("ship storage", () => {
         summary: { ...summary, headRevision: joined, baseRevision: target },
         discard: async () => {},
       });
-      await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: `split-${number}`, number });
+      await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: `${itemId}-split-${number}`, number });
       Object.assign(f.tip, { head: joined, base: target });
       await publish(number, id);
+      if (withdraw) {
+        const { api, person } = deskCallers(f);
+        const card = await api.get(person, id);
+        const expectedDigest = merge.verdict.approvalScope.scopeDigest;
+        expect(card).toMatchObject({ ok: true, value: { withdrawal: { eligible: true, startedSteps: [] } } });
+        if (!card.ok) expect.unreachable();
+        expect(card.value.actions.map(({ operationId }) => operationId)).toContain("WithdrawApproval");
+        await f.atDesk(async ({ area }) => ({ result: await area.withdraw(id, expectedDigest) }));
+        expect((await readApproval(f.service, id))?.state.tag).toBe("voided");
+        expect(f.sent).toStrictEqual(["push", "pr", "push", "update"]);
+        return;
+      }
       merge = await plan(f.tip, id);
       assert.equal(merge.id, id);
     }

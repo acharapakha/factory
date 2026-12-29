@@ -183,8 +183,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 ### Approvals, invocations and step-up
 
 `carriedApproval` checks the stored join chain and the joined assessment against the original decision and the broker operation.
+The first request selects the assessment by its step digest, and storage pins it to the operation when the broker binds the approval.
+Later checks and acceptance use the pinned assessment.
 The broker locks the original approval and uses the joined scope for that operation alone.
 The invocation function checks the assessed step and refuses a second operation after a use, except for completed publications that leave a separate merge decision open.
+Completed publications paid for by the publication rule leave that merge approval eligible for withdrawal until the merge has been reserved.
 Consumption still requires a use of every originally approved step.
 The original decision, evidence and signal digest stay unchanged.
 

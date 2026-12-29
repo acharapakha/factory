@@ -782,7 +782,11 @@ export function shipping(
         latestBase: last?.baseRevision ?? baseRevision,
         ...(last &&
           last.headRevision !== headRevision && {
-            previous: { path: join(copiesOf(dataRoot, projectId), last.mirror), headRevision: last.headRevision },
+            previous: {
+              path: join(copiesOf(dataRoot, projectId), last.mirror),
+              headRevision: last.headRevision,
+              baseRevision: last.baseRevision,
+            },
           }),
         joined: !!last,
         labels: finished.summary.labels,

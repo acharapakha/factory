@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { validateApprovalScope, validateDigest, validateGateAssessment } from "@acharapakha/factory-contracts";
+import {
+  type Digest,
+  validateApprovalScope,
+  validateDigest,
+  validateGateAssessment,
+} from "@acharapakha/factory-contracts";
 import { verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { type StoredApproval, validBundle } from "../statements/approvals.ts";
 import type { Reads } from "./reads.ts";
@@ -11,11 +16,15 @@ export async function carriedApproval(
   read: Pick<Reads, "shipRecords">,
   original: StoredApproval,
   effect: NonNullable<Awaited<ReturnType<Reads["effect"]>>>,
+  stepScopeDigest?: Digest,
 ) {
   const {
     proposal: { scope, operationKey },
     bindingDigest,
+    body,
   } = effect;
+  const pinned = record(body) ? body.carriedAssessmentId : undefined;
+  if (pinned === undefined && stepScopeDigest === undefined) return null;
   const { scope: approved } = original.state;
   if (original.waiter.itemId !== scope.itemId || original.waiter.kind !== "item") return null;
   const [origin] = await read.shipRecords("assessment", approved.approvalId);
@@ -41,6 +50,9 @@ export async function carriedApproval(
     if (
       !validateGateAssessment(assessment) ||
       !validateApprovalScope(approvalScope) ||
+      (pinned !== undefined
+        ? assessment.assessmentId !== pinned
+        : !approvalScope.steps.some((step) => step.stepScopeDigest === stepScopeDigest)) ||
       assessment.approvalId !== approved.approvalId ||
       assessment.previousApprovalId !== approved.approvalId ||
       approvalScope.approvalId !== approved.approvalId ||

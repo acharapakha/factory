@@ -330,7 +330,7 @@ async function reserve(
   }
 
   const current = attempt.snapshot;
-  const grant = await tx.lockApproval(key.approvalId);
+  const grant = await tx.lockApproval(key.approvalId, key.stepScopeDigest);
   if (grant?.state.tag === "voided" && grant.state.cause === "revoked" && op.approvalId === undefined)
     return refuse("approval_not_usable", APPROVAL_WITHDRAWN);
   if (grant?.state.tag !== "approved") return refuse("approval_not_usable");

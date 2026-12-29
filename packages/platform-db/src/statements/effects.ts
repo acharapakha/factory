@@ -78,19 +78,24 @@ export const bodiesOfItems = declare<[readonly string[]], { itemId: string; body
 );
 // Use the item index on approvals and the operation key. A replacement approval can name the same operation.
 const published = `from public.approvals a join public.operations o
- on o.project_id=a.project_id and o.body->>'approvalId'=a.approval_id
- left join public.ship_records j on j.project_id=o.project_id and j.kind='joined' and j.subject_id=a.item_id
-   and j.body#>>'{joined,headRevision}'=o.body#>>'{source,headRevision}'
- where a.item_id=$1 and a.run_id is null and o.proposal->'scope'->>'itemId'=$1
+ on o.project_id=a.project_id and o.body->>'approvalId'=a.approval_id`;
+const completePublication = `where a.item_id=$1 and a.run_id is null and o.proposal->'scope'->>'itemId'=$1
  and o.state='complete' and o.proposal->>'effectClass'='open_pr'`;
 
 export const publications = declare<[string], { openedAt: number; body: unknown }>(
   "callback",
   `select o.body, max(a.opened_at) as opened_at ${published}
+   left join public.ship_records j on j.project_id=o.project_id and j.kind='joined' and j.subject_id=a.item_id
+     and j.body#>>'{joined,headRevision}'=o.body#>>'{source,headRevision}'
+   ${completePublication}
    group by o.project_id,o.operation_id order by opened_at desc,max((j.body#>>'{request,number}')::int) desc nulls last,o.operation_id`,
   ({ opened_at, body }) => ({ openedAt: counter(opened_at), body }),
 );
-export const hasPublication = declare<[string], boolean>("callback", `select true ${published} limit 1`, () => true);
+export const hasPublication = declare<[string], boolean>(
+  "callback",
+  `select true ${published} ${completePublication} limit 1`,
+  () => true,
+);
 
 export const publicationUpdates = declare<[string], unknown>(
   "callback",

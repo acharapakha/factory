@@ -14,7 +14,7 @@ export interface JoinRequest {
   /** The finished change in its sealed mirror, and where it began. */
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
   /** The last unsent join, when its tree is being rebuilt from the same writer. */
-  readonly previous?: { readonly path: string; readonly headRevision: string };
+  readonly previous?: JoinRequest["change"];
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
   /** A verified push must stay the first parent so the next push is a fast-forward. */
@@ -151,7 +151,9 @@ export async function joinBase(
       !("clashes" in expected) &&
       summary.headRevision === joined &&
       summary.baseRevision === main.revision &&
-      (await git.treeOf(joined)) === expected.tree;
+      (await git.treeOf(joined)) === expected.tree &&
+      (await git.changePatch(previous?.baseRevision ?? baseRevision, approved)) ===
+        (await git.changePatch(main.revision, joined));
     return {
       variant: "joined",
       summary,

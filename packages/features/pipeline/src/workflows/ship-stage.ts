@@ -231,7 +231,6 @@ export async function ship(
     // Keep the original answer and digest for withdrawals and the delivery turn.
     const carried =
       previous?.approvalId === approvalId &&
-      previous.answer?.state === "approved" &&
       previous.joined &&
       !previous.published &&
       previous.traversalId === scope.traversalId &&

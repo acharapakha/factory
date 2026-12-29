@@ -99,6 +99,108 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
 }
 
 describe("join", () => {
+  describe("proof of the base-relative change", () => {
+    const base = "a".repeat(40);
+    const approved = "b".repeat(40);
+    const target = "c".repeat(40);
+    const joined = "d".repeat(40);
+    const tree = "e".repeat(40);
+    const patch = (hunks: string, blobs = "abc..def") =>
+      `diff --git a/f b/f\nindex ${blobs} 100644\n--- a/f\n+++ b/f\n${hunks}`;
+    const first = "@@ -1 +1 @@\n-1\n+one\n";
+    const last = "@@ -9 +9 @@\n-9\n+nine\n";
+    const executable = patch(first).replace(
+      "index abc..def 100644",
+      "old mode 100644\nnew mode 100755\nindex abc..def",
+    );
+    const binary = (blob: string, literal: string) =>
+      [
+        "diff --git a/bin b/bin",
+        `index 82a60be24cca2564698a3dcb697f3a4e6ee59a39..${blob} 100644`,
+        "GIT binary patch",
+        literal,
+        "",
+        "literal 5",
+        "McmZR`&q?6|00Y+nN&o-=",
+        "\n",
+      ].join("\n");
+    for (const [name, before, after, valid] of [
+      ["the target absorbed one of two hunks", patch(first + last), patch(last, "f01..def"), false],
+      ["an unchanged line shifted the hunk", patch(first), patch("@@ -2 +2 @@\n-1\n+one\n", "f01..f02"), true],
+      ["the target absorbed a mode change", executable, patch(first).replace("100644", "100755"), false],
+      [
+        "the binary blob changed",
+        binary("843f4dc3361ee83756fe8121154cd4b9b69b9b5a", "literal 5\nMcmZR`OD*RD00ZO!RR910") + patch(first),
+        binary("7ffbf0db2db859d66fa8533dd04572ebfb6709e0", "literal 9\nQcmZQb&PdElPfg(h01g5I)c^nh") + patch(first),
+        false,
+      ],
+      ["the change removed the final newline", patch(first), patch(`${first}\\ No newline at end of file\n`), false],
+    ] as const) {
+      it(`checks whether ${name}`, async () => {
+        const root = mkdtempSync(join(tmpdir(), "join-proof-"));
+        registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
+        const change = join(root, "change");
+        const main = join(root, "main");
+        for (const repo of [change, main]) mkdirSync(join(repo, "objects"), { recursive: true });
+        const made = await joinBase(
+          {
+            scanner: { scan: async () => ok([]) },
+            stage: async () => {},
+            runGit: ({ args, cwd }, done) => {
+              if (args.includes("init")) mkdirSync(join(cwd, "objects"));
+              const outputs: Record<string, string> = {
+                init: "",
+                "pack-objects": "",
+                fsck: "",
+                "rev-list": args.includes("--parents") ? `${joined} ${target}\n` : "",
+                "merge-tree": `${tree}\0`,
+                "rev-parse": args.includes(`${joined}^{tree}`) ? tree : target,
+                log: args.includes("--format=%ct") ? "123\n" : "A change\0",
+                "commit-tree": `${joined}\n`,
+                "cat-file": args.includes("-t") ? "commit\n" : "content\n",
+                "merge-base": "",
+                "hash-object": base,
+                "ls-tree": `100644 blob ${joined}\tf\0`,
+                "patch-id": `${tree} ${"0".repeat(40)}\n`,
+              };
+              let output: string;
+              if (args.includes("diff")) {
+                if (args.includes("--raw")) output = `:100644 100644 ${target} ${joined} M\0f\0${1}\t1\tf\0`;
+                else {
+                  expect(args).toContain("--binary");
+                  const range = args.slice(-3, -1);
+                  if (args.includes("-U0") && range[0] === base) {
+                    expect(range).toEqual([base, approved]);
+                    output = before;
+                  } else {
+                    expect(range).toEqual([target, joined]);
+                    output = after;
+                  }
+                }
+              } else {
+                const step = args.find((arg) => Object.hasOwn(outputs, arg));
+                output = (step && outputs[step]) ?? expect.unreachable(`Unexpected Git command: ${args}`);
+              }
+              done(null, Buffer.from(output), Buffer.alloc(0));
+            },
+          },
+          {
+            workPath: join(root, "work"),
+            mirrorPath: join(root, "mirror"),
+            repository: "repo",
+            branch: "factory/item",
+            change: { path: change, baseRevision: base, headRevision: approved },
+            main: { path: main, revision: target },
+            labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
+            protectedPaths: [".github/**"],
+          },
+        );
+        if (made.variant !== "joined") expect.unreachable(JSON.stringify(made));
+        expect(made.proof).toEqual(valid ? { approved, target, joined } : undefined);
+      });
+    }
+  });
+
   it("only Git's clean tree proves the join, even one extra byte loses the proof", async () => {
     const f = fixture({ f: "a" }, { f: "b" }, { g: "c" });
     const clean = (await f.run()).made;

@@ -148,6 +148,7 @@ A missing target branch voids the approval with `base_moved`.
 A different target commit stops a push or direct merge unless a required queue permits the push.
 Before the operation spends any use the decision stays available for a proved join.
 The broker checks the joined assessment under the original approval lock and still requires the current binding, step digest, live conditions and green checks for the exact joined head.
+The request's step digest selects the assessment for the first reservation, and later steps use that assessment.
 The publication rule can cover an update of the same pull request without spending the merge use.
 Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
 An update may also show the target commit read in the same look.

@@ -117,6 +117,7 @@ const joined = applied(
      select r.body->'approvalScope' into a.scope from public.ship_records r
        join public.operations o on o.project_id=p and o.operation_id=$3
        where r.project_id=p and r.kind='assessment' and r.subject_id=o.operation_key
+         and r.record_id=o.body->>'carriedAssessmentId'
          and r.body#>>'{carried,scopeDigest}'=a.scope->>'scopeDigest'
          and r.body#>>'{approvalScope,approvalId}'=$1 and r.body->>'bindingDigest'=o.binding_digest
          and r.body#>>'{assessment,scope,itemId}'=a.item_id

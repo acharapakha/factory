@@ -239,6 +239,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - A target move can join the change with the new target before the first send.
   A push that could still land rules out this join.
   When the gate returns the same approval ID after a proved join, the workflow keeps the original answer and listens for withdrawals under its original digest.
+  A withdrawal received during assessment sends the joined change back through the usual reassessment before any step is sent.
   It checks for a stored denial before dispatch and uses the new step digests for the joined commit.
   A further clean join can keep the same approval.
   With no approval yet, the workflow asks once for the joined commit.

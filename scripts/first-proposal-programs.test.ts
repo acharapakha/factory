@@ -254,7 +254,7 @@ describe("first proposal programs", () => {
     const f = change({});
     await f.ready();
     f.commitToBase("other.txt", "Another change");
-    expect(await f.send("push")).toStrictEqual(["denied", "base_moved", "voided"]);
+    expect(await f.send("push")).toStrictEqual(["denied", "base_moved", "approved"]);
     expect(f.writes).toStrictEqual([]);
     expect(f.tip(branch)).toBe(undefined);
 
@@ -298,7 +298,7 @@ describe("first proposal programs", () => {
         for (const step of STEPS.slice(0, sent)) expect(await f.send(step)).toStrictEqual(["present_matching"]);
         f.commitToBase(path, content);
         if (step === "push") {
-          expect(await f.send(step)).toStrictEqual(["denied", "base_moved", "voided"]);
+          expect(await f.send(step)).toStrictEqual(["denied", "base_moved", "approved"]);
           expect(f.writes).toStrictEqual([]);
           return;
         }
