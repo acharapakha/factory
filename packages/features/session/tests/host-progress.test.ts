@@ -570,8 +570,14 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "reject
       open: () => assert.fail("nothing is reproduced"),
     };
     const host = await f.open();
-    await host.ready();
+    const { earlierChangeResult } = await host.ready();
     const used = mode === "clash" || mode === "no clash" || mode === "objected";
+    assert.deepEqual(
+      earlierChangeResult,
+      used
+        ? { variant: "applied" }
+        : { variant: "not_applied", reason: mode === "unusable" ? "patch does not apply" : "change unavailable" },
+    );
     assert.equal(git(f.workspace, "rev-parse", "HEAD"), target);
     assert.notEqual(target, baseRevision);
     assert.equal(existsSync(path("new")), used);

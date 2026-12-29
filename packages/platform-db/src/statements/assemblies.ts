@@ -97,12 +97,18 @@ export const workRuns = declare<[string], C.WorkRuns["runs"][number]>(
   },
 );
 /** Gives a row if a run of the item was started with the change of the ticket's try before. */
-export const earlierChange = declare<[string], true>(
+export const earlierChange = declare<[string], C.EarlierChangeResult | null>(
   "callback",
-  `select true from public.runs r join public.assembly_results a using(project_id,run_id)
+  `select a.result->'earlierChangeResult' as outcome from public.runs r
+ join public.assembly_results a using(project_id,run_id)
  join public.visible_launch_content v using(project_id,session_id)
- where r.item_id=$1 and v.launch_content->'workspace' ? 'earlier' limit 1`,
-  () => true,
+ where r.item_id=$1 and v.launch_content->'workspace' ? 'earlier'
+ order by public.run_began_at(r.run_id) desc nulls last, r.run_id desc, a.generation desc limit 1`,
+  ({ outcome }) => {
+    if (outcome !== null && !C.validateEarlierChangeResult(outcome))
+      throw new Error("Invalid stored earlier change result");
+    return outcome;
+  },
 );
 /** The earlier-pass start commit pinned on a run's launch, if any. */
 export const runStart = declare<[string], { headRevision: string; journalId: string } | null>(
@@ -269,7 +275,8 @@ export const saveResult = declare<[string, ...Execution, string | null, Buffer |
 );
 export const result = declare<Execution, { request: C.AssemblyRequest; result: C.AssemblyReceipt | C.AssemblyRefusal }>(
   "callback",
-  "select request,result from public.assembly_results where run_id=$1 and generation=$2 and attempt_id=$3",
+  `select request,result - 'earlierChangeResult' as result from public.assembly_results
+ where run_id=$1 and generation=$2 and attempt_id=$3`,
   (r) => {
     if (
       !C.validateAssemblyRequest(r.request) ||
@@ -278,6 +285,13 @@ export const result = declare<Execution, { request: C.AssemblyRequest; result: C
       throw new Error("Invalid stored assembly result");
     return { request: r.request, result: r.result };
   },
+);
+export const saveEarlierChange = declare<[...Execution, string], true>(
+  "callback",
+  `update public.assembly_results set result=jsonb_set(result,'{earlierChangeResult}',$4::jsonb)
+ where run_id=$1 and generation=$2 and attempt_id=$3
+ and (not result ? 'earlierChangeResult' or result->'earlierChangeResult'=$4::jsonb) returning true`,
+  () => true,
 );
 export const bind = declare<[...Execution, Buffer, Buffer, string], string>(
   "callback",

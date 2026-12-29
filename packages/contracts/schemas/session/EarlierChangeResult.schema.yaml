@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:EarlierChangeResult:1
+title: EarlierChangeResult
+$comment: "lifecycle: draft."
+description: The result of applying an earlier try's finished change in a prepared workspace. Reasons are fixed phrases that carry no Git output.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: applied }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: not_applied }
+      reason:
+        type: string
+        enum:
+          - change unavailable
+          - does not match index
+          - does not exist in index
+          - already exists in
+          - patch does not apply
+          - corrupt patch
+          - the command did not run
+          - time_limit
+          - output_limit
+          - cancelled
+          - container_lost
+          - another reason

@@ -8,6 +8,7 @@ import type { BindRunTokenRequest } from "../types/session/BindRunTokenRequest.t
 import type { CheckInGateSignal } from "../types/session/CheckInGateSignal.ts";
 import type { CommittedTurn } from "../types/session/CommittedTurn.ts";
 import type { CredentialIsolationEvidence } from "../types/session/CredentialIsolationEvidence.ts";
+import type { EarlierChangeResult } from "../types/session/EarlierChangeResult.ts";
 import type { FailureObservations } from "../types/session/FailureObservations.ts";
 import type { FenceReason } from "../types/session/FenceReason.ts";
 import type { JournalRef } from "../types/session/JournalRef.ts";
@@ -64,6 +65,7 @@ export declare const validateBindRunTokenRequest: Validator<BindRunTokenRequest>
 export declare const validateCheckInGateSignal: Validator<CheckInGateSignal>;
 export declare const validateCommittedTurn: Validator<CommittedTurn>;
 export declare const validateCredentialIsolationEvidence: Validator<CredentialIsolationEvidence>;
+export declare const validateEarlierChangeResult: Validator<EarlierChangeResult>;
 export declare const validateFailureObservations: Validator<FailureObservations>;
 export declare const validateFenceReason: Validator<FenceReason>;
 export declare const validateJournalRef: Validator<JournalRef>;
