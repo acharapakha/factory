@@ -185,6 +185,8 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const reviews: string[] = [];
   const request = async (what: string, published: string[], other?: string) => {
     // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
+    // The request to publish waits for a moment, too, until the fixed rule answers it.
+    await item(`the pull request before ${what}`, 900_000, now.ended, () => kinds().length >= published.length);
     const waiting = await item(what, 900_000, now.ended, (text) => ![undefined, other].includes(approvalIn(text)));
     assert.deepEqual(kinds(), published, "only the merge waits for the approval");
     const { text: told } = await factory(["status", itemId]);
@@ -242,12 +244,13 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     await died(now);
     now = await start();
     assert.equal((await gate()).draining, true);
+    corrected.push("push", "update");
+    await item("the joined change", 300_000, now.ended, () => kinds().length >= corrected.length);
     let nextId = "";
     await item("the second approval request", 300_000, now.ended, (text) => {
       nextId = /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1] ?? "";
       return nextId !== "" && nextId !== approvalId;
     });
-    corrected.push("push", "update");
     assert.deepEqual(kinds(), corrected, "the approval of the earlier commit merged nothing");
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);

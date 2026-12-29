@@ -23,6 +23,7 @@ import {
   emptyHome,
   inRepository,
   installClaude,
+  isPublished,
   ownerSteps,
   ownersTerminal,
   repository,
@@ -190,10 +191,14 @@ const programs = ({ at }: Machine): ReadonlyMap<string, number> =>
     JSON.parse(readFileSync(at.running, "utf8")).map(({ name, pid }: { name: string; pid: number }) => [name, pid]),
   );
 
+/** Whether the ticket has its pull request, in the repository of either project. */
+const published = (outside: string, item: string) =>
+  [outside, join(outside, docs.name)].some((folder) => isPublished(folder, item));
+
 /** The owner approves each ticket with a code, and it is merged. All of them wait for the owner at the same time. */
 async function deliver(
   t: TestContext,
-  { terminal: terminalOf, owner, said, secret }: Machine,
+  { terminal: terminalOf, owner, outside, said, secret }: Machine,
   tickets: readonly { project: string; item: string }[],
   before?: (project: string, request: string) => Promise<void>,
 ) {
@@ -206,11 +211,11 @@ async function deliver(
     return code === 0 ? text : "";
   };
   const waiting = (project: string, item: string) =>
-    until(
-      `the approval request of ${item}`,
-      400_000,
-      async () => /"waitingApprovals":\["([^"]+)"/.exec(await status(project, item))?.[1],
-    );
+    until(`the approval request of ${item}`, 400_000, async () => {
+      const seen = published(outside, item);
+      const text = await status(project, item);
+      return seen ? /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1] : undefined;
+    });
   const requests = await Promise.all(tickets.map(({ project, item }) => waiting(project, item)));
   let used = "";
   for (const [index, { project }] of tickets.entries()) {
@@ -411,9 +416,10 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
   // It works like any other one.
   const item = await startTicket(tool, "DOC-1", second);
   await until("the approval request", 400_000, async () => {
+    const seen = published(outside, item);
     const { json: status } = await tool.call("status", { item, project: second });
     assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
-    return status.waitingApprovals?.length ? true : undefined;
+    return seen && status.waitingApprovals?.length ? true : undefined;
   });
   factory.child.kill("SIGINT");
   assert.deepEqual(await factory.closed, [0, null], last(said));
@@ -557,7 +563,7 @@ test("an added project outlives a restored backup and an ended update", only("re
 
 test("an added project outlives an update and takes work again", only("update"), async (t) => {
   const { home, tool, second, stopForUpdate, open } = await withAddedProject(t);
-  const { said } = home;
+  const { outside, said } = home;
   await stopForUpdate();
   const factory = await home.start("--after-update");
   assert.ok(factory.runs, last(said));
@@ -574,9 +580,10 @@ test("an added project outlives an update and takes work again", only("update"),
   writeFileSync(control, JSON.stringify(acts));
   const item = await startTicket(tool, "DOC-2", second);
   await until("the approval request", 400_000, async () => {
+    const seen = published(outside, item);
     const { json: status } = await tool.call("status", { item, project: second });
     assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
-    return status.waitingApprovals?.length ? true : undefined;
+    return seen && status.waitingApprovals?.length ? true : undefined;
   });
   await end(home, factory);
 });

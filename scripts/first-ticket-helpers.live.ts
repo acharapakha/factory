@@ -13,6 +13,7 @@ import {
   assertNoSecrets,
   codeOf,
   inRepository,
+  isPublished,
   machine,
   ownersTerminal,
   repository,
@@ -142,10 +143,11 @@ async function prove(t: TestContext, scenario: Scenario) {
   const status = (wanted: "cancelled" | "closed" | "approval") =>
     until(wanted, 300_000, async () => {
       check();
+      const published = isPublished(outside, item);
       const { code, text } = await factory(["status", item, "--json"]);
       if (code !== 0) return;
       const { status, waitingApprovals } = JSON.parse(text);
-      if (wanted === "approval" && waitingApprovals?.length) {
+      if (wanted === "approval" && published && waitingApprovals?.length) {
         assert.equal(waitingApprovals.length, 1, text);
         return String(waitingApprovals[0]);
       }
