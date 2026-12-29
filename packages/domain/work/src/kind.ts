@@ -2,17 +2,26 @@
 import type { WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 
-/** A change of the repository that ships, or one sentence why the kind can't run. */
+/** A change that ships, a read-only report, or one sentence why the kind can't run. */
 export function kindOfWork({
   definition,
   stageBindings,
 }: Pick<WorkTypePackEntry, "definition" | "stageBindings">): Result<
-  { readonly variant: "change"; readonly reviewed: boolean },
+  { readonly variant: "change"; readonly reviewed: boolean } | { readonly variant: "report" },
   string
 > {
   if (definition.requiredOutputs.length) return err("it requires outputs, which are not recorded yet");
   if (definition.humanCheckpoints.length) return err("it has checkpoints, which are not carried yet");
   if (definition.completionPredicates.length) return err("it has completion conditions, which are not checked yet");
+  if (
+    !definition.permittedEffectClasses.length &&
+    stageBindings.length > 0 &&
+    stageBindings.every(
+      ({ primaryRole, gates, permittedEffectClasses, parallelism }) =>
+        primaryRole === "researcher" && !gates.length && !permittedEffectClasses.length && parallelism === "single",
+    )
+  )
+    return ok({ variant: "report" });
   let writes = false;
   let ships = false;
   let reviewed = false;

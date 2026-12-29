@@ -43,17 +43,21 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   Conflicting or disallowed labels report a refusal for that ticket and selection continues.
   Without a match, a title starting with `Plan:` chooses research and other titles use the project's kind.
   The try-one plan is that of the project's kind and automatic admission builds the chosen kind's plan.
-  Pass the selected ticket as the fifth argument to `readTicket` for an automatic start.
+  Pass the chosen work type entry and the selected ticket as the fourth and fifth arguments to `readTicket` for an automatic start.
   The full read must still match the selected identity, revision, unstarted state and incoming blockers.
-- `chooseWorkType(projectWorkType, workTypes, requested?)` applies the rule set by the owner in the project file. A start can select any kind that `kindOfWork` calls a change, or read-only `research`. It defaults to `projectWorkType`, which must be a change. A kind without a review is refused with `review_weakened` if the project's kind has one. Other types are refused with `unsupported_work_type`.
+- `chooseWorkType(projectWorkType, workTypes, requested?)` applies the rule set by the owner in the project file.
+  A ticket can select a change, a report or the built-in `research` kind.
+  It defaults to `projectWorkType`, which must be a change.
+  A change without a review is refused with `review_weakened` if the project's kind has one.
+  Other types are refused with `unsupported_work_type`.
 - `buildWorkItemStart(project, workType, ticket, tryNumber = 1)` uses the primary profile for every agent unless the caller supplies role choices.
-  The code researcher uses the primary profile.
-  A single profile for another role gives its task that exact provider and profile.
+  The code researcher uses the models chosen for its role and falls back to the primary profile when no models are chosen.
+  A single profile for a role gives its task that exact provider and profile.
   With several, the task names the role so each new run can choose from the pinned chain.
-  A missing profile or empty choice is refused.
+  A missing profile or an empty choice for another role is refused.
   Each single execution stage gets one assignment.
   A review stage has 30 minutes, because at its provider's limit a run waits for days.
-  A ship stage gets no agent: the item workflow plans the ship step from the work.
+  A ship stage gets no agent because the item workflow plans the ship step from the work.
   Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.
   Increment the try number to restart an ended item.

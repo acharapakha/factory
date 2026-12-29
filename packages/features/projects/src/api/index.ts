@@ -17,6 +17,7 @@ import {
   resolve,
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
+import { kindOfWork } from "@acharapakha/factory-domain/work";
 import { isMap, isNode, isScalar, stringify } from "yaml";
 import { mergeWayOf } from "../merge-way.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
@@ -157,7 +158,10 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (typeof input.provider !== "string" && !namesNoModel(input)) return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   // Refuse the default before looking for bindings for a role chosen only at ticket start.
-  if (workType === "research") return err({ code: "ticket_only", line: line("workType"), workType });
+  const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
+  const kind = work && kindOfWork(work);
+  if (workType === "research" || (kind?.ok && kind.value.variant === "report"))
+    return err({ code: "ticket_only", line: line("workType"), workType });
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
@@ -201,7 +205,6 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   const before = resolve(defaults);
   if (!before.ok) return fail("invalid_defaults");
   const patch = { ...settings, [key]: configuration.configId };
-  const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
   const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
   const parsed = readProfiles(input, work && roles.has("validator"));
   if (!parsed.ok) return fail(parsed.error.code, ...parsed.error.path);

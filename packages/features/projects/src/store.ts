@@ -175,7 +175,10 @@ type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
 export function checkWorkType(name: string, workTypes: WorkTypes): void {
   // Only a ticket can choose research, whatever its stages are.
   const usable = workTypes
-    .filter((entry) => entry.definition.typeId !== "research" && kindOfWork(entry).ok)
+    .filter((entry) => {
+      const kind = kindOfWork(entry);
+      return entry.definition.typeId !== "research" && kind.ok && kind.value.variant === "change";
+    })
     .map(({ definition }) => definition.typeId);
   if (usable.includes(name)) return;
   const found = workTypes.find(({ definition }) => definition.typeId === name);
