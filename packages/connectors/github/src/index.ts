@@ -48,7 +48,7 @@ import {
   withinRead,
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
-import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
+import { mirrorRepository } from "./mirror.ts";
 import { readWith, sha } from "./pr-read.ts";
 import { type PrStatus, prStatusReader } from "./pr-status.ts";
 import { commitParents } from "./probes.ts";
@@ -69,7 +69,6 @@ export type { GhExec, GhLogin } from "./gh.ts";
 export { NON_FAST_FORWARD } from "./git.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
-export type { RepositoryMirror } from "./mirror.ts";
 export { pullRequestUrl, sha as isGitObjectId } from "./pr-read.ts";
 export type {
   PrMergeability,
@@ -147,8 +146,6 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** The review threads of a pull request with all their comments, or an error. */
   listReviewThreads(repo: CodeHostRepo, number: number): Promise<CodeHostResult<readonly ReviewThread[]>>;
-  /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
-  mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
   /** Whether a pull request can be merged, what its reviews say and whose review is missing, for one head. */
   prStatus(repo: CodeHostRepo, number: number): Promise<CodeHostResult<PrStatus>>;
   /** What GitHub itself asks for before a merge into the branch, or that it can't be read just now. */

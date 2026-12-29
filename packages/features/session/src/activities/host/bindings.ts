@@ -127,7 +127,7 @@ export interface SessionHostOptions {
   };
   proxy?: { containerId: string; settingsFile: string };
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
-  skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
+  skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
   /**

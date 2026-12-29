@@ -35,6 +35,8 @@ interface Draft<T> {
   readonly read: Reads;
   claim(proposal: C.EffectProposal): Promise<void>;
   lockApproval(id: string): Promise<Grant | null>;
+  /** Whether another operation has a write out. Those that ask take turns until they commit. */
+  otherWrite(): Promise<boolean>;
 }
 function check(op: Operation, project: string, id: string) {
   const { plan, proposal, steps } = op;
@@ -176,6 +178,10 @@ export function effectTransaction<T extends Operation, R>(
         const before: Grant = { state: a.state, rows: [...rows], bindingDigest: a.bindingDigest };
         locked = { before, after: structuredClone(before) };
         return locked.after;
+      },
+      async otherWrite() {
+        await tx.query(sql.serialize, project, "write");
+        return (await tx.query(sql.otherWrite, id)).length > 0;
       },
     };
     const result = await work(draft);
