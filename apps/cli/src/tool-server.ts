@@ -140,21 +140,47 @@ function ticketPage(input: Input, data: Json) {
   return page(input, body, { ...pick(data, "key", "projectId"), ...beforeStart, revision }, revision);
 }
 
+/** The failed checks by ID, so that every page of a report comes from the same run. */
+type Reports = Map<string, { readonly body: string; readonly refusal: Json }>;
+
+const reportPage = (input: Input, { body, refusal }: { readonly body: string; readonly refusal: Json }) => ({
+  ...page(input, body, refusal),
+  isError: true,
+});
+
 /** Everything given stands behind `--`, so that no text can pass for an option. */
 async function run(
   input: Input,
   { words, options = [], shape }: Command,
   registry: ReturnType<typeof factoryRegistry>,
+  reports: Reports,
 ) {
   const [out, err] = [new PassThrough(), new PassThrough()];
   const [verb = "", ...given] = words;
+  const checked = verb === "connector" && given[0] === "check" ? (given[1] ?? "") : undefined;
+  if (checked !== undefined && input.from) {
+    const kept = reports.get(checked);
+    if (kept) return reportPage(input, kept);
+    const message = "Run the check again from the beginning.";
+    return answer(JSON.stringify({ code: "no_report", message }), true);
+  }
+  if (checked !== undefined) reports.delete(checked);
   const argv = [...(input.project ? [`--project=${input.project}`] : []), verb, "--json", ...options, "--", ...given];
   const code = await registry.run(argv, { input: Readable.from([]), out, err });
   out.end();
   err.end();
   const result = await text(out);
   // Only the last line is the refusal. Earlier lines can show the current ticket.
-  if (code === 1 || code === 2 || !result) return answer((await text(err)).trim().split("\n").at(-1) ?? "", true);
+  if (code === 1 || code === 2 || !result) {
+    const said = (await text(err)).trim().split("\n");
+    const refusal = said.at(-1) ?? "";
+    // The failed cases of a check stand before its refusal, and they can be long.
+    if (checked === undefined || said.length === 1) return answer(refusal, true);
+    const { lines } = JSON.parse(said[0] ?? "") as { lines: readonly string[] };
+    const report = { body: lines.join("\n"), refusal: JSON.parse(refusal) as Json };
+    reports.set(checked, report);
+    return reportPage(input, report);
+  }
   const data = JSON.parse(result) as Json;
   if (verb === "ticket") return ticketPage(input, data);
   if (verb === "diff") {
@@ -162,6 +188,7 @@ async function run(
     const { lines, writtenOut, binaryFiles } = changeText(Buffer.from(String(bytes), "base64"));
     return page(input, lines.join("\n"), { ...metadata, writtenOut, binaryFiles });
   }
+  if (verb === "connector" && typeof data.guide === "string") return page(input, data.guide, {});
   if (verb === "result") return page(input, JSON.stringify(data.result), pick(data, "projectId", "itemId"));
   const short = (_name: string, value: unknown) =>
     typeof value === "string" && value.length > STRING
@@ -173,6 +200,7 @@ async function run(
 export function toolServer(): McpServer {
   const server = new McpServer({ name: "factory", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const checkLogin = chatLoginCheck();
+  const reports: Reports = new Map();
 
   function tool(
     name: string,
@@ -194,7 +222,7 @@ export function toolServer(): McpServer {
       (input, ctx) => {
         const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
         const registry = factoryRegistry(agentBinding, { checkLogin, signal });
-        return run(input, command(input), registry);
+        return run(input, command(input), registry, reports);
       },
     );
   }
@@ -304,6 +332,23 @@ export function toolServer(): McpServer {
     { item: id("The item's ID."), from },
     ["item"],
     (input) => ({ words: ["result", word(input.item)] }),
+  );
+  tool(
+    "connector_guide",
+    "How to build a connector for the user's own tool: the steps, the types of the interface and an example. Read it all before you write one. Continue with next as from until next is absent.",
+    {
+      kind: { type: "string", enum: ["work-source", "worker-runtime"], description: "A tracker or an agent program." },
+      from,
+    },
+    ["kind"],
+    (input) => ({ words: ["connector", "guide", word(input.kind)] }),
+  );
+  tool(
+    "connector_check",
+    "Run the suite on the connector in .factory/own/connectors/<id> in the user's home folder. It gives the failed cases or says that all passed, and can take 2 minutes. Continue a long report with next as from.",
+    { id: { type: "string", pattern: "^[a-z0-9-]+$", description: "The folder's name." }, from },
+    ["id"],
+    (input) => ({ words: ["connector", "check", word(input.id)] }),
   );
   return server;
 }
