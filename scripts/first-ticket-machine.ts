@@ -261,11 +261,10 @@ export async function machine(workType: string, scenario?: Helpers["scenario"]) 
   const facts: Machine = {
     project,
     build: "build-1",
-    linearPlugin: "/none",
+    apiEnv: { FACTORY_CLAUDE_PROGRAM: claude, FACTORY_LINEAR_PLUGIN: "/none" },
     dockerSocket,
     image,
     scanner,
-    claudeProgram: claude,
   };
   const stack = readStack(docker("compose", "config", "--format", "json"));
   const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
@@ -318,7 +317,7 @@ export function testPrograms({
       ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
       ...(program.name === "runner" && {
         FACTORY_TEST_STAND_INS: "allowed",
-        FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
+        FACTORY_CLAUDE_PROGRAM: facts.apiEnv.FACTORY_CLAUDE_PROGRAM,
       }),
     },
   }));

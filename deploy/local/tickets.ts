@@ -13,10 +13,11 @@ import {
   createTicketsCommand,
   openLinear,
 } from "../../packages/connectors/linear-agent/scripts/create-tickets.ts";
+import { linearPlugin } from "../../packages/connectors/linear-agent/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
-import { installed, linearPlugin } from "./connectors.ts";
 import { addresses, folderProblem, type Places, places, writePrivate } from "./factory.ts";
 import { readProjects } from "./projects.ts";
 

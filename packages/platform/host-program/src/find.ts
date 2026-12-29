@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 /** Whether this user can start the file and nobody but this user and the system can change it. */
@@ -12,6 +12,13 @@ function trusted(path: string): boolean {
     return false;
   }
 }
+
+/** Finds a program on PATH for a local prerequisite check. */
+export const installed = (env: NodeJS.ProcessEnv, name: string) =>
+  (env.PATH ?? "")
+    .split(":")
+    .map((folder) => join(folder, name))
+    .find((path) => isAbsolute(path) && existsSync(path));
 
 /** The path that the user set for a program, or else the first one in PATH that others can't change. */
 export function findProgram(name: string, env: Readonly<Record<string, string | undefined>>): string | undefined {

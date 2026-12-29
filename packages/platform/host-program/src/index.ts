@@ -1,6 +1,6 @@
 // Runs an installed agent program on this machine: its process, its lines, its private folder and one turn of it.
 
-export { findProgram } from "./find.ts";
+export { findProgram, installed } from "./find.ts";
 export {
   count,
   type Fields,
