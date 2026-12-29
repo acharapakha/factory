@@ -190,6 +190,34 @@ test("the objective quotes two weeks and the five costliest tickets with their l
   });
 });
 
+test("a retro includes answered suggestions with their latest state and measurement", async () => {
+  const suggestion = {
+    title: "Shorten @owner checks",
+    kind: "change",
+    happened: ["EX-1"],
+    change: "Reuse checks",
+    cost: "Two runs",
+    expect: "One run",
+    number: "returns",
+  } as const;
+  const entry = {
+    suggestion: { ...suggestion, happened: [...suggestion.happened] },
+    resultDigest: `sha256:${"a".repeat(64)}` as const,
+    labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
+  };
+  const { text, labels } = await retroObjective([], MONDAY, async () => null, [
+    { ...entry, id: "retro-1.1", state: "open" },
+    { ...entry, id: "retro-1.2", state: "declined" },
+    { ...entry, id: "retro-1.3", state: "done", measurement: { before: 9, after: null } },
+  ]);
+  assert.doesNotMatch(text, /@owner/);
+  assert.deepEqual(JSON.parse(text.split("\n")[1] ?? "").suggestions, [
+    { id: "retro-1.2", title: suggestion.title, state: "declined", number: "returns" },
+    { id: "retro-1.3", title: suggestion.title, state: "done", number: "returns", before: 9, after: "not measured" },
+  ]);
+  assert.deepEqual(labels, entry.labels);
+});
+
 test("readRetroObjective collects the objections and labels of every review across rounds and tries", async (t: TestContext) => {
   const projectId = "11111111-aaaa-4111-8111-111111111111";
   const firstTry = "item-1";

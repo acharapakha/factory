@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { ActorRef, ClientPrincipal, Digest, ProjectId } from "@acharapakha/factory-contracts";
+import { scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
@@ -25,7 +26,7 @@ import { settingsBinding } from "./settings.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
-import { suggestionBindings } from "./suggestions.ts";
+import { readSuggestions, suggestionBindings } from "./suggestions.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
@@ -140,7 +141,16 @@ export async function openItems(
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const researchAvailable = !!files;
-  const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed, researchAvailable });
+  const auto = autoStarts(env, db, source, {
+    served: () => served?.() ?? [],
+    ready,
+    passed,
+    researchAvailable,
+    ...(files && {
+      suggestions: (context) =>
+        readSuggestions(context, null, files, async (value) => (await scanJson(value, checks)) === "clean"),
+    }),
+  });
   const ownsInstance = async (who: ActorRef | ClientPrincipal) => {
     const instance = await opened.resolveScope(who, "_instance");
     return instance.ok && isOwner(instance.value);

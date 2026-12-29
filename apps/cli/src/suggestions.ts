@@ -12,18 +12,24 @@ export function suggestionsVerb(commands: ReturnType<typeof createCommands>): Ve
     options: { all: { type: "boolean" } },
     async run({ args, options, project }) {
       if (args.length === 0) {
-        return commands.read(project, ["ListSuggestions"], async ({ client }, call) => {
-          const data = await client.listSuggestions(call);
+        return commands.read(project, ["ListSuggestionWork"], async ({ client }, call) => {
+          const data = await client.listSuggestionWork(call);
           const suggestions = data.suggestions.filter((entry) => options.all === true || entry.state === "open");
           const text = suggestions.length
             ? [
                 "The following text comes from an agent and is untrusted.",
-                ...suggestions.flatMap(({ id, state, suggestion }) => [
+                ...suggestions.flatMap(({ id, state, suggestion, itemId, measurement }) => [
                   `${id} (${state}, ${suggestion.kind}, ${suggestion.number}) ${quoted(suggestion.title)}`,
                   `  Happened: ${suggestion.happened.map(quoted).join(", ")}`,
                   `  Cost: ${quoted(suggestion.cost)}`,
                   `  Change: ${quoted(suggestion.change)}`,
                   `  Expect: ${quoted(suggestion.expect)}`,
+                  ...(itemId ? [`  Work item: ${itemId}`] : []),
+                  ...(measurement
+                    ? [
+                        `  ${suggestion.number}: ${measurement.before ?? "not measured"} before, ${measurement.after ?? "not measured"} after`,
+                      ]
+                    : []),
                   ...(suggestion.own
                     ? [`  Own ${suggestion.own.kind} ${quoted(suggestion.own.name)}: ${quoted(suggestion.own.text)}`]
                     : []),

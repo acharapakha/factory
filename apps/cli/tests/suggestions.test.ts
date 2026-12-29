@@ -34,3 +34,14 @@ test("the terminal says when there are no suggestions", async (t) => {
   assert.equal(list.status, 0, list.stderr);
   assert.equal(list.stdout.trim(), "No suggestions.");
 });
+
+test("the terminal shows work states, item IDs, and both measurement windows", async (t) => {
+  const { run } = await setup(t, "suggestion-work");
+  const list = await run("suggestions", "--all");
+  assert.equal(list.status, 0, list.stderr);
+  assert.match(list.stdout, /retro-1\.1.*accepted/);
+  assert.match(list.stdout, /retro-2\.1.*working[\s\S]*Work item: change-in-flight/);
+  assert.match(list.stdout, /retro-3\.1.*failed[\s\S]*Work item: change-failed/);
+  assert.match(list.stdout, /retro-4\.1.*done[\s\S]*Work item: change-delivered\n {2}returns: 9 before, 3 after/);
+  assert.match(list.stdout, /retro-5\.1.*done[\s\S]*checks: not measured before, 0 after/);
+});

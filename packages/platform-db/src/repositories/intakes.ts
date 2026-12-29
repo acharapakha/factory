@@ -116,6 +116,28 @@ function mayTryAgain(
   return status === "failed" && endReason !== null && !endReason.split(":").some((part) => FINAL.has(part));
 }
 
+async function canRetry(
+  tx: Tx,
+  connectorInstanceId: string,
+  id: string,
+  last: ReturnType<typeof sql.latestTry.decode>,
+) {
+  return (
+    mayTryAgain(last, (await tx.query(sql.countedTries, connectorInstanceId, id))[0]) &&
+    !(await tx.query(sql.ruledOut, last.itemId))[0]
+  );
+}
+
+/** Read the latest try of a suggestion and whether an automatic start may replace it. */
+export async function suggestionTry(tx: Tx, id: string) {
+  const [last] = await tx.query(sql.latestTry, SUGGESTION_SOURCE, id);
+  if (!last) return null;
+  const { itemId, status } = last;
+  if (!validateItemId(itemId)) throw new Error("Invalid suggestion work item");
+  const failed = status === "failed" || status === "cancelled" || (status === null && over(last));
+  return { itemId, status, failed, retryable: failed && (await canRetry(tx, SUGGESTION_SOURCE, id, last)) };
+}
+
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
@@ -327,8 +349,7 @@ function startIntake(
       last &&
       (connectorInstanceId === RETRO_SOURCE ||
         running ||
-        !mayTryAgain(last, (await tx.query(sql.countedTries, connectorInstanceId, sourceObjectId))[0]) ||
-        (await tx.query(sql.ruledOut, last.itemId))[0])
+        !(await canRetry(tx, connectorInstanceId, sourceObjectId, last)))
     )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
@@ -443,6 +464,7 @@ async function saveStart(
 }
 
 export const RETRO_SOURCE = "factory-retro";
+export const SUGGESTION_SOURCE = "factory-suggestion";
 
 /** A synthetic source has one try for the lifetime of the original, even if the host later selects another job. */
 export const REPAIR_SOURCE = "factory-repair";

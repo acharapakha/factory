@@ -26,12 +26,13 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
-  RETRO_SOURCE,
+  type RETRO_SOURCE,
   readCapacityPools,
   readRuntimeRelease,
   readTogether,
   readTrackerVersion,
   replayCommand,
+  type SUGGESTION_SOURCE,
   submitIntake,
   TransactionError,
   WORK_TYPE_MISMATCH,
@@ -229,10 +230,12 @@ async function submitWith<T extends { variant: string; reason?: string }>(
 const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
   stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
 
-/** Admits a daily retro without tracker state. */
-export async function admitRetro(
+/** Admits an internal source through the ordinary start checks, without tracker state. */
+export async function admitWithoutTracker(
   context: ProjectContext,
-  { project, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  { project, setupDigest, shippedPacks }: IntakeSource,
+  source: typeof RETRO_SOURCE | typeof SUGGESTION_SOURCE,
+  chosen: WorkTypePackEntry,
   id: string,
   objective: { text: string; labels: Labels },
   ready: ProjectReady,
@@ -241,22 +244,21 @@ export async function admitRetro(
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
-  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === "retro");
-  if (!chosen || others.length) return refused("invalid_work_type");
+  const workType = chosen.definition.typeId;
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
   const [first, ...next] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
-  const scope = { ...project, workType: "retro", connectorInstanceId: RETRO_SOURCE, allowedTeamIds: [RETRO_SOURCE] };
+  const scope = { ...project, workType, connectorInstanceId: source, allowedTeamIds: [source] };
   const submit = ({ account, profiles }: RoleAccount) =>
     submitIntake(context, {
       source: {
-        connectorInstanceId: RETRO_SOURCE,
+        connectorInstanceId: source,
         sourceObjectId: id,
         ticket: { identifier: id, objective },
-        workType: "retro",
+        workType,
         releaseId: release.releaseId,
         setupDigest,
         trackerVersion: 0,
@@ -267,8 +269,8 @@ export async function admitRetro(
           chosen,
           {
             projectId: context.projectId,
-            connectorInstanceId: RETRO_SOURCE,
-            teamId: RETRO_SOURCE,
+            connectorInstanceId: source,
+            teamId: source,
             id,
           },
           tryNumber,

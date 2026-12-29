@@ -1,0 +1,119 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "suggestions": [
+      {
+        "id": "retro-1.1",
+        "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["retro"],
+          "sSources": []
+        },
+        "state": "accepted",
+        "suggestion": {
+          "title": "Shorten checks",
+          "happened": ["EX-1"],
+          "cost": "Two runs",
+          "change": "Reuse checks",
+          "expect": "One run",
+          "number": "returns",
+          "kind": "change"
+        }
+      },
+      {
+        "id": "retro-2.1",
+        "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["retro"],
+          "sSources": []
+        },
+        "state": "working",
+        "itemId": "change-in-flight",
+        "suggestion": {
+          "title": "Shorten checks",
+          "happened": ["EX-1"],
+          "cost": "Two runs",
+          "change": "Reuse checks",
+          "expect": "One run",
+          "number": "returns",
+          "kind": "change"
+        }
+      },
+      {
+        "id": "retro-3.1",
+        "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["retro"],
+          "sSources": []
+        },
+        "state": "failed",
+        "itemId": "change-failed",
+        "suggestion": {
+          "title": "Shorten checks",
+          "happened": ["EX-1"],
+          "cost": "Two runs",
+          "change": "Reuse checks",
+          "expect": "One run",
+          "number": "returns",
+          "kind": "change"
+        }
+      },
+      {
+        "id": "retro-4.1",
+        "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["retro"],
+          "sSources": []
+        },
+        "state": "done",
+        "itemId": "change-delivered",
+        "measurement": {
+          "before": 9,
+          "after": 3
+        },
+        "suggestion": {
+          "title": "Shorten checks",
+          "happened": ["EX-1"],
+          "cost": "Two runs",
+          "change": "Reuse checks",
+          "expect": "One run",
+          "number": "returns",
+          "kind": "change"
+        }
+      },
+      {
+        "id": "retro-5.1",
+        "resultDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["retro"],
+          "sSources": []
+        },
+        "state": "done",
+        "itemId": "change-unmeasured",
+        "measurement": {
+          "before": null,
+          "after": 0
+        },
+        "suggestion": {
+          "title": "Shorten checks",
+          "happened": ["EX-1"],
+          "cost": "Two runs",
+          "change": "Reuse checks",
+          "expect": "One run",
+          "number": "checks",
+          "kind": "change"
+        }
+      }
+    ]
+  }
+}
