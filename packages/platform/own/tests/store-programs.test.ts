@@ -39,6 +39,7 @@ interface Repository {
 }
 
 const repositories = new Map<string, Repository>();
+const beforeGit = new Map<string, () => Promise<void>>();
 const approvalsPath = "accepted.yaml";
 
 function worktree(root: string): Tree {
@@ -87,11 +88,16 @@ function writeTree(root: string, before: Tree, after: Tree) {
 }
 
 standInFor({
-  git({ args, env, input }): Answer {
+  async git({ args, env, input }): Promise<Answer> {
     const start = args.indexOf("-C");
     const root = args[start + 1];
     const command = args[start + 2];
     if (start < 0 || !root) throw new Error("Missing Git repository");
+    const pause = beforeGit.get(root);
+    if (pause) {
+      beforeGit.delete(root);
+      await pause();
+    }
     const separator = args.indexOf("--");
     const paths = separator < 0 ? [] : args.slice(separator + 1);
     const inScope = (path: string) => !paths.length || paths.some((p) => path === p || path.startsWith(`${p}/`));
@@ -588,21 +594,49 @@ test("refuses escaping paths, links, bad names, oversized entries, bad instructi
     ["linear-extra", "Add connector"],
   ]);
 
+  async function collide(repoRoot: string, first: Parameters<typeof addOwn>[1], second: Parameters<typeof addOwn>[1]) {
+    const enteredGit = Promise.withResolvers<void>();
+    const releaseGit = Promise.withResolvers<void>();
+    // The first Git call runs under the repository lock, including on first-time initialization.
+    beforeGit.set(repoRoot, () => {
+      enteredGit.resolve();
+      return releaseGit.promise;
+    });
+    const firstCall = Promise.allSettled([addOwn(repoRoot, first)]);
+    try {
+      await Promise.race([
+        enteredGit.promise,
+        firstCall.then(() => {
+          throw new Error("The first addOwn finished before reaching Git.");
+        }),
+      ]);
+      const [secondResult] = await Promise.allSettled([addOwn(repoRoot, second)]);
+      releaseGit.resolve();
+      const [firstResult] = await firstCall;
+      expect(secondResult).toMatchObject({ status: "rejected", reason: { message: "Try again." } });
+      return [firstResult, secondResult];
+    } finally {
+      beforeGit.delete(repoRoot);
+      releaseGit.resolve();
+    }
+  }
+
   // Two concurrent addOwn calls must not combine commits or leave the loser's files on disk.
-  const concurrent = await Promise.allSettled([
-    addOwn(root, {
+  const concurrent = await collide(
+    root,
+    {
       kind: "instruction",
       name: "lead",
       files: [{ path: "lead.md", bytes: "Lead rules.\n" }],
       why: "Add lead instruction",
-    }),
-    addOwn(root, {
+    },
+    {
       kind: "instruction",
       name: "review",
       files: [{ path: "review.md", bytes: "Review rules.\n" }],
       why: "Add review instruction",
-    }),
-  ]);
+    },
+  );
   const fulfilled = concurrent.filter((r): r is PromiseFulfilledResult<string | undefined> => r.status === "fulfilled");
   const rejected = concurrent.filter((r): r is PromiseRejectedResult => r.status === "rejected");
   if (fulfilled.length !== 1) expect.unreachable();
@@ -621,20 +655,21 @@ test("refuses escaping paths, links, bad names, oversized entries, bad instructi
 
   // Concurrent first-time addOwn calls on a missing folder must also serialize via the lock and refuse one cleanly.
   const freshRoot = join(dir, "fresh-own");
-  const firstRace = await Promise.allSettled([
-    addOwn(freshRoot, {
+  const firstRace = await collide(
+    freshRoot,
+    {
       kind: "instruction",
       name: "all",
       files: [{ path: "all.md", bytes: "First race A.\n" }],
       why: "First A",
-    }),
-    addOwn(freshRoot, {
+    },
+    {
       kind: "instruction",
       name: "lead",
       files: [{ path: "lead.md", bytes: "First race B.\n" }],
       why: "First B",
-    }),
-  ]);
+    },
+  );
   if (firstRace.filter((r) => r.status === "fulfilled").length !== 1) expect.unreachable();
   if (firstRace.filter((r) => r.status === "rejected").length !== 1) expect.unreachable();
   if ((await listOwn(freshRoot)).length !== 1) expect.unreachable();
