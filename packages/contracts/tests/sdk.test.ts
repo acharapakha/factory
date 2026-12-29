@@ -280,6 +280,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkProgress",
     "getWorkReason",
     "getWorkReview",
+    "getWorkRuns",
     "getWorkStatus",
     "getWorkTiming",
     "getWriterConversation",

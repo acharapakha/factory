@@ -17,6 +17,7 @@ import {
   runStart,
   selectedRun,
   summary,
+  workRuns,
 } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
@@ -96,6 +97,7 @@ export function reads(tx: Tx, projectId: string) {
     tryBefore: (itemId: string) => tryBefore(tx, known(itemId)),
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
+    workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
     /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
     async startedWork(after: string | null, limit: number) {
       const started = await tx.query(startedItems, after === null ? null : known(after), limit);

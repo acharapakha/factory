@@ -71,6 +71,31 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
+/** The latest recorded launch of each run, across the item's traversals. */
+export const workRuns = declare<[string], C.WorkRuns["runs"][number]>(
+  "callback",
+  `select r.run_id,r.provider,s.model,coalesce(s.review,false) as review
+   from public.runs r
+   left join lateral (
+     select v.launch_content->>'model' as model,v.launch_content ? 'review' as review
+     from public.visible_launch_content v
+     where v.project_id=r.project_id and v.session_id=(
+       select a.session_id from public.session_assemblies a
+       where a.project_id=r.project_id and a.run_id=r.run_id order by a.generation desc limit 1
+     )
+   ) s on true
+   where r.item_id=$1 order by r.run_id`,
+  ({ run_id: runId, provider: program, model, review }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateId(program) ||
+      (model !== null && typeof model !== "string") ||
+      typeof review !== "boolean"
+    )
+      throw new Error("Invalid stored run identity");
+    return { runId, program, model: model ?? "unknown", part: review ? "reviewed" : "worked" };
+  },
+);
 /** Gives a row if a run of the item was started with the change of the ticket's try before. */
 export const earlierChange = declare<[string], true>(
   "callback",

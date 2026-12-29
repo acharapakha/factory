@@ -28,6 +28,7 @@ const READS = [
   "GetWorkProgress",
   "GetWorkReason",
   "GetWorkReview",
+  "GetWorkRuns",
   "GetWorkStatus",
   "GetWriterConversation",
   "GetWriterTalk",

@@ -157,6 +157,7 @@ import {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkRuns,
   validateWorkStatus,
   validateWorkTiming,
 } from "../generated/validators/work.js";
@@ -367,6 +368,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkStatus:1" },
+      );
+    },
+    async getWorkRuns(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/runs`,
+        "GET",
+        200,
+        validateWorkRuns,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkRuns:1", noStore: true },
       );
     },
     async getWorkReason(id: string, call?: CallOptions) {
