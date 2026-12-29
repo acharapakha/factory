@@ -132,6 +132,17 @@ export const runStart = declare<[string], { headRevision: string; journalId: str
     return { headRevision: start.headRevision, journalId: start.journalId };
   },
 );
+const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
+    t.checkpoint->'disposition'->'labels' as labels
+   from (
+     select r.project_id, r.run_id, r.traversal_id
+     from public.items_projection i join public.runs r using(project_id,item_id)
+     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
+     order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
+   ) r join public.run_fences f using(project_id,run_id)
+   join public.turns t using(project_id,run_id)
+   where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
+   order by t.logical_turn_seq desc limit 1`;
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
 export const researchResult = declare<
   [string, string | null],
@@ -144,17 +155,7 @@ export const researchResult = declare<
   }
 >(
   "callback",
-  `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
-    t.checkpoint->'disposition'->'labels' as labels
-   from (
-     select r.project_id, r.run_id, r.traversal_id
-     from public.items_projection i join public.runs r using(project_id,item_id)
-     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
-     order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
-   ) r join public.run_fences f using(project_id,run_id)
-   join public.turns t using(project_id,run_id)
-   where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
-   order by t.logical_turn_seq desc limit 1`,
+  researchResultSql,
   ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
     if (
       !C.validateId(artifactId) ||
@@ -166,6 +167,31 @@ export const researchResult = declare<
     )
       throw new Error("Invalid stored research result");
     return { artifactId, runId, traversalId, resultDigest, labels };
+  },
+);
+/** Keeps missing or unreadable labels as null so callers can report why a stored result cannot be used. */
+export const researchReport = declare<
+  [string, string | null],
+  {
+    artifactId: string;
+    runId: C.RunId;
+    traversalId: string;
+    resultDigest: C.Digest | null;
+    labels: C.Labels | null;
+  }
+>(
+  "callback",
+  researchResultSql,
+  ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
+    if (!C.validateId(artifactId) || !C.validateRunId(runId) || !C.validateId(traversalId))
+      throw new Error("Invalid stored research result");
+    return {
+      artifactId,
+      runId,
+      traversalId,
+      resultDigest: C.validateDigest(resultDigest) ? resultDigest : null,
+      labels: C.validateLabels(labels) && !C.checkRules(labels).length ? labels : null,
+    };
   },
 );
 export interface StoredReview {

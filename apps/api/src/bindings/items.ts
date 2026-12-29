@@ -14,6 +14,7 @@ import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { ownBindings } from "./own.ts";
+import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
@@ -115,19 +116,29 @@ export async function openItems(
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
-  const { tickets, delivery } = await projectSource(trackers, db, env)
+  const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
+  const { tickets, statusDelivery } = await projectSource(trackers, db, env)
     .then(async (tickets) => {
       await checkTrackers(trackers, db, env, [...new Set([...readiness.configured, ...(served?.() ?? [])])]);
-      return { tickets, delivery: trackerDelivery(env, db, tickets, readiness.configured) };
+      return { tickets, statusDelivery: trackerDelivery(env, db, tickets, readiness.configured) };
     })
     .catch(async (error: unknown) => {
       await close();
       throw error;
     });
   const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
+  const plans = planTickets(env, db, source, data, files, checks);
+  const delivery = {
+    start() {
+      statusDelivery.start();
+      plans.start();
+    },
+    async stop() {
+      await Promise.all([statusDelivery.stop(), plans.stop()]);
+    },
+  };
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
-  const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const researchAvailable = !!files;
   const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed, researchAvailable });
   const ownsInstance = async (who: ActorRef | ClientPrincipal) => {
