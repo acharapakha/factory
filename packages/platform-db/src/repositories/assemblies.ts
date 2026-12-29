@@ -197,6 +197,15 @@ export function bindRunToken(ctx: ProjectContext, input: C.BindRunTokenRequest, 
     );
     if (outcome === "attempt_superseded") superseded();
     if (outcome !== "bound") conflict();
+    if (request.earlierChangeResult) {
+      const [saved] = await tx.query(
+        sql.saveEarlierChange,
+        ctx.projectId,
+        ...execution(request.fence),
+        JSON.stringify(request.earlierChangeResult),
+      );
+      if (!saved) conflict();
+    }
     return request.fence;
   });
 }

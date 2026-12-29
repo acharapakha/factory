@@ -19,7 +19,9 @@ import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factor
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import {
   bindBatch,
+  bindRunToken,
   fenceAttempt,
+  openRepositories,
   readRunEvidence,
   readTogether,
   readWorkPath,
@@ -395,7 +397,37 @@ test("a run that is given the change of the try before takes over its labels", a
   const taken = await readRunEvidence(context, request.fence, ({ labels }) => ({ value: labels, labels }));
   assert.ok(taken.untrusted && taken.uSources.includes("website"));
   const owner = await openOwner(project);
-  assert.equal((await readWorkPath(owner.context, request.itemId))?.earlierChange, true);
+  const before = await readWorkPath(owner.context, request.itemId);
+  assert.equal(before?.earlierChange, true);
+  assert.equal(before?.earlierChangeResult, undefined);
+  const earlierChangeResult = { variant: "not_applied", reason: "patch does not apply" } as const;
+  const binding = {
+    projectId: receipt.projectId,
+    fence: request.fence,
+    assemblyDigest: receipt.assemblyDigest,
+    tokenHash: digest("token"),
+    earlierChangeResult,
+  };
+  const expires = new Date(Date.now() + 60_000).toISOString();
+  await bindRunToken(context, binding, expires);
+  await bindRunToken(context, binding, expires);
+  assert.deepEqual(await assemble(request), receipt);
+  const recovered = await attempt("recovered");
+  const recoveredReceipt = assembled(await assemble(recovered));
+  await bindRunToken(
+    context,
+    {
+      projectId: receipt.projectId,
+      fence: recovered.fence,
+      assemblyDigest: recoveredReceipt.assemblyDigest,
+      tokenHash: digest("recovery"),
+    },
+    expires,
+  );
+  const reader = openRepositories(project.options);
+  t.after(() => reader.close());
+  const reopened = await openOwner({ ...project, db: reader });
+  assert.deepEqual((await readWorkPath(reopened.context, request.itemId))?.earlierChangeResult, earlierChangeResult);
 });
 
 // Why: the reviewer gets the commit that would be shipped and nothing that the writer said about it.

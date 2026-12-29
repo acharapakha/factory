@@ -4,10 +4,11 @@ import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 import type { TurnSeq } from "../common/TurnSeq.ts";
+import type { EarlierChangeResult } from "../session/EarlierChangeResult.ts";
 import type { CheckpointInput } from "../tools/CheckpointInput.ts";
 
 /**
- * Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped.
+ * Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped. earlierChangeResult is present once an outcome has been recorded for the retry.
  */
 export interface WorkPath {
   projectId: ProjectId;
@@ -16,6 +17,7 @@ export interface WorkPath {
    * This try was started with the finished change of the one before, after a clash with the target branch or an objection to the joined commit. If the change could not be applied, the try began from the target branch alone.
    */
   earlierChange?: true;
+  earlierChangeResult?: EarlierChangeResult;
   passes: {
     traversalId: Id;
     stageId: string | null;

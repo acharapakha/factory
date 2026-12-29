@@ -2,6 +2,14 @@ import type { Expansion } from "../schema.ts";
 import { attemptFields, execution } from "./runs.ts";
 import { id, key, scoped } from "./scoped.ts";
 
+export const earlierChangeResult: Expansion = {
+  tables: {
+    earlier_change_results: scoped("session", { ...attemptFields, outcome: "jsonb" }, Object.keys(attemptFields), {
+      foreignKeys: [{ table: "attempts", columns: execution, target: execution }],
+    }),
+  },
+};
+
 const lookup = `
  select jsonb_build_object('projectId',bound_project_id,'runId',run_id,'attemptId',attempt_id,
    'generation',generation,'assemblyDigest','sha256:'||encode(assembly_digest,'hex'),
