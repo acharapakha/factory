@@ -35,7 +35,7 @@ export type PrStatus = {
 } & (
   | { readonly state: "open"; readonly mergeability: PrMergeability }
   | { readonly state: "closed" }
-  | { readonly state: "merged"; readonly mergeCommitSha: GitObjectId }
+  | { readonly state: "merged"; readonly mergeCommitSha: GitObjectId; readonly baseRef: string }
 );
 
 /** Holds for every pull request, also a closed or merged one. */
@@ -104,7 +104,7 @@ async function snapshot(s: ReadSession, repo: CodeHostRepo, n: number): Promise<
   if (pr.merged) {
     const commit = raw.merge_commit_sha;
     if (!sha(commit) || commit.length !== pr.headSha.length) return malformed();
-    return ok({ draft: pr.draft, status: { ...common, state: "merged", mergeCommitSha: commit } });
+    return ok({ draft: pr.draft, status: { ...common, state: "merged", mergeCommitSha: commit, baseRef: pr.baseRef } });
   }
   // The host stops working it out for a closed pull request, so there is nothing to report.
   if (pr.state === "closed") return ok({ draft: pr.draft, status: { ...common, state: "closed" } });

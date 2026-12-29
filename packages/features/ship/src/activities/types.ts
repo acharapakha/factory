@@ -126,6 +126,11 @@ export interface MergeSnapshot {
   approver: ActorRef;
   assessment: GateAssessment;
   bundle: ApprovalEvidenceBundle;
+  /** The pull request that the operation verified. */
+  prNumber?: number | undefined;
+  /** The factory may have sent the merge itself. */
+  mergeUnsettled: boolean;
+  /** Null until the broker has proved a merge of the factory's own. */
   completion: {
     evidenceRef: string;
     stepId: string;
@@ -135,7 +140,9 @@ export interface MergeSnapshot {
     mergedRevision: string;
     firstParent: string;
     queued?: true;
-  };
+    /** Set for a merge that only the code host states. The broker never sets it. */
+    outside?: true;
+  } | null;
   parent?: AcceptedRevision;
 }
 
@@ -156,7 +163,15 @@ export interface ShipStore extends MainStore {
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
   /** Resolve only on commit or identical replay. */
   recordAssessment(record: AssessmentRecord): Promise<void>;
-  readMerge(input: RecordAcceptedInput): Promise<MergeSnapshot | null>;
-  /** Insert if absent and return the persisted value, including on conflict. */
-  recordAccepted(input: RecordAcceptedInput, revision: AcceptedRevision): Promise<AcceptedRevision>;
+  /** `firstParent` is that of a merge without the broker's proof. It names the parent to look up. */
+  readMerge(input: RecordAcceptedInput, firstParent?: string): Promise<MergeSnapshot | null>;
+  /**
+   * Insert if absent and return the persisted value, including on conflict. `check` gets what the storing transaction
+   * sees and throws to store nothing.
+   */
+  recordAccepted(
+    input: RecordAcceptedInput,
+    revision: AcceptedRevision,
+    check?: (now: MergeSnapshot | null) => void,
+  ): Promise<AcceptedRevision>;
 }

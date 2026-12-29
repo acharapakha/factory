@@ -6,6 +6,7 @@ import {
   type EffectProposal,
   type GateAssessmentInput,
   type PublicationPlan,
+  type RecordAcceptedInput,
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
@@ -67,6 +68,8 @@ export interface ShipResolver {
   privateText(proposal: EffectProposal, read: Reads): Promise<PublicationFindings>;
   /** The broker's reader of its own operation record. */
   shipment(body: unknown): PublicationFindings & {
+    prNumber?: number | undefined;
+    mergeUnsettled: boolean;
     mergeDenied: boolean;
     completion: MergeSnapshot["completion"] | null;
   };
@@ -227,6 +230,37 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: another request made this join");
     return body.result;
   };
+  async function mergeSnapshot(
+    read: Reads,
+    input: RecordAcceptedInput,
+    firstParent?: string,
+  ): Promise<MergeSnapshot | null> {
+    const found = await shipped(read, input.operationKey);
+    const approval = await read.approval(input.approvalId);
+    const [assessed] = await read.shipRecords("assessment", input.approvalId);
+    if (!found || !approval?.approver || !approval.bundle || !record(assessed)) return null;
+    const { effect, source } = found;
+    const { completion, prNumber, mergeUnsettled } = shipment("gate.recordAccepted.v1", effect.body);
+    const { assessment } = assessed;
+    if (!validateGateAssessment(assessment)) return null;
+    const onto = completion?.firstParent ?? firstParent;
+    const target = onto ? branchTarget(source, onto) : null;
+    const before = target && (await read.shipRecord("accepted", digest(target)));
+    const parent = before ? accepted(before.body) : null;
+    return {
+      proposal: effect.proposal,
+      source,
+      state: effect.state,
+      approval: approval.state,
+      approver: approval.approver,
+      assessment,
+      bundle: approval.bundle,
+      prNumber,
+      mergeUnsettled,
+      completion,
+      ...(parent ? { parent } : {}),
+    };
+  }
   return {
     async join(input) {
       const activity = "gate.joinBase.v1";
@@ -398,46 +432,26 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       if (fingerprint(stored) !== fingerprint(record))
         throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: assessment already recorded with different evidence");
     },
-    async readMerge(input) {
+    async readMerge(input, firstParent) {
       own("gate.recordAccepted.v1", input.scope.projectId);
       return final(
         "gate.recordAccepted.v1",
-        readTogether(context, async (read) => {
-          const found = await shipped(read, input.operationKey);
-          const approval = await read.approval(input.approvalId);
-          const [assessed] = await read.shipRecords("assessment", input.approvalId);
-          if (!found || !approval?.approver || !approval.bundle || !record(assessed)) return null;
-          const { effect, source } = found;
-          const { completion } = shipment("gate.recordAccepted.v1", effect.body);
-          const { assessment } = assessed;
-          if (!completion || !validateGateAssessment(assessment)) return null;
-          const target = branchTarget(source, completion.firstParent);
-          const before = target && (await read.shipRecord("accepted", digest(target)));
-          const parent = before ? accepted(before.body) : null;
-          return {
-            proposal: effect.proposal,
-            source,
-            state: effect.state,
-            approval: approval.state,
-            approver: approval.approver,
-            assessment,
-            bundle: approval.bundle,
-            completion,
-            ...(parent ? { parent } : {}),
-          };
-        }),
+        readTogether(context, (read) => mergeSnapshot(read, input, firstParent)),
       );
     },
-    async recordAccepted(input, revision) {
+    async recordAccepted(input, revision, check) {
       own("gate.recordAccepted.v1", input.scope.projectId);
       const { itemId, traversalId } = input.scope;
       const stored = await final(
         "gate.recordAccepted.v1",
-        keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({
-          body: revision,
-          subjectId: revision.revisionRef,
-          ...(itemId && traversalId && { turn: { itemId, traversalId } }),
-        })),
+        keepShipRecord(context, "accepted", revision.revisionDigest, async (read) => {
+          check?.(await mergeSnapshot(read, input));
+          return {
+            body: revision,
+            subjectId: revision.revisionRef,
+            ...(itemId && traversalId && { turn: { itemId, traversalId } }),
+          };
+        }),
       );
       return accepted(stored);
     },

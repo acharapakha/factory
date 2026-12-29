@@ -12,6 +12,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostLiveFacts, CodeHostLiveFactsTarget } from "@acharapakha/factory-ports/code-host";
 import {
   type AssessmentRecord,
+  type GateHost,
   type MergeSnapshot,
   type ShipSnapshot,
   type ShipSource,
@@ -81,10 +82,21 @@ export class Store implements ShipStore {
   snapshot: ShipSnapshot | null = null;
   records = new Map<string, AssessmentRecord>();
   merge: MergeSnapshot | null = null;
+  /** What the storing transaction sees, when it differs from the earlier reads. */
+  stored: MergeSnapshot | null = null;
   saved: AcceptedRevision | null = null;
   live = liveFacts();
   targets: CodeHostLiveFactsTarget[] = [];
+  pr: Awaited<ReturnType<NonNullable<GateHost["prStatus"]>>> = { ok: true, value: { state: "open" } };
+  /** What happens while the pull request is read. */
+  duringRead = () => {};
+  firstParent = base;
   run = shipActivities(this, {
+    prStatus: async () => {
+      this.duringRead();
+      return this.pr;
+    },
+    firstParent: async () => this.firstParent,
     liveFacts: async (target) => {
       this.targets.push(target);
       return { ok: true, value: this.live };
@@ -124,7 +136,8 @@ export class Store implements ShipStore {
   async readMerge() {
     return this.merge;
   }
-  async recordAccepted(_input: unknown, value: AcceptedRevision) {
+  async recordAccepted(_input: unknown, value: AcceptedRevision, check?: (now: MergeSnapshot | null) => void) {
+    check?.(structuredClone(this.stored ?? this.merge));
     this.saved ??= structuredClone(value);
     return this.saved;
   }
@@ -239,7 +252,7 @@ export async function completed(overrides: Partial<ShipSource> = {}) {
   const record = store.records.get(verdict.assessmentRef);
   assert.ok(record?.bundle && store.source);
   const { approvalId } = approvalScope;
-  const merge: MergeSnapshot = {
+  const merge: MergeSnapshot & { completion: NonNullable<MergeSnapshot["completion"]> } = {
     proposal,
     source: store.source,
     state: "complete",
@@ -247,6 +260,8 @@ export async function completed(overrides: Partial<ShipSource> = {}) {
     assessment: record.assessment,
     bundle: record.bundle,
     approver: { actorId: "owner", kind: "human", instanceId: "instance" },
+    prNumber: 7,
+    mergeUnsettled: true,
     completion: {
       stepId: mergeStepId,
       approvalId,
