@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,11 +11,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { type TestContext, test } from "node:test";
+import { acceptedOwn, addOwn } from "../../../packages/platform/own/src/index.ts";
 import { ownCommand } from "../own.ts";
 
 const repository = join(import.meta.dirname, "../../..");
@@ -29,7 +33,7 @@ function home(t: TestContext) {
 }
 
 /** Runs the command at a terminal where the user types `typed`, and returns all that the terminal got. */
-async function typing(at: string, typed: string, args = ["secret", "tracker", "api-key"]) {
+async function typing(at: string, typed: string, args = ["secret", "tracker", "api-key"], asked = () => {}) {
   let echo = true;
   const setRawMode = (raw: boolean) => {
     echo = !raw;
@@ -39,6 +43,7 @@ async function typing(at: string, typed: string, args = ["secret", "tracker", "a
   const write = (chunk: Buffer, _encoding: string, done: () => void) => {
     // The user types once the question is there. A terminal that still has its echo shows it.
     if (!shown) {
+      asked();
       if (echo) shown += typed;
       setImmediate(() => input.write(typed));
     }
@@ -111,4 +116,88 @@ test("without a terminal the command refuses and prints no value", (t) => {
   assert.match(run.stderr, /needs a terminal/);
   assert.ok(!`${run.stdout}${run.stderr}`.includes(VALUE));
   assert.deepEqual(readdirSync(secrets), []);
+});
+
+/** The guide's example as the own connector `tracker`. */
+async function example(t: TestContext, edit = (source: string) => source) {
+  const { user, at } = home(t);
+  const root = join(at, "own");
+  const files = ["connector.yaml", "index.ts", "conformance.ts"].map((path) => {
+    const source = readFileSync(join(repository, "packages/ports/guide/work-source", path), "utf8");
+    return { path, bytes: edit(source.replaceAll("connector-example", "tracker")) };
+  });
+  // The reason tries to clear the terminal.
+  await addOwn(root, { kind: "connector", name: "tracker", files, why: "Read the tracker\n\u001b[2Jnow" });
+  const state = async () => {
+    const { accepted, waiting } = await acceptedOwn(root, "work-source");
+    return { accepted: accepted.map(({ name }) => name), waiting };
+  };
+  return { user, at, folder: join(root, "connectors/tracker"), stored: join(root, "accepted.yaml"), state };
+}
+const ACCEPT = ["accept", "tracker"];
+const WAITS = { accepted: [], waiting: ["tracker"] };
+
+// Why: own code runs with the user's logins, so the user must see what it is before the yes counts.
+test("a yes accepts the connector that was shown, until a file changes", async (t) => {
+  const { at, folder, state } = await example(t);
+  assert.deepEqual(await state(), WAITS);
+  const shown = await typing(at, "yes\r", ACCEPT);
+  const about = [
+    "Connector: tracker",
+    "Kind: work-source",
+    `Folder: ${folder}`,
+    "Files:",
+    "  conformance.ts",
+    "  connector.yaml",
+    "  index.ts",
+    "Last change: Read the tracker \\u{1b}[2Jnow",
+  ];
+  assert.ok(shown.includes(about.join("\n")), shown);
+  assert.match(shown, /Type yes to accept it: [\s\S]*Accepted the connector tracker\.$/);
+  assert.deepEqual(await state(), { accepted: ["tracker"], waiting: [] });
+
+  appendFileSync(join(folder, "index.ts"), "// more\n");
+  assert.deepEqual(await state(), WAITS);
+});
+
+test("any other answer, and a change before the yes, store nothing", async (t) => {
+  const { at, folder, stored, state } = await example(t);
+  for (const typed of ["no\r", "\r", "y\r", "yes\u0003"])
+    assert.match(await typing(at, typed, ACCEPT), /There was no yes, so nothing was stored\.$/);
+  const change = () => appendFileSync(join(folder, "index.ts"), "// more\n");
+  assert.match(await typing(at, "yes\r", ACCEPT, change), /changed after the check, so nothing was stored\.$/);
+  assert.equal(existsSync(stored), false);
+  assert.deepEqual(await state(), WAITS);
+});
+
+test("a connector whose suite fails is not asked about, and the case is named", async (t) => {
+  const { at, stored } = await example(t, (source) => source.replace("polling: true,", "polling: false,"));
+  const shown = await typing(at, "yes\r", ACCEPT);
+  assert.match(shown, /^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
+  assert.doesNotMatch(shown, /Type yes/);
+  assert.equal(existsSync(stored), false);
+});
+
+test("a connector that can't be checked is refused with the reason", async (t) => {
+  const { at } = home(t);
+  assert.match(await typing(at, "yes\r", ACCEPT), /^There is no own connector /);
+  const file = join(at, "own/connectors/tracker/connector.yaml");
+  writeFileSync(file, "kind: code-host\n");
+  assert.match(await typing(at, "yes\r", ACCEPT), /connector\.yaml needs the line kind: /);
+  writeFileSync(file, "kind: work-source\n");
+  assert.match(await typing(at, "yes\r", ACCEPT), /\n {2}There is no conformance\.ts in /);
+});
+
+test("without a terminal nothing is accepted", async (t) => {
+  const { user, stored } = await example(t);
+  const run = spawnSync(process.execPath, ["deploy/local/factory.ts", "own", ...ACCEPT], {
+    cwd: repository,
+    env: { HOME: user, PATH: process.env.PATH },
+    input: "yes\n",
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /needs a terminal/);
+  assert.equal(existsSync(stored), false);
 });
