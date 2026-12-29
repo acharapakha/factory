@@ -62,22 +62,15 @@ jobs:
           mode: restore
       # In every shard: the tests that need it fail in CI without it, and any shard can hold them.
       - name: Install oasdiff for contracts
+        id: oasdiff
         if: fromJSON(inputs.package).dir == 'packages/contracts'
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        env:
-          OASDIFF_VERSION: 1.46.0
-          OASDIFF_SHA256_AMD64: f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9
-        run: |
-          curl -fsSL --retry 3 -o oasdiff.tar.gz "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
-          echo "$OASDIFF_SHA256_AMD64  oasdiff.tar.gz" | sha256sum -c -
-          tar -xzf oasdiff.tar.gz oasdiff
-          echo "OASDIFF_BIN=$RUNNER_TEMP/oasdiff" >> "$GITHUB_ENV"
+        uses: $/.github/actions/oasdiff
       - name: Check generated contracts and compatibility
         if: fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/')
         working-directory: packages/contracts
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
         run: |
           if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
           pnpm run check
@@ -93,6 +86,7 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 2
